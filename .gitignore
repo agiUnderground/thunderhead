@@ -158,3 +158,10 @@ frontend/.vscode/
 frontend/.idea/
 frontend/*.swp
 frontend/*.swo
+
+# Persistent runtime data and real provider credentials (keep config.example.json and empty data/)
+data/*
+!data/.gitkeep
+config.json
+backend/config.json
+*.local.json
