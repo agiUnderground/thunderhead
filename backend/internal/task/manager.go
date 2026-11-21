@@ -33,7 +33,7 @@ var (
 )
 
 // CreateTask creates a new task
-func CreateTask(message string) *Task {
+func CreateTask(message, provider, model, sessionID string) *Task {
 	taskMutex.Lock()
 	defer taskMutex.Unlock()
 
@@ -47,6 +47,9 @@ func CreateTask(message string) *Task {
 		ID:         taskID,
 		Status:     "in-the-queue", // Tasks start in queue
 		Message:    message,
+		Provider:   provider,
+		Model:      model,
+		SessionID:  sessionID,
 		CreatedAt:  time.Now(),
 		Context:    ctx,
 		CancelFunc: cancelFunc,
@@ -59,6 +62,7 @@ func CreateTask(message string) *Task {
 		"taskId":  taskID,
 		"status":  task.Status,
 		"message": task.Message,
+		"model":   task.Model,
 	})
 
 	return task
@@ -285,7 +289,7 @@ func CreateContext() (context.Context, context.CancelFunc) {
 
 // SendTaskUpdate sends a task update via WebSocket
 func SendTaskUpdate(task *Task) {
-	websocket.SendTaskUpdate(task.ID, task.Status, task.Message)
+	websocket.SendTaskUpdate(task.ID, task.Status, task.Message, task.Model)
 }
 
 // AddUserAssistMessage adds a user-assist message for a task
