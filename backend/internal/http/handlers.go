@@ -121,16 +121,12 @@ func LLMInputHandler(w http.ResponseWriter, r *http.Request) {
 		thinkingLevel = ""
 	}
 
-	// Create a new task for this request
+	// Create a new task for this request (starts in "in-the-queue" and emits initial update)
 	newTask := task.CreateTask(receivedMessage.Text, providerName, modelName, thinkingLevel, sessionID)
-	newTask.Status = "in-the-queue" // Start with queued status
 
 	log.Printf("Created task %s with message: %s (provider: %s, model: %s)", newTask.ID, receivedMessage.Text, providerName, modelName)
 
-	// Send immediate WebSocket update with the task ID, queued status, and model
-	websocket.SendTaskUpdate(newTask.ID, newTask.Status, newTask.Message, newTask.Model)
-
-	// Enqueue the task
+	// Enqueue the task (transitions to "in-progress" immediately if no task is running)
 	task.EnqueueTask(newTask)
 
 	// Return immediate JSON response
