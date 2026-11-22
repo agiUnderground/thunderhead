@@ -362,11 +362,11 @@ func GetExecutionState() *ExecutionState {
 	defer taskMutex.Unlock()
 
 	// Create a slice of tasks for the execution state
-	tasks := make([]Task, 0, len(tasks))
-	i := 0
-	for _, task := range tasks {
-		tasks[i] = task
-		i++
+	taskList := make([]Task, 0, len(tasks))
+	for _, t := range tasks {
+		if t != nil {
+			taskList = append(taskList, *t)
+		}
 	}
 
 	// Get selected and running tasks
@@ -386,7 +386,7 @@ func GetExecutionState() *ExecutionState {
 	queueMutex.RUnlock()
 
 	return &ExecutionState{
-		Tasks:        tasks,
+		Tasks:        taskList,
 		SelectedTask: selectedTask,
 		RunningTask:  runningTaskID,
 		QueuedTasks:  queuedTasks,
