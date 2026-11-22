@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ChatFieldset from './ChatFieldset';
 import TasksSection from './TasksSection';
+import { InventoryServer } from '../api';
 import './Toolbar.css';
 
 interface ModelOption {
@@ -49,6 +50,7 @@ interface ToolbarProps {
   onSelectModel?: (modelId: string, provider: string) => void;
   selectedThinkingLevel?: string;
   onSelectThinkingLevel?: (level: string) => void;
+  inventoryServers?: InventoryServer[];
 }
 
 const Toolbar: React.FC<ToolbarProps> = ({
@@ -73,9 +75,42 @@ const Toolbar: React.FC<ToolbarProps> = ({
   selectedModel = '',
   onSelectModel,
   selectedThinkingLevel = '',
-  onSelectThinkingLevel
+  onSelectThinkingLevel,
+  inventoryServers = []
 }) => {
   const [selectedFps, setSelectedFps] = useState(5); // Default to 5 FPS
+  const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [inventoryFilter, setInventoryFilter] = useState('');
+  const inventoryDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Close inventory dropdown when clicking outside
+  useEffect(() => {
+    if (!inventoryOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (inventoryDropdownRef.current && !inventoryDropdownRef.current.contains(e.target as Node)) {
+        setInventoryOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [inventoryOpen]);
+
+  const filteredInventory = inventoryServers.filter((srv) => {
+    const q = inventoryFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      srv.name.toLowerCase().includes(q) ||
+      srv.ip.toLowerCase().includes(q) ||
+      (srv.description || '').toLowerCase().includes(q)
+    );
+  });
+
+  const handleSelectInventoryServer = (ip: string) => {
+    const event = new CustomEvent('connectSession', { detail: ip });
+    document.dispatchEvent(event);
+    setInventoryOpen(false);
+    setInventoryFilter('');
+  };
   
   // Load saved FPS from localStorage on component mount
   useEffect(() => {
@@ -358,6 +393,54 @@ const Toolbar: React.FC<ToolbarProps> = ({
             }}
           />
           <button className="control-button" id="setTargetIP" onClick={handleConnectClick}>Connect</button>
+          <div className="inventory-picker-wrapper" ref={inventoryDropdownRef}>
+            <button
+              type="button"
+              className={`inventory-picker-btn ${inventoryOpen ? 'open' : ''}`}
+              title="Connect from Inventory"
+              onClick={() => setInventoryOpen((prev) => !prev)}
+            >
+              +
+            </button>
+            {inventoryOpen && (
+              <div className="inventory-dropdown">
+                <input
+                  type="text"
+                  className="inventory-dropdown-filter"
+                  placeholder="Filter inventory..."
+                  value={inventoryFilter}
+                  onChange={(e) => setInventoryFilter(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setInventoryOpen(false);
+                    } else if (e.key === 'Enter' && filteredInventory.length > 0) {
+                      handleSelectInventoryServer(filteredInventory[0].ip);
+                    }
+                  }}
+                  autoFocus
+                />
+                <div className="inventory-dropdown-list">
+                  {filteredInventory.length === 0 ? (
+                    <div className="inventory-dropdown-empty">
+                      {inventoryServers.length === 0 ? 'No servers in inventory' : 'No matches'}
+                    </div>
+                  ) : (
+                    filteredInventory.map((srv) => (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        className="inventory-dropdown-item"
+                        onClick={() => handleSelectInventoryServer(srv.ip)}
+                      >
+                        <span className="inventory-dropdown-name">{srv.name}</span>
+                        <span className="inventory-dropdown-ip">{srv.ip}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </fieldset>
 
