@@ -1951,6 +1951,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
           selectedThinkingLevel={selectedThinkingLevel}
           onSelectThinkingLevel={handleSelectThinkingLevel}
           inventoryServers={inventoryServers}
+          workspaceId={workspaceId}
         />
       </div>
       
