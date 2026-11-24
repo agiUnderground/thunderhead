@@ -70,6 +70,16 @@ export interface WorkspaceAppProps {
   onChangeSessionSettingsTab: (sessionId: string, tab: string) => void;
   initialUserAssistTaskId?: string | null;
   onUserAssistTaskIdChange?: (taskId: string | null) => void;
+  initialModelSelection?: {
+    modelId: string;
+    provider: string;
+    thinkingLevel: string;
+  } | null;
+  onModelSelectionChange?: (selection: {
+    modelId: string;
+    provider: string;
+    thinkingLevel: string;
+  }) => void;
   onZoomOut: () => void;
   onPersistState: (
     workspaceId: string,
@@ -101,6 +111,8 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   onChangeSessionSettingsTab,
   initialUserAssistTaskId = null,
   onUserAssistTaskIdChange,
+  initialModelSelection = null,
+  onModelSelectionChange,
   onZoomOut,
   onPersistState,
 }) => {
@@ -132,6 +144,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
       onUserAssistTaskIdChange(userAssistActive ? userAssistTaskId : null);
     }
   }, [userAssistActive, userAssistTaskId, onUserAssistTaskIdChange]);
+
   const [tasks, setTasks] = useState<Task[]>(() =>
     initialTasks.map((t) => ({
       id: t.id,
@@ -146,6 +159,40 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
       completedAt: t.completedAt || undefined,
     }))
   );
+
+  // Restore the highlighted user-assist card when its task arrives after remount
+  // (workspace switches reload/sync tasks asynchronously).
+  useEffect(() => {
+    if (!userAssistActive || !userAssistTaskId) return;
+    const activeTask = tasks.find(t => t.id === userAssistTaskId);
+    if (activeTask) {
+      setUserAssistTaskCard(prev => (prev?.id === activeTask.id ? prev : { ...activeTask }));
+    }
+  }, [tasks, userAssistActive, userAssistTaskId]);
+
+  // After restoring user-assist across a workspace switch, center the selected task card
+  // in the tasks list (the same position clicking the card scrolls it to). Once the card
+  // is visible, ConnectionOverlay can draw the golden chat-to-task line for it.
+  const userAssistScrolledForRef = useRef<string | null>(null);
+  useEffect(() => {
+    // Only for state restored across a workspace switch; fresh clicks are scrolled
+    // smoothly by TasksSection's smart scroll.
+    if (userAssistTaskId !== initialUserAssistTaskId) return;
+    if (!userAssistActive || !userAssistTaskId || !userAssistTaskCard) return;
+    if (userAssistScrolledForRef.current === userAssistTaskId) return;
+
+    const taskElement = document.querySelector(`[data-task-id="${userAssistTaskId}"]`) as HTMLElement | null;
+    const tasksContainer = document.getElementById('tasksContainer');
+    if (!taskElement || !tasksContainer) return;
+
+    userAssistScrolledForRef.current = userAssistTaskId;
+    const taskRect = taskElement.getBoundingClientRect();
+    const containerRect = tasksContainer.getBoundingClientRect();
+    const taskCenterOffset = taskRect.top - containerRect.top + taskRect.height / 2;
+    const targetScroll = tasksContainer.scrollTop + taskCenterOffset - containerRect.height / 2;
+    tasksContainer.scrollTo({ top: Math.max(0, targetScroll) });
+  }, [userAssistActive, userAssistTaskId, userAssistTaskCard, tasks]);
+
   const [sessionLogs, setSessionLogs] = useState<Record<string, string[]>>({});
   const [tokenUsage, setTokenUsage] = useState<number>(initialTokenUsage || 0);
   const lastServerTokenTotalRef = useRef<Record<string, number>>({});
@@ -158,9 +205,20 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
     return maxSeq + 1;
   });
   const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [selectedProvider, setSelectedProvider] = useState<string>('');
-  const [selectedThinkingLevel, setSelectedThinkingLevel] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>(initialModelSelection?.modelId || '');
+  const [selectedProvider, setSelectedProvider] = useState<string>(initialModelSelection?.provider || '');
+  const [selectedThinkingLevel, setSelectedThinkingLevel] = useState<string>(initialModelSelection?.thinkingLevel || '');
+
+  // Keep the selected LLM model per workspace so it survives WorkspaceApp remounts.
+  useEffect(() => {
+    if (onModelSelectionChange && selectedModel) {
+      onModelSelectionChange({
+        modelId: selectedModel,
+        provider: selectedProvider,
+        thinkingLevel: selectedThinkingLevel,
+      });
+    }
+  }, [onModelSelectionChange, selectedModel, selectedProvider, selectedThinkingLevel]);
 
   const mainContentRef = useRef<HTMLDivElement>(null);
   const spaceKeyPressedRef = useRef<boolean>(false);
@@ -1951,6 +2009,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
           selectedThinkingLevel={selectedThinkingLevel}
           onSelectThinkingLevel={handleSelectThinkingLevel}
           inventoryServers={inventoryServers}
+          workspaceId={workspaceId}
         />
       </div>
       
