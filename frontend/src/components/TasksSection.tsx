@@ -5,6 +5,9 @@ import TaskCard from './TaskCard';
 // Global task counter for sequence numbers
 let taskSequenceNumber = 1;
 
+// Task list scroll positions survive WorkspaceApp remounts (workspace switches)
+const tasksScrollPositions = new Map<string, number>();
+
 // Function for smart scrolling based on task position
 function smartScrollToTask(taskCardElement: HTMLElement, tasksContainerElement: HTMLElement) {
   const taskCards = Array.from(tasksContainerElement.querySelectorAll('.task-card'));
@@ -69,6 +72,7 @@ interface TasksSectionProps {
   userAssistTaskCard: Task | null;
   onDeactivateUserAssist: () => void;
   sessions?: Array<{ id: string; ip: string }>;
+  workspaceId?: string;
 }
 
 const TasksSection: React.FC<TasksSectionProps> = ({
@@ -79,10 +83,32 @@ const TasksSection: React.FC<TasksSectionProps> = ({
   userAssistActive,
   userAssistTaskCard,
   onDeactivateUserAssist,
-  sessions = []
+  sessions = [],
+  workspaceId
 }) => {
   const tasksContainerRef = useRef<HTMLDivElement>(null);
-  const prevTasksLengthRef = useRef<number>(0);
+  // Start with the initial length so a fresh workspace mount is not treated as
+  // "new tasks added" (that would override the restored scroll position).
+  const prevTasksLengthRef = useRef<number>(tasks.length);
+
+  // Restore and persist the task list scroll position per workspace. WorkspaceApp is
+  // keyed by workspace id, so switching workspaces remounts the task list.
+  useEffect(() => {
+    const container = tasksContainerRef.current;
+    if (!container || !workspaceId) return;
+
+    const savedScroll = tasksScrollPositions.get(workspaceId);
+    if (savedScroll !== undefined) {
+      container.scrollTop = savedScroll;
+    }
+
+    const saveScroll = () => tasksScrollPositions.set(workspaceId, container.scrollTop);
+    container.addEventListener('scroll', saveScroll);
+    return () => {
+      container.removeEventListener('scroll', saveScroll);
+      saveScroll();
+    };
+  }, [workspaceId]);
   
   // Auto-scroll to bottom when a new task is added and not in user-assist mode
   useEffect(() => {
