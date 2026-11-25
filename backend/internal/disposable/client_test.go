@@ -106,4 +106,7 @@ func TestClientSurfacesControllerError(t *testing.T) {
 	if err == nil || !errors.As(err, &se) || se.Code != http.StatusConflict {
 		t.Fatalf("expected a 409 StatusError, got %v", err)
 	}
+	if se.Msg != "conflict: limit of 8 disposable containers reached" {
+		t.Fatalf("controller error not surfaced, got %q", se.Msg)
+	}
 }

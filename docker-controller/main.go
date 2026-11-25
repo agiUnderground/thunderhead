@@ -80,19 +80,22 @@ func maxContainers() int {
 
 // ---------- Docker Engine API (subsets) ----------
 
+type containerConfig struct {
+	Env        []string          `json:"Env"`
+	Labels     map[string]string `json:"Labels"`
+	Cmd        []string          `json:"Cmd"`
+	Entrypoint []string          `json:"Entrypoint"`
+	WorkingDir string            `json:"WorkingDir"`
+	User       string            `json:"User"`
+	Image      string            `json:"Image"`
+}
+
 type containerInspect struct {
-	ID     string `json:"Id"`
-	Name   string `json:"Name"`
-	Image  string `json:"Image"`
-	Config struct {
-		Env        []string          `json:"Env"`
-		Labels     map[string]string `json:"Labels"`
-		Cmd        []string          `json:"Cmd"`
-		Entrypoint []string          `json:"Entrypoint"`
-		WorkingDir string            `json:"WorkingDir"`
-		User       string            `json:"User"`
-	} `json:"Config"`
-	State struct {
+	ID     string          `json:"Id"`
+	Name   string          `json:"Name"`
+	Image  string          `json:"Image"`
+	Config containerConfig `json:"Config"`
+	State  struct {
 		Running bool `json:"Running"`
 	} `json:"State"`
 	NetworkSettings struct {
@@ -170,6 +173,14 @@ func (c *dockerClient) inspectContainer(id string) (*containerInspect, error) {
 	return &ci, nil
 }
 
+// imageExists reports whether the daemon still knows an image reference.
+func (c *dockerClient) imageExists(ref string) bool {
+	if strings.TrimSpace(ref) == "" {
+		return false
+	}
+	return c.do("GET", "/images/"+ref+"/json", nil, nil) == nil
+}
+
 // ownNetwork finds the network this sidecar is attached to, which is the
 // compose network the disposable containers must join as well.
 func (c *dockerClient) ownNetwork() (*networkInspect, error) {
@@ -238,15 +249,31 @@ func (c *dockerClient) removeVolume(name string) error {
 	return c.do("DELETE", "/volumes/"+name, nil, nil)
 }
 
-// create starts a new container from the template's image and environment,
-// attached to the compose network, with a private /data volume.
+// chooseImage picks the image a disposable copy is created from.
+//
+// A running container's inspect data keeps pointing at the image ID it was
+// created from. A rebuild ("docker compose up --build") replaces that image,
+// and the old ID can disappear from the image store while the container keeps
+// running. Creating a copy then fails with "No such image". Prefer the exact
+// image the template runs on, and fall back to the reference (tag) it was
+// created from, which now points at the rebuilt image.
+func chooseImage(src *containerInspect, imageExists func(string) bool) (string, error) {
+	for _, ref := range []string{src.Image, src.Config.Image} {
+		if imageExists(ref) {
+			return ref, nil
+		}
+	}
+	return "", fmt.Errorf("image %q is not available in Docker; rebuild the %q service",
+		src.Config.Image, sourceService)
+}
+
 // create starts a new container from the template's image and environment,
 // attached to the compose network, with a private /data volume. seedConfig,
 // when not empty, is written into that volume, at the path where the template
 // itself keeps its config file, before the container starts.
-func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, owner string, seedConfig []byte) (*containerInspect, error) {
+func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, owner, image string, seedConfig []byte) (*containerInspect, error) {
 	body := map[string]any{
-		"Image":      src.Image,
+		"Image":      image,
 		"Labels":     map[string]string{labelManaged: "true", labelOwner: owner},
 		"Env":        templateEnv(src.Config.Env),
 		"Cmd":        src.Config.Cmd,
@@ -557,11 +584,15 @@ func handleCreate(d *dockerClient, max int) apiHandler {
 		if err != nil {
 			return err
 		}
+		image, err := chooseImage(src, d.imageExists)
+		if err != nil {
+			return err
+		}
 
 		// Copy-on-write: same image (shared read-only layers) plus a thin
 		// per-container write layer. Nothing is copied from disk.
 		name := namePrefix + randHex(4)
-		ci, err := d.create(src, net, name, owner, seed)
+		ci, err := d.create(src, net, name, owner, image, seed)
 		if err != nil {
 			return err
 		}
