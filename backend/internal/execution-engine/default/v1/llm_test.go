@@ -1,9 +1,49 @@
-package llm
+package defaultengine
 
 import (
+	"context"
 	"reflect"
 	"testing"
+
+	"useless-agent/internal/llm"
 )
+
+type fakeLLMClient struct {
+	responses []string
+	calls     int
+}
+
+func (c *fakeLLMClient) Close() error { return nil }
+
+func (c *fakeLLMClient) CreateChatCompletion(context.Context, *llm.ChatCompletionRequest) (*llm.ChatCompletionResponse, error) {
+	content := ""
+	if c.calls < len(c.responses) {
+		content = c.responses[c.calls]
+	}
+	c.calls++
+	resp := &llm.ChatCompletionResponse{}
+	resp.Choices = append(resp.Choices, struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}{})
+	resp.Choices[0].Message.Content = content
+	return resp, nil
+}
+
+func (c *fakeLLMClient) CreateChatCompletionStream(context.Context, *llm.ChatCompletionRequest) (llm.ChatCompletionStream, error) {
+	return nil, nil
+}
+
+func (c *fakeLLMClient) EstimateTokensFromMessages([]llm.Message) *llm.TokenEstimate {
+	return &llm.TokenEstimate{EstimatedTokens: 1}
+}
+
+type fakeLLMAccess struct{ client *fakeLLMClient }
+
+func (f fakeLLMAccess) Client(provider, model string) (llm.Client, string, error) {
+	return f.client, "test-model", nil
+}
 
 func TestParseSubtasksJSONRawArray(t *testing.T) {
 	got, err := parseSubtasksJSON(`[{"id":1,"description":"open menu"},{"id":2,"description":"click browser"}]`)
@@ -92,5 +132,65 @@ func TestParseVerdictJSONFencedObject(t *testing.T) {
 func TestParseVerdictJSONInvalid(t *testing.T) {
 	if _, err := parseVerdictJSON("no object here"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestCreateJSONCompletionRetriesWhenContentIsEmpty(t *testing.T) {
+	client := &fakeLLMClient{responses: []string{``, `{"isGoalAchieved":true,"description":"done","newPrompt":""}`}}
+	access := fakeLLMAccess{client: client}
+
+	content, err := createJSONCompletion(
+		context.Background(),
+		access,
+		"test-provider",
+		"test-model",
+		"high",
+		0.3,
+		[]llm.Message{{Role: llm.RoleUser, Content: "verify"}},
+		func(int) {},
+		"testVerdict",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if content == "" {
+		t.Fatal("expected retry to return content")
+	}
+	if client.calls != 2 {
+		t.Fatalf("expected 2 LLM calls (initial + retry), got %d", client.calls)
+	}
+
+	v, err := parseVerdictJSON(content)
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	if !v.IsGoalAchieved {
+		t.Fatal("expected parsed verdict to be achieved")
+	}
+}
+
+func TestCreateJSONCompletionDoesNotRetryWhenContentIsPresent(t *testing.T) {
+	client := &fakeLLMClient{responses: []string{`{"isGoalAchieved":false,"description":"partial","newPrompt":"continue"}`}}
+	access := fakeLLMAccess{client: client}
+
+	content, err := createJSONCompletion(
+		context.Background(),
+		access,
+		"test-provider",
+		"test-model",
+		"high",
+		0.3,
+		[]llm.Message{{Role: llm.RoleUser, Content: "verify"}},
+		func(int) {},
+		"testVerdict",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if content == "" {
+		t.Fatal("expected content")
+	}
+	if client.calls != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", client.calls)
 	}
 }
