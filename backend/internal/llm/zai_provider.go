@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -85,10 +86,11 @@ func (c *ZAIClient) CreateChatCompletion(ctx context.Context, req *ChatCompletio
 	}
 
 	oaiReq := openai.ChatCompletionNewParams{
-		Model:       req.Model,
-		Messages:    convertMessagesToOpenAI(req.Messages),
-		Temperature: openai.Float(req.Temperature),
-		MaxTokens:   openai.Int(int64(req.MaxTokens)),
+		Model:          req.Model,
+		Messages:       convertMessagesToOpenAI(req.Messages),
+		Temperature:    openai.Float(req.Temperature),
+		MaxTokens:      openai.Int(int64(req.MaxTokens)),
+		ResponseFormat: openAIResponseFormat(req, responseFormatSupport{JSONObject: true}),
 	}
 
 	if req.PresencePenalty != 0 {
@@ -96,6 +98,11 @@ func (c *ZAIClient) CreateChatCompletion(ctx context.Context, req *ChatCompletio
 	}
 
 	resp, err := c.client.Chat.Completions.New(ctx, oaiReq)
+	if err != nil && IsResponseFormatUnsupportedError(err) {
+		log.Printf("z.ai rejected response_format (%v); retrying without it", err)
+		oaiReq.ResponseFormat = openai.ChatCompletionNewParamsResponseFormatUnion{}
+		resp, err = c.client.Chat.Completions.New(ctx, oaiReq)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -128,10 +135,11 @@ func (c *ZAIClient) CreateChatCompletionStream(ctx context.Context, req *ChatCom
 	}
 
 	oaiReq := openai.ChatCompletionNewParams{
-		Model:       req.Model,
-		Messages:    convertMessagesToOpenAI(req.Messages),
-		Temperature: openai.Float(req.Temperature),
-		MaxTokens:   openai.Int(int64(req.MaxTokens)),
+		Model:          req.Model,
+		Messages:       convertMessagesToOpenAI(req.Messages),
+		Temperature:    openai.Float(req.Temperature),
+		MaxTokens:      openai.Int(int64(req.MaxTokens)),
+		ResponseFormat: openAIResponseFormat(req, responseFormatSupport{JSONObject: true}),
 	}
 
 	if req.PresencePenalty != 0 {

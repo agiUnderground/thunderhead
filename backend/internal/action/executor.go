@@ -145,7 +145,7 @@ func registerBuiltinActions(r *Registry) {
 		Execute:     execNop,
 		FormatArgs: func(a *Action) string {
 			if a.Dur > 0 {
-				return fmt.Sprintf("duration=%ds", a.Dur)
+				return fmt.Sprintf("duration=%gs", a.Dur)
 			}
 			return ""
 		},
@@ -238,7 +238,7 @@ func execKeyUp(_ *ExecutionContext, a *Action) (ExecutionResult, error) {
 
 func execNop(_ *ExecutionContext, a *Action) (ExecutionResult, error) {
 	if a.Dur > 0 {
-		time.Sleep(time.Duration(a.Dur) * time.Second)
+		time.Sleep(time.Duration(a.Dur * float64(time.Second)))
 	}
 	return ExecutionResult{}, nil
 }

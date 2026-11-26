@@ -1,4 +1,4 @@
-package task
+package defaultengine
 
 import (
 	"context"
@@ -12,7 +12,6 @@ func newTestTask(goal string) *Task {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Task{
 		ID:         "task-test-1",
-		Status:     "in-progress",
 		Message:    goal,
 		Provider:   "zai",
 		Model:      "glm-5.3",
@@ -63,7 +62,7 @@ func newBaseTestDeps(statuses *[]string, completionEvents *[]string) ExecutionDe
 			}
 		},
 		CleanupUserAssist: func(taskID string) {},
-		GetUserAssist:     func(taskID string) *UserAssistMessage { return nil },
+		GetUserAssist:     func(taskID string) (string, bool) { return "", false },
 	}
 }
 
@@ -100,7 +99,7 @@ func TestEngine_VerifiesOnlyAfterSubtaskReportsCompletionCallback(t *testing.T) 
 		return true, "terminal is open", ""
 	}
 
-	NewEngine(deps).Run(task)
+	NewEngine(deps).run(task)
 
 	if llmCalls != 2 {
 		t.Fatalf("expected 2 LLM calls (work + stopIteration), got %d", llmCalls)
@@ -149,7 +148,7 @@ func TestEngine_DoesNotCompletePrematurelyAfterOneSubtask_ReplansToMainGoal(t *t
 		}, nil
 	}
 
-	NewEngine(deps).Run(task)
+	NewEngine(deps).run(task)
 
 	if mainVerifyCalls != 2 {
 		t.Fatalf("expected 2 main goal verification calls, got %d", mainVerifyCalls)
@@ -193,7 +192,7 @@ func TestEngine_PropagatesNextPromptWhenPrematureStopIterationRejected(t *testin
 		return true, "terminal is open", ""
 	}
 
-	NewEngine(deps).Run(task)
+	NewEngine(deps).run(task)
 
 	if len(promptsSeen) != 2 {
 		t.Fatalf("expected 2 LLM calls, got %d", len(promptsSeen))
@@ -221,7 +220,7 @@ func TestEngine_FailsBrokenWhenMainGoalNeverAchieved(t *testing.T) {
 		return []SubTask{{Id: 1, Description: "retry step"}}, nil
 	}
 
-	NewEngine(deps).Run(task)
+	NewEngine(deps).run(task)
 
 	if len(statuses) == 0 || statuses[len(statuses)-1] != "broken" {
 		t.Fatalf("expected final status 'broken', got %v", statuses)

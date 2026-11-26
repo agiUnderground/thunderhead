@@ -55,6 +55,29 @@ func TestRegistrySupportsCompactAndVerboseNames(t *testing.T) {
 	}
 }
 
+func TestCompactJSONUnmarshalAcceptsFractionalNumbers(t *testing.T) {
+	raw := `[
+		{"i":1,"a":"mm","x":1300,"y":450},
+		{"i":2,"a":"cr"},
+		{"i":3,"a":"w","d":1.5},
+		{"i":4,"a":"mm","x":1300.0,"y":450.0}
+	]`
+
+	var actions []Action
+	if err := json.Unmarshal([]byte(raw), &actions); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if len(actions) != 4 {
+		t.Fatalf("expected 4 actions, got %d", len(actions))
+	}
+	if actions[2].Dur != 1.5 {
+		t.Fatalf("expected fractional wait duration 1.5, got %v", actions[2].Dur)
+	}
+	if actions[3].X != 1300 || actions[3].Y != 450 {
+		t.Fatalf("expected integral coordinates from .0 values, got x=%d y=%d", actions[3].X, actions[3].Y)
+	}
+}
+
 func TestExecutorWithMockActionsAndVerboseLogs(t *testing.T) {
 	r := NewRegistry()
 	var executed []string
