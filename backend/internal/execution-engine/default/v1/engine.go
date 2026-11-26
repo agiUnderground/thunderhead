@@ -1,4 +1,9 @@
-package task
+// Package defaultengine implements the Default execution engine, version 1.
+//
+// This is the engine that used to live in internal/task. It plans a goal into
+// subtasks, drives an observe -> LLM -> act loop, verifies each subtask and the
+// main goal, and replans when verification fails.
+package defaultengine
 
 import (
 	"context"
@@ -11,15 +16,10 @@ import (
 
 	"internal/vision"
 	actionpkg "useless-agent/internal/action"
-	"useless-agent/internal/config"
+	executionengine "useless-agent/internal/execution-engine"
 	imagepkg "useless-agent/internal/image"
-	"useless-agent/internal/llm"
-	"useless-agent/internal/mouse"
 	"useless-agent/internal/ocr"
 	"useless-agent/internal/screenshot"
-	"useless-agent/internal/storage"
-	"useless-agent/internal/token"
-	"useless-agent/pkg/x11"
 )
 
 const (
@@ -27,6 +27,21 @@ const (
 	maxSubtaskIterations int64 = 12
 	maxReplanAttempts          = 3
 )
+
+// Task is the host's engine-agnostic task description.
+type Task = executionengine.Task
+
+// SubTask represents a subtask in goal breakdown.
+type SubTask struct {
+	Id          int    `json:"id"`
+	Description string `json:"description"`
+}
+
+// PromptLog represents a log of prompts used in task execution.
+type PromptLog struct {
+	Iteration int64  `json:"iteration"`
+	Message   string `json:"message"`
+}
 
 // ScreenObservation holds a complete snapshot of the desktop state for one step.
 type ScreenObservation struct {
@@ -64,6 +79,7 @@ type ExecutionDeps struct {
 	PrepareArtifactsDir   func(taskID string) (string, error)
 	CaptureObservation    func(ctx context.Context, task *Task, previousOCR string, iteration int64, includeCursorOCR bool) (*ScreenObservation, error)
 	GetCursorPositionJSON func() (string, error)
+	OCRDeltaAbstract      func(ctx context.Context, provider, model, thinkingLevel, ocrDelta string) (string, error)
 	BreakGoalIntoSubtasks func(ctx context.Context, provider, model, thinkingLevel, goal string) ([]SubTask, error)
 	ReplanSubtasks        func(ctx context.Context, provider, model, thinkingLevel, mainGoal string, completedSubtasks []string, verifierFeedback, ocrJSON, windowsJSON string) ([]SubTask, error)
 	SendMessageToLLM      func(ctx context.Context, provider, model, thinkingLevel, artifactsDir, prompt, bboxes, ocrContext, ocrDelta, prevExecutedCommands string, iteration int64, prevCursorPosJSONString, allWindowsJSONString, x11WindowsData, colorsDistribution string) ([]actionpkg.Action, string, error)
@@ -72,43 +88,84 @@ type ExecutionDeps struct {
 	VerifyMainGoal        func(ctx context.Context, provider, model, thinkingLevel, mainGoal string, completedSubtasks []string, bboxes, ocrJSON, ocrDelta, ocrDeltaAbstract, prevActionsJSON string, iteration int64, prevCursorPos, allWindowsJSON, currentCursorPos, ocrNearCursor, colorsBefore, colorsAfter string) (bool, string, string)
 	UpdateTaskStatus      func(taskID, status, message string)
 	UpdateSubtask         func(taskID string, subtaskID int, description string, isActive bool, actions []actionpkg.Action)
+	UpdateAction          func(taskID string, subtaskID int, actionIndex int, act actionpkg.Action)
 	BroadcastUpdate       func(updateType string, data interface{})
+	AddTokens             func(tokens int)
 	CleanupUserAssist     func(taskID string)
-	GetUserAssist         func(taskID string) *UserAssistMessage
+	GetUserAssist         func(taskID string) (string, bool)
 }
 
-func defaultExecutionDeps() ExecutionDeps {
+// DefaultEngine adapts the engine to the pluggable execution-engine contract.
+type DefaultEngine struct{}
+
+// New returns the Default execution engine implementation.
+func New() executionengine.Engine { return DefaultEngine{} }
+
+// Info returns the engine identity.
+func (DefaultEngine) Info() executionengine.Info {
+	return executionengine.Info{
+		Name:        "Default",
+		Version:     "1",
+		Description: "Plan subtasks, act, verify and replan until the main goal is achieved.",
+		IsDefault:   true,
+	}
+}
+
+// Run executes the engine with host-provided capabilities.
+func (DefaultEngine) Run(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies) error {
+	if deps == nil {
+		return fmt.Errorf("execution engine dependencies are nil")
+	}
+	e := &Engine{llm: deps.LLM, session: deps.Session}
+	e.deps = newProductionDeps(e, deps)
+	e.run(task)
+	return nil
+}
+
+func init() {
+	executionengine.Register(New())
+}
+
+// newProductionDeps wires the host capabilities into the engine's internal
+// dependency functions. Tests construct ExecutionDeps directly instead.
+func newProductionDeps(e *Engine, host *executionengine.Dependencies) ExecutionDeps {
+	reporter := host.Reporter
+	session := host.Session
 	return ExecutionDeps{
-		PrepareArtifactsDir:   storage.GetTaskArtifactsDir,
-		CaptureObservation:    captureScreenObservation,
-		GetCursorPositionJSON: getCursorPositionJSON,
-		BreakGoalIntoSubtasks: breakGoalIntoSubtasks,
-		ReplanSubtasks:        replanSubtasks,
-		SendMessageToLLM:      sendMessageToLLM,
-		ExecuteActions:        executeSubtaskActions,
-		VerifySubtask:         isGoalAchieved,
-		VerifyMainGoal:        isMainGoalAchieved,
-		UpdateTaskStatus:      UpdateTaskStatus,
-		UpdateSubtask:         UpdateSubtask,
-		BroadcastUpdate:       BroadcastExecutionEngineUpdate,
-		CleanupUserAssist:     CleanupUserAssistMessages,
-		GetUserAssist:         GetUserAssistMessage,
+		PrepareArtifactsDir:   session.PrepareArtifactsDir,
+		CaptureObservation:    e.captureScreenObservation,
+		GetCursorPositionJSON: session.CursorPositionJSON,
+		OCRDeltaAbstract:      e.getOCRDeltaAbstractDescription,
+		BreakGoalIntoSubtasks: e.breakGoalIntoSubtasks,
+		ReplanSubtasks:        e.replanSubtasks,
+		SendMessageToLLM:      e.sendMessageToLLM,
+		ExecuteActions:        e.executeSubtaskActions,
+		VerifySubtask:         e.isGoalAchieved,
+		VerifyMainGoal:        e.isMainGoalAchieved,
+		UpdateTaskStatus:      reporter.UpdateTaskStatus,
+		UpdateSubtask: func(taskID string, subtaskID int, description string, isActive bool, actions []actionpkg.Action) {
+			reporter.UpdateSubtask(taskID, subtaskID, description, isActive, actionMaps(actions))
+		},
+		UpdateAction: func(taskID string, subtaskID int, actionIndex int, act actionpkg.Action) {
+			reporter.UpdateAction(taskID, subtaskID, actionIndex, actionpkg.ToVerboseMap(act))
+		},
+		BroadcastUpdate:   reporter.Emit,
+		AddTokens:         reporter.AddTokens,
+		CleanupUserAssist: reporter.CleanupUserAssist,
+		GetUserAssist:     reporter.GetUserAssist,
 	}
 }
 
 // Engine orchestrates task planning, subtask execution, callback-driven verification, and replanning.
 type Engine struct {
-	deps ExecutionDeps
+	deps    ExecutionDeps
+	llm     executionengine.LLM
+	session executionengine.Session
 }
 
 // NewEngine constructs a new execution Engine with the provided dependencies.
 func NewEngine(deps ExecutionDeps) *Engine {
 	return &Engine{deps: deps}
-}
-
-// ExecuteTask executes a task using the default production execution engine.
-func ExecuteTask(task *Task) {
-	NewEngine(defaultExecutionDeps()).Run(task)
 }
 
 type executionState struct {
@@ -126,8 +183,9 @@ type executionState struct {
 	terminalReported  bool
 }
 
-// Run executes the full AGI loop for a task and guarantees a terminal status is reported to the frontend.
-func (e *Engine) Run(task *Task) {
+// run executes the full AGI loop for a task and guarantees a terminal status
+// is reported to the host.
+func (e *Engine) run(task *Task) {
 	log.Printf("=== EXECUTING TASK %s ===", task.ID)
 	log.Printf("Task message: %s (provider: %s, model: %s)", task.Message, task.Provider, task.Model)
 
@@ -322,8 +380,8 @@ func (e *Engine) runSubtask(state *executionState, subtask SubTask) (completed b
 		log.Printf("iteration %d (subtask %d, attempt %d/%d), main goal: %s", state.iteration, subtask.Id, subtaskIter+1, maxSubtaskIterations, state.goal)
 		log.Printf("iteration %d, current subtask: %s", state.iteration, subtask.Description)
 
-		userAssist := e.deps.GetUserAssist(task.ID)
-		activePrompt := buildSubtaskPrompt(state.goal, subtask.Description, nextPrompt, userAssist)
+		userAssistMessage, _ := e.deps.GetUserAssist(task.ID)
+		activePrompt := buildSubtaskPrompt(state.goal, subtask.Description, nextPrompt, userAssistMessage)
 		historyContext := buildHistoryContext(state.prevActionsJSON, promptLog)
 
 		actions, actionsJSON, llmErr := e.deps.SendMessageToLLM(
@@ -553,7 +611,7 @@ func (e *Engine) isCanceled(state *executionState, stage string) bool {
 	}
 }
 
-func buildSubtaskPrompt(mainGoal, subtaskDesc, nextPrompt string, userAssist *UserAssistMessage) string {
+func buildSubtaskPrompt(mainGoal, subtaskDesc, nextPrompt, userAssist string) string {
 	var b strings.Builder
 	b.WriteString(subtaskDesc)
 	if strings.TrimSpace(mainGoal) != "" && strings.TrimSpace(mainGoal) != strings.TrimSpace(subtaskDesc) {
@@ -564,9 +622,9 @@ func buildSubtaskPrompt(mainGoal, subtaskDesc, nextPrompt string, userAssist *Us
 		b.WriteString("\n\nPREVIOUS ATTEMPT FEEDBACK / NEXT STEP: ")
 		b.WriteString(nextPrompt)
 	}
-	if userAssist != nil && strings.TrimSpace(userAssist.Message) != "" {
+	if strings.TrimSpace(userAssist) != "" {
 		b.WriteString("\n\nHELPER MESSAGE FROM THE USER: ")
-		b.WriteString(userAssist.Message)
+		b.WriteString(userAssist)
 	}
 	return b.String()
 }
@@ -582,12 +640,12 @@ func buildHistoryContext(prevActionsJSON string, promptLog []PromptLog) string {
 	return string(promptLogBytes)
 }
 
-func captureScreenObservation(ctx context.Context, task *Task, previousOCR string, iteration int64, includeCursorOCR bool) (*ScreenObservation, error) {
+func (e *Engine) captureScreenObservation(ctx context.Context, task *Task, previousOCR string, iteration int64, includeCursorOCR bool) (*ScreenObservation, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 
-	screenshotImg, err := screenshot.CaptureX11Screenshot()
+	screenshotImg, err := e.session.CaptureScreenshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -601,7 +659,7 @@ func captureScreenObservation(ctx context.Context, task *Task, previousOCR strin
 
 	ocrResults := ocr.OCR(grayscale)
 
-	x11WindowsData, x11Err := getX11WindowsData()
+	x11WindowsData, x11Err := e.session.WindowsJSON(ctx)
 	detectedWindowsJSON := x11WindowsData
 	if x11Err != nil {
 		log.Printf("Failed to get X11 windows data, falling back to visual window detection: %v", x11Err)
@@ -637,7 +695,7 @@ func captureScreenObservation(ctx context.Context, task *Task, previousOCR strin
 			if deltaErr != nil {
 				log.Printf("Failed to get OCR Delta JSON string[iteration: %d]: %v", iteration, deltaErr)
 			} else if ctx.Err() == nil {
-				textChangesSummary, deltaErr = getOCRDeltaAbstractDescription(ctx, task.Provider, task.Model, task.ThinkingLevel, textChangesJSON)
+				textChangesSummary, deltaErr = e.deps.OCRDeltaAbstract(ctx, task.Provider, task.Model, task.ThinkingLevel, textChangesJSON)
 				if deltaErr != nil {
 					log.Printf("Failed to get OCR Delta abstract description[iteration: %d]: %v", iteration, deltaErr)
 				}
@@ -650,11 +708,11 @@ func captureScreenObservation(ctx context.Context, task *Task, previousOCR strin
 	}
 
 	boundingBoxesJSON := boundingBoxArrayToJSONString(findBoundingBoxes(screenshotImg))
-	cursorPosJSON, _ := getCursorPositionJSON()
+	cursorPosJSON, _ := e.deps.GetCursorPositionJSON()
 
 	var ocrNearCursor string
 	if includeCursorOCR {
-		_, cursorY := getCursorPosition()
+		_, cursorY := e.session.CursorPosition()
 		rect := image.Rect(0, max(0, cursorY-23), grayscale.Bounds().Max.X, min(cursorY+23, grayscale.Bounds().Max.Y))
 		imgUnderCursor := image.NewGray(rect)
 		draw.Draw(imgUnderCursor, imgUnderCursor.Bounds(), grayscale, rect.Min, draw.Src)
@@ -676,7 +734,7 @@ func captureScreenObservation(ctx context.Context, task *Task, previousOCR strin
 	}, nil
 }
 
-func executeSubtaskActions(ctx context.Context, task *Task, subtaskID int, actions []actionpkg.Action, onComplete func()) (ActionBatchResult, error) {
+func (e *Engine) executeSubtaskActions(ctx context.Context, task *Task, subtaskID int, actions []actionpkg.Action, onComplete func()) (ActionBatchResult, error) {
 	actionExecutor := actionpkg.DefaultExecutor()
 	execCtx := &actionpkg.ExecutionContext{
 		Actions:  actions,
@@ -688,11 +746,11 @@ func executeSubtaskActions(ctx context.Context, task *Task, subtaskID int, actio
 			return ActionBatchResult{}, ctx.Err()
 		}
 
-		UpdateAction(task.ID, subtaskID, i, act)
+		e.deps.UpdateAction(task.ID, subtaskID, i, act)
 
 		actionData := actionpkg.ToVerboseMap(act)
 		actionData["actionId"] = i
-		BroadcastExecutionEngineUpdate("actionUpdate", map[string]interface{}{
+		e.deps.BroadcastUpdate("actionUpdate", map[string]interface{}{
 			"taskId":      task.ID,
 			"subtaskId":   subtaskID,
 			"actionIndex": i,
@@ -716,17 +774,9 @@ func executeSubtaskActions(ctx context.Context, task *Task, subtaskID int, actio
 	return ActionBatchResult{ReportedComplete: false}, nil
 }
 
-// Helper adapters to external packages
-func getCursorPositionJSON() (string, error) {
-	return mouse.GetCursorPositionJSON()
-}
-
-func getCursorPosition() (int, int) {
-	return mouse.GetCursorPosition()
-}
-
-func breakGoalIntoSubtasks(ctx context.Context, provider, model, thinkingLevel, goal string) ([]SubTask, error) {
-	llmSubtasks, err := llm.BreakGoalIntoSubtasks(ctx, provider, model, thinkingLevel, goal, token.AddTokensAndSendUpdate)
+// Helper adapters to host capabilities and external packages.
+func (e *Engine) breakGoalIntoSubtasks(ctx context.Context, provider, model, thinkingLevel, goal string) ([]SubTask, error) {
+	llmSubtasks, err := breakGoalIntoSubtasks(ctx, e.llm, provider, model, thinkingLevel, goal, e.deps.AddTokens)
 	if err != nil {
 		return nil, err
 	}
@@ -741,8 +791,8 @@ func breakGoalIntoSubtasks(ctx context.Context, provider, model, thinkingLevel, 
 	return subtasks, nil
 }
 
-func replanSubtasks(ctx context.Context, provider, model, thinkingLevel, mainGoal string, completedSubtasks []string, verifierFeedback, ocrJSON, windowsJSON string) ([]SubTask, error) {
-	llmSubtasks, err := llm.ReplanSubtasks(ctx, provider, model, thinkingLevel, mainGoal, completedSubtasks, verifierFeedback, ocrJSON, windowsJSON, token.AddTokensAndSendUpdate)
+func (e *Engine) replanSubtasks(ctx context.Context, provider, model, thinkingLevel, mainGoal string, completedSubtasks []string, verifierFeedback, ocrJSON, windowsJSON string) ([]SubTask, error) {
+	llmSubtasks, err := replanSubtasks(ctx, e.llm, provider, model, thinkingLevel, mainGoal, completedSubtasks, verifierFeedback, ocrJSON, windowsJSON, e.deps.AddTokens)
 	if err != nil {
 		return nil, err
 	}
@@ -755,15 +805,6 @@ func replanSubtasks(ctx context.Context, provider, model, thinkingLevel, mainGoa
 		}
 	}
 	return subtasks, nil
-}
-
-func getX11WindowsData() (string, error) {
-	display := *config.Display
-	x11WindowsJSON, err := x11.GetX11WindowsWithDisplay(display)
-	if err != nil {
-		return "[]", err
-	}
-	return x11WindowsJSON, nil
 }
 
 func findBoundingBoxes(img image.Image) []imagepkg.BoundingBox {
@@ -774,20 +815,21 @@ func boundingBoxArrayToJSONString(bbArray []imagepkg.BoundingBox) string {
 	return imagepkg.BoundingBoxArrayToJSONString(bbArray)
 }
 
-func sendMessageToLLM(ctx context.Context, provider, model, thinkingLevel, artifactsDir, prompt string, bboxes string, ocrContext string, ocrDelta string, prevExecutedCommands string, iteration int64, prevCursorPosJSONString string, allWindowsJSONString string, x11WindowsData string, colorsDistribution string) ([]actionpkg.Action, string, error) {
-	return llm.SendMessageToLLM(ctx, provider, model, thinkingLevel, artifactsDir, prompt, bboxes, ocrContext, ocrDelta, prevExecutedCommands, iteration, prevCursorPosJSONString, allWindowsJSONString, x11WindowsData, colorsDistribution)
+func (e *Engine) sendMessageToLLM(ctx context.Context, provider, model, thinkingLevel, artifactsDir, prompt string, bboxes string, ocrContext string, ocrDelta string, prevExecutedCommands string, iteration int64, prevCursorPosJSONString string, allWindowsJSONString string, x11WindowsData string, colorsDistribution string) ([]actionpkg.Action, string, error) {
+	cursorPositionJSON, _ := e.deps.GetCursorPositionJSON()
+	return sendMessageToLLM(ctx, e.llm, provider, model, thinkingLevel, artifactsDir, prompt, bboxes, ocrContext, ocrDelta, prevExecutedCommands, iteration, prevCursorPosJSONString, allWindowsJSONString, x11WindowsData, colorsDistribution, cursorPositionJSON, e.deps.AddTokens)
 }
 
-func getOCRDeltaAbstractDescription(ctx context.Context, provider, model, thinkingLevel, ocrDelta string) (string, error) {
-	return llm.GetOCRDeltaAbstractDescription(ctx, provider, model, thinkingLevel, ocrDelta, token.AddTokensAndSendUpdate)
+func (e *Engine) getOCRDeltaAbstractDescription(ctx context.Context, provider, model, thinkingLevel, ocrDelta string) (string, error) {
+	return getOCRDeltaAbstractDescription(ctx, e.llm, provider, model, thinkingLevel, ocrDelta, e.deps.AddTokens)
 }
 
-func isGoalAchieved(ctx context.Context, provider, model, thinkingLevel, goal string, bboxes string, ocrJSONString string, ocrDelta string, ocrDeltaAbstract string, prevActionsJSONString string, iteration int64, prevCursorPositionJSONString string, allWindowsJSONString string, currentCursorPosition string, ocrDataNearTheCursor string, colorsDistributionBeforeAction string, colorsDistribution string) (bool, string, string) {
-	return llm.IsGoalAchieved(ctx, provider, model, thinkingLevel, goal, bboxes, ocrJSONString, ocrDelta, ocrDeltaAbstract, prevActionsJSONString, iteration, prevCursorPositionJSONString, allWindowsJSONString, currentCursorPosition, ocrDataNearTheCursor, colorsDistributionBeforeAction, colorsDistribution, token.AddTokensAndSendUpdate)
+func (e *Engine) isGoalAchieved(ctx context.Context, provider, model, thinkingLevel, goal string, bboxes string, ocrJSONString string, ocrDelta string, ocrDeltaAbstract string, prevActionsJSONString string, iteration int64, prevCursorPositionJSONString string, allWindowsJSONString string, currentCursorPosition string, ocrDataNearTheCursor string, colorsDistributionBeforeAction string, colorsDistribution string) (bool, string, string) {
+	return isGoalAchieved(ctx, e.llm, provider, model, thinkingLevel, goal, bboxes, ocrJSONString, ocrDelta, ocrDeltaAbstract, prevActionsJSONString, iteration, prevCursorPositionJSONString, allWindowsJSONString, currentCursorPosition, ocrDataNearTheCursor, colorsDistributionBeforeAction, colorsDistribution, e.deps.AddTokens)
 }
 
-func isMainGoalAchieved(ctx context.Context, provider, model, thinkingLevel, mainGoal string, completedSubtasks []string, bboxes string, ocrJSONString string, ocrDelta string, ocrDeltaAbstract string, prevActionsJSONString string, iteration int64, prevCursorPositionJSONString string, allWindowsJSONString string, currentCursorPosition string, ocrDataNearTheCursor string, colorsDistributionBeforeAction string, colorsDistribution string) (bool, string, string) {
-	return llm.IsMainGoalAchieved(ctx, provider, model, thinkingLevel, mainGoal, completedSubtasks, bboxes, ocrJSONString, ocrDelta, ocrDeltaAbstract, prevActionsJSONString, iteration, prevCursorPositionJSONString, allWindowsJSONString, currentCursorPosition, ocrDataNearTheCursor, colorsDistributionBeforeAction, colorsDistribution, token.AddTokensAndSendUpdate)
+func (e *Engine) isMainGoalAchieved(ctx context.Context, provider, model, thinkingLevel, mainGoal string, completedSubtasks []string, bboxes string, ocrJSONString string, ocrDelta string, ocrDeltaAbstract string, prevActionsJSONString string, iteration int64, prevCursorPositionJSONString string, allWindowsJSONString string, currentCursorPosition string, ocrDataNearTheCursor string, colorsDistributionBeforeAction string, colorsDistribution string) (bool, string, string) {
+	return isMainGoalAchieved(ctx, e.llm, provider, model, thinkingLevel, mainGoal, completedSubtasks, bboxes, ocrJSONString, ocrDelta, ocrDeltaAbstract, prevActionsJSONString, iteration, prevCursorPositionJSONString, allWindowsJSONString, currentCursorPosition, ocrDataNearTheCursor, colorsDistributionBeforeAction, colorsDistribution, e.deps.AddTokens)
 }
 
 func max(a, b int) int {
@@ -795,6 +837,16 @@ func max(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// actionMaps converts engine actions into the generic action payloads used by
+// the host reporting contract.
+func actionMaps(actions []actionpkg.Action) []map[string]interface{} {
+	maps := make([]map[string]interface{}, len(actions))
+	for i, act := range actions {
+		maps[i] = actionpkg.ToVerboseMap(act)
+	}
+	return maps
 }
 
 func min(a, b int) int {
