@@ -169,7 +169,7 @@ func SeedGraph() *Graph {
 	add("desktop.dock", "dock", "a short panel, usually at the bottom", KindDesktop, prior(0.5), fpr(0.2), aliases("dock"), taskable())
 	add("desktop.button", "button", "a rectangle that reacts to a click", KindDesktop, prior(0.5), fpr(0.3), aliases("button"), taskable())
 	add(CPanelButton, "panel button", "a button inside a panel", KindDesktop, prior(0.6), fpr(0.25), probes("pixel.panel-items"), aliases("panel button"), salient(), taskable())
-	add(CLabel, "text", "a run of glyph-like pixel clusters: text (which word is a learned pixel pattern)", KindDesktop, prior(0.7), fpr(0.3), probes("pixel.text"), salient())
+	add(CLabel, "text", "a run of glyphs: a word or a line of words, read as geometric letter forms", KindDesktop, prior(0.7), fpr(0.3), probes("pixel.text"), salient())
 	add(CIcon, "icon", "a small picture that stands for something: a program, a file, a folder", KindDesktop, prior(0.6), fpr(0.15), probes("pixel.icon", "pixel.desktop-icon"), aliases("icon", "desktop icon"), salient(), taskable())
 	add(CMenu, "menu", "a list of choices that pops up on the screen", KindDesktop, prior(0.2), fpr(0.05), probes("pixel.menu", "pixel.popup"), aliases("menu"), attr("area", true), salient(), taskable())
 	add(CWindow, "window", "a framed area that shows an application", KindDesktop, prior(0.7), fpr(0.3), probes("pixel.regions", "pixel.frame"), aliases("window"), attr("area", true), salient(), taskable())
@@ -179,7 +179,7 @@ func SeedGraph() *Graph {
 	add("desktop.window-button.maximize", "maximize button", "makes the window fill the screen", KindDesktop, prior(0.7), fpr(0.1))
 	add("desktop.window-button.minimize", "minimize button", "hides the window", KindDesktop, prior(0.7), fpr(0.1))
 	add(CApplicationsButton, "applications button", "the button that opens the applications menu", KindDesktop, prior(0.35), fpr(0.03), probes("pixel.prototype"),
-		aliases("applications button", "applications menu", "applications", "app menu", "apps button", "whisker menu", "start menu", "menu button"),
+		aliases("applications button", "applications", "apps button", "whisker menu", "start menu", "menu button", "launcher button"),
 		salient(), taskable())
 
 	e("operating-system", "computer", RelRequires, 1.0, nil)
@@ -263,7 +263,6 @@ func SeedGraph() *Graph {
 	e(CApplicationsButton, CLabel, RelRequires, 0.7, map[string]any{"optional": true, "where": map[string]any{"glyphs": 5}})
 	e(CApplicationsButton, CIcon, RelHasPart, 0.6, map[string]any{"optional": true})
 	e(CApplicationsButton, "rel.left-end", RelLocated, 0.8, map[string]any{"of": CPanel})
-	e(CApplicationsButton, CMenu, RelExpect, 0.9, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.below"})
 	e(CApplicationsButton, "act.open", RelAffords, 0.95, nil)
 
 	// ---- Environment beliefs (fluid) ----------------------------------------
@@ -276,7 +275,213 @@ func SeedGraph() *Graph {
 		e("env.panel-position", "rel."+pos, RelIs, map[string]float64{"top": 0.8, "bottom": 0.4, "left": 0.05, "right": 0.05}[pos], nil)
 	}
 	seedDesktopWorld(g)
+	seedReachingWhatIsNotOnScreen(g)
 	return g
+}
+
+// seedReachingWhatIsNotOnScreen adds what the concept space knows about
+// reaching things that are not on screen yet, none of it specific to a
+// desktop: programs are named in the applications menu, which the
+// applications button opens; a command can be typed where the desktop runs
+// commands (its run dialog, opened with a key the desktop binds); a program
+// or a property is set by a command (a list of candidates, ordered by how
+// likely each is on this machine — learned from outcomes); windows are
+// moved by dragging their header; the desktop environment is recognized and
+// commands may depend on it.
+func seedReachingWhatIsNotOnScreen(g *Graph) {
+	add := func(id, name, desc string, kind string, opts ...conceptOpt) {
+		c := &Concept{ID: id, Name: name, Description: desc, Kind: kind}
+		for _, o := range opts {
+			o(c)
+		}
+		g.AddConcept(c)
+	}
+	e := g.AddEdge
+
+	// ---- Moving: a window goes where its header is dragged to ----------
+	if c, ok := g.Get("act.move"); ok {
+		c.Name, c.Description = "move", "put something in another place (a window, the cursor)"
+		c.Aliases = []string{"move", "reposition", "relocate", "shift", "drag", "hover", "point"}
+	}
+	add("act.drag", "drag", "press, hold and move with the mouse", KindAction, aliases("drag"), hidden())
+	add("act.run", "run a command", "have the computer execute a command line", KindAction, aliases("run command", "execute"), hidden())
+	add("corner.top-left", "top-left corner", "the corner at the top and the left of the screen", KindRelation, hidden())
+	add("corner.top-right", "top-right corner", "the corner at the top and the right of the screen", KindRelation, hidden())
+	add("corner.bottom-left", "bottom-left corner", "the corner at the bottom and the left of the screen", KindRelation, hidden())
+	add("corner.bottom-right", "bottom-right corner", "the corner at the bottom and the right of the screen", KindRelation, hidden())
+	add("corner.center", "center", "the middle of the screen", KindRelation, hidden(), aliases("center", "middle"))
+	e("act.move", "act.drag", RelMeans, 0.85, map[string]any{"scope": "desktop.window", "target": "desktop.window-header", "note": "a window is carried by its header"})
+	e("act.move", "act.move", RelMeans, 0.9, map[string]any{"scope": "desktop.cursor", "note": "the cursor itself"})
+	e("desktop.window-header", "act.drag", RelAffords, 0.9, nil)
+	e("desktop.window", "coordinate", RelHasCoordinate, 0.95, nil)
+
+	// ---- The applications menu names the programs -----------------------
+	add("desktop.applications-menu", "applications menu", "the menu that lists the installed programs, opened from the applications button", KindDesktop,
+		aliases("applications menu", "app menu", "apps menu", "start menu", "programs menu", "launcher menu", "application menu"), taskable())
+	e("desktop.applications-menu", CMenu, RelIsA, 0.95, nil)
+	add("desktop.menu-entry", "menu entry", "one line of an open menu; its text names what clicking it opens", KindDesktop,
+		aliases("menu entry", "menu item", "entry", "item"), taskable(), probes("pixel.letters"))
+	e("desktop.menu-entry", CLabel, RelIsA, 0.9, nil)
+	e("desktop.menu-entry", "rel.inside", RelLocated, 0.95, map[string]any{"of": CMenu})
+	e("desktop.menu-entry", CIcon, RelHasPart, 0.5, map[string]any{"optional": true})
+	e("desktop.menu-entry", CAbstractActClick, RelAffords, 0.95, nil)
+	e("desktop.menu-entry", "act.open", RelAffords, 0.9, nil)
+	e("desktop.applications-menu", "desktop.menu-entry", RelHasPart, 0.9, map[string]any{"count": -1})
+	e("desktop.applications-menu", "act.close", RelAffords, 0.95, nil)
+	// The applications button opens the applications menu (below it).
+	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.below"})
+	e("desktop.applications-button", "act.click", RelAffords, 0.95, nil)
+	e("act.open", "act.click", RelMeans, 0.6, map[string]any{"scope": "program", "target": "desktop.menu-entry", "requires": "", "note": "the program's entry in an open menu"})
+	e("act.open", "act.click", RelMeans, 0.75, map[string]any{"scope": "program", "target": "desktop.applications-menu", "requires": "", "note": "the applications menu, where programs are listed by name"})
+
+	// ---- Running a command where the desktop runs commands --------------
+	add("desktop.run-dialog", "run dialog", "a small window with one text field, where a command can be typed to run a program", KindDesktop,
+		aliases("run dialog", "run box", "run command", "command dialog", "krunner"), taskable(), prior(0.3), fpr(0.1))
+	e("desktop.run-dialog", "desktop.dialog", RelIsA, 0.95, nil)
+	e("desktop.run-dialog", "desktop.text-field", RelHasPart, 0.85, map[string]any{"optional": true})
+	e("desktop.run-dialog", "act.run", RelAffords, 0.95, nil)
+	e("desktop.run-dialog", "act.type", RelAffords, 0.9, nil)
+	e("desktop.run-dialog", "act.close", RelAffords, 0.9, nil)
+	e("desktop.run-dialog", "not-exist", RelExpect, 0.9, map[string]any{"after": []string{"act.run", "act.key"}, "minMs": 100, "maxMs": 3000, "gone": true})
+	e("act.close", "act.key", RelMeans, 0.8, map[string]any{"scope": "desktop.dialog", "key": "esc"})
+	// Every common desktop binds a key to its command runner.
+	e("desktop", "desktop.run-dialog", RelExpect, 0.8, map[string]any{"after": []string{"act.key"}, "minMs": 300, "maxMs": 3000, "key": "alt+f2"})
+	e("act.key", "act.key", RelMeans, 0.9, map[string]any{"scope": "desktop", "key": "alt+f2", "note": "the desktop's run key"})
+	e("act.open", "act.run", RelMeans, 0.5, map[string]any{"scope": "program", "target": "desktop.run-dialog", "command": true, "note": "type its command where the desktop runs commands"})
+	e("act.open", "act.run", RelMeans, 0.55, map[string]any{"scope": "program", "host": true, "command": true, "note": "run its command on the computer"})
+
+	// ---- Commands: knowledge about programs and properties, ordered by
+	// how likely each is on a Linux machine; outcomes reorder them here.
+	cmd := func(from, cmd string, p float64, requires string) {
+		meta := map[string]any{"cmd": cmd}
+		if requires != "" {
+			meta["requires"] = requires
+		}
+		e(from, "command", RelDoneBy, p, meta)
+	}
+	for _, c := range []struct {
+		cmd string
+		p   float64
+		req string
+	}{
+		{"x-terminal-emulator", 0.75, ""}, {"xfce4-terminal", 0.6, "xfce"}, {"konsole", 0.6, "kde"}, {"gnome-terminal", 0.6, "gnome"},
+		{"xterm", 0.6, ""}, {"mate-terminal", 0.5, "mate"}, {"alacritty", 0.3, ""}, {"kitty", 0.3, ""}, {"tilix", 0.2, ""}, {"terminator", 0.2, ""},
+	} {
+		cmd("desktop.terminal", c.cmd, c.p, c.req)
+	}
+	for _, c := range []struct {
+		cmd string
+		p   float64
+		req string
+	}{
+		{"exo-open --launch FileManager", 0.7, "xfce"}, {"thunar", 0.7, "xfce"}, {"nautilus", 0.7, "gnome"}, {"dolphin", 0.7, "kde"},
+		{"pcmanfm", 0.5, ""}, {"nemo", 0.4, ""}, {"caja", 0.4, "mate"}, {"xdg-open $HOME", 0.5, ""},
+	} {
+		cmd("desktop.file-manager", c.cmd, c.p, c.req)
+	}
+	for _, c := range []struct {
+		cmd string
+		p   float64
+		req string
+	}{
+		{"exo-open --launch WebBrowser", 0.7, "xfce"}, {"firefox", 0.7, ""}, {"chromium", 0.5, ""}, {"google-chrome", 0.5, ""},
+		{"xdg-open http://example.com", 0.4, ""}, {"epiphany", 0.3, "gnome"}, {"falkon", 0.3, "kde"},
+	} {
+		cmd("desktop.web-browser", c.cmd, c.p, c.req)
+	}
+	for _, c := range []struct {
+		cmd string
+		p   float64
+		req string
+	}{
+		{"mousepad", 0.6, "xfce"}, {"gedit", 0.6, "gnome"}, {"kate", 0.6, "kde"}, {"xed", 0.3, ""}, {"kwrite", 0.3, "kde"},
+	} {
+		cmd("desktop.text-editor", c.cmd, c.p, c.req)
+	}
+	for _, c := range []struct {
+		cmd string
+		p   float64
+		req string
+	}{
+		{"xfce4-settings-manager", 0.8, "xfce"}, {"systemsettings", 0.8, "kde"}, {"gnome-control-center", 0.8, "gnome"},
+		{"mate-control-center", 0.7, "mate"}, {"cinnamon-settings", 0.7, "cinnamon"},
+	} {
+		cmd("desktop.settings", c.cmd, c.p, c.req)
+	}
+	// A program's own name is its command more often than not.
+	cmd("program", "{name}", 0.3, "")
+	// The background's color: the desktop's own settings, by environment,
+	// with a flat image of the color as the way that works anywhere.
+	for _, c := range []struct {
+		cmd string
+		p   float64
+		req string
+	}{
+		{"xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/color-style -s 0 --create -t int; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/color1 -s {color} --create -t int", 0.8, "xfce"},
+		{"xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/monitor0/workspace0/color-style -s 0 --create -t int; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/monitor0/workspace0/color1 -s {color} --create -t int", 0.6, "xfce"},
+		{"for d in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E '/backdrop/.*(color-style|last-image)$' | sed -E 's#/(color-style|last-image)$##' | sort -u); do xfconf-query -c xfce4-desktop -p $d/color-style -s 0 --create -t int; xfconf-query -c xfce4-desktop -p $d/color1 -s {color} --create -t int; done", 0.6, "xfce"},
+		{"gsettings set org.gnome.desktop.background picture-options 'none' && gsettings set org.gnome.desktop.background primary-color {color}", 0.8, "gnome"},
+		{"gsettings set org.cinnamon.desktop.background picture-options 'none' && gsettings set org.cinnamon.desktop.background primary-color {color}", 0.7, "cinnamon"},
+		{"gsettings set org.mate.background picture-options 'none' && gsettings set org.mate.background primary-color {color}", 0.6, "mate"},
+		{"kwriteconfig5 --file plasma-org.kde.plasma.desktop-appletsrc --group Containments --group 1 --group Wallpaper --key plugin org.kde.color && kwriteconfig5 --file plasma-org.kde.plasma.desktop-appletsrc --group Containments --group 1 --group Wallpaper --group org.kde.color --group General --key color {color} && qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'desktops().forEach(function(d){d.reloadConfig()})'", 0.5, "kde"},
+		{"xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s {image} --create -t string && xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/image-style -s 1 --create -t int", 0.5, "xfce"},
+		{"plasma-apply-wallpaperimage {image}", 0.5, "kde"},
+		{"gsettings set org.gnome.desktop.background picture-uri file://{image} && gsettings set org.gnome.desktop.background picture-uri-dark file://{image}", 0.5, "gnome"},
+		{"xsetroot -solid {color}", 0.35, ""},
+	} {
+		cmd("background", c.cmd, c.p, c.req)
+	}
+	e("act.set", "act.run", RelMeans, 0.75, map[string]any{"scope": "background", "host": true, "command": true, "note": "set it with the desktop's own settings command"})
+	// The way a person does it: the desktop's context menu has an entry that
+	// opens the desktop's settings, where the background is chosen.
+	add("desktop.background-settings", "desktop settings", "the entry of the desktop's context menu that opens the settings of the desktop, where its background is chosen", KindDesktop,
+		aliases("desktop settings", "background settings", "desktop preferences", "appearance settings"), taskable())
+	e("desktop.background-settings", "desktop.menu-entry", RelIsA, 0.9, nil)
+	e("desktop.context-menu", "desktop.background-settings", RelHasPart, 0.7, map[string]any{"optional": true, "note": "an entry of the desktop's context menu"})
+	e("desktop.background-settings", "desktop.settings", RelCauses, 0.7, nil)
+	e("background", "act.set", RelAffords, 0.9, nil)
+	e("background", "act.run", RelAffords, 0.6, nil)
+	e("act.set", "change", RelCauses, 0.95, nil)
+
+	// ---- Desktop environments: recognized, and what depends on them ----
+	for id, p := range map[string]float64{"xfce": 0.5, "kde": 0.5, "gnome": 0.5, "mate": 0.4, "cinnamon": 0.4} {
+		name := map[string]string{"xfce": "Xfce", "kde": "KDE Plasma", "gnome": "GNOME", "mate": "MATE", "cinnamon": "Cinnamon"}[id]
+		if c, ok := g.Get(id); ok {
+			c.Probers = append(c.Probers, "x11.env")
+			c.Salient = true
+			continue
+		}
+		add(id, name, "a desktop environment", KindDesktop, prior(p), fpr(0.1), probes("x11.env"), salient())
+	}
+	for _, id := range []string{"kde", "gnome", "mate", "cinnamon"} {
+		if _, ok := g.Get(id); ok {
+			e(id, "desktop-environment", RelIsA, 1.0, nil)
+			e(id, "linux", RelRequires, 0.95, nil)
+		}
+	}
+	// Labels on screen that name the environment confirm it ("About Xfce").
+	for _, id := range []string{"xfce", "kde", "gnome"} {
+		if c, ok := g.Get(id); ok {
+			c.Aliases = append(c.Aliases, map[string]string{"xfce": "xfce", "kde": "kde plasma", "gnome": "gnome"}[id])
+		}
+	}
+	// Named things are found by their names on screen: a label that reads
+	// like the concept's name is evidence for it. Reading is only done when
+	// a named concept is looked for.
+	for _, id := range []string{"desktop.file-manager", "desktop.terminal", "desktop.web-browser", "desktop.text-editor", "desktop.settings", "file", "folder", "web-page", CApplicationsButton, "desktop.run-dialog", "desktop.wallpaper", "desktop.background-settings"} {
+		if c, ok := g.Get(id); ok {
+			c.Probers = append(c.Probers, "pixel.letters")
+		}
+	}
+	// The background prober names the color of the desktop itself.
+	if c, ok := g.Get("background"); ok {
+		c.Probers = append(c.Probers, "pixel.screen", "pixel.background")
+	}
+	for _, c := range g.Concepts() {
+		if c.Kind == KindColor {
+			c.Probers = append(c.Probers, "pixel.color")
+		}
+	}
 }
 
 // seedDesktopWorld extends the concept space with everything a Linux desktop
@@ -388,7 +593,7 @@ func seedDesktopWorld(g *Graph) {
 
 	// ---- Programs and processes ------------------------------------------------
 	add("program", "program", "software that does something for the user; it has to be started to run", KindSoftware,
-		aliases("program", "application", "app", "software"), taskable())
+		aliases("program", "application", "app", "software", "tool", "utility"), taskable())
 	add("process", "process", "a program being executed by the operating system", KindSoftware, aliases("process"), taskable())
 	e("program", "not-physical", RelIsA, 1.0, nil)
 	e("program", "information", RelIsA, 0.8, nil)
@@ -422,11 +627,13 @@ func seedDesktopWorld(g *Graph) {
 	e("act.minimize", "act.click", RelMeans, 0.5, map[string]any{"scope": "program", "target": "desktop.window-button.minimize"})
 	e("act.maximize", "act.click", RelMeans, 0.5, map[string]any{"scope": "program", "target": "desktop.window-button.maximize"})
 
-	add("desktop.file-manager", "file manager", "a program that shows files and folders", KindSoftware, aliases("file manager", "files", "file browser"), taskable(), probes("pixel.prototype"))
-	add("desktop.terminal", "terminal", "a program in which you type commands to the operating system", KindSoftware, aliases("terminal", "console", "command line", "shell"), taskable(), probes("pixel.prototype"))
-	add("desktop.web-browser", "web browser", "a program that shows web pages", KindSoftware, aliases("browser", "web browser", "firefox", "internet"), taskable(), probes("pixel.prototype"))
-	add("desktop.text-editor", "text editor", "a program to write and change text files", KindSoftware, aliases("text editor", "editor", "notepad"), taskable(), probes("pixel.prototype"))
-	for _, id := range []string{"desktop.file-manager", "desktop.terminal", "desktop.web-browser", "desktop.text-editor"} {
+	add("desktop.file-manager", "file manager", "a program that shows files and folders", KindSoftware, aliases("file manager", "files", "file browser"), taskable(), fpr(0.05), probes("pixel.prototype"))
+	add("desktop.terminal", "terminal", "a program in which you type commands to the operating system", KindSoftware, aliases("terminal", "console", "command line", "shell"), taskable(), fpr(0.05), probes("pixel.prototype"))
+	add("desktop.web-browser", "web browser", "a program that shows web pages", KindSoftware, aliases("browser", "web browser", "firefox", "internet"), taskable(), fpr(0.05), probes("pixel.prototype"))
+	add("desktop.text-editor", "text editor", "a program to write and change text files", KindSoftware, aliases("text editor", "editor", "notepad"), taskable(), fpr(0.05), probes("pixel.prototype"))
+	add("desktop.settings", "settings", "the program where the desktop and its programs are configured", KindSoftware,
+		aliases("settings", "preferences", "configuration", "system settings", "settings manager", "control center"), taskable(), fpr(0.05), probes("pixel.prototype"))
+	for _, id := range []string{"desktop.file-manager", "desktop.terminal", "desktop.web-browser", "desktop.text-editor", "desktop.settings"} {
 		e(id, "program", RelIsA, 0.95, nil)
 		e(id, "desktop.window", RelExpect, 0.8, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000})
 	}
