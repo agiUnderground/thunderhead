@@ -37,6 +37,7 @@ const (
 	RelHasCoordinate = "has-coordinate" // From is positioned at To
 	RelUses          = "uses"           // performing From involves To (a device part)
 	RelShows         = "shows"          // From displays or contains To (a file manager shows files)
+	RelDoneBy        = "done-by"        // From (a program to start, a property to set) is done by running the command To (Meta cmd)
 )
 
 // identificationRelations are the edges evaluated as a concept's requirement
@@ -310,6 +311,14 @@ func (g *Graph) AddEdge(from, to, relation string, p float64, meta map[string]an
 	id := from + "|" + relation + ">" + to
 	if scope, ok := meta["scope"].(string); ok && scope != "" {
 		id += "@" + scope
+	}
+	// Ways that act on different things (a launcher, a menu entry, a run
+	// dialog) are different ways.
+	if target, ok := meta["target"].(string); ok && target != "" && relation == RelMeans {
+		id += ">" + target
+	}
+	if cmd, ok := meta["cmd"].(string); ok && relation == RelDoneBy {
+		id += ":" + cmd
 	}
 	e := &Edge{ID: id, From: from, To: to, Relation: relation, P: clamp01(p), Meta: meta}
 	if relation == RelHasPart || relation == RelLocated || relation == RelHasShape {

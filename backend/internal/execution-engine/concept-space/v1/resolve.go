@@ -201,6 +201,90 @@ func containsPhrase(tokens, phrase []string) (int, bool) {
 	return -1, false
 }
 
+// destination parses where something is moved to: a corner of the screen
+// ("top left", "bottom-right", "center"), a point ("to 500 300"), or a
+// shift along a direction ("right by 200", "up 50 pixels", "down").
+func destination(tokens []string) map[string]any {
+	out := map[string]any{}
+	for i := 0; i < len(tokens); i++ {
+		w := tokens[i]
+		switch w {
+		case "top", "bottom":
+			if i+1 < len(tokens) && (tokens[i+1] == "left" || tokens[i+1] == "right") {
+				out["corner"] = w + "-" + tokens[i+1]
+				return out
+			}
+			if i+1 < len(tokens) && tokens[i+1] == "center" {
+				out["corner"] = w + "-center"
+				return out
+			}
+		case "left", "right":
+			if i+1 < len(tokens) && (tokens[i+1] == "top" || tokens[i+1] == "bottom") {
+				out["corner"] = tokens[i+1] + "-" + w
+				return out
+			}
+			if i+1 < len(tokens) && tokens[i+1] == "end" {
+				out["corner"] = w + "-center"
+				return out
+			}
+		case "center", "middle":
+			out["corner"] = "center"
+			return out
+		case "top-left", "top-right", "bottom-left", "bottom-right", "top-center", "bottom-center", "left-center", "right-center":
+			out["corner"] = w
+			return out
+		}
+		if n, ok := pixelCount(w); ok && i+1 < len(tokens) {
+			if n2, ok2 := pixelCount(tokens[i+1]); ok2 {
+				out["toX"], out["toY"] = n, n2
+				return out
+			}
+		}
+	}
+	// A shift: a direction word (with an optional amount) or an amount
+	// followed by a direction.
+	dirs := map[string][2]int{"left": {-1, 0}, "right": {1, 0}, "up": {0, -1}, "down": {0, 1}}
+	amount := 0
+	for i, w := range tokens {
+		if n, ok := pixelCount(w); ok {
+			amount = n
+		}
+		if d, ok := dirs[w]; ok {
+			n := amount
+			if n == 0 {
+				n = 150
+			}
+			if d[0] != 0 {
+				out["dx"] = d[0] * n
+			}
+			if d[1] != 0 {
+				out["dy"] = d[1] * n
+			}
+			return out
+		}
+		if w == "pixels" || w == "pixel" || w == "px" {
+			continue
+		}
+		_ = i
+	}
+	return out
+}
+
+// pixelCount reads a number of pixels ("200").
+func pixelCount(w string) (int, bool) {
+	if len(w) == 0 || len(w) > 5 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range w {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
+}
+
 // primaryAffordance returns the most probable action a concept affords
 // (through its lineage).
 func primaryAffordance(g *Graph, conceptID string) (string, string, bool) {
@@ -364,6 +448,14 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 			}
 			params["property"] = property
 			params["value"] = valueID
+		}
+	}
+
+	// A destination for moving ("to the top-left corner", "to 500 300",
+	// "right by 200", "up"): the window's corner goes there.
+	if actionID == "act.drag" || actionID == "act.move" {
+		for k, v := range destination(tokens) {
+			params[k] = v
 		}
 	}
 

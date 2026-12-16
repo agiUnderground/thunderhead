@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -29,6 +30,117 @@ func registerProbers(s *Space) {
 	r.Register(&colorProber{})
 	r.Register(&frameProber{})
 	r.Register(&buttonProber{})
+	r.Register(&lettersProber{})
+	r.Register(&envProber{})
+	r.Register(&backgroundProber{})
+	r.Register(&screenProber{})
+}
+
+// lettersProber reads the text of every label from its pixels (geometric
+// letter forms, see letters.go) and tells which named concepts the text
+// mentions: a thing named on screen is that thing — a menu entry reading
+// "Terminal" is the terminal, as far as opening it goes.
+type lettersProber struct{}
+
+func (lettersProber) ID() string   { return "pixel.letters" }
+func (lettersProber) Kind() string { return "pixel" }
+func (lettersProber) Fanout() int  { return 48 }
+func (lettersProber) Desc() string {
+	return "Reads labels as geometric letter forms (no templates, no OCR) and names the concepts the text mentions."
+}
+func (lettersProber) Needs() []string { return []string{"desktop.label"} }
+
+// NameMatch is a concept a label names, with how well its alias fits the letters.
+type NameMatch struct {
+	ConceptID string
+	Alias     string
+	Score     float64
+}
+
+// matchNames tells which concepts the words of a reading name: every word
+// of one of the concept's aliases must be read in one of the label's words.
+func matchNames(words [][]glyphItem, g *Graph) []NameMatch {
+	var out []NameMatch
+	for _, c := range g.Concepts() {
+		if c.Hidden || c.Kind == KindAction || c.Kind == KindRelation || c.Kind == KindTime || len(c.Aliases) == 0 {
+			continue
+		}
+		best, bestAlias := 0.0, ""
+		for _, alias := range c.Aliases {
+			tokens := Tokenize(alias)
+			if len(tokens) == 0 || len(tokens) > len(words) {
+				continue
+			}
+			total, ok := 0.0, true
+			for _, tok := range tokens {
+				runes := []rune(tok)
+				bestTok := 0.0
+				for _, w := range words {
+					if abs64(len(w)-len(runes)) > 1 && len(runes) > 2 {
+						continue
+					}
+					bestTok = max(bestTok, alignScore(w, runes))
+				}
+				if bestTok < 0.58 {
+					ok = false
+					break
+				}
+				total += bestTok
+			}
+			if ok {
+				sc := total / float64(len(tokens))
+				if sc > best {
+					best, bestAlias = sc, alias
+				}
+			}
+		}
+		if best > 0 {
+			out = append(out, NameMatch{ConceptID: c.ID, Alias: bestAlias, Score: round(best, 3)})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+	return out
+}
+
+func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
+	if scope.Anchor == nil || !obs.ReadText {
+		return nil, nil
+	}
+	r := scope.Anchor.Rect.Clamp(obs.W, obs.H)
+	if r.W() < 6 || r.H() < 5 {
+		return nil, nil
+	}
+	key := "pixel.letters|read|" + scope.Anchor.ID
+	if obs.Ran(key) {
+		return nil, nil
+	}
+	obs.MarkRan(key, ProberRun{ProberID: p.ID(), ConceptID: "desktop.label", Scope: scope.Anchor.ID, At: time.Now()})
+	var vocab map[string]bool
+	if scope.Space != nil {
+		vocab = scope.Space.words()
+	}
+	rd := readLine(px, r, vocab)
+	if rd.Text == "" {
+		return nil, nil
+	}
+	scope.Anchor.Details["text"] = rd.Text
+	scope.Anchor.Details["textConf"] = round(rd.Score, 2)
+	if scope.Space == nil {
+		return nil, nil
+	}
+	var out []*Evidence
+	for _, m := range matchNames(rd.Words, scope.Space.graph) {
+		c, ok := scope.Space.graph.Get(m.ConceptID)
+		if !ok {
+			continue
+		}
+		// A name read on screen is specific evidence (its false-positive
+		// rate is low), so a good reading of the word is strong confidence.
+		conf := round(clamp(0.55+0.5*m.Score, 0, 0.98), 2)
+		out = append(out, &Evidence{ConceptID: c.ID, ProberID: p.ID(), Conf: conf, Rect: r, At: time.Now(),
+			Details: map[string]any{"static": true, "text": rd.Text, "alias": m.Alias, "match": m.Score, "named": true, "contentRect": rectDetails(r)}})
+	}
+	return out, nil
 }
 
 func hexColor(c rgb) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
@@ -1110,6 +1222,14 @@ func (p popupProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sc
 		for i, l := range lines {
 			out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.75, Rect: l.Rect, At: time.Now(),
 				Details: map[string]any{"static": true, "line": i, "ink": round(l.Ink, 2), "contentRect": rectDetails(l.Rect)}})
+			// Each line of a menu is one entry: a label (with its icon) that
+			// can be clicked for what it names.
+			entry := l.Rect
+			if entry.X0 > rect.X0 {
+				entry.X0 = max(rect.X0+2, entry.X0-18) // the entry begins at its icon
+			}
+			out = append(out, &Evidence{ConceptID: "desktop.menu-entry", ProberID: p.ID(), Conf: 0.7, Rect: entry, At: time.Now(),
+				Details: map[string]any{"static": true, "line": i, "contentRect": rectDetails(entry)}})
 		}
 	}
 	return out, nil
@@ -1388,7 +1508,7 @@ func (colorProber) Desc() string {
 	return "Names the dominant color of a region with the nearest color concept of the graph (by RGB distance)."
 }
 func (colorProber) Needs() []string {
-	return []string{"desktop.panel", "desktop.window", "desktop.window-header", "desktop.window-button", "desktop.menu", "desktop.button"}
+	return []string{"background", "desktop.panel", "desktop.window", "desktop.window-header", "desktop.window-button", "desktop.menu", "desktop.button"}
 }
 
 func (p colorProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
@@ -1603,4 +1723,113 @@ func (p buttonProber) Probe(ctx context.Context, obs *Observation, px *Pixels, s
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(b), "bodyColor": hexColor(bg), "panelColor": hexColor(bg)}})
 	}
 	return out, nil
+}
+
+// envProber names the desktop environment from the X11 window classes of
+// the session: an environment probing (like asking the disk's size), not a
+// pixel pattern — the panels and the window manager of each environment
+// are known programs.
+type envProber struct{}
+
+func (envProber) ID() string   { return "x11.env" }
+func (envProber) Kind() string { return "env" }
+func (envProber) Desc() string {
+	return "Names the desktop environment from the programs that draw the session (X11 window classes)."
+}
+func (envProber) Needs() []string { return nil }
+
+var envClasses = map[string][]string{
+	"xfce":     {"xfce4-panel", "xfwm4", "xfce4-session", "xfdesktop", "xfce4-appfinder", "whiskermenu"},
+	"kde":      {"plasmashell", "kwin", "krunner", "plasma"},
+	"gnome":    {"gnome-shell", "mutter", "gnome-terminal"},
+	"mate":     {"mate-panel", "marco", "mate-session"},
+	"cinnamon": {"cinnamon", "nemo"},
+}
+
+func (p envProber) Probe(ctx context.Context, obs *Observation, _ *Pixels, scope Scope) ([]*Evidence, error) {
+	if scope.Space == nil || obs.Windows == "" {
+		return nil, nil
+	}
+	var snap struct {
+		Windows []struct {
+			Class    string `json:"class"`
+			Instance string `json:"instance"`
+		} `json:"windows"`
+	}
+	if err := json.Unmarshal([]byte(obs.Windows), &snap); err != nil {
+		return nil, nil
+	}
+	hits := map[string]int{}
+	for _, w := range snap.Windows {
+		c := strings.ToLower(w.Class + " " + w.Instance)
+		for env, classes := range envClasses {
+			for _, cl := range classes {
+				if strings.Contains(c, cl) {
+					hits[env] += len(cl)
+				}
+			}
+		}
+	}
+	best, bestN := "", 0
+	for env, n := range hits {
+		if n > bestN {
+			best, bestN = env, n
+		}
+	}
+	if best == "" || scope.ConceptID != best {
+		return nil, nil
+	}
+	screen := Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}
+	return []*Evidence{{ConceptID: best, ProberID: p.ID(), Conf: 0.95, Rect: screen, At: time.Now(),
+		Details: map[string]any{"static": true, "windows": len(snap.Windows), "hits": bestN, "env": best}}}, nil
+}
+
+// backgroundProber proposes the background inside each menu and window: the
+// surface its content is drawn on.
+type backgroundProber struct{}
+
+func (backgroundProber) ID() string   { return "pixel.background" }
+func (backgroundProber) Kind() string { return "pixel" }
+func (backgroundProber) Desc() string {
+	return "The background: the screen itself, and the surface inside each menu and window; its color is sampled."
+}
+func (backgroundProber) Needs() []string { return []string{CMenu, CWindow, "desktop.dialog"} }
+
+func (p backgroundProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
+	if scope.Anchor == nil {
+		return nil, nil
+	}
+	inner := scope.Anchor.Rect.Clamp(obs.W, obs.H)
+	if inner.W() > 16 && inner.H() > 16 {
+		inner = Rect{X0: inner.X0 + 6, Y0: inner.Y0 + 6, X1: inner.X1 - 6, Y1: inner.Y1 - 6}
+	} else {
+		inner = Rect{X0: inner.X0 + 1, Y0: inner.Y0 + 1, X1: inner.X1 - 1, Y1: inner.Y1 - 1}
+	}
+	if inner.Area() <= 0 {
+		return nil, nil
+	}
+	est := px.RectEstimate(inner, 24, 24)
+	return []*Evidence{{ConceptID: "background", ProberID: p.ID(), Conf: 0.8, Rect: inner, At: time.Now(),
+		Details: map[string]any{"static": true, "area": true, "of": scope.Anchor.ConceptID, "color": hexColor(est.Color), "colorShare": round(est.Share, 2)}}}, nil
+}
+
+// screenProber proposes the desktop's background: the screen itself, what
+// everything else is drawn on (menus and windows have their own).
+type screenProber struct{}
+
+func (screenProber) ID() string   { return "pixel.screen" }
+func (screenProber) Kind() string { return "pixel" }
+func (screenProber) Desc() string {
+	return "The background of the desktop: the screen itself; its color is sampled sparsely."
+}
+func (screenProber) Needs() []string { return nil }
+
+func (p screenProber) Probe(ctx context.Context, obs *Observation, px *Pixels, _ Scope) ([]*Evidence, error) {
+	screen := Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}
+	est := px.RectEstimate(screen, 96, 24)
+	if est.Share < 0.3 {
+		return nil, nil
+	}
+	return []*Evidence{{ConceptID: "background", ProberID: p.ID(), Conf: round(clamp(0.5+est.Share/2, 0, 0.98), 2), Rect: screen, At: time.Now(),
+		Details: map[string]any{"static": true, "area": true, "screen": true, "color": hexColor(est.Color), "colorShare": round(est.Share, 2), "shape": "rectangle", "shapeConf": 0.9}}}, nil
 }

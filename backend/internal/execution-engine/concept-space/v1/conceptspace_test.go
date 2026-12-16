@@ -275,8 +275,10 @@ func TestEvaluatorApplicationsButton(t *testing.T) {
 	if labelItem == nil || labelItem.Status != StatusSatisfied || labelItem.Evidence[0].DetailFloat("glyphs") < 5 {
 		t.Fatalf("label item = %+v", labelItem)
 	}
-	if reads := obs.PixelsProbed(); reads > 1920*1080/20 {
-		t.Fatalf("recognition probed %d pixels, want < 5%% of the frame", reads)
+	// The button is a named concept: looking for it reads the labels on
+	// screen as letters, which costs more than shapes but stays a fraction.
+	if reads := obs.PixelsProbed(); reads > 1920*1080/5 {
+		t.Fatalf("recognition probed %d pixels, want < 20%% of the frame", reads)
 	}
 	if iconItem == nil || iconItem.Status != StatusSatisfied {
 		t.Fatalf("icon item = %+v", iconItem)
@@ -325,6 +327,8 @@ type fakeActuator struct {
 	keys        []string
 	moves       [][2]int
 	typed       []string
+	drags       [][4]int
+	commands    []string
 	err         error
 }
 
@@ -367,8 +371,21 @@ func (a *fakeActuator) TapKey(ctx context.Context, key string, mods []string) er
 	}
 	return a.err
 }
-func (a *fakeActuator) Scroll(ctx context.Context, x, y, amount int) error   { return a.err }
-func (a *fakeActuator) DragTo(ctx context.Context, x, y, toX, toY int) error { return a.err }
+func (a *fakeActuator) Scroll(ctx context.Context, x, y, amount int) error { return a.err }
+func (a *fakeActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
+	a.drags = append(a.drags, [4]int{x, y, toX, toY})
+	if a.advance != nil {
+		a.advance()
+	}
+	return a.err
+}
+func (a *fakeActuator) Run(ctx context.Context, command string) error {
+	a.commands = append(a.commands, command)
+	if a.advance != nil {
+		a.advance()
+	}
+	return a.err
+}
 
 // frameSource serves the current frame until the engine acts; acting
 // advances to the next frame (the screen changes only when something is
@@ -416,7 +433,7 @@ func TestRunnerClicksApplicationsButton(t *testing.T) {
 	if len(ep.Plans) != 1 || ep.Plans[0].Primitive != CAbstractActClick || ep.Attempts[0].ActionID != CAbstractActClick {
 		t.Fatalf("plans = %+v attempts = %+v", ep.Plans, ep.Attempts)
 	}
-	if len(ep.Expectations) != 1 || ep.Expectations[0].Status != "met" || ep.Expectations[0].ConceptID != CMenu {
+	if len(ep.Expectations) != 1 || ep.Expectations[0].Status != "met" || ep.Expectations[0].ConceptID != "desktop.applications-menu" {
 		t.Fatalf("expectations = %+v", ep.Expectations)
 	}
 	if ep.Expectations[0].Test == nil || ep.Expectations[0].Test.Status != "confirmed" || ep.Expectations[0].ActualMs <= 0 {
@@ -854,7 +871,9 @@ func TestStaticMenuRecognition(t *testing.T) {
 		t.Fatalf("menu must come from the static prober: %+v", best.Anchor)
 	}
 	// A full observation probes a small share of the screen only.
-	if share := float64(obs.PixelsProbed()) / float64(obs.W*obs.H); share > 0.05 {
+	// Reading every label as letters costs more than recognizing shapes,
+	// but the whole menu is still a fraction of the screen.
+	if share := float64(obs.PixelsProbed()) / float64(obs.W*obs.H); share > 0.10 {
 		t.Fatalf("probed %.1f%% of the screen", share*100)
 	}
 }
@@ -1233,81 +1252,27 @@ func TestPropertyRequests(t *testing.T) {
 			t.Errorf("%q → %+v, want %s/%s %s=%s", c.text, res, c.concept, c.action, c.property, c.value)
 		}
 	}
-	// A property request is understood even when no way to satisfy it exists yet.
+	// A property request is done by the commands the graph knows for it,
+	// in order of likelihood, skipping those for other desktops, and is
+	// verified by observing the value on the thing that was set.
 	s := newTestSpace(t)
 	rep := &fakeReporter{}
-	r := NewRunner(RunnerDeps{Space: s, TaskID: "t-bg", Request: "change background to orange", Reporter: rep, Actuator: &fakeActuator{}, NoSentinel: true,
-		Capture: func(ctx context.Context) (image.Image, error) { return newSynthScreen(1920, 1080).img, nil }})
-	_ = r.Run(context.Background())
-	if rep.status != executionengine.StatusBroken || !strings.Contains(rep.detail, "understood") || !strings.Contains(rep.detail, "no way to set a property") {
-		t.Fatalf("status = %s (%s)", rep.status, rep.detail)
-	}
-}
-
-func TestLearnsFromDemonstration(t *testing.T) {
-	s := newTestSpace(t)
-	// A desktop with two launchers and nothing known about the terminal.
-	withDock := func(open bool) image.Image {
-		img := newSynthScreen(1920, 1080).img
-		fill(img, Rect{807, 1031, 1113, 1080}, panelColor)
-		for i, x := range []int{812, 869, 922, 966, 1014, 1070} {
-			col := []color.RGBA{iconBlue, iconDark, iconBlue, green, orange, red}[i]
-			fill(img, Rect{x, 1038, x + 36, 1074}, col)
-		}
-		if open {
-			fill(img, Rect{400, 200, 1000, 700}, windowBody)
-			fill(img, Rect{400, 200, 1000, 228}, windowHeader)
-		}
-		return img
-	}
 	act := &fakeActuator{}
-	rep := &fakeReporter{}
-	img := withDock(false)
-	r := NewRunner(RunnerDeps{Space: s, TaskID: "t-term", Request: "open terminal", Reporter: rep, Actuator: act, NoSentinel: true,
-		Capture: func(ctx context.Context) (image.Image, error) { return img, nil }, RetryDelay: time.Millisecond})
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "t-bg", Request: "change background to orange", Reporter: rep, Actuator: act, NoSentinel: true,
+		Capture: func(ctx context.Context) (image.Image, error) { return newSynthScreen(1920, 1080).img, nil }, PollBase: time.Millisecond, PollMax: 2 * time.Millisecond})
 	_ = r.Run(context.Background())
-	if rep.status != executionengine.StatusBroken {
+	if rep.status != executionengine.StatusBroken || !strings.Contains(rep.detail, "orange") {
 		t.Fatalf("status = %s (%s)", rep.status, rep.detail)
 	}
-	if !strings.Contains(rep.detail, "open it once yourself") || len(act.clicks)+len(act.doubleClick)+len(act.keys) != 0 {
-		t.Fatalf("detail = %q actions = %+v", rep.detail, act)
+	if len(act.commands) == 0 || !strings.Contains(act.commands[0], "#f08020") {
+		t.Fatalf("commands = %v, want the environment-independent one with the color filled in", act.commands)
 	}
-	if target, ok := s.PendingDemonstration(); !ok || target != "desktop.terminal" {
-		t.Fatalf("no demonstration pending for the terminal: %q %v", target, ok)
+	for _, c := range act.commands {
+		if strings.Contains(c, "xfconf") || strings.Contains(c, "gsettings") {
+			t.Fatalf("a command for another desktop was run: %s", c)
+		}
 	}
-
-	// The user opens the terminal: the cursor rests on its launcher and a
-	// window appears. The sentinel's frames are simulated here.
-	s.SetCursorFunc(func() (image.Point, bool) { return image.Pt(887, 1055), true })
-	before := s.NewObservation(withDock(false), "", image.Pt(887, 1055), true, 0)
-	_ = s.CheckDemonstration(context.Background(), before) // nothing new yet
-	if s.countPrototypes("desktop.terminal") != 0 {
-		t.Fatal("learned before anything happened")
-	}
-	after := s.NewObservation(withDock(true), "", image.Pt(887, 1055), true, 0)
-	if !s.CheckDemonstration(context.Background(), after) {
-		t.Fatal("the demonstration was not learned")
-	}
-	if s.countPrototypes("desktop.terminal") < 2 {
-		t.Fatalf("prototypes = %+v (launcher and window expected)", s.prototypes)
-	}
-	if _, ok := s.PendingDemonstration(); ok {
-		t.Fatal("demonstration still pending after learning")
-	}
-
-	// Now the engine opens the terminal itself: a single click on the launcher.
-	act2 := &fakeActuator{}
-	rep2 := &fakeReporter{}
-	frames := &frameSource{frames: []image.Image{withDock(false), withDock(true)}}
-	act2.advance = frames.advance
-	r2 := NewRunner(RunnerDeps{Space: s, TaskID: "t-term2", Request: "open terminal", Reporter: rep2, Actuator: act2, NoSentinel: true,
-		Capture: frames.capture, PollBase: time.Millisecond, PollMax: 2 * time.Millisecond, RetryDelay: time.Millisecond})
-	_ = r2.Run(context.Background())
-	if rep2.status != executionengine.StatusCompleted {
-		t.Fatalf("status = %s (%s)", rep2.status, rep2.detail)
-	}
-	launcher := Rect{866, 1032, 910, 1080}
-	if len(act2.clicks) != 1 || !launcher.Pad(2).ContainsPoint(act2.clicks[0][0], act2.clicks[0][1]) {
-		t.Fatalf("clicks = %v (the terminal launcher must be clicked)", act2.clicks)
+	if ep := r.Episode(); len(ep.Expectations) == 0 || ep.Expectations[0].ConceptID != "color.orange" || ep.Expectations[0].Status != "missed" {
+		t.Fatalf("expectations = %+v, want orange observed on the background", ep.Expectations)
 	}
 }

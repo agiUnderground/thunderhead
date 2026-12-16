@@ -7,8 +7,13 @@ import (
 	"image"
 	"log"
 	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-vgo/robotgo"
@@ -44,7 +49,6 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	if err != nil {
 		return fmt.Errorf("open concept space: %w", err)
 	}
-	s.SetCursorFunc(func() (image.Point, bool) { x, y := deps.Session.CursorPosition(); return image.Pt(x, y), true })
 	r := NewRunner(RunnerDeps{
 		Space:    s,
 		TaskID:   task.ID,
@@ -79,9 +83,10 @@ type Actuator interface {
 	TapKey(ctx context.Context, key string, mods []string) error
 	Scroll(ctx context.Context, x, y, amount int) error
 	DragTo(ctx context.Context, x, y, toX, toY int) error
+	Run(ctx context.Context, command string) error
 }
 
-// HostActuator performs primitive actions through robotgo.
+// HostActuator performs primitive actions through robotgo and the shell.
 type HostActuator struct{}
 
 func mouseTo(x, y int) { robotgo.MoveSmooth(x, y) }
@@ -137,6 +142,65 @@ func (HostActuator) Scroll(ctx context.Context, x, y, amount int) error {
 func (HostActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
 	mouseTo(x, y)
 	return robotgo.DragSmooth(toX, toY)
+}
+
+// sessionEnvOnce caches the session bus of the desktop session once found.
+var sessionEnvOnce sync.Once
+
+// Run executes a command line on this computer, the way a user would in a
+// terminal: in the desktop's session (its session bus, when one is found),
+// detached from the engine so that programs keep running.
+func (HostActuator) Run(ctx context.Context, command string) error {
+	sessionEnvOnce.Do(func() {
+		if addr := sessionBusAddress(); addr != "" {
+			_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
+		}
+	})
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Env = append(os.Environ(), "DISPLAY="+*config.Display)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdout, cmd.Stderr = nil, nil
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// sessionBusAddress finds the D-Bus session bus of the running desktop: the
+// address most of the session's processes carry in their environment.
+func sessionBusAddress() string {
+	counts := map[string]int{}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		for _, c := range e.Name() {
+			if c < '0' || c > '9' {
+				break
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "environ"))
+		if err != nil {
+			continue
+		}
+		for _, kv := range strings.Split(string(raw), "\x00") {
+			if strings.HasPrefix(kv, "DBUS_SESSION_BUS_ADDRESS=") && strings.Contains(kv, "unix:") {
+				counts[strings.TrimPrefix(kv, "DBUS_SESSION_BUS_ADDRESS=")]++
+			}
+		}
+	}
+	best, bestN := "", 0
+	for addr, n := range counts {
+		if n > bestN {
+			best, bestN = addr, n
+		}
+	}
+	return best
 }
 
 // HostCapture captures the X11 screen.
@@ -201,6 +265,9 @@ type Runner struct {
 	bestChain   []*ChainItem
 	bestPost    float64
 	bestReason  string
+	before      []*Instance     // windows identified before the action of the current attempt
+	produced    map[string]bool // things already brought on screen by reaching for them
+	plan        Plan            // the way of the current attempt
 }
 
 // NewRunner creates a runner for one task.
@@ -215,7 +282,7 @@ func NewRunner(deps RunnerDeps) *Runner {
 		deps.RetryDelay = 400 * time.Millisecond
 	}
 	if deps.MaxAttempts <= 0 {
-		deps.MaxAttempts = 3
+		deps.MaxAttempts = 6
 	}
 	if deps.RecognizeAttempts <= 0 {
 		deps.RecognizeAttempts = 3
@@ -229,7 +296,7 @@ func NewRunner(deps RunnerDeps) *Runner {
 	s := deps.Space
 	ep := &Episode{ID: fmt.Sprintf("ep-%d", time.Now().UnixNano()), TaskID: deps.TaskID, Request: deps.Request,
 		Phase: PhaseResolve, StartedAt: time.Now(), UpdatedAt: time.Now()}
-	r := &Runner{deps: deps, s: s, ep: ep}
+	r := &Runner{deps: deps, s: s, ep: ep, produced: map[string]bool{}}
 	s.SetCurrentEpisode(ep)
 	return r
 }
@@ -294,15 +361,62 @@ func (r *Runner) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return r.cancel(ctx)
 		}
-		for n := 0; n < 2; n++ { // up to two instances per way
-			if attempt >= r.deps.MaxAttempts {
+		cmds := r.commandsFor(res, plan)
+		if plan.Primitive == "act.run" && len(cmds) == 0 {
+			r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s skipped: no command is known for it", r.describePlan(plan)))
+			continue
+		}
+		tries := 2 // up to two instances per way…
+		if plan.Primitive == "act.run" {
+			tries = max(2, len(cmds)) // …or one try per known command
+		}
+		for n := 0; n < tries; n++ {
+			if attempt >= max(r.deps.MaxAttempts, len(cmds)) {
 				break
 			}
 			var inst, rep *Instance
 			attempt++
+			if plan.Primitive == "act.run" && n < len(cmds) {
+				planTry := plan
+				planTry.Params = map[string]any{}
+				for k, v := range plan.Params {
+					planTry.Params[k] = v
+				}
+				planTry.Params["cmd"] = cmds[n]
+				plan = planTry
+			}
 			r.subtask(2, fmt.Sprintf("Observe screen and recognize %s (way %d/%d, try %d)", res.ConceptName, pi+1, len(plans), attempt), true, nil)
-			inst = r.recognize(ctx, actOn)
-			if inst != nil && plan.Target != "" {
+			if plan.Target != "" && !plan.Part && plan.Primitive != "act.run" {
+				// The way acts on something that stands for the target and is
+				// not a part of it: an icon or launcher known to be it, a menu
+				// in which it is listed by name. When none is on screen, the
+				// graph tells what produces it.
+				inst, rep = r.recognizeRepresentative(ctx, res, plan)
+				if inst == nil && !r.produced[plan.Target] && r.produce(ctx, res, plan) {
+					n--
+					continue
+				}
+				if inst == nil {
+					notes = append(notes, r.unknownRepresentative(ctx, res, plan)...)
+					break
+				}
+			} else {
+				inst = r.recognize(ctx, actOn)
+				if inst == nil && plan.Target != "" && plan.Primitive == "act.run" {
+					// The way runs a command where the desktop runs commands:
+					// that place (its run dialog) is what is acted on.
+					inst = r.recognize(ctx, plan.Target)
+					if inst == nil && !r.produced[plan.Target] && r.produce(ctx, res, plan) {
+						n--
+						continue
+					}
+					if inst == nil {
+						notes = append(notes, fmt.Sprintf("no %s could be opened to run a command", shortName(plan.Target)))
+						break
+					}
+				}
+			}
+			if inst != nil && plan.Part && plan.Target != "" {
 				// A way that acts on a part of the target (its close button)
 				// needs the instance that has that part: a program's window,
 				// not the icon that stands for it.
@@ -310,7 +424,9 @@ func (r *Runner) Run(ctx context.Context) error {
 					inst = withPart
 				}
 			}
-			if inst != nil && (plan.Primitive == "act.key" || plan.Primitive == "act.type") && !r.s.graph.IsA(actOn, "desktop.window") && r.s.graph.HasPartTo(actOn, "desktop.window") {
+			if inst != nil && plan.Primitive == "act.run" && plan.Target != "" {
+				// the run dialog is acted on, not the program
+			} else if inst != nil && (plan.Primitive == "act.key" || plan.Primitive == "act.type") && !r.s.graph.IsA(actOn, "desktop.window") && r.s.graph.HasPartTo(actOn, "desktop.window") {
 				// Keys go to whatever has focus: a program that is not itself
 				// a window can only receive them through its window, so a
 				// keyboard way needs that window on screen.
@@ -324,7 +440,7 @@ func (r *Runner) Run(ctx context.Context) error {
 					inst = withPart
 				}
 			}
-			if inst != nil && plan.Scope != "" && !r.s.graph.IsA(actOn, plan.Scope) && r.s.graph.HasPartTo(actOn, plan.Scope) {
+			if inst != nil && plan.Primitive != "act.run" && plan.Scope != "" && !r.s.graph.IsA(actOn, plan.Scope) && r.s.graph.HasPartTo(actOn, plan.Scope) {
 				// The way is written for a part of the target (a program's
 				// window) and reached through composition: it can only be
 				// done while that part exists. Acting on the icon instead
@@ -339,15 +455,7 @@ func (r *Runner) Run(ctx context.Context) error {
 					inst = withPart
 				}
 			}
-			if inst == nil && plan.Target != "" {
-				// The target is not on screen: the way acts on something that
-				// represents it (an icon or a launcher known to be the target).
-				inst, rep = r.recognizeRepresentative(ctx, res, plan)
-				if inst == nil {
-					notes = append(notes, r.unknownRepresentative(ctx, res, plan)...)
-					break
-				}
-			} else if inst == nil {
+			if inst == nil {
 				r.subtask(2, fmt.Sprintf("No instance of %s identified", res.ConceptName), false, nil)
 				if len(notes) == 0 {
 					notes = append(notes, fmt.Sprintf("no instance of %q on screen (%s)", res.ConceptName, r.bestReason))
@@ -381,6 +489,11 @@ func (r *Runner) Run(ctx context.Context) error {
 				break // nothing was done: the way itself is not usable, the instance is not at fault
 			}
 			r.failed = append(r.failed, inst.Rect)
+			// A menu or dialog the way opened is closed before the next way.
+			r.closeAfter(ctx, plan)
+			if plan.Primitive == "act.run" && n+1 < len(cmds) {
+				notes = append(notes, fmt.Sprintf("%s did not start anything", cmds[n]))
+			}
 		}
 	}
 	if len(notes) == 0 {
@@ -407,6 +520,9 @@ func (r *Runner) describePlan(p Plan) string {
 	}
 	if key, _ := p.Params["key"].(string); key != "" {
 		text += " (key " + key + ")"
+	}
+	if cmd, _ := p.Params["cmd"].(string); cmd != "" {
+		text += " (" + cmd + ")"
 	}
 	if p.Params["where"] == "outside" {
 		text += " (outside)"
@@ -493,14 +609,7 @@ func (r *Runner) unknownRepresentative(ctx context.Context, res *Resolution, pla
 	if len(candidates) == 0 {
 		return []string{fmt.Sprintf("no %s on screen to act on", repName)}
 	}
-	if _, pending := r.s.PendingDemonstration(); !pending {
-		r.s.RequestDemonstration(res.ConceptID, candidates, windows, func(text string) {
-			logf("%s", text)
-			r.event("learn", res.ConceptID, "", text)
-			r.emit(true)
-		})
-	}
-	return []string{fmt.Sprintf("none of the %d %s(s) and icons on screen is known to be the %s — teach it (drag a box around it in Settings → Execution engine) or open it once yourself now: I am watching for two minutes and will learn which one it is", len(candidates), repName, res.ConceptName)}
+	return []string{fmt.Sprintf("none of the %d %s(s) on screen is known to be the %s", len(candidates), repName, res.ConceptName)}
 }
 
 // representativeRects lists the rects probers proposed for a concept on the
@@ -565,8 +674,8 @@ func (r *Runner) learnPatterns(res *Resolution, plan Plan, inst, rep *Instance, 
 func (r *Runner) usablePlans(all []Plan, res *Resolution, actOn string) []Plan {
 	var out []Plan
 	for _, p := range all {
-		if p.Command && res.Params["command"] == nil {
-			r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s skipped: the command for %s is not known", r.describePlan(p), res.ConceptName))
+		if p.Command && len(r.commandsFor(res, p)) == 0 {
+			r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s skipped: no command for %s is known", r.describePlan(p), res.ConceptName))
 			continue
 		}
 		if p.Requires != "" && !r.onScreen(p.Requires) && p.Requires != res.ConceptID && p.Requires != actOn {
@@ -671,6 +780,7 @@ func (r *Runner) observe(ctx context.Context, full bool, notBefore ...time.Time)
 		cur, hasCursor = r.deps.Cursor()
 	}
 	obs := r.s.NewObservation(img, windows, cur, hasCursor, latency)
+	obs.ReadText = full // text is read on full observations, not on every verification poll
 	if !full && r.recogRef != nil {
 		obs.DiffRef = r.recogRef // verify against the frame before the action
 	}
@@ -771,7 +881,8 @@ func (r *Runner) evaluateTarget(obs *Observation, conceptID string) {
 	}
 }
 
-// recognize observes until an instance of the concept is identified.
+// recognize observes until an instance of the concept is identified: the
+// best identified one, or for the background the largest.
 func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 	if conceptID == "desktop" {
 		if inst := r.backgroundInstance(conceptID); inst != nil {
@@ -795,11 +906,29 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		if obs == nil {
 			return nil
 		}
-		for _, inst := range r.ep.Instances {
-			if inst.Identified && !r.wasFailed(inst.Rect) {
-				r.recogRef = obs
-				return inst
+		var best *Instance
+		for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, conceptID, r.s.config.MaxAnchors) {
+			if !inst.Identified || r.wasFailed(inst.Rect) {
+				continue
 			}
+			if conceptID == "background" {
+				if best == nil || inst.Rect.Area() > best.Rect.Area() {
+					best = inst
+				}
+				continue
+			}
+			// Something the way is to bring on screen is taken fresh when
+			// it can be: what existed before is not the dialog a key opened.
+			stale := r.before != nil && r.existedBefore(inst.Rect)
+			bestStale := best != nil && r.existedBefore(best.Rect)
+			if best == nil || (stale != bestStale && !stale) || (stale == bestStale && inst.Posterior > best.Posterior) {
+				best = inst
+			}
+		}
+		if best != nil {
+			r.ep.Instances = []*Instance{best}
+			r.recogRef = obs
+			return best
 		}
 		if i < r.deps.RecognizeAttempts-1 {
 			select {
@@ -885,8 +1014,12 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain}
 	cx, cy := inst.Rect.Center()
 	sub := (*Instance)(nil)
-	if r.rep != nil && plan.Target != "" {
+	r.plan = plan
+	r.before = r.windowsBefore()
+	if r.rep != nil && plan.Target != "" && !(r.rep.Rect.ContainsRect(inst.Rect) && inst.Rect.Area() < r.rep.Rect.Area()/2) {
 		// The way acts on the representative (icon/launcher) of the target.
+		// A target found inside what represents it (a menu entry naming the
+		// program, inside the menu) is acted on where it is.
 		sub = r.rep
 		cx, cy = sub.Rect.Center()
 	} else if tgt := plan.Target; tgt != "" && tgt != res.ConceptID {
@@ -929,12 +1062,30 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		actErr = r.deps.Actuator.Scroll(ctx, cx, cy, -3)
 		payload = map[string]interface{}{"action": "scrollSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}, "duration": -3}
 	case "act.drag":
-		if tx, ty, ok := intParam(params, "toX"), intParam(params, "toY"), true; ok && tx != 0 && ty != 0 {
-			actErr = r.deps.Actuator.DragTo(ctx, cx, cy, tx, ty)
+		gx, gy, tx, ty, derr := r.dragGeometry(res, plan, inst)
+		if derr != nil {
+			actErr = derr
 		} else {
-			actErr = fmt.Errorf("dragging needs a destination")
+			cx, cy = gx, gy
+			actErr = r.deps.Actuator.DragTo(ctx, gx, gy, tx, ty)
 		}
 		payload = map[string]interface{}{"action": "dragSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
+	case "act.run":
+		cmd, _ := params["cmd"].(string)
+		var ferr error
+		if cmd, ferr = r.fillCommand(res, cmd); ferr != nil {
+			actErr = ferr
+		} else if cmd == "" {
+			actErr = fmt.Errorf("no command to run")
+		} else if host, _ := params["host"].(bool); host {
+			actErr = r.deps.Actuator.Run(ctx, cmd)
+		} else {
+			// Typed where the desktop runs commands: its field has the focus.
+			if actErr = r.deps.Actuator.TypeText(ctx, cmd); actErr == nil {
+				actErr = r.deps.Actuator.TapKey(ctx, "enter", nil)
+			}
+		}
+		payload = map[string]interface{}{"action": "runCommand", "actionSequenceId": 3, "inputString": cmd}
 	case "act.type":
 		text, _ := res.Params["text"].(string)
 		if t, _ := params["text"].(string); t != "" {
@@ -980,6 +1131,8 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	r.reportAction(3, payload)
 	if payload["keyTapString"] != nil {
 		r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: %s", plan.Goal, payload["keyTapString"]))
+	} else if plan.Primitive == "act.run" {
+		r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: %s", plan.Goal, payload["inputString"]))
 	} else {
 		r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: %s at (%d,%d)", plan.Goal, plan.Primitive, cx, cy))
 	}
@@ -1009,7 +1162,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		r.event("expect", exps[i].ConceptID, "", what, exps[i].MinMs, exps[i].MaxMs, 0)
 	}
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
-	met := r.verify(ctx, exps, inst, actStart)
+	met := r.verify(ctx, res, exps, inst, actStart)
 	if met {
 		att.Outcome = "met"
 		for _, e := range exps {
@@ -1096,6 +1249,24 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			out = append(out, state)
 		}
 	}
+	if res.ActionID == "act.set" {
+		// Setting a property: the value (a color, a state) must be observed
+		// on the thing that was set, whatever way did it.
+		if v, ok := res.Params["value"].(string); ok && v != "" && v != res.ConceptID {
+			if c, ok := r.s.graph.Get(v); ok {
+				minMs, maxMs := int64(300), int64(6000)
+				if host, _ := plan.Params["host"].(bool); host {
+					minMs, maxMs = 500, 8000
+				}
+				out = append(out, &ExpectationState{ConceptID: v, ConceptName: c.Name, Relation: "on-target", MinMs: minMs, MaxMs: maxMs})
+			}
+		}
+	}
+	if plan.Primitive == "act.drag" {
+		if exp := r.dragExpectation(res, plan, inst); exp != nil {
+			out = append(out, exp)
+		}
+	}
 	if plan.Primitive == "act.move" && len(out) == 0 {
 		if c, ok := r.s.graph.Get("desktop.cursor"); ok {
 			out = append(out, &ExpectationState{ConceptID: "desktop.cursor", ConceptName: c.Name + " at " + res.ConceptName, Relation: "cursor-on-acted", MinMs: 0, MaxMs: 1000})
@@ -1114,7 +1285,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 // sampling in the background, each poll looks only where the expected
 // concept is supposed to appear, and a sequential test inside the prober
 // decides how much confirmation is enough.
-func (r *Runner) verify(ctx context.Context, exps []*ExpectationState, inst *Instance, actStart time.Time) bool {
+func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*ExpectationState, inst *Instance, actStart time.Time) bool {
 	poll := r.deps.PollBase
 	for {
 		pending := pendingExpectations(exps)
@@ -1187,6 +1358,42 @@ func (r *Runner) verify(ctx context.Context, exps []*ExpectationState, inst *Ins
 				}
 				continue
 			}
+			if e.Relation == "on-target" {
+				// The value (a color) is observed on the thing that was set.
+				for _, cand := range ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors) {
+					if !cand.Identified {
+						continue
+					}
+					if cand.Rect.Overlaps(inst.Rect) || inst.Rect.ContainmentOf(cand.Rect) >= 0.5 || cand.Rect.ContainmentOf(inst.Rect) >= 0.5 {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = round(cand.Posterior, 3)
+						e.Rect = cand.Rect
+						r.ep.Chain = append(r.ep.Chain, cand.Chain...)
+						r.event("met", e.ConceptID, "", fmt.Sprintf("%s observed on the %s (p=%.2f)", e.ConceptName, res.ConceptName, cand.Posterior), e.MinMs, e.MaxMs, e.ActualMs)
+						break
+					}
+				}
+				continue
+			}
+			if e.Relation == "at-rect" {
+				// The window now is where it was moved to.
+				for _, cand := range ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors) {
+					if !cand.Identified {
+						continue
+					}
+					if cand.Rect.IoU(e.Rect) >= 0.35 || (abs64(cand.Rect.X0-e.Rect.X0) <= 40 && abs64(cand.Rect.Y0-e.Rect.Y0) <= 40) {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = round(cand.Posterior, 3)
+						e.Rect = cand.Rect
+						r.ep.Chain = append(r.ep.Chain, cand.Chain...)
+						r.event("met", e.ConceptID, "", fmt.Sprintf("%s at (%d,%d) p=%.2f", e.ConceptName, cand.Rect.X0, cand.Rect.Y0, cand.Posterior), e.MinMs, e.MaxMs, e.ActualMs)
+						break
+					}
+				}
+				continue
+			}
 			if e.Gone {
 				// The concept must have disappeared: nothing identified there
 				// any more (static probers only: a change is not a menu) and
@@ -1213,11 +1420,17 @@ func (r *Runner) verify(ctx context.Context, exps []*ExpectationState, inst *Ins
 				continue
 			}
 			candidates := ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors)
+			// What a way brings on screen (a program's window, a run dialog)
+			// is new: windows that existed before the action do not count.
+			fresh := r.s.graph.IsA(e.ConceptID, CWindow) && (res.ActionID == "act.open" || r.plan.Primitive == "act.key" || r.plan.Primitive == "act.run")
 			for _, cand := range candidates {
 				if !cand.Identified {
 					continue
 				}
 				if e.Relation != "" && spatialConf(e.Relation, cand.Rect, inst.Rect) < 0.5 {
+					continue
+				}
+				if fresh && r.existedBefore(cand.Rect) {
 					continue
 				}
 				e.Status = "met"

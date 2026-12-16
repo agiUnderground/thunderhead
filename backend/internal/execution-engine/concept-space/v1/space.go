@@ -46,15 +46,14 @@ type Space struct {
 	dirty      map[string]bool
 	statDirty  map[string]bool
 	prototypes map[string][]Prototype
+	vocab      map[string]bool
 
 	frames   []*Observation
 	frameSeq int64
 	sentinel *Sentinel
 
-	current    *Episode
-	episodes   []EpisodeRecord
-	demo       *Demonstration
-	cursorFunc func() (image.Point, bool)
+	current  *Episode
+	episodes []EpisodeRecord
 }
 
 var defaultSpace struct {
@@ -295,6 +294,35 @@ func (s *Space) Frame(id int64) *Observation {
 	return nil
 }
 
+// words is the vocabulary the letter reader knows: every word of the
+// concept names and aliases, to settle letters alike at a small size.
+func (s *Space) words() map[string]bool {
+	s.mu.RLock()
+	if s.vocab != nil {
+		s.mu.RUnlock()
+		return s.vocab
+	}
+	s.mu.RUnlock()
+	v := map[string]bool{}
+	for _, c := range s.graph.Concepts() {
+		for _, w := range Tokenize(c.Name) {
+			v[w] = true
+		}
+		for _, a := range c.Aliases {
+			for _, w := range Tokenize(a) {
+				v[w] = true
+			}
+		}
+	}
+	for _, w := range []string{"the", "of", "and", "run", "program", "open", "new", "file", "edit", "view", "go", "bookmarks", "help", "about", "quit", "exit", "settings", "preferences", "system", "tools", "window", "close", "ok", "cancel", "apply", "user", "home", "root", "desktop", "documents", "downloads", "pictures", "music", "videos", "trash"} {
+		v[w] = true
+	}
+	s.mu.Lock()
+	s.vocab = v
+	s.mu.Unlock()
+	return v
+}
+
 // ensureEvidence runs the probers able to find a concept (its own, or those
 // of the concepts that propose instances for it) until evidence exists on
 // the observation.
@@ -335,7 +363,11 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 				if err := s.ensureEvidence(ctx, obs, need, depth+1); err != nil {
 					return err
 				}
-				for _, anchor := range topEvidence(obs.Evidence(need), 6, 0.15) {
+				fanout := 6
+				if f, ok := p.(interface{ Fanout() int }); ok {
+					fanout = f.Fanout()
+				}
+				for _, anchor := range topEvidence(obs.Evidence(need), fanout, 0.15) {
 					key := p.ID() + "|" + anchor.ID
 					if obs.Ran(key) {
 						continue
