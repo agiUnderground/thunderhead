@@ -9,7 +9,7 @@ import (
 // action is a goal reached through `means` edges of the concept graph.
 var primitives = map[string]bool{
 	"act.click": true, "act.double-click": true, "act.right-click": true, "act.key": true,
-	"act.type": true, "act.move": true, "act.scroll": true, "act.drag": true, "act.wait": true,
+	"act.type": true, "act.move": true, "act.scroll": true, "act.drag": true, "act.wait": true, "act.run": true,
 }
 
 // IsPrimitive reports whether an action can be performed directly.
@@ -27,6 +27,8 @@ type Plan struct {
 	Scope     string         `json:"scope,omitempty"`    // kind of target this way is for ("" = any)
 	Target    string         `json:"target,omitempty"`   // the way acts on an instance of this concept that represents the target
 	Command   bool           `json:"command,omitempty"`  // the way needs a command text (knowledge about the environment)
+	Part      bool           `json:"part,omitempty"`     // the target of the way is a part of the thing acted on (its close button)
+	EdgeID    string         `json:"edgeId,omitempty"`   // the graph edge this way comes from (what outcomes teach)
 }
 
 // scopeMatches reports whether a way written for a scope applies to a
@@ -77,9 +79,6 @@ func (s *Space) Representatives(ctx context.Context, obs *Observation, target, r
 // probability. A primitive goal is its own single plan. Nothing here is
 // specific to a concept: it all comes from `means` edges of the graph.
 func (s *Space) Plans(goal, target string) []Plan {
-	if primitives[goal] {
-		return []Plan{{Goal: goal, Primitive: goal, P: 1}}
-	}
 	var plans []Plan
 	for _, e := range s.graph.Out(goal, RelMeans) {
 		if !primitives[e.To] {
@@ -97,8 +96,10 @@ func (s *Space) Plans(goal, target string) []Plan {
 		}
 		cmd, _ := params["command"].(bool)
 		delete(params, "command")
+		tgt := e.MetaString("target")
 		plans = append(plans, Plan{Goal: goal, Primitive: e.To, Params: params, P: round(s.EdgeProb(e), 3),
-			Note: e.MetaString("note"), Requires: e.MetaString("requires"), Scope: scope, Target: e.MetaString("target"), Command: cmd})
+			Note: e.MetaString("note"), Requires: e.MetaString("requires"), Scope: scope, Target: tgt, Command: cmd, EdgeID: e.ID,
+			Part: tgt != "" && (s.graph.HasPartTo(target, tgt) || s.graph.IsA(target, tgt) || s.graph.HasPartTo(tgt, target))})
 	}
 	sort.SliceStable(plans, func(i, j int) bool {
 		if (plans[i].Scope != "") != (plans[j].Scope != "") {
@@ -106,6 +107,13 @@ func (s *Space) Plans(goal, target string) []Plan {
 		}
 		return plans[i].P > plans[j].P
 	})
+	if len(plans) > 0 {
+		return plans
+	}
+	// A primitive goal is its own single plan (the cursor's move, a click).
+	if primitives[goal] {
+		return []Plan{{Goal: goal, Primitive: goal, P: 1}}
+	}
 	return plans
 }
 

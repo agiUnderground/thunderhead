@@ -163,6 +163,7 @@ type Observation struct {
 	CursorX        int
 	CursorY        int
 	HasCursor      bool
+	ReadText       bool   // labels are to be read as text (full observations)
 	Windows        string // X11 window list JSON (diagnostics only, never evidence)
 	CaptureLatency time.Duration
 	Hint           Rect         // area an expectation is looked for in (zero = whole screen)
@@ -190,7 +191,7 @@ func NewObservation(id int64, img image.Image, prev *Observation) *Observation {
 	pix, w, h := toRGB(img)
 	seed := id*7919 + int64(time.Now().UnixNano()%1_000_003)
 	return &Observation{
-		ID: id, At: time.Now(), Img: img, W: w, H: h, Pix: pix, prev: prev,
+		ID: id, At: time.Now(), Img: img, W: w, H: h, Pix: pix, prev: prev, ReadText: true,
 		evidence: map[string][]*Evidence{}, ran: map[string]bool{}, rng: rand.New(rand.NewSource(seed)),
 		profiles: map[string]*stripProfile{}, reads: map[string]int{},
 	}

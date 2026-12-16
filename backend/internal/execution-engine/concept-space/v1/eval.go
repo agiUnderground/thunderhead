@@ -80,7 +80,9 @@ func (ev *Evaluator) Evaluate(ctx context.Context, conceptID string, maxAnchors 
 		maxAnchors = ev.s.config.MaxAnchors
 	}
 	var anchors []*Evidence
-	for _, aid := range g.AnchorConcepts(conceptID) {
+	// Evidence offered for the concept itself counts (a label naming it),
+	// besides what its own and its ancestors' probers propose.
+	for _, aid := range append([]string{conceptID}, g.AnchorConcepts(conceptID)...) {
 		if err := ev.s.ensureEvidence(ctx, ev.obs, aid, 0); err != nil && ctx.Err() != nil {
 			return nil
 		}
