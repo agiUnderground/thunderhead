@@ -107,6 +107,8 @@ func TestOverlayRenders(t *testing.T) {
 	_ = s.ensureEvidence(context.Background(), obs, CWindow, 0)
 	_ = s.NewEvaluator(obs).Evaluate(context.Background(), CWindow, 8)
 	s.SetRecordPixels(false)
+	// A recognized object at the top-left corner: its tag must stay inside.
+	s.SetCurrentEpisode(&Episode{OnScreen: []*Instance{{ID: "i1", ConceptID: CWindow, ConceptName: "window", Rect: Rect{0, 0, 600, 400}, Posterior: 0.92, Identified: true}}})
 	data, err := s.Overlay(true)
 	if err != nil || len(data) < 1000 {
 		t.Fatalf("overlay: err=%v bytes=%d", err, len(data))

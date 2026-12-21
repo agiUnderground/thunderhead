@@ -13,6 +13,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 )
 
 // ---- Investigation: step mode ----------------------------------------------
@@ -472,7 +476,8 @@ func (s *Space) ApplyVerdict(attemptIndex int, success bool, note string) error 
 // ---- Overlay: what the engine sees ------------------------------------------
 
 // Overlay renders the latest observation with every prober's evidence areas
-// outlined in its own color, and (optionally) the pixels the probers read.
+// outlined in its own color, the recognized concepts annotated (name and
+// posterior at their bounds), and (optionally) the pixels the probers read.
 func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	obs := s.LatestFrame()
 	if obs == nil {
@@ -493,6 +498,24 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
 	for _, ev := range obs.AllEvidence() {
 		drawOutline(dst, scaledRect(ev.Rect, factor, w, h), proberColor(ev.ProberID))
+	}
+	// Recognized objects: a bold frame and a name tag at each one's bounds.
+	if ep := s.CurrentEpisode(); ep != nil {
+		for _, inst := range ep.OnScreen {
+			if inst == nil || !inst.Identified || inst.Rect.Empty() {
+				continue
+			}
+			r := scaledRect(inst.Rect, factor, w, h)
+			c := proberColor("concept:" + inst.ConceptID)
+			for i := 0; i < 2; i++ {
+				drawOutline(dst, Rect{X0: r.X0 - i, Y0: r.Y0 - i, X1: r.X1 + i, Y1: r.Y1 + i}, c)
+			}
+			label := inst.ConceptName
+			if inst.Posterior > 0 {
+				label += fmt.Sprintf(" %.2f", inst.Posterior)
+			}
+			drawLabel(dst, label, r.X0, r.Y0, w, h, c)
+		}
 	}
 	if withPixels {
 		obs.readMu.Lock()
@@ -524,6 +547,27 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// drawLabel writes a tagged label just above a rectangle (inside it when the
+// rectangle touches the top edge), with a dark backing so it reads on anything.
+func drawLabel(img *image.RGBA, text string, x, y, w, h int, c color.RGBA) {
+	face := basicfont.Face7x13
+	d := font.Drawer{Dst: img, Face: face}
+	width := d.MeasureString(text).Ceil()
+	lh := face.Metrics().Height.Ceil()
+	pad := 2
+	lx := max(0, min(w-width-2*pad, x))
+	ly := y - lh - 2*pad
+	if ly < 0 {
+		ly = min(h-lh-2*pad, y)
+	}
+	bg := image.NewUniform(color.RGBA{0, 0, 0, 0xb0})
+	draw.Draw(img, image.Rect(lx, ly, lx+width+2*pad, ly+lh+2*pad), bg, image.Point{}, draw.Over)
+	drawOutline(img, Rect{X0: lx, Y0: ly, X1: lx + width + 2*pad, Y1: ly + lh + 2*pad}, c)
+	d.Src = image.NewUniform(color.RGBA{0xff, 0xff, 0xff, 0xff})
+	d.Dot = fixed.P(lx+pad, ly+pad+face.Metrics().Ascent.Ceil())
+	d.DrawString(text)
 }
 
 func scaledRect(r Rect, factor, w, h int) Rect {
