@@ -4,12 +4,13 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     shm_size: 512m
-    # Use public resolvers instead of the host's flaky chain
-    # (systemd-resolved -> libvirt 192.168.122.1), which intermittently returns
-    # SERVFAIL and failed whole LLM tasks ("server misbehaving").
-    dns:
+    # Public resolvers (1.1.1.1, 9.9.9.9) everywhere instead of the host's
+    # flaky chain (systemd-resolved -> libvirt 192.168.122.1), which
+    # intermittently returns SERVFAIL and failed whole LLM tasks. Disposable
+    # copies inherit this list from the backend container. Builds use the
+    # same servers through the Docker daemon (see DOCKER_README.md).
+    dns: &dns
       - 1.1.1.1
-      - 8.8.8.8
       - 9.9.9.9
     environment:
       - PROVIDER=${PROVIDER:-}
@@ -54,6 +55,7 @@ services:
       - CONTROLLER_TOKEN=${CONTROLLER_TOKEN:-}
       - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/uagent-controller/token}
       - SOURCE_SERVICE=backend
+    dns: *dns
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - controller-token:/run/uagent-controller
@@ -75,6 +77,7 @@ services:
       - backend
     ports:
       - "3001:80"
+    dns: *dns
     environment:
       - REACT_APP_API_URL=http://localhost:8080
 

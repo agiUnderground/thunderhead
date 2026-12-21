@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libxi-dev
 
 # Install Go 1.27.4 (matching go.mod requirement)
-RUN curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
+RUN curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
 
 ENV GOPATH=/go
 ENV PATH=/usr/local/go/bin:$GOPATH/bin:$PATH
@@ -98,8 +98,8 @@ ENTRYPOINT ["/app/start.sh"]
 FROM runtime AS dev
 
 ENV DEBIAN_FRONTEND=noninteractive GOPATH=/go
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked     --mount=type=cache,target=/var/lib/apt,sharing=locked     apt-get update && apt-get install -y --no-install-recommends     build-essential git inotify-tools     libleptonica-dev libtesseract-dev libx11-dev libxrandr-dev libxtst-dev libxi-dev
-RUN curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked     --mount=type=cache,target=/var/lib/apt,sharing=locked     apt-get update && apt-get install -y --no-install-recommends     ca-certificates curl build-essential git inotify-tools     libleptonica-dev libtesseract-dev libx11-dev libxrandr-dev libxtst-dev libxi-dev
+RUN curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
 ENV PATH=/usr/local/go/bin:$GOPATH/bin:$PATH
 COPY dev-build.sh dev-entry.sh /app/
 ENTRYPOINT ["/app/dev-entry.sh"]
