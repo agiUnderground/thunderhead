@@ -86,6 +86,11 @@ func main() {
 	mux.HandleFunc("/concept-space/observe", httpHandlers.ConceptSpaceObserveHandler)
 	mux.HandleFunc("/concept-space/teach", httpHandlers.ConceptSpaceTeachHandler)
 	mux.HandleFunc("/concept-space/teach/import", httpHandlers.ConceptSpaceTeachImportHandler)
+	mux.HandleFunc("/concept-space/debug", httpHandlers.ConceptSpaceDebugHandler)
+	mux.HandleFunc("/concept-space/debug/tunables", httpHandlers.ConceptSpaceDebugTunablesHandler)
+	mux.HandleFunc("/concept-space/debug/step", httpHandlers.ConceptSpaceDebugStepHandler)
+	mux.HandleFunc("/concept-space/debug/pixels", httpHandlers.ConceptSpaceDebugPixelsHandler)
+	mux.HandleFunc("/concept-space/debug/verdict", httpHandlers.ConceptSpaceDebugVerdictHandler)
 	mux.HandleFunc("/ping", httpHandlers.PingHandler)
 
 	// Persistence & Auth API routes

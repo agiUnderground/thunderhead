@@ -58,7 +58,17 @@ func ConceptSpaceGoroutinesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // ConceptSpaceFrameHandler handles GET /concept-space/frame?id=N: a JPEG of
-// the observation (the latest frame when id is omitted).
+// the observation (the latest frame when id is omitted). With overlay=1 the
+// frame carries what the probers saw (evidence areas per prober, and the
+// pixels they read with pixels=1); with live=1 a frame older than half a
+// second is refreshed by a full observation first, so the engine view shows
+// the screen as the engine sees it right now.
+func refreshEngineFrame(w http.ResponseWriter, r *http.Request, s *conceptspace.Space) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	rn := conceptspace.NewRunner(conceptspace.RunnerDeps{Space: s, Capture: conceptspace.HostCapture, Cursor: conceptspace.HostCursor, Windows: conceptspace.HostWindows, NoSentinel: true})
+	_ = rn.ObserveOnce(ctx, "")
+}
 func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -67,6 +77,11 @@ func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 	s, ok := conceptSpace(w)
 	if !ok {
 		return
+	}
+	if r.URL.Query().Get("live") == "1" {
+		if f := s.LatestFrame(); f == nil || time.Since(f.At) >= 500*time.Millisecond {
+			refreshEngineFrame(w, r, s)
+		}
 	}
 	obs := s.LatestFrame()
 	if id := r.URL.Query().Get("id"); id != "" {
@@ -80,7 +95,13 @@ func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "no observation yet")
 		return
 	}
-	data, err := obs.Thumbnail(960)
+	var data []byte
+	var err error
+	if r.URL.Query().Get("overlay") == "1" {
+		data, err = s.Overlay(r.URL.Query().Get("pixels") == "1")
+	} else {
+		data, err = obs.Thumbnail(960)
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -224,4 +245,122 @@ func ConceptSpaceTeachImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.Flush()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"result": "imported", "patterns": n, "dir": dir})
+}
+
+// ConceptSpaceDebugHandler handles GET /concept-space/debug: the tunables,
+// the step state, and what every prober did on the latest frame and where.
+func ConceptSpaceDebugHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Debug())
+}
+
+// ConceptSpaceDebugTunablesHandler handles POST /concept-space/debug/tunables:
+// applies and persists the tunables (identifyThreshold, hardThreshold,
+// maxAnchors, entropySpike, envLearnRate).
+func ConceptSpaceDebugTunablesHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	var t conceptspace.Tunables
+	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if err := s.SetTunables(t); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Debug())
+}
+
+// ConceptSpaceDebugStepHandler handles POST /concept-space/debug/step:
+// {"enabled":bool} turns investigation on/off; {"deny":bool} lets a waiting
+// engine take one step (deny: refuse the action it was about to take).
+func ConceptSpaceDebugStepHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+		Deny    bool  `json:"deny"`
+		Step    bool  `json:"step"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if req.Enabled != nil {
+		s.Step().Set(*req.Enabled)
+	}
+	if req.Step || req.Deny {
+		s.Step().Release(req.Deny)
+	}
+	writeJSON(w, http.StatusOK, s.Debug())
+}
+
+// ConceptSpaceDebugPixelsHandler handles POST /concept-space/debug/pixels:
+// {"record":bool} starts/stops recording the individual pixels probers read.
+func ConceptSpaceDebugPixelsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Record bool `json:"record"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	s.SetRecordPixels(req.Record)
+	writeJSON(w, http.StatusOK, s.Debug())
+}
+
+// ConceptSpaceDebugVerdictHandler handles POST /concept-space/debug/verdict:
+// the operator's judgement of an attempt ({"index":N,"success":bool,"note"}),
+// which the engine adopts as if it had verified the outcome itself.
+func ConceptSpaceDebugVerdictHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Index   int    `json:"index"`
+		Success bool   `json:"success"`
+		Note    string `json:"note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if err := s.ApplyVerdict(req.Index, req.Success, req.Note); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"result": "adopted", "index": req.Index, "success": req.Success})
 }

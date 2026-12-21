@@ -64,6 +64,9 @@ type Space struct {
 	bgChanged  []int64     // since when a known cell has been different
 	bgAnyKnown atomic.Bool // some cell is known (read without the space's lock)
 
+	step         *StepState
+	recordPixels atomic.Bool // record individual pixel reads for the overlay
+
 	current         *Episode
 	episodes        []EpisodeRecord
 	memory          *ConceptMemory
@@ -158,6 +161,7 @@ func NewSpace(store Store, env string, cfg Config) (*Space, error) {
 		statDirty:  map[string]bool{},
 		prototypes: map[string][]Prototype{},
 		memory:     NewConceptMemory(),
+		step:       &StepState{},
 	}
 	registerProbers(s)
 	if err := store.SaveCatalog(s.graph); err != nil {
@@ -203,6 +207,7 @@ func (s *Space) loadEnv() error {
 	defer s.mu.Unlock()
 	s.learned = learned
 	s.envStats = stats
+	s.applyTunableStats()
 	s.prototypes = map[string][]Prototype{}
 	for _, pt := range prototypes {
 		s.prototypes[pt.ConceptID] = append(s.prototypes[pt.ConceptID], pt)
@@ -263,6 +268,9 @@ func (s *Space) Config() Config { return s.config }
 
 // Memory returns the working concept memory and world timeline.
 func (s *Space) Memory() *ConceptMemory { return s.memory }
+
+// Step returns the investigation (step mode) switch.
+func (s *Space) Step() *StepState { return s.step }
 
 // LLMAllowed reports whether an optional LLM call may be attempted right now
 // (returns false during cooldown after a recent API failure so the engine

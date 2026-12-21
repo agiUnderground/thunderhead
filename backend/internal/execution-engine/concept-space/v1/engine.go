@@ -378,6 +378,7 @@ type RunnerDeps struct {
 // Runner drives one episode: resolve, observe, recognize, act, verify, learn.
 type Runner struct {
 	deps        RunnerDeps
+	ctx         context.Context // the task's context (steps wait on it)
 	s           *Space
 	ep          *Episode
 	seq         int
@@ -426,6 +427,9 @@ func NewRunner(deps RunnerDeps) *Runner {
 	ep := &Episode{ID: fmt.Sprintf("ep-%d", time.Now().UnixNano()), TaskID: deps.TaskID, Request: deps.Request,
 		Phase: PhaseResolve, StartedAt: time.Now(), UpdatedAt: time.Now()}
 	r := &Runner{deps: deps, s: s, ep: ep, produced: map[string]bool{}, reached: map[string]bool{}}
+	if deps.Actuator != nil {
+		r.deps.Actuator = &steppingActuator{Actuator: deps.Actuator, r: r} // every action is a step while investigating
+	}
 	s.SetCurrentEpisode(ep)
 	return r
 }
@@ -438,6 +442,7 @@ func (r *Runner) Episode() *Episode { return r.ep }
 // plan is tried on recognized instances until an expectation confirms it.
 func (r *Runner) Run(ctx context.Context) error {
 	ep := r.ep
+	r.ctx = ctx
 	if r.deps.Capture != nil && !r.deps.NoSentinel {
 		r.s.StartSentinel(r.deps.Capture, DefaultSentinelConfig())
 	}
@@ -1508,7 +1513,7 @@ func (r *Runner) wasFailed(rect Rect) bool {
 // consequence within its time window.
 func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, inst *Instance, attempt int) (bool, Attempt) {
 	r.setPhase(PhaseAct)
-	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain}
+	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain, PlanEdge: plan.EdgeID}
 	cx, cy := inst.Rect.Center()
 	sub := (*Instance)(nil)
 	r.plan = plan
@@ -2612,6 +2617,9 @@ func (r *Runner) learn(inst *Instance, att Attempt) {
 // ---- reporting helpers ------------------------------------------------------
 
 func (r *Runner) setPhase(phase string) {
+	if phase != PhaseDone && phase != PhaseIdle {
+		r.checkpoint("phase", "phase → "+phase)
+	}
 	r.ep.Phase = phase
 	r.ep.UpdatedAt = time.Now()
 }
@@ -2801,7 +2809,7 @@ func (s *Space) Snapshot(ep *Episode) *Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	snap := &Snapshot{Engine: EngineInfo{Name: EngineName, FullName: EngineFullName, Version: EngineVersion}, Env: s.env, Phase: PhaseIdle, UpdatedAt: time.Now(),
-		Concepts: s.graph.ConceptCount(), Edges: len(s.graph.Edges()), Probers: []ProberView{}, Beliefs: []BeliefView{}, Memory: s.memory.Snapshot()}
+		Concepts: s.graph.ConceptCount(), Edges: len(s.graph.Edges()), Probers: []ProberView{}, Beliefs: []BeliefView{}, Memory: s.memory.Snapshot(), Step: s.step.View()}
 	snap.Thresholds.Identify = s.config.IdentifyThreshold
 	snap.Thresholds.Hard = s.config.HardThreshold
 	if ep == nil {

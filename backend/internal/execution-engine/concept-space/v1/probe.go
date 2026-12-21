@@ -21,6 +21,9 @@ func (p *Pixels) At(x, y int) rgb {
 		return rgb{}
 	}
 	p.reads++
+	if p.obs.space != nil && p.obs.space.recordPixels.Load() {
+		p.obs.recordRead(x, y, p.prober)
+	}
 	return p.obs.Pix[y*p.obs.W+x]
 }
 

@@ -1,0 +1,97 @@
+package conceptspace
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// Investigation: every action is a step the operator lets go or denies; a
+// verdict is adopted like a verified outcome and tunables persist.
+func TestStepModeVerdictAndTunables(t *testing.T) {
+	s := newTestSpace(t)
+	st := s.Step()
+	if st.Enabled() || st.View() != nil {
+		t.Fatal("step mode must be off by default")
+	}
+	st.Set(true)
+	done := make(chan bool, 1)
+	go func() { done <- st.Wait(context.Background(), "action", "click (1,2)") }()
+	waitPaused(t, st)
+	if v := st.View(); v == nil || !v.Paused || v.Kind != "action" || v.At != "click (1,2)" {
+		t.Fatalf("step view = %+v", v)
+	}
+	if !st.Release(true) { // deny
+		t.Fatal("release while paused must succeed")
+	}
+	if <-done {
+		t.Fatal("a denied step must report false")
+	}
+	if st.Release(false) {
+		t.Fatal("nothing was waiting")
+	}
+
+	act := &fakeActuator{}
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "t", Actuator: act, NoSentinel: true})
+	ctx := context.Background()
+	go func() { waitPaused(t, st); st.Release(false) }()
+	if err := r.deps.Actuator.Click(ctx, 10, 20); err != nil || len(act.clicks) != 1 {
+		t.Fatalf("allowed click: err=%v clicks=%+v", err, act.clicks)
+	}
+	go func() { waitPaused(t, st); st.Release(true) }()
+	if err := r.deps.Actuator.Click(ctx, 30, 40); !errors.Is(err, ErrDenied) || len(act.clicks) != 1 {
+		t.Fatalf("denied click must not act: err=%v clicks=%+v", err, act.clicks)
+	}
+	st.Set(false)
+	if err := r.deps.Actuator.Click(ctx, 50, 60); err != nil || len(act.clicks) != 2 {
+		t.Fatalf("with step mode off actions run freely: err=%v clicks=%+v", err, act.clicks)
+	}
+
+	// Verdict on the target's recognition: its relation is reinforced, durably.
+	edge := s.Graph().Edges()[0]
+	s.SetCurrentEpisode(&Episode{Target: &Resolution{ConceptID: CWindow, ConceptName: "window"},
+		Chain: []*ChainItem{{EdgeID: edge.ID, Evidence: []*Evidence{{ProberID: "pixel.regions", ConceptID: CWindow}}}}})
+	if err := s.ApplyVerdict(0, true, "that is the window"); err != nil {
+		t.Fatal(err)
+	}
+	if s.learned[edge.ID].Successes != 1 {
+		t.Fatalf("verdict not learned: %+v", s.learned[edge.ID])
+	}
+	var verdict bool
+	for _, ev := range s.Memory().Snapshot().Timeline {
+		if ev.Kind == "verdict" {
+			verdict = true
+		}
+	}
+	if !verdict {
+		t.Fatal("verdict not on the world timeline")
+	}
+	if err := s.ApplyVerdict(7, false, ""); err == nil {
+		t.Fatal("unknown attempt must be refused")
+	}
+
+	// Tunables apply and persist.
+	tu := Tunables{IdentifyThreshold: 0.7, HardThreshold: 0.6, MaxAnchors: 5, EntropySpike: 0.05, EnvLearnRate: 0.3}
+	if err := s.SetTunables(tu); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Tunables(); got != tu || s.config.IdentifyThreshold != 0.7 || s.config.MaxAnchors != 5 {
+		t.Fatalf("tunables = %+v (config %+v)", got, s.config)
+	}
+	if err := s.SetTunables(Tunables{IdentifyThreshold: 2, HardThreshold: 0.5, MaxAnchors: 8, EntropySpike: 0.02, EnvLearnRate: 0.2}); err == nil {
+		t.Fatal("out-of-range tunables must be refused")
+	}
+}
+
+func waitPaused(t *testing.T, st *StepState) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if v := st.View(); v != nil && v.Paused {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("engine never paused at the step")
+}

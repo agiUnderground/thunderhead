@@ -59,7 +59,8 @@ type Attempt struct {
 	Outcome    string       `json:"outcome"` // met | missed | error
 	Note       string       `json:"note,omitempty"`
 	Chain      []*ChainItem `json:"chain,omitempty"`
-	LatencyMs  int64        `json:"latencyMs"` // action to verification
+	PlanEdge   string       `json:"planEdge,omitempty"` // the way (means edge) this attempt used; what a verdict teaches
+	LatencyMs  int64        `json:"latencyMs"`          // action to verification
 }
 
 // ExpectationState tracks one expected consequence of an action over time.
@@ -179,6 +180,7 @@ type Snapshot struct {
 	Foci       []Focus        `json:"foci,omitempty"`    // region watchers and their frequencies
 	Prototypes int            `json:"prototypes"`        // learned pixel patterns
 	Memory     *MemoryView    `json:"memory,omitempty"`  // working concept memory & world timeline
+	Step       *StepView      `json:"step,omitempty"`    // investigation: where the engine is paused
 	Thresholds struct {
 		Identify float64 `json:"identify"`
 		Hard     float64 `json:"hard"`

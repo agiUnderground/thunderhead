@@ -183,21 +183,25 @@ type Observation struct {
 	StaticOnly     bool         // run only static probers (diff probers would mistake a change for the concept)
 	DiffRef        *Observation // frame that diff probers compare against (defaults to prev)
 
-	prev        *Observation
-	space       *Space // the space this frame belongs to (its desktop image gates evidence)
-	mu          sync.Mutex
-	evidence    map[string][]*Evidence
-	runs        []ProberRun
-	ran         map[string]bool
-	seq         int
-	rng         *rand.Rand
-	profiles    map[string]*stripProfile
-	sentinel    []rgb
-	entropy     float64
-	entropyDone bool
-	reads       map[string]int
-	readTotal   int
-	thumb       []byte
+	prev          *Observation
+	space         *Space // the space this frame belongs to (its desktop image gates evidence)
+	mu            sync.Mutex
+	evidence      map[string][]*Evidence
+	runs          []ProberRun
+	ran           map[string]bool
+	seq           int
+	rng           *rand.Rand
+	profiles      map[string]*stripProfile
+	sentinel      []rgb
+	entropy       float64
+	entropyDone   bool
+	reads         map[string]int
+	readMu        sync.Mutex
+	readPoints    []readPoint // pixel reads, recorded only while the debug overlay asks for them
+	readNames     []string
+	readProberIdx map[string]uint8
+	readTotal     int
+	thumb         []byte
 }
 
 // NewObservation wraps a captured frame.

@@ -1,0 +1,586 @@
+package conceptspace
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ---- Investigation: step mode ----------------------------------------------
+
+// ErrDenied is returned by an action the operator refused at a step.
+var ErrDenied = errors.New("action denied by operator")
+
+// StepState is the investigation switch: when enabled, the engine stops at
+// every step (phase change, before every action) until the operator lets it
+// go on — or denies the action it was about to take.
+type StepState struct {
+	mu      sync.Mutex
+	enabled bool
+	at      string    // where the engine waits ("" while running)
+	kind    string    // phase | action
+	ch      chan bool // one slot: the reply to the waiting step
+}
+
+func (st *StepState) Enabled() bool {
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.enabled
+}
+
+// Set turns step mode on or off; turning it off lets a waiting engine go on.
+func (st *StepState) Set(enabled bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.enabled = enabled
+	if !enabled {
+		st.releaseLocked(false)
+	}
+}
+
+// Wait blocks at a step while step mode is on. It returns false when the
+// operator denied the action or the task ended while waiting.
+func (st *StepState) Wait(ctx context.Context, kind, note string) bool {
+	if st == nil {
+		return true
+	}
+	st.mu.Lock()
+	if !st.enabled {
+		st.mu.Unlock()
+		return true
+	}
+	ch := make(chan bool, 1)
+	st.ch, st.at, st.kind = ch, note, kind
+	st.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case deny := <-ch:
+		return !deny
+	case <-ctx.Done():
+		st.mu.Lock()
+		st.releaseLocked(false)
+		st.mu.Unlock()
+		return false
+	}
+}
+
+// Release lets a waiting engine take one step (deny: refuse the action).
+func (st *StepState) Release(deny bool) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.releaseLocked(deny)
+}
+
+func (st *StepState) releaseLocked(deny bool) bool {
+	if st.ch == nil {
+		return false
+	}
+	st.ch <- deny
+	st.at, st.kind, st.ch = "", "", nil
+	return true
+}
+
+// StepView is the step state as the UI shows it (nil when step mode is off).
+type StepView struct {
+	Enabled bool   `json:"enabled"`
+	Paused  bool   `json:"paused"`
+	Kind    string `json:"kind,omitempty"`
+	At      string `json:"at,omitempty"`
+}
+
+func (st *StepState) View() *StepView {
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.enabled {
+		return nil
+	}
+	return &StepView{Enabled: true, Paused: st.ch != nil, Kind: st.kind, At: st.at}
+}
+
+// steppingActuator wraps the host actuator so every primitive action is a
+// step: the engine waits before it, and skips it when denied.
+type steppingActuator struct {
+	Actuator
+	r *Runner
+}
+
+func (a *steppingActuator) before(what string) error {
+	if a.r.checkpoint("action", what) {
+		return nil
+	}
+	return ErrDenied
+}
+
+func (a *steppingActuator) Click(ctx context.Context, x, y int) error {
+	if err := a.before(fmt.Sprintf("click (%d,%d)", x, y)); err != nil {
+		return err
+	}
+	return a.Actuator.Click(ctx, x, y)
+}
+
+func (a *steppingActuator) DoubleClick(ctx context.Context, x, y int) error {
+	if err := a.before(fmt.Sprintf("double-click (%d,%d)", x, y)); err != nil {
+		return err
+	}
+	return a.Actuator.DoubleClick(ctx, x, y)
+}
+
+func (a *steppingActuator) RightClick(ctx context.Context, x, y int) error {
+	if err := a.before(fmt.Sprintf("right-click (%d,%d)", x, y)); err != nil {
+		return err
+	}
+	return a.Actuator.RightClick(ctx, x, y)
+}
+
+func (a *steppingActuator) MoveTo(ctx context.Context, x, y int) error {
+	if err := a.before(fmt.Sprintf("move mouse to (%d,%d)", x, y)); err != nil {
+		return err
+	}
+	return a.Actuator.MoveTo(ctx, x, y)
+}
+
+func (a *steppingActuator) TypeText(ctx context.Context, text string) error {
+	if err := a.before("type " + quoteText(text)); err != nil {
+		return err
+	}
+	return a.Actuator.TypeText(ctx, text)
+}
+
+func (a *steppingActuator) TapKey(ctx context.Context, key string, mods []string) error {
+	if err := a.before("key " + strings.Join(append(append([]string{}, mods...), key), "+")); err != nil {
+		return err
+	}
+	return a.Actuator.TapKey(ctx, key, mods)
+}
+
+func (a *steppingActuator) Scroll(ctx context.Context, x, y, amount int) error {
+	if err := a.before(fmt.Sprintf("scroll %d at (%d,%d)", amount, x, y)); err != nil {
+		return err
+	}
+	return a.Actuator.Scroll(ctx, x, y, amount)
+}
+
+func (a *steppingActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
+	if err := a.before(fmt.Sprintf("drag (%d,%d) → (%d,%d)", x, y, toX, toY)); err != nil {
+		return err
+	}
+	return a.Actuator.DragTo(ctx, x, y, toX, toY)
+}
+
+func (a *steppingActuator) Run(ctx context.Context, command string) error {
+	if err := a.before("run " + command); err != nil {
+		return err
+	}
+	return a.Actuator.Run(ctx, command)
+}
+
+func (a *steppingActuator) RunSync(ctx context.Context, command string) error {
+	if err := a.before("run (wait) " + command); err != nil {
+		return err
+	}
+	return a.Actuator.RunSync(ctx, command)
+}
+
+func quoteText(s string) string {
+	if len(s) > 40 {
+		return fmt.Sprintf("%q…", s[:40])
+	}
+	return fmt.Sprintf("%q", s)
+}
+
+// checkpoint is where the runner stops while investigation is on. It
+// publishes the pause so the UI shows the engine's state at this step.
+func (r *Runner) checkpoint(kind, note string) bool {
+	if !r.s.step.Enabled() {
+		return true
+	}
+	r.event("pause", "", "", note)
+	r.emit(true)
+	ok := r.s.step.Wait(r.ctx, kind, note)
+	if ok {
+		r.event("resume", "", "", note)
+	} else {
+		r.event("deny", "", "", note)
+	}
+	r.emit(true)
+	return ok
+}
+
+// ---- Tunables ---------------------------------------------------------------
+
+// Tunables are the configuration values that shape behavior and may be
+// tuned while the engine runs; they persist per environment.
+type Tunables struct {
+	IdentifyThreshold float64 `json:"identifyThreshold"`
+	HardThreshold     float64 `json:"hardThreshold"`
+	MaxAnchors        int     `json:"maxAnchors"`
+	EntropySpike      float64 `json:"entropySpike"`
+	EnvLearnRate      float64 `json:"envLearnRate"`
+}
+
+func tunablesOf(c Config) Tunables {
+	return Tunables{IdentifyThreshold: c.IdentifyThreshold, HardThreshold: c.HardThreshold, MaxAnchors: c.MaxAnchors, EntropySpike: c.EntropySpike, EnvLearnRate: c.EnvLearnRate}
+}
+
+// Tunables returns the live tunables.
+func (s *Space) Tunables() Tunables {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return tunablesOf(s.config)
+}
+
+// SetTunables validates, applies and persists the tunables.
+func (s *Space) SetTunables(t Tunables) error {
+	switch {
+	case t.IdentifyThreshold <= 0 || t.IdentifyThreshold > 1:
+		return fmt.Errorf("identify threshold must be in (0, 1]")
+	case t.HardThreshold <= 0 || t.HardThreshold > 1:
+		return fmt.Errorf("hard threshold must be in (0, 1]")
+	case t.MaxAnchors < 1 || t.MaxAnchors > 64:
+		return fmt.Errorf("max anchors must be 1..64")
+	case t.EntropySpike <= 0 || t.EntropySpike > 1:
+		return fmt.Errorf("entropy spike must be in (0, 1]")
+	case t.EnvLearnRate <= 0 || t.EnvLearnRate > 1:
+		return fmt.Errorf("env learn rate must be in (0, 1]")
+	}
+	s.mu.Lock()
+	s.config.IdentifyThreshold, s.config.HardThreshold = t.IdentifyThreshold, t.HardThreshold
+	s.config.MaxAnchors, s.config.EntropySpike, s.config.EnvLearnRate = t.MaxAnchors, t.EntropySpike, t.EnvLearnRate
+	for k, v := range tunableStats(t) {
+		s.envStats[k] = v
+		s.statDirty[k] = true
+	}
+	s.mu.Unlock()
+	return s.Flush()
+}
+
+// tunableStats are the env_stats keys the tunables persist under.
+func tunableStats(t Tunables) map[string]float64 {
+	return map[string]float64{
+		"cfg:identify": t.IdentifyThreshold, "cfg:hard": t.HardThreshold, "cfg:anchors": float64(t.MaxAnchors),
+		"cfg:entropy": t.EntropySpike, "cfg:learnRate": t.EnvLearnRate,
+	}
+}
+
+// applyTunableStats restores persisted tunables (called under the lock).
+func (s *Space) applyTunableStats() {
+	if v, ok := s.envStats["cfg:identify"]; ok && v > 0 && v <= 1 {
+		s.config.IdentifyThreshold = v
+	}
+	if v, ok := s.envStats["cfg:hard"]; ok && v > 0 && v <= 1 {
+		s.config.HardThreshold = v
+	}
+	if v, ok := s.envStats["cfg:anchors"]; ok && v >= 1 && v <= 64 {
+		s.config.MaxAnchors = int(v)
+	}
+	if v, ok := s.envStats["cfg:entropy"]; ok && v > 0 && v <= 1 {
+		s.config.EntropySpike = v
+	}
+	if v, ok := s.envStats["cfg:learnRate"]; ok && v > 0 && v <= 1 {
+		s.config.EnvLearnRate = v
+	}
+}
+
+// ---- What the probers did on the latest frame ------------------------------
+
+const maxReadPoints = 24000
+
+// readPoint is one pixel read by a prober (recorded only on request).
+type readPoint struct {
+	X, Y uint16
+	P    uint8
+}
+
+// recordRead remembers a pixel read for the overlay (bounded).
+func (o *Observation) recordRead(x, y int, prober string) {
+	o.readMu.Lock()
+	defer o.readMu.Unlock()
+	if len(o.readPoints) >= maxReadPoints {
+		return
+	}
+	idx, ok := o.readProberIdx[prober]
+	if !ok {
+		if len(o.readNames) >= 256 {
+			return
+		}
+		idx = uint8(len(o.readNames))
+		o.readNames = append(o.readNames, prober)
+		o.readProberIdx[prober] = idx
+	}
+	o.readPoints = append(o.readPoints, readPoint{uint16(x), uint16(y), idx})
+}
+
+// DebugProberView is what one prober did on the latest frame.
+type DebugProberView struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Desc      string `json:"description"`
+	Runs      int    `json:"runs"`
+	Pixels    int    `json:"pixels"`
+	LatencyMs int64  `json:"latencyMs"`
+	Hits      int    `json:"hits"`
+	RealTime  bool   `json:"realTime"` // runs on every delta frame
+	Color     string `json:"color"`
+	Rects     []Rect `json:"rects"` // areas its evidence covers
+}
+
+// DebugView is everything the debugging tab needs in one call.
+type DebugView struct {
+	Tunables     Tunables          `json:"tunables"`
+	Step         *StepView         `json:"step,omitempty"`
+	RecordPixels bool              `json:"recordPixels"`
+	FrameID      int64             `json:"frameId"`
+	FrameAt      time.Time         `json:"frameAt"`
+	Pixels       int               `json:"pixels"`
+	Probers      []DebugProberView `json:"probers"`
+}
+
+// Debug returns the live debugging view: what each prober did on the latest
+// frame and where, plus the step state and the tunables.
+func (s *Space) Debug() *DebugView {
+	v := &DebugView{Tunables: s.Tunables(), Step: s.step.View(), RecordPixels: s.recordPixels.Load(), Probers: []DebugProberView{}}
+	obs := s.LatestFrame()
+	if obs == nil {
+		return v
+	}
+	v.FrameID, v.FrameAt = obs.ID, obs.At
+	byID := map[string]*DebugProberView{}
+	get := func(id string) *DebugProberView {
+		if p := byID[id]; p != nil {
+			return p
+		}
+		kind, desc := "", ""
+		if pr := s.registry.Get(id); pr != nil {
+			kind, desc = pr.Kind(), pr.Desc()
+		}
+		p := &DebugProberView{ID: id, Kind: kind, Desc: desc, RealTime: isRealTimeProber(id), Color: cssColor(proberColor(id))}
+		byID[id] = p
+		v.Probers = append(v.Probers, *p)
+		return p
+	}
+	for _, run := range obs.Runs() {
+		p := get(run.ProberID)
+		p.Runs++
+		p.Pixels += run.Pixels
+		p.LatencyMs += int64(run.LatencyMs)
+		p.Hits += run.Hits
+	}
+	for _, ev := range obs.AllEvidence() {
+		if p := get(ev.ProberID); p != nil {
+			p.Rects = append(p.Rects, ev.Rect)
+		}
+	}
+	obs.readMu.Lock()
+	v.Pixels = len(obs.readPoints)
+	obs.readMu.Unlock()
+	sort.SliceStable(v.Probers, func(i, j int) bool { return v.Probers[i].Pixels > v.Probers[j].Pixels })
+	for i := range v.Probers {
+		v.Probers[i] = *byID[v.Probers[i].ID]
+	}
+	return v
+}
+
+func isRealTimeProber(id string) bool {
+	return strings.Contains(id, "delta") || strings.Contains(id, "diff") || strings.Contains(id, "entropy")
+}
+
+// SetRecordPixels turns the recording of individual pixel reads on or off.
+func (s *Space) SetRecordPixels(on bool) { s.recordPixels.Store(on) }
+
+// ---- Operator verdicts -------------------------------------------------------
+
+// ApplyVerdict adopts the operator's judgement of an attempt as if the engine
+// had verified it itself: the way of acting and the recognition chain behind
+// it are reinforced or weakened, and the change persists. Index 0 judges the
+// target's recognition only (no action).
+func (s *Space) ApplyVerdict(attemptIndex int, success bool, note string) error {
+	s.mu.RLock()
+	ep := s.current
+	s.mu.RUnlock()
+	if ep == nil {
+		return fmt.Errorf("no episode to judge")
+	}
+	var att *Attempt
+	for i := range ep.Attempts {
+		if ep.Attempts[i].Index == attemptIndex {
+			att = &ep.Attempts[i]
+			break
+		}
+	}
+	var chain []*ChainItem
+	edgeID := ""
+	switch {
+	case attemptIndex == 0:
+		chain = ep.Chain
+	case att != nil:
+		chain, edgeID = att.Chain, att.PlanEdge
+	default:
+		return fmt.Errorf("no attempt %d in this episode", attemptIndex)
+	}
+	learned := 0
+	if edgeID != "" {
+		if e, ok := s.graph.EdgeByID(edgeID); ok {
+			s.Learn(e, "", success)
+			learned++
+		}
+	}
+	for _, item := range chain {
+		if e, ok := s.graph.EdgeByID(item.EdgeID); ok {
+			s.Learn(e, "", success)
+			learned++
+		}
+		for _, ev := range item.Evidence {
+			s.RecordOutcome(ev.ProberID, ev.ConceptID, success)
+		}
+	}
+	target, name := "", ""
+	if ep.Target != nil {
+		target, name = ep.Target.ConceptID, ep.Target.ConceptName
+	}
+	verdict := "denied"
+	if success {
+		verdict = "approved"
+	}
+	if note != "" {
+		verdict += " (" + note + ")"
+	}
+	s.memory.RecordEvent("verdict", target, name, fmt.Sprintf("attempt %d %s by operator: %d relation(s) %s", attemptIndex, verdict, learned,
+		map[bool]string{true: "reinforced", false: "weakened"}[success]), 0)
+	return s.Flush()
+}
+
+// ---- Overlay: what the engine sees ------------------------------------------
+
+// Overlay renders the latest observation with every prober's evidence areas
+// outlined in its own color, and (optionally) the pixels the probers read.
+func (s *Space) Overlay(withPixels bool) ([]byte, error) {
+	obs := s.LatestFrame()
+	if obs == nil {
+		return nil, errors.New("no observation yet")
+	}
+	const maxW = 1280
+	factor := 1
+	for obs.W/factor > maxW {
+		factor++
+	}
+	var img image.Image = obs.Img
+	if factor > 1 {
+		pix, w, h := downscale(obs.Pix, obs.W, obs.H, factor)
+		img = toImage(pix, w, h)
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
+	for _, ev := range obs.AllEvidence() {
+		drawOutline(dst, scaledRect(ev.Rect, factor, w, h), proberColor(ev.ProberID))
+	}
+	if withPixels {
+		obs.readMu.Lock()
+		names := append([]string(nil), obs.readNames...)
+		pts := append([]readPoint(nil), obs.readPoints...)
+		obs.readMu.Unlock()
+		step := 1
+		for len(pts)/step > 12000 {
+			step++
+		}
+		for i := 0; i < len(pts); i += step {
+			pt := pts[i]
+			if int(pt.P) >= len(names) {
+				continue
+			}
+			x, y := int(pt.X)/factor, int(pt.Y)/factor
+			c := proberColor(names[pt.P])
+			for dy := 0; dy < 2; dy++ {
+				for dx := 0; dx < 2; dx++ {
+					if x+dx < w && y+dy < h {
+						dst.Set(x+dx, y+dy, c)
+					}
+				}
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 70}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func scaledRect(r Rect, factor, w, h int) Rect {
+	out := Rect{X0: r.X0 / factor, Y0: r.Y0 / factor, X1: max(r.X0/factor+1, r.X1/factor), Y1: max(r.Y0/factor+1, r.Y1/factor)}
+	out.X0, out.Y0 = max(0, out.X0), max(0, out.Y0)
+	out.X1, out.Y1 = min(w, out.X1), min(h, out.Y1)
+	return out
+}
+
+func drawOutline(img *image.RGBA, r Rect, c color.RGBA) {
+	if r.X1 <= r.X0 || r.Y1 <= r.Y0 {
+		return
+	}
+	for x := r.X0; x < r.X1; x++ {
+		img.Set(x, r.Y0, c)
+		img.Set(x, r.Y1-1, c)
+	}
+	for y := r.Y0; y < r.Y1; y++ {
+		img.Set(r.X0, y, c)
+		img.Set(r.X1-1, y, c)
+	}
+}
+
+// proberColor gives each prober a stable, distinct color.
+func proberColor(id string) color.RGBA {
+	h := uint32(2166136261)
+	for i := 0; i < len(id); i++ {
+		h = (h ^ uint32(id[i])) * 16777619
+	}
+	r, g, b := hueToRGB(float64(h%360)/360, 0.95, 0.6)
+	return color.RGBA{r, g, b, 0xff}
+}
+
+func cssColor(c color.RGBA) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
+
+func hueToRGB(h, s, l float64) (uint8, uint8, uint8) {
+	var q, p float64
+	if l < 0.5 {
+		q = l * (1 + s)
+	} else {
+		q = l + s - l*s
+	}
+	p = 2*l - q
+	return uint8(hue(p, q, h+1.0/3) * 255), uint8(hue(p, q, h) * 255), uint8(hue(p, q, h-1.0/3) * 255)
+}
+
+func hue(p, q, t float64) float64 {
+	if t < 0 {
+		t++
+	}
+	if t > 1 {
+		t--
+	}
+	switch {
+	case t < 1.0/6:
+		return p + (q-p)*6*t
+	case t < 0.5:
+		return q
+	case t < 2.0/3:
+		return p + (q-p)*(2.0/3-t)*6
+	}
+	return p
+}
