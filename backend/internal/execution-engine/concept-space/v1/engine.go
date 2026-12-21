@@ -390,6 +390,7 @@ type Runner struct {
 	bestPost    float64
 	bestReason  string
 	before      []*Instance     // windows identified before the action of the current attempt
+	seen        []*Instance     // everything identified on the last full observation (the on-screen summary is a capped view of it)
 	produced    map[string]bool // things already brought on screen by reaching for them
 	reached     map[string]bool // ways whose missing piece was already reached for once
 	plan        Plan            // the way of the current attempt
@@ -440,6 +441,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.deps.Capture != nil && !r.deps.NoSentinel {
 		r.s.StartSentinel(r.deps.Capture, DefaultSentinelConfig())
 	}
+	// The world timeline spans episodes: mark where this one begins so the
+	// transitions it causes can be read as a stretch between two boundaries.
+	r.s.Memory().RecordEvent("task-start", "", "", fmt.Sprintf("request: %s", ep.Request), 0)
 	r.setPhase(PhaseResolve)
 	r.subtask(1, "Resolve request → target concept", true, nil)
 	res := r.resolve(ctx)
@@ -1175,7 +1179,10 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// entropy.
 	spike := entropy >= r.s.config.EntropySpike || obs.ColorShift >= 0.08
 	if !spike && len(r.ep.OnScreen) > 0 {
-		for _, inst := range append(append([]*Instance{}, r.ep.OnScreen...), r.ep.Instances...) {
+		if len(r.seen) == 0 {
+			r.seen = r.ep.OnScreen
+		}
+		for _, inst := range append(append([]*Instance{}, r.seen...), r.ep.Instances...) {
 			inst.LastSeen = obs.At
 			inst.Confirmations++
 			inst.Posterior = round(inst.Posterior*math.Pow(0.995, float64(obs.At.Sub(inst.FirstSeen))/float64(time.Second)), 3)
@@ -1183,9 +1190,19 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		// What the environment is (probed, not seen in pixels) is re-read:
 		// the X connection may not have answered on the first frame.
 		var kept []*Instance
+		var seen []*Instance
+		pixelSeen := func(inst *Instance) bool {
+			c, ok := r.s.graph.Get(inst.ConceptID)
+			return ok && c.Kind != KindEnv && !r.envProbed(c)
+		}
 		for _, inst := range r.ep.OnScreen {
-			if c, ok := r.s.graph.Get(inst.ConceptID); ok && c.Kind != KindEnv && !r.envProbed(c) {
+			if pixelSeen(inst) {
 				kept = append(kept, inst)
+			}
+		}
+		for _, inst := range r.seen {
+			if pixelSeen(inst) {
+				seen = append(seen, inst)
 			}
 		}
 		for _, c := range r.s.graph.Concepts() {
@@ -1196,11 +1213,18 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 				if inst.Identified {
 					inst.FirstSeen, inst.LastSeen, inst.Confirmations = obs.At, obs.At, 1
 					kept = append(kept, inst)
+					seen = append(seen, inst)
 				}
 			}
 		}
 		sort.SliceStable(kept, func(i, j int) bool { return kept[i].Posterior > kept[j].Posterior })
+		sort.SliceStable(seen, func(i, j int) bool { return seen[i].Posterior > seen[j].Posterior })
 		r.ep.OnScreen = kept
+		r.seen = seen
+		// Working memory follows what is on screen even when nothing moved:
+		// last-seen times stay fresh and anything no longer identified is
+		// marked gone, so a later task does not act on a stale "present".
+		r.s.Memory().SyncObservation(obs.At, seen, r.s.graph)
 		r.event("persist", "", "", fmt.Sprintf("entropy %.3f below spike %.3f: %d active concepts kept", entropy, r.s.config.EntropySpike, len(r.ep.OnScreen)))
 		return
 	}
@@ -1216,6 +1240,11 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		}
 	}
 	sort.SliceStable(onScreen, func(i, j int) bool { return onScreen[i].Posterior > onScreen[j].Posterior })
+	// Everything identified is what working memory tracks. The on-screen
+	// summary below is only what the UI shows, capped: tracking the summary
+	// would mark every icon and label past the cap as gone on each frame
+	// and bring it back on the next, so memory could not be trusted.
+	r.seen = onScreen
 	// The summary shows the main things on screen; text lines are capped so
 	// they never push windows and buttons out of it.
 	onScreen = capKind(onScreen, "desktop.label", 4)
@@ -1226,7 +1255,7 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// Environment statistics come from frames whose probers actually ran.
 	r.s.ObserveEnv(obs)
 	// Instances seen before keep their identity and history.
-	for _, inst := range onScreen {
+	for _, inst := range r.seen {
 		inst.FirstSeen = obs.At
 		inst.LastSeen = obs.At
 		inst.Confirmations = 1
@@ -1238,7 +1267,7 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		}
 	}
 	r.ep.OnScreen = onScreen
-	r.s.Memory().SyncObservation(obs.At, onScreen, r.s.graph)
+	r.s.Memory().SyncObservation(obs.At, r.seen, r.s.graph)
 	if spike {
 		r.event("spike", "", "", fmt.Sprintf("entropy %.3f ≥ %.3f: concepts revalidated", entropy, r.s.config.EntropySpike))
 	}
@@ -1675,7 +1704,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 			if entry := r.recognize(ctx, "fm.new-folder-entry"); entry != nil && r.deps.Actuator != nil {
 				ex, ey := entry.Rect.Center()
 				actErr = r.deps.Actuator.Click(ctx, ex, ey)
-				r.event("act", entry.ConceptID, "", fmt.Sprintf("%s: %s chosen at (%d,%d)", plan.Goal, entry.ConceptName, ex, ey))
+				r.recordAction(entry.ConceptID, entry.ConceptName, fmt.Sprintf("%s: %s chosen at (%d,%d)", plan.Goal, entry.ConceptName, ex, ey))
 			} else {
 				actErr = fmt.Errorf("no Create Folder entry in the context menu")
 			}
@@ -2279,6 +2308,7 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 	if err := r.deps.Actuator.Click(ctx, fx, fy); err == nil {
 		r.s.Memory().SetFact("focused.rect", inst.ConceptID, inst.Rect, 0.95, "action", 30*time.Second)
 		r.event("act", inst.ConceptID, "focus", fmt.Sprintf("focused %s at (%d,%d)", inst.ConceptName, fx, fy))
+		r.s.Memory().RecordAction(inst.ConceptID, inst.ConceptName, fmt.Sprintf("focused %s at (%d,%d)", inst.ConceptName, fx, fy))
 		sleepCtx(ctx, 100*time.Millisecond)
 	}
 }
@@ -2318,6 +2348,7 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 		r.event("explore", "de.lock-screen", "", fmt.Sprintf("unlocking lock screen (attempt %d at %d,%d)", attempt+1, pt[0], pt[1]))
 		if r.deps.Actuator != nil {
 			_ = r.deps.Actuator.Click(ctx, pt[0], pt[1])
+			r.s.Memory().RecordAction("de.lock-screen", "lock screen", fmt.Sprintf("unlock attempt %d at (%d,%d)", attempt+1, pt[0], pt[1]))
 			sleepCtx(ctx, 400*time.Millisecond)
 			if pw := desktopPassword(); pw != "" {
 				_ = r.deps.Actuator.TypeText(ctx, pw)
@@ -2618,6 +2649,21 @@ func (r *Runner) event(typ, concept, prober, note string, nums ...int64) {
 	r.ep.UpdatedAt = time.Now()
 }
 
+// recordAction notes an action on the episode timeline and on the world
+// timeline, where it becomes the cause of the screen transitions that follow.
+func (r *Runner) recordAction(conceptID, conceptName, summary string) {
+	r.event("act", conceptID, "", summary)
+	r.s.Memory().RecordAction(conceptID, conceptName, summary)
+}
+
+// conceptName is the display name of a concept (its id when unknown).
+func (r *Runner) conceptName(id string) string {
+	if c, ok := r.s.graph.Get(id); ok && c.Name != "" {
+		return c.Name
+	}
+	return id
+}
+
 // emit publishes a snapshot (rate limited unless forced).
 func (r *Runner) emit(force bool) {
 	if r.deps.Emit == nil {
@@ -2659,6 +2705,13 @@ func (r *Runner) finish(status, msg string) error {
 	r.ep.Outcome = status
 	r.ep.Summary = msg
 	r.event(status, "", "", msg)
+	// Close the stretch this task opened on the world timeline; the events
+	// in between (appeared/moved/action/goal) then belong to it.
+	target, targetName := "", ""
+	if r.ep.Target != nil {
+		target, targetName = r.ep.Target.ConceptID, r.ep.Target.ConceptName
+	}
+	r.s.Memory().RecordEvent("task-end", target, targetName, fmt.Sprintf("%s: %s", status, msg), time.Since(r.ep.StartedAt).Milliseconds())
 	detail, _ := json.Marshal(r.ep)
 	// Everything the engine saw, thought and did during this task is kept
 	// as one file, so the whole execution can be replayed and studied later.

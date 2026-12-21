@@ -176,6 +176,101 @@ func TestConceptMemoryAndWorldTimeline(t *testing.T) {
 	}
 }
 
+// A run is bracketed on the world timeline by task-start / task-end, so the
+// transitions between them can be read as one task's doing — and the live
+// snapshot exposes that memory to the UI.
+func TestRunBracketsWorldTimeline(t *testing.T) {
+	s := newTestSpace(t)
+	rep := &fakeReporter{}
+	act := &fakeActuator{}
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "uninst", Request: "launch definitelynotinstalledxyz999", Reporter: rep, Actuator: act, NoSentinel: true,
+		Capture: func(ctx context.Context) (image.Image, error) { return newSynthScreen(1920, 1080).img, nil }, PollBase: time.Millisecond, PollMax: 2 * time.Millisecond})
+	_ = r.Run(context.Background())
+	if !strings.Contains(rep.detail, "not installed") {
+		t.Fatalf("expected the fast uninstalled-app refusal, got status=%q detail=%q", rep.status, rep.detail)
+	}
+	tl := s.Memory().Snapshot().Timeline
+	if len(tl) < 2 {
+		t.Fatalf("world timeline should hold the task boundaries, got %+v", tl)
+	}
+	if first := tl[0]; first.Kind != "task-start" || !strings.Contains(first.Summary, "definitelynotinstalledxyz999") {
+		t.Fatalf("timeline should open with task-start naming the request, got %+v", first)
+	}
+	if last := tl[len(tl)-1]; last.Kind != "task-end" || !strings.HasPrefix(last.Summary, rep.status+":") || last.DurationMs < 0 {
+		t.Fatalf("timeline should end with task-end carrying status and duration (status %q), got %+v", rep.status, last)
+	}
+	// What the panel reads: the snapshot carries the memory.
+	snap := s.Snapshot(nil)
+	if snap.Memory == nil || len(snap.Memory.Timeline) == 0 {
+		t.Fatalf("snapshot must expose working memory and its timeline, got %+v", snap.Memory)
+	}
+}
+
+// A still screen (no entropy spike) still refreshes working memory: the
+// concepts kept on screen are seen again, so their last-seen time moves.
+func TestStaticScreenRefreshesWorkingMemory(t *testing.T) {
+	s := newTestSpace(t)
+	img := newSynthScreen(1920, 1080).withPanel().withWindow(Rect{400, 200, 1200, 800}).img
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "t", Request: "open terminal", Reporter: &fakeReporter{}, Actuator: &fakeActuator{}, NoSentinel: true})
+	obs1 := s.NewObservation(img, "", image.Point{}, false, 0)
+	r.evaluateSalient(obs1)
+	before := s.Memory().Snapshot()
+	if len(before.Entities) == 0 {
+		t.Fatalf("the first full observation should track concepts: %+v", before.Entities)
+	}
+	// Same pixels, later: below the spike threshold, so concepts persist.
+	obs2 := s.NewObservation(img, "", image.Point{}, false, 0)
+	obs2.At = obs1.At.Add(5 * time.Second)
+	r.evaluateSalient(obs2)
+	if len(r.ep.OnScreen) == 0 || obs2.Entropy() >= s.config.EntropySpike {
+		t.Fatalf("expected the persist branch (kept %d, entropy %.4f ≥ spike %.4f)", len(r.ep.OnScreen), obs2.Entropy(), s.config.EntropySpike)
+	}
+	after := s.Memory().Snapshot()
+	refreshed := 0
+	for _, ent := range after.Entities {
+		if ent.State == "present" && !ent.LastSeen.Before(obs2.At) {
+			refreshed++
+		}
+	}
+	if refreshed == 0 {
+		t.Fatalf("no tracked concept was re-seen on a static screen: %+v (at %v)", after.Entities, obs2.At)
+	}
+}
+
+// Durable facts survive a restart: what was learned about the environment is
+// back in working memory when the space is opened again, without replaying
+// it as news on the timeline.
+func TestDurableFactsSurviveRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "space.db")
+	s, err := Open(path, "1920x1080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Memory().SetFact("env.de", "xfce", "xfce", 0.95, "probe", 0)
+	s.Memory().SetFact("last.opened", "program", "terminal", 0.95, "action", 0)
+	s.Memory().SetFact("focused.rect", "window", Rect{1, 1, 2, 2}, 0.9, "action", time.Minute)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path, "1920x1080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if f, ok := s2.Memory().GetFact("env.de"); !ok || f.Value != "xfce" {
+		t.Fatalf("env.de not restored: %+v (ok=%v)", f, ok)
+	}
+	if f, ok := s2.Memory().GetFact("last.opened"); !ok || f.Value != "terminal" {
+		t.Fatalf("last.opened not restored: %+v (ok=%v)", f, ok)
+	}
+	if _, ok := s2.Memory().GetFact("focused.rect"); ok {
+		t.Fatal("a short-lived fact must not be restored")
+	}
+	if tl := s2.Memory().Snapshot().Timeline; len(tl) != 0 {
+		t.Fatalf("restored knowledge is history, not news: %+v", tl)
+	}
+}
+
 func TestCoreWorkflows(t *testing.T) {
 	// 1. Launching an uninstalled app fails fast with a clear message and no UI clicks.
 	t.Run("uninstalled_app", func(t *testing.T) {

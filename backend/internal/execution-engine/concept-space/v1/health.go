@@ -91,7 +91,7 @@ func (s *Space) SelfHeal() bool {
 		s.memory.mu.Lock()
 		for k, f := range s.memory.facts {
 			if !f.ExpiresAt.IsZero() && now.After(f.ExpiresAt) {
-				delete(s.memory.facts, k)
+				s.memory.deleteFactLocked(k)
 				healed = true
 			}
 		}

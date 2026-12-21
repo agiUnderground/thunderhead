@@ -113,6 +113,13 @@ type Store interface {
 	LoadEnvStats(env string) (map[string]float64, error)
 	SaveEnvStat(env, key string, value float64) error
 
+	// Durable working-memory facts: what the engine learned about this
+	// environment that has no expiry (detected desktop, last opened program,
+	// created folder), so a restart does not start from nothing.
+	LoadFacts(env string) ([]MemoryFact, error)
+	SaveFact(env string, fact MemoryFact) error
+	DeleteFact(env, key string) error
+
 	// Prober scores from runtime outcomes and benchmarks.
 	LoadScores() ([]ProberScore, error)
 	SaveScore(s ProberScore) error

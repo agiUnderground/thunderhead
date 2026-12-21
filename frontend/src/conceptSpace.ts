@@ -203,12 +203,15 @@ export interface CSTrackedConcept {
   conceptId: string;
   conceptName: string;
   rect: CSRect;
+  prevRect?: CSRect;
   posterior: number;
   state: 'present' | 'gone';
   firstSeen: string;
   lastSeen: string;
+  lastChanged?: string;
   seenCount: number;
   label?: string;
+  meta?: Record<string, unknown>;
 }
 
 export interface CSMemoryFact {
@@ -218,6 +221,7 @@ export interface CSMemoryFact {
   confidence: number;
   source: string;
   updatedAt: string;
+  expiresAt?: string;
 }
 
 export interface CSWorldEvent {
@@ -531,8 +535,55 @@ export const normalizeSnapshot = (s: any): CSSnapshot => ({
   entropy: normalizeEntropy(s?.entropy),
   foci: list<any>(s?.foci).map(f => ({ name: str(f?.name), rect: rect(f?.rect), interval: num(f?.interval) })),
   prototypes: num(s?.prototypes),
+  memory: normalizeMemory(s?.memory),
   thresholds: { identify: num(s?.thresholds?.identify, 0.65), hard: num(s?.thresholds?.hard, 0.5) }
 });
+
+/** normalizeMemory parses the engine's working memory: tracked concepts,
+ *  session facts and the cross-episode world timeline. The panel shows the
+ *  section as empty when this is missing, so the backend's `memory` object
+ *  must be carried through verbatim. */
+const normalizeMemory = (m: any): CSMemoryView | undefined => {
+  if (!m || typeof m !== 'object') return undefined;
+  return {
+    entities: list<any>(m.entities).map(e => ({
+      id: str(e?.id),
+      conceptId: str(e?.conceptId),
+      conceptName: str(e?.conceptName),
+      rect: rect(e?.rect),
+      prevRect: e?.prevRect ? rect(e.prevRect) : undefined,
+      posterior: num(e?.posterior),
+      state: e?.state === 'gone' ? ('gone' as const) : ('present' as const),
+      firstSeen: str(e?.firstSeen),
+      lastSeen: str(e?.lastSeen),
+      lastChanged: e?.lastChanged ? str(e.lastChanged) : undefined,
+      seenCount: num(e?.seenCount),
+      label: e?.label ? String(e.label) : undefined,
+      meta: e?.meta && typeof e.meta === 'object' ? (e.meta as Record<string, unknown>) : undefined
+    })),
+    facts: list<any>(m.facts).map(f => ({
+      key: str(f?.key),
+      conceptId: f?.conceptId ? String(f.conceptId) : undefined,
+      value: f?.value,
+      confidence: num(f?.confidence),
+      source: str(f?.source),
+      updatedAt: str(f?.updatedAt),
+      expiresAt: f?.expiresAt ? str(f.expiresAt) : undefined
+    })),
+    timeline: list<any>(m.timeline).map(ev => ({
+      seq: num(ev?.seq),
+      at: str(ev?.at),
+      kind: str(ev?.kind),
+      conceptId: ev?.conceptId ? String(ev.conceptId) : undefined,
+      conceptName: ev?.conceptName ? String(ev.conceptName) : undefined,
+      entityId: ev?.entityId ? String(ev.entityId) : undefined,
+      rect: ev?.rect ? rect(ev.rect) : undefined,
+      summary: str(ev?.summary),
+      causeSeq: ev?.causeSeq != null ? num(ev.causeSeq) : undefined,
+      durationMs: ev?.durationMs != null ? num(ev.durationMs) : undefined
+    }))
+  };
+};
 
 // The snapshot's own frame is authoritative; fall back to the task's frame.
 const normalizeSnapshotFrame = (s: any): CSFrame | undefined => normalizeFrame(s?.frame ?? s?.task?.frame);

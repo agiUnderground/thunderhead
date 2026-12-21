@@ -100,4 +100,24 @@ describe('ConceptSpacePanel', () => {
     render(<ConceptSpacePanel isOpen snapshot={null} episodes={[]} busy={false} onObserve={() => {}} />);
     expect(screen.getByText('NO SESSION SELECTED')).toBeTruthy();
   });
+
+  it('shows the working memory and world timeline the engine reports', () => {
+    const withMemory = normalizeSnapshot({
+      engine: { name: 'Concept space' }, phase: 'idle',
+      memory: {
+        entities: [{ id: 'mem-1', conceptId: 'desktop.window', conceptName: 'window', rect: { x0: 100, y0: 100, x1: 700, y1: 500 }, posterior: 0.92, state: 'present', firstSeen: '2026-12-15T22:00:00Z', lastSeen: '2026-12-15T22:00:02Z', seenCount: 3 }],
+        facts: [{ key: 'env.de', value: 'xfce', confidence: 0.95, source: 'probe', updatedAt: '2026-12-15T22:00:00Z' }],
+        timeline: [
+          { seq: 1, at: '2026-12-15T22:00:00Z', kind: 'task-start', summary: 'request: open terminal' },
+          { seq: 2, at: '2026-12-15T22:00:02Z', kind: 'goal-met', conceptId: 'program', summary: 'open terminal confirmed', causeSeq: 1 }
+        ]
+      }
+    });
+    expect(withMemory.memory?.entities[0].state).toBe('present');
+    expect(withMemory.memory?.timeline[1].causeSeq).toBe(1);
+    render(<ConceptSpacePanel sessionId="s1" sessionIp="10.0.0.1" isOpen snapshot={withMemory} episodes={[]} busy={false} onObserve={() => {}} />);
+    expect(screen.getByText('1 present · 1 facts · 2 events')).toBeTruthy();
+    expect(screen.getByText('env.de')).toBeTruthy();
+    expect(screen.getByText(/open terminal confirmed/)).toBeTruthy();
+  });
 });

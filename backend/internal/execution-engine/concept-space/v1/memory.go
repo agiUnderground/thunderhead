@@ -67,6 +67,8 @@ type ConceptMemory struct {
 	mu            sync.RWMutex
 	entities      map[string]*TrackedConcept
 	facts         map[string]MemoryFact
+	factDirty     map[string]bool // durable facts to write on the next Flush
+	factRemoved   map[string]bool // durable facts dropped since the last Flush
 	timeline      []WorldEvent
 	nextEntityID  int64
 	nextEventSeq  int64
@@ -81,6 +83,8 @@ func NewConceptMemory() *ConceptMemory {
 	return &ConceptMemory{
 		entities:    map[string]*TrackedConcept{},
 		facts:       map[string]MemoryFact{},
+		factDirty:   map[string]bool{},
+		factRemoved: map[string]bool{},
 		maxEntities: 64,
 		maxTimeline: 160,
 	}
@@ -269,11 +273,19 @@ func (m *ConceptMemory) SetFact(key, conceptID string, value any, conf float64, 
 		exp = now.Add(ttl)
 	}
 	prev, existed := m.facts[key]
+	if existed && prev.ExpiresAt.IsZero() && !exp.IsZero() {
+		// A durable fact is replaced by a short-lived one: forget the stored copy.
+		m.factRemoved[key] = true
+	}
 	fact := MemoryFact{
 		Key: key, ConceptID: conceptID, Value: value,
 		Confidence: round(conf, 3), Source: source, UpdatedAt: now, ExpiresAt: exp,
 	}
 	m.facts[key] = fact
+	if exp.IsZero() {
+		m.factDirty[key] = true
+		delete(m.factRemoved, key)
+	}
 	if !existed || fmt.Sprint(prev.Value) != fmt.Sprint(value) {
 		m.appendEventLocked(WorldEvent{
 			At: now, Kind: "fact", ConceptID: conceptID,
@@ -289,7 +301,63 @@ func (m *ConceptMemory) SetFact(key, conceptID string, value any, conf float64, 
 				oldKey, oldAt = k, f.UpdatedAt
 			}
 		}
-		delete(m.facts, oldKey)
+		m.deleteFactLocked(oldKey)
+	}
+}
+
+// deleteFactLocked drops a fact and, when it was durable, schedules its
+// stored copy for removal too.
+func (m *ConceptMemory) deleteFactLocked(key string) {
+	if f, ok := m.facts[key]; ok && f.ExpiresAt.IsZero() {
+		m.factRemoved[key] = true
+	}
+	delete(m.facts, key)
+	delete(m.factDirty, key)
+}
+
+// DrainDirty returns the durable facts changed since the last call (to
+// upsert, and to delete) and forgets them, so each is written once.
+func (m *ConceptMemory) DrainDirty() (upserts []MemoryFact, removed []string) {
+	if m == nil {
+		return nil, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key := range m.factDirty {
+		if f, ok := m.facts[key]; ok && f.ExpiresAt.IsZero() {
+			upserts = append(upserts, f)
+		}
+	}
+	for key := range m.factRemoved {
+		removed = append(removed, key)
+	}
+	m.factDirty = map[string]bool{}
+	m.factRemoved = map[string]bool{}
+	return upserts, removed
+}
+
+// Restore loads durable facts back into working memory after a restart or
+// an environment change. The durable set is what the store holds, so it
+// replaces the durable facts in memory wholesale; short-lived facts are left
+// to expire on their own. Restored knowledge is history, not news: nothing
+// is appended to the timeline.
+func (m *ConceptMemory) Restore(facts []MemoryFact) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, f := range m.facts {
+		if f.ExpiresAt.IsZero() {
+			delete(m.facts, k)
+		}
+	}
+	now := time.Now()
+	for _, f := range facts {
+		if f.Key == "" || (!f.ExpiresAt.IsZero() && now.After(f.ExpiresAt)) {
+			continue
+		}
+		m.facts[f.Key] = f
 	}
 }
 

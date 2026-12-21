@@ -195,6 +195,10 @@ func (s *Space) loadEnv() error {
 	if err != nil {
 		return err
 	}
+	facts, err := s.store.LoadFacts(s.env)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.learned = learned
@@ -208,6 +212,8 @@ func (s *Space) loadEnv() error {
 			s.scores[scoreKey(sc.ProberID, sc.ConceptID, sc.Source)] = sc
 		}
 	}
+	// What the engine durably knew about this environment comes back with it.
+	s.memory.Restore(facts)
 	return nil
 }
 
@@ -708,6 +714,7 @@ func (s *Space) Flush() error {
 	if s.store == nil || env == "" {
 		return nil
 	}
+	upserts, removed := s.memory.DrainDirty()
 	for k, l := range learned {
 		if err := s.store.SaveLearned(env, k, l); err != nil {
 			return err
@@ -720,6 +727,16 @@ func (s *Space) Flush() error {
 	}
 	for _, sc := range scores {
 		if err := s.store.SaveScore(sc); err != nil {
+			return err
+		}
+	}
+	for _, key := range removed {
+		if err := s.store.DeleteFact(env, key); err != nil {
+			return err
+		}
+	}
+	for _, f := range upserts {
+		if err := s.store.SaveFact(env, f); err != nil {
 			return err
 		}
 	}

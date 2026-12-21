@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS env_stats (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (env, key)
 );
+CREATE TABLE IF NOT EXISTS facts (
+	env TEXT NOT NULL,
+	key TEXT NOT NULL,
+	fact TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (env, key)
+);
 CREATE TABLE IF NOT EXISTS prober_scores (
 	prober_id TEXT NOT NULL,
 	concept_id TEXT NOT NULL,
@@ -241,6 +248,50 @@ func (s *SQLiteStore) SaveEnvStat(env, key string, value float64) error {
 	_, err := s.db.Exec(`INSERT INTO env_stats(env,key,value,updated_at) VALUES(?,?,?,?)
 		ON CONFLICT(env,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
 		env, key, value, time.Now().Unix())
+	return err
+}
+
+// LoadFacts returns the durable (non-expired) working-memory facts of an
+// environment. A row that no longer parses is skipped rather than failing
+// the whole open: one bad fact must not keep the engine from starting.
+func (s *SQLiteStore) LoadFacts(env string) ([]MemoryFact, error) {
+	rows, err := s.db.Query(`SELECT fact FROM facts WHERE env=?`, env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MemoryFact
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var f MemoryFact
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			continue
+		}
+		if f.Key != "" && (f.ExpiresAt.IsZero() || time.Now().Before(f.ExpiresAt)) {
+			out = append(out, f)
+		}
+	}
+	return out, rows.Err()
+}
+
+// SaveFact upserts one durable fact.
+func (s *SQLiteStore) SaveFact(env string, f MemoryFact) error {
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO facts(env,key,fact,updated_at) VALUES(?,?,?,?)
+		ON CONFLICT(env,key) DO UPDATE SET fact=excluded.fact, updated_at=excluded.updated_at`,
+		env, f.Key, string(raw), time.Now().Unix())
+	return err
+}
+
+// DeleteFact forgets one durable fact.
+func (s *SQLiteStore) DeleteFact(env, key string) error {
+	_, err := s.db.Exec(`DELETE FROM facts WHERE env=? AND key=?`, env, key)
 	return err
 }
 

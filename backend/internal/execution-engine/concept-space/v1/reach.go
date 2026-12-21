@@ -178,7 +178,7 @@ func (r *Runner) closeAfter(ctx context.Context, plan Plan) {
 		if key == "" {
 			continue
 		}
-		r.event("act", t, "", fmt.Sprintf("close: %s", key))
+		r.recordAction(t, r.conceptName(t), fmt.Sprintf("close %s: %s", r.conceptName(t), key))
 		_ = r.deps.Actuator.TapKey(ctx, key, mods)
 		sleepCtx(ctx, 400*time.Millisecond)
 		r.failed = nil
@@ -256,6 +256,7 @@ func commandBinary(cmd string) string {
 	}
 	return ""
 }
+
 // likely first: the target's (and action's) `done-by` edges, prioritized by
 // whether the command's binary is actually installed on this machine and
 // whether it matches the active desktop environment.
