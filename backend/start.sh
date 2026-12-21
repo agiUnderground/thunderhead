@@ -35,13 +35,15 @@ cleanup() {
 # Set trap to cleanup on exit
 trap cleanup SIGTERM SIGINT
 
-# The app binary: a shared /app/bin/main (rebuilt on every source change by
+# The live binary: a shared /app/bin/main (rebuilt on every source change by
 # the dev watcher, see docker-compose.dev.yml) wins over the one baked into
-# the image at build time.
-BIN=/app/bin/main
-[ -x "$BIN" ] || BIN=/app/main
+# the image. It may not exist yet at container start (the first build takes a
+# moment): the baked one runs until it appears, and the app switches over.
+LIVE=/app/bin/main
 
 run_app() {
+    local BIN="$LIVE"
+    [ -x "$BIN" ] || BIN=/app/main
     "$BIN" \
       -ip=${BIND_IP:-} \
       -port=${PORT:-8080} \
@@ -54,13 +56,13 @@ run_app() {
       -base-url=${BASE_URL:-} &
     APP_PID=$!
     local stamp now
-    stamp=$(stat -c %y "$BIN" 2>/dev/null || echo 0)
-    # While the app runs, watch the binary: a new build restarts the app only.
+    stamp=$(stat -c %y "$LIVE" 2>/dev/null || echo none)
+    # While the app runs, watch the live binary: a new build restarts the app only.
     while kill -0 "$APP_PID" 2>/dev/null; do
         sleep 1
-        now=$(stat -c %y "$BIN" 2>/dev/null || echo 0)
+        now=$(stat -c %y "$LIVE" 2>/dev/null || echo none)
         if [ "$now" != "$stamp" ]; then
-            echo "backend binary changed: restarting $BIN"
+            echo "backend binary changed: restarting ($BIN → $LIVE)"
             kill "$APP_PID" 2>/dev/null
             wait "$APP_PID" 2>/dev/null
             return

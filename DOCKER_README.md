@@ -330,3 +330,11 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 A plain `docker compose up -d` (without the override) goes back to the built
 images; the first in-container CGO build takes a minute or two, later builds
 seconds (Go caches live in the `backend-go-*` volumes).
+
+### Resolvers
+
+Every compose service uses `1.1.1.1` and `9.9.9.9` (`dns:` in `docker-compose.yml`;
+disposable copies inherit the backend's list). Image **builds** take their
+resolvers from the Docker daemon, so the same servers are set there too:
+`/etc/docker/daemon.json` → `{"dns": ["1.1.1.1", "9.9.9.9"]}` (restart Docker
+after changing it). Without it, builds resolve through the host's flaky chain.
