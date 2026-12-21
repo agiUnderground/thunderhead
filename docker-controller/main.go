@@ -98,6 +98,7 @@ type containerInspect struct {
 	// a disposable copy resolves through the same servers. Without them Docker
 	// would hand the copy the host's own resolver chain.
 	HostConfig struct {
+		Binds      []string `json:"Binds"`
 		Dns        []string `json:"Dns"`
 		DnsSearch  []string `json:"DnsSearch"`
 		DnsOptions []string `json:"DnsOptions"`
@@ -500,6 +501,31 @@ func chooseImage(src *containerInspect, imageExists func(string) bool) (string, 
 // attached to the compose network, with a private /data volume. seedConfig,
 // when not empty, is written into that volume, at the path where the template
 // itself keeps its config file, before the container starts.
+// sharedBinds are the template's bind mounts that disposable copies share.
+// The template names them by container path in SHARED_MOUNTS (comma
+// separated), e.g. /app/bin: the live-reloaded server binary, so copies run
+// what the main container runs instead of the one baked into the image.
+func sharedBinds(src *containerInspect) []string {
+	shared := map[string]bool{}
+	for _, e := range src.Config.Env {
+		if v, ok := strings.CutPrefix(e, "SHARED_MOUNTS="); ok {
+			for _, t := range strings.Split(v, ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					shared[t] = true
+				}
+			}
+		}
+	}
+	var out []string
+	for _, b := range src.HostConfig.Binds {
+		parts := strings.Split(b, ":")
+		if len(parts) >= 2 && shared[parts[1]] {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, owner, image string, seedConfig []byte) (*containerInspect, error) {
 	body := map[string]any{
 		"Image":      image,
@@ -513,10 +539,10 @@ func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, 
 			"PidsLimit": pidsLimit,
 			// Never throttle CPU via cgroups; give desktop apps (KDE/Qt/X11)
 			// generous /dev/shm (512 MiB instead of Docker's 64 MiB default).
-			"NanoCpus":  int64(0),
-			"CpuQuota":  int64(0),
-			"ShmSize":   int64(512 << 20),
-			"Binds":     []string{name + ":/data"},
+			"NanoCpus": int64(0),
+			"CpuQuota": int64(0),
+			"ShmSize":  int64(512 << 20),
+			"Binds":    append([]string{name + ":/data"}, sharedBinds(src)...),
 			// Same resolvers as the template (e.g. compose dns: 1.1.1.1 ...).
 			// Every desktop is created by this one function, so Xfce and KDE
 			// copies resolve identically.

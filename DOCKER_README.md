@@ -303,3 +303,30 @@ docker build --no-cache -t useless-agent .
 - The Go binary is compiled during the build process and installed to `/app/useless-agent`
 - The container uses a simple startup script to manage Xvfb and XFCE processes
 - No special privileges are required to run this container
+
+## Live reload (development)
+
+`docker-compose.dev.yml` bind-mounts the sources so edits show up without
+rebuilding images or restarting compose:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+- **Frontend**: Vite's dev server with hot reload.
+- **Backend**: the `dev` image stage runs `dev-build.sh`, which rebuilds the Go
+  server into the shared `backend-bin` volume (`/app/bin/main`) on every change
+  in `backend/`. The container's `start.sh` runs the app under a supervisor:
+  when the binary changes (or the app exits) only the app is restarted; Xvfb
+  and the desktop keep running. Build errors are printed in `docker compose
+  logs -f backend` and the previous binary keeps serving.
+- **Disposable containers**: the backend container sets `SHARED_MOUNTS=/app/bin`,
+  so docker-controller gives every disposable copy the same `backend-bin`
+  volume (KDE copies included, when built from a dev backend). Their own
+  supervisor restarts their app when the binary changes. Copies created
+  before a change pick the new binary up the same way; copies created before
+  enabling the dev override have no such mount and need to be recreated.
+
+A plain `docker compose up -d` (without the override) goes back to the built
+images; the first in-container CGO build takes a minute or two, later builds
+seconds (Go caches live in the `backend-go-*` volumes).

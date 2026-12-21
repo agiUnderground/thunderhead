@@ -46,7 +46,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -trimpath -ldflags="-s -w" -o /app/main ./cmd/server
 
 # Runtime stage
-FROM ubuntu:26.04
+FROM ubuntu:26.04 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV DISPLAY=:2
@@ -79,55 +79,10 @@ ENV DATA_DIR=/data
 ENV CONFIG_PATH=/data/config.json
 ENV ARTIFACTS_DIR=/data/artifacts
 
-# Create a startup script (before copying binary so this layer stays cached)
-RUN echo '#!/bin/bash\n\
-# Ensure persistent storage directories exist\n\
-mkdir -p "${DATA_DIR:-/data}/logs" "${ARTIFACTS_DIR:-/data/artifacts}"\n\
-\n\
-# Clean up stale Xvfb lock/socket from previous runs\n\
-rm -f /tmp/.X2-lock /tmp/.X11-unix/X2\n\
-\n\
-# Start Xvfb in background\n\
-Xvfb :2 -screen 0 1920x1080x24 &\n\
-XVFB_PID=$!\n\
-\n\
-# Wait for Xvfb to start\n\
-sleep 3\n\
-\n\
-# Start the desktop in background (Xfce by default, KDE Plasma when DESKTOP=kde)\n\
-if [ "${DESKTOP:-xfce}" = "kde" ]; then\n\
-  DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startplasma-x11 &\n\
-else\n\
-  DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startxfce4 &\n\
-fi\n\
-XFCE_PID=$!\n\
-\n\
-# Wait for XFCE to start\n\
-sleep 5\n\
-\n\
-# Function to cleanup background processes\n\
-cleanup() {\n\
-    echo "Cleaning up..."\n\
-    kill $XVFB_PID 2>/dev/null\n\
-    kill $XFCE_PID 2>/dev/null\n\
-    exit 0\n\
-}\n\
-\n\
-# Set trap to cleanup on exit\n\
-trap cleanup SIGTERM SIGINT\n\
-\n\
-# Start the application with command-line arguments and persistent storage\n\
-./main \\\n\
-  -ip=${BIND_IP:-} \\\n\
-  -port=${PORT:-8080} \\\n\
-  -display=${DISPLAY:-:2} \\\n\
-  -data-dir=${DATA_DIR:-/data} \\\n\
-  -config=${CONFIG_PATH:-/data/config.json} \\\n\
-  -provider=${PROVIDER:-} \\\n\
-  -key=${API_KEY:-} \\\n\
-  -model=${MODEL:-} \\\n\
-  -base-url=${BASE_URL:-}' > /app/start.sh && \
-chmod +x /app/start.sh
+# Startup script: Xvfb + desktop, then the app under a supervisor that restarts
+# only the app when its binary changes or it exits.
+COPY start.sh /app/start.sh
+RUN chmod +x /app/start.sh
 
 # Copy compiled binary from builder stage
 COPY --from=builder /app/main /app/main
@@ -135,3 +90,16 @@ COPY --from=builder /app/main /app/main
 EXPOSE 8080
 
 ENTRYPOINT ["/app/start.sh"]
+
+# Development stage: the runtime image plus the Go toolchain, so the source
+# tree mounted at /src is rebuilt into the shared /app/bin volume on every
+# change and the app restarted (see docker-compose.dev.yml). Disposable
+# containers share that volume and follow along.
+FROM runtime AS dev
+
+ENV DEBIAN_FRONTEND=noninteractive GOPATH=/go
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked     --mount=type=cache,target=/var/lib/apt,sharing=locked     apt-get update && apt-get install -y --no-install-recommends     build-essential git inotify-tools     libleptonica-dev libtesseract-dev libx11-dev libxrandr-dev libxtst-dev libxi-dev
+RUN curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
+ENV PATH=/usr/local/go/bin:$GOPATH/bin:$PATH
+COPY dev-build.sh dev-entry.sh /app/
+ENTRYPOINT ["/app/dev-entry.sh"]

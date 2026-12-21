@@ -1,0 +1,78 @@
+#!/bin/bash
+# Ensure persistent storage directories exist
+mkdir -p "${DATA_DIR:-/data}/logs" "${ARTIFACTS_DIR:-/data/artifacts}"
+
+# Clean up stale Xvfb lock/socket from previous runs
+rm -f /tmp/.X2-lock /tmp/.X11-unix/X2
+
+# Start Xvfb in background
+Xvfb :2 -screen 0 1920x1080x24 &
+XVFB_PID=$!
+
+# Wait for Xvfb to start
+sleep 3
+
+# Start the desktop in background (Xfce by default, KDE Plasma when DESKTOP=kde)
+if [ "${DESKTOP:-xfce}" = "kde" ]; then
+  DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startplasma-x11 &
+else
+  DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startxfce4 &
+fi
+DESKTOP_PID=$!
+
+# Wait for the desktop to start
+sleep 5
+
+APP_PID=""
+cleanup() {
+    echo "Cleaning up..."
+    kill $APP_PID 2>/dev/null
+    kill $XVFB_PID 2>/dev/null
+    kill $DESKTOP_PID 2>/dev/null
+    exit 0
+}
+
+# Set trap to cleanup on exit
+trap cleanup SIGTERM SIGINT
+
+# The app binary: a shared /app/bin/main (rebuilt on every source change by
+# the dev watcher, see docker-compose.dev.yml) wins over the one baked into
+# the image at build time.
+BIN=/app/bin/main
+[ -x "$BIN" ] || BIN=/app/main
+
+run_app() {
+    "$BIN" \
+      -ip=${BIND_IP:-} \
+      -port=${PORT:-8080} \
+      -display=${DISPLAY:-:2} \
+      -data-dir=${DATA_DIR:-/data} \
+      -config=${CONFIG_PATH:-/data/config.json} \
+      -provider=${PROVIDER:-} \
+      -key=${API_KEY:-} \
+      -model=${MODEL:-} \
+      -base-url=${BASE_URL:-} &
+    APP_PID=$!
+    local stamp now
+    stamp=$(stat -c %y "$BIN" 2>/dev/null || echo 0)
+    # While the app runs, watch the binary: a new build restarts the app only.
+    while kill -0 "$APP_PID" 2>/dev/null; do
+        sleep 1
+        now=$(stat -c %y "$BIN" 2>/dev/null || echo 0)
+        if [ "$now" != "$stamp" ]; then
+            echo "backend binary changed: restarting $BIN"
+            kill "$APP_PID" 2>/dev/null
+            wait "$APP_PID" 2>/dev/null
+            return
+        fi
+    done
+}
+
+# The desktop stays up for the life of the container; only the app is
+# (re)started — after a crash, or after a new binary landed.
+while true; do
+    run_app
+    wait "$APP_PID" 2>/dev/null
+    echo "backend exited; restarting in 1s"
+    sleep 1
+done

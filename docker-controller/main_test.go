@@ -148,3 +148,19 @@ func TestChooseImageReportsMissingImage(t *testing.T) {
 		t.Fatal("expected an error when no image is available")
 	}
 }
+
+// Disposable copies share the mounts the template names in SHARED_MOUNTS
+// (the live binary) and nothing else of its bind mounts.
+func TestSharedBinds(t *testing.T) {
+	src := &containerInspect{}
+	src.Config.Env = []string{"SHARED_MOUNTS=/app/bin, /x", "OTHER=1"}
+	src.HostConfig.Binds = []string{"proj_backend-bin:/app/bin", "/tmp/.X11-unix:/tmp/.X11-unix", "v:/x:ro"}
+	got := sharedBinds(src)
+	if len(got) != 2 || got[0] != "proj_backend-bin:/app/bin" || got[1] != "v:/x:ro" {
+		t.Fatalf("sharedBinds = %q", got)
+	}
+	src.Config.Env = nil
+	if got := sharedBinds(src); len(got) != 0 {
+		t.Fatalf("without SHARED_MOUNTS nothing is shared, got %q", got)
+	}
+}

@@ -1,8 +1,15 @@
-# Development override: the frontend runs Vite's dev server with hot reload and
-# the source directory bind-mounted, so edits show up in the browser instantly
-# without rebuilding the image:
-#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d frontend
-# (A plain `docker compose up -d frontend` goes back to the built image.)
+# Development override: sources are bind-mounted and rebuilt on change, so
+# edits show up without rebuilding images or restarting compose:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+# (A plain `docker compose up -d` goes back to the built images.)
+#
+#  - frontend: Vite's dev server with hot reload.
+#  - backend: the `dev` image stage runs a watcher that rebuilds the Go
+#    server into the shared `backend-bin` volume on every change; the
+#    container's supervisor restarts only the app (the desktop stays up).
+#    Disposable containers created by docker-controller mount the same
+#    volume (SHARED_MOUNTS), so they run the new binary as soon as they
+#    (re)start their app — see DOCKER_README.md.
 services:
   frontend:
     build: !reset []
@@ -14,5 +21,22 @@ services:
       - frontend-node-modules:/app/node_modules
     environment:
       - CHOKIDAR_USEPOLLING=1
+
+  backend:
+    build:
+      target: dev
+    environment:
+      # Bind mounts of this container that disposable copies share: the
+      # live-reloaded server binary.
+      - SHARED_MOUNTS=/app/bin
+    volumes:
+      - ./backend:/src:ro
+      - backend-bin:/app/bin
+      - backend-go-mod:/go/pkg/mod
+      - backend-go-build:/root/.cache/go-build
+
 volumes:
   frontend-node-modules:
+  backend-bin:
+  backend-go-mod:
+  backend-go-build:
