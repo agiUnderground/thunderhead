@@ -358,6 +358,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [conceptEpisodes, setConceptEpisodes] = useState<CSEpisodeRecord[]>([]);
   const [conceptError, setConceptError] = useState<string | null>(null);
   const [conceptBusy, setConceptBusy] = useState(false);
+  const [notAGI, setNotAGI] = useState(false);
   const [internalActiveTab, setInternalActiveTab] = useState('execution');
   const activeTab = externalActiveTab || internalActiveTab;
 
@@ -461,6 +462,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
         setConceptSnapshot(prev => prev && prev.updatedAt >= state.snapshot.updatedAt ? prev : state.snapshot);
         setConceptEpisodes(state.episodes);
         setConceptError(null);
+        fetch(CONFIG.getHttpUrl(targetHost, 'concept-space/debug')).then(r => r.json()).then((d: any) => setNotAGI(!!d?.notAGI)).catch(() => {});
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || (error as Error)?.name === 'AbortError') return;
@@ -1056,6 +1058,12 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   error={conceptError}
                   busy={conceptBusy}
                   onObserve={handleConceptObserve}
+                  notAGI={notAGI}
+                  onToggleNotAGI={on => {
+                    setNotAGI(on);
+                    const host = selectedSessionIp || selectedSessionId;
+                    if (host) fetch(CONFIG.getHttpUrl(host, 'concept-space/debug/not-agi'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) }).catch(() => setNotAGI(!on));
+                  }}
                   onTeach={handleConceptTeach}
                   onImportExamples={handleConceptImport}
                 />

@@ -337,6 +337,32 @@ func ConceptSpaceDebugPixelsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Debug())
 }
 
+// ConceptSpaceDebugNotAGIHandler handles POST /concept-space/debug/not-agi:
+// {"on":bool} — the engine uses the desktop's own window list (X11 API,
+// wmctrl, xdotool) as ground truth to tune its pixel window detection.
+func ConceptSpaceDebugNotAGIHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		On bool `json:"on"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if err := s.SetNotAGI(req.On); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Debug())
+}
+
 // ConceptSpaceDebugVerdictHandler handles POST /concept-space/debug/verdict:
 // the operator's judgement of an attempt ({"index":N,"success":bool,"note"}),
 // which the engine adopts as if it had verified the outcome itself.

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/xgb"
@@ -127,4 +129,72 @@ func x11WindowType(conn *xgb.Conn, win xproto.Window) string {
 		return "normal"
 	}
 	return strings.ToLower(strings.TrimPrefix(name.Name, "_NET_WM_WINDOW_TYPE_"))
+}
+
+// x11WindowsCLI lists the visible windows the way Xfce's own tools do:
+// `wmctrl -lGx` (id desktop x y w h host class title), falling back to
+// `xdotool search --onlyvisible` per window. Empty when the tools are absent.
+func x11WindowsCLI(display string) []x11Window {
+	env := append(os.Environ(), "DISPLAY="+display)
+	run := func(name string, args ...string) ([]byte, error) {
+		cmd := exec.Command(name, args...)
+		cmd.Env = env
+		return cmd.Output()
+	}
+	var out []x11Window
+	if rows, err := run("wmctrl", "-lGx"); err == nil {
+		for _, line := range strings.Split(string(rows), "\n") {
+			f := strings.Fields(line)
+			if len(f) < 9 {
+				continue
+			}
+			x, _ := strconv.Atoi(f[2])
+			y, _ := strconv.Atoi(f[3])
+			w, _ := strconv.Atoi(f[4])
+			h, _ := strconv.Atoi(f[5])
+			if w <= 0 || h <= 0 {
+				continue
+			}
+			out = append(out, x11Window{Title: strings.Join(f[8:], " "), Class: f[7], Type: "normal", X: x, Y: y, Width: w, Height: h})
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	ids, err := run("xdotool", "search", "--onlyvisible", "--name", ".")
+	if err != nil {
+		return nil
+	}
+	for n, id := range strings.Fields(string(ids)) {
+		if n >= 40 {
+			break
+		}
+		g, err := run("xdotool", "getwindowgeometry", "--shell", id)
+		if err != nil {
+			continue
+		}
+		var w x11Window
+		for _, kv := range strings.Split(string(g), "\n") {
+			k, v, _ := strings.Cut(kv, "=")
+			switch k {
+			case "X":
+				w.X, _ = strconv.Atoi(v)
+			case "Y":
+				w.Y, _ = strconv.Atoi(v)
+			case "WIDTH":
+				w.Width, _ = strconv.Atoi(v)
+			case "HEIGHT":
+				w.Height, _ = strconv.Atoi(v)
+			}
+		}
+		if w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if t, err := run("xdotool", "getwindowname", id); err == nil {
+			w.Title = strings.TrimSpace(string(t))
+		}
+		w.Type = "normal"
+		out = append(out, w)
+	}
+	return out
 }

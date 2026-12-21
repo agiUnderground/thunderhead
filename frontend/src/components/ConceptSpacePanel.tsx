@@ -40,6 +40,9 @@ interface ConceptSpacePanelProps {
   error?: string | null;
   busy: boolean;
   onObserve: (concept?: string) => void;
+  /** "Not AGI": the desktop's own window list (X11 API, wmctrl, xdotool) tunes the pixel detector. */
+  notAGI?: boolean;
+  onToggleNotAGI?: (on: boolean) => void;
   /** Stores the pixel pattern of a rect of the last observation as a concept's example. Resolves with an error message or null. */
   onTeach?: (concept: string, rect: CSRect) => Promise<string | null>;
   /** Learns from the labeled examples in the samples directory. Resolves with an error message or null. */
@@ -350,6 +353,11 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
             <span>hard ≥ {fmtP(snapshot?.thresholds.hard ?? 0.5)}</span>
           </div>
         </div>
+        {onToggleNotAGI && (
+          <label className="cs-btn cs-toggle" title="Use the desktop's own window list (X11 API, wmctrl, xdotool: count, titles, geometry) as ground truth: every real window teaches and scores the pixel detector, so windows are detected reliably with this off — after a reboot too">
+            <input type="checkbox" checked={!!notAGI} onChange={e => onToggleNotAGI(e.target.checked)} /> not AGI
+          </label>
+        )}
         <button type="button" className="cs-btn" disabled={busy || !targetHost} onClick={() => onObserve()} title="Capture the screen once and recognize every salient concept (no action)">
           {busy ? 'OBSERVING…' : 'OBSERVE NOW'}
         </button>
