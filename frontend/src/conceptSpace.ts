@@ -243,6 +243,14 @@ export interface CSMemoryView {
   timeline: CSWorldEvent[];
 }
 
+/** Investigation (step mode): where the engine is paused. */
+export interface CSStepView {
+  enabled: boolean;
+  paused: boolean;
+  kind?: string; // phase | action
+  at?: string; // what it is about to do
+}
+
 export interface CSSnapshot {
   engine: { name: string; fullName: string; version: string };
   env: string;
@@ -259,6 +267,7 @@ export interface CSSnapshot {
   foci?: CSFocus[];
   prototypes?: number;
   memory?: CSMemoryView;
+  step?: CSStepView;
   thresholds: { identify: number; hard: number };
 }
 
@@ -536,6 +545,7 @@ export const normalizeSnapshot = (s: any): CSSnapshot => ({
   foci: list<any>(s?.foci).map(f => ({ name: str(f?.name), rect: rect(f?.rect), interval: num(f?.interval) })),
   prototypes: num(s?.prototypes),
   memory: normalizeMemory(s?.memory),
+  step: s?.step?.enabled ? { enabled: true, paused: !!s.step.paused, kind: s.step.kind ? String(s.step.kind) : undefined, at: s.step.at ? String(s.step.at) : undefined } : undefined,
   thresholds: { identify: num(s?.thresholds?.identify, 0.65), hard: num(s?.thresholds?.hard, 0.5) }
 });
 

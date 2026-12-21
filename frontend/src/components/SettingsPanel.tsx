@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { CONFIG } from '../config';
 import ConceptSpacePanel from './ConceptSpacePanel';
 import { CSSnapshot, CSEpisodeRecord, isConceptSpaceEngine, normalizeSnapshot, normalizeState } from '../conceptSpace';
+import EngineDebugPanel from './EngineDebugPanel';
 import './SettingsPanel.css';
 
 interface SettingsPanelProps {
@@ -445,7 +446,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
   // -------------------------------------------------------------------------
 
   useEffect(() => {
-    if (!isOpen || activeTab !== 'execution' || !conceptSpace) return;
+    if (!isOpen || (activeTab !== 'execution' && activeTab !== 'debug') || !conceptSpace) return;
     const targetHost = selectedSessionIp || selectedSessionId;
     if (!targetHost) return;
     const controller = new AbortController();
@@ -975,6 +976,15 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
           >
             Notifications
           </button>
+          {conceptSpace && (
+            <button
+              className={`settings-tab ${activeTab === 'debug' ? 'active' : ''}`}
+              onClick={() => handleTabChange('debug')}
+              data-tab="debug"
+            >
+              Engine debug
+            </button>
+          )}
         </div>
 
         <div className="settings-content">
@@ -1053,6 +1063,10 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 renderTimeline()
               )}
             </div>
+          </div>
+
+          <div className={`settings-tab-content ${activeTab === 'debug' ? 'active' : ''}`} id="debug-tab">
+            <EngineDebugPanel targetHost={selectedSessionIp || selectedSessionId} snapshot={conceptSnapshot} />
           </div>
 
           <div className={`settings-tab-content ${activeTab === 'logs' ? 'active' : ''}`} id="logs-tab">

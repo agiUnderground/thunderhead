@@ -1,0 +1,47 @@
+/* Engine debugging tab (settings): investigation, verdicts, tunables, probers. */
+.engine-debug { padding: 12px 0; color: #e6e9ef; }
+.engine-debug .cs-section { margin-bottom: 10px; }
+.engine-debug .cs-section-body { display: flex; flex-direction: column; gap: 8px; }
+.dbg-error { color: #e66; font-size: 11px; }
+
+.dbg-toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; }
+.dbg-toggle input { display: none; }
+.dbg-switch { width: 30px; height: 16px; border-radius: 8px; background: #3a4150; position: relative; flex: none; transition: background .15s; }
+.dbg-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: left .15s; }
+.dbg-toggle input:checked + .dbg-switch { background: #5fd3a0; }
+.dbg-toggle input:checked + .dbg-switch::after { left: 16px; }
+.dbg-toggle-label { font-size: 12px; }
+
+.dbg-stepbox { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #3a4150; border-radius: 6px; background: #141821; }
+.dbg-stepnote { flex: 1; min-width: 200px; }
+.dbg-stepbtns { display: flex; gap: 6px; flex-wrap: wrap; }
+.dbg-btn { font: inherit; font-size: 11px; color: #e6e9ef; background: #232a36; border: 1px solid #3a4150; border-radius: 5px; padding: 4px 10px; cursor: pointer; }
+.dbg-btn:hover { background: #2c3442; }
+.dbg-btn:disabled { opacity: .45; cursor: default; }
+.dbg-btn.is-ok { border-color: #2f8f6a; color: #8fe3bd; }
+.dbg-btn.is-bad { border-color: #8f3a3a; color: #f0a0a0; }
+.dbg-verdict { display: inline-flex; gap: 4px; }
+
+.dbg-grid { display: grid; grid-template-columns: 1fr; gap: 4px; }
+.dbg-tunables { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; }
+.dbg-tunables label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #9aa3b2; }
+.dbg-tunables input, .dbg-tunables .dbg-btn { font: inherit; font-size: 12px; color: #e6e9ef; background: #141821; border: 1px solid #3a4150; border-radius: 5px; padding: 4px 6px; width: 90px; }
+.dbg-tunables .dbg-btn { width: auto; align-self: end; }
+
+.dbg-timeline { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
+.dbg-timeline li { font-size: 11px; }
+
+.dbg-probers { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.dbg-overlay-wrap { position: relative; width: 100%; border: 1px solid #3a4150; border-radius: 6px; overflow: hidden; background: #000; min-height: 60px; }
+.dbg-overlay-img { display: block; width: 100%; height: auto; }
+.dbg-rect { position: absolute; border: 1px solid; pointer-events: none; box-sizing: border-box; }
+.dbg-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.engine-debug .cs-table tr { cursor: pointer; }
+.engine-debug .cs-table tr.is-selected td { background: #1d2431; }
+.engine-debug .cs-tag { margin-left: 6px; }
+
+@media (min-width: 900px) {
+  .dbg-probers { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .dbg-probers .cs-table { grid-column: 2; }
+  .dbg-probers .cs-muted, .dbg-probers > .cs-label { grid-column: 1 / -1; }
+}

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CONFIG } from '../config';
+import { sessionFrameEndpoint, sessionFrameIntervalMs, subscribeEngineView } from '../engineView';
 import { createSessionRecorder, formatRecordingTime } from '../recording';
 import type { SessionRecorder } from '../recording';
 import './SessionContainer.css';
@@ -390,7 +391,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   // Fetch image for a specific session (matching original JavaScript)
   const fetchSessionImage = async (endpoint: string) => {
     try {
-      const response = await fetch(CONFIG.getHttpUrl(session.ip, endpoint));
+      const response = await fetch(CONFIG.getHttpUrl(session.ip, sessionFrameEndpoint(endpoint)));
       if (!response.ok) throw new Error(`Failed to fetch ${endpoint} from ${session.ip}`);
 
       // Get blob first and track network usage
@@ -439,7 +440,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     } else {
       session.videoInterval = setInterval(() => {
         fetchSessionImage(endpoint);
-      }, 1000 / selectedFps) as unknown as number; // Use selected FPS
+      }, sessionFrameIntervalMs(selectedFps)) as unknown as number; // Use selected FPS
       return true;
     }
   };
@@ -449,7 +450,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     if (!session.videoInterval) {
       session.videoInterval = setInterval(() => {
         fetchSessionImage(endpoint);
-      }, 1000 / selectedFps) as unknown as number; // Use selected FPS
+      }, sessionFrameIntervalMs(selectedFps)) as unknown as number; // Use selected FPS
     }
   };
 
@@ -484,6 +485,16 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       }
     };
   }, [session.isConnected, session.ip, userAssistTaskId]);
+
+  // Switching between the host screenshot and the engine view (or toggling the
+  // pixel overlay) restarts the stream with the other source and rate.
+  useEffect(() => subscribeEngineView(() => {
+    if (session.videoInterval) {
+      clearInterval(session.videoInterval);
+      session.videoInterval = undefined;
+    }
+    if (session.isConnected) startSessionVideo('screenshot');
+  }), [session.isConnected]);
 
   // Also start video when component mounts if session is already connected
   useEffect(() => {
