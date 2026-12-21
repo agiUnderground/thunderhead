@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"context"
 	"errors"
+	"image"
 	"testing"
 	"time"
 )
@@ -94,4 +95,23 @@ func waitPaused(t *testing.T, st *StepState) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("engine never paused at the step")
+}
+
+// The overlay the session stream shows must render with evidence and recorded
+// pixel reads present.
+func TestOverlayRenders(t *testing.T) {
+	s := newTestSpace(t)
+	img := newSynthScreen(1920, 1080).withPanel().withWindow(Rect{400, 200, 1200, 800}).img
+	s.SetRecordPixels(true)
+	obs := s.NewObservation(img, "", image.Point{}, false, 0)
+	_ = s.ensureEvidence(context.Background(), obs, CWindow, 0)
+	_ = s.NewEvaluator(obs).Evaluate(context.Background(), CWindow, 8)
+	s.SetRecordPixels(false)
+	data, err := s.Overlay(true)
+	if err != nil || len(data) < 1000 {
+		t.Fatalf("overlay: err=%v bytes=%d", err, len(data))
+	}
+	if v := s.Debug(); len(v.Probers) == 0 || v.Pixels == 0 {
+		t.Fatalf("debug view should list probers and recorded pixels: %+v", v)
+	}
 }

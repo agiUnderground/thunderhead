@@ -315,6 +315,9 @@ func (o *Observation) recordRead(x, y int, prober string) {
 	if len(o.readPoints) >= maxReadPoints {
 		return
 	}
+	if o.readProberIdx == nil {
+		o.readProberIdx = map[string]uint8{}
+	}
 	idx, ok := o.readProberIdx[prober]
 	if !ok {
 		if len(o.readNames) >= 256 {
