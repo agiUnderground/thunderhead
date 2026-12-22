@@ -610,40 +610,83 @@ func seedMoreOfTheWorld(g *Graph) {
 			e(pr.id, "command", RelDoneBy, c.p, meta)
 		}
 	}
-	// ---- What a calculator is made of: a display that only shows, and buttons
-	// that act; the number pad of a simple one is digits in rows 7-8-9 /
-	// 4-5-6 / 1-2-3 / 0 — so "press 5" names a button even before any button
-	// with a 5 on it was ever recognized: it is where 4 ends and 6 begins.
+	// ---- Generic structure of an interactive screen: a window holds elements
+	// of two families — ones that act when clicked, and ones that only show.
+	// Everything more specific (buttons, displays, fields) refines one of these.
+	add("desktop.actionable", "actionable element", "an element of a screen that acts when it is clicked", KindDesktop, aliases("actionable", "clickable element"), salient())
+	e("desktop.actionable", "act.click", RelAffords, 0.9, nil)
+	add("desktop.read-only", "read-only element", "an element of a screen that only shows values: it is read, never clicked", KindDesktop, aliases("read-only"), salient())
+	e("desktop.read-only", "not-clickable", RelIsA, 0.9, nil)
+	e(CWindow, "desktop.actionable", RelHasPart, 0.5, map[string]any{"optional": true, "count": -1})
+	e(CWindow, "desktop.read-only", RelHasPart, 0.6, map[string]any{"optional": true, "count": -1})
+
+	// ---- A calculator, fully structured --------------------------------
+	// display on top (read-only), number pad below (actionable): the pad is a
+	// grid of digit buttons 7-8-9 / 4-5-6 / 1-2-3 / 0 with an operation
+	// column to their right — so "press 5" names a button by kind and place
+	// even before a glyph with a 5 is recognized: it is where 4 ends and 6
+	// begins, under 8, above 2.
 	add("desktop.display-area", "display", "an area that only shows values: it is read, never clicked", KindDesktop, aliases("display", "screen", "readout", "read-only"), salient())
-	e("desktop.display-area", "not-clickable", RelIsA, 0.9, nil)
+	e("desktop.display-area", "desktop.read-only", RelIsA, 0.95, nil)
+	e("desktop.display-area", "desktop.label", RelShows, 0.8, nil)
 	add("desktop.press-button", "button", "a small area that acts when clicked", KindDesktop, aliases("button", "clickable"), salient())
+	e("desktop.press-button", "desktop.actionable", RelIsA, 0.95, nil)
 	e("desktop.press-button", "act.click", RelAffords, 0.95, nil)
+	add("desktop.button-group", "button group", "several buttons laid out together in rows or a column", KindDesktop, aliases("button group", "button row"), salient())
+	add("desktop.number-pad", "number pad", "the grid of digit buttons with its operation column", KindDesktop, aliases("number pad", "keypad", "numpad", "digit pad"), salient())
+	e("desktop.number-pad", "desktop.button-group", RelIsA, 0.9, nil)
+	e("desktop.calculator", "desktop.window", RelExpect, 0.85, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000})
+	e("desktop.calculator", "desktop.display-area", RelHasPart, 0.9, map[string]any{"spatial": "rel.above"})
+	e("desktop.calculator", "desktop.number-pad", RelHasPart, 0.9, map[string]any{"spatial": "rel.below"})
+	e("desktop.display-area", "desktop.number-pad", RelLocated, 0.9, map[string]any{"spatial": "rel.above"})
 	digitWords := map[int]string{0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
 	digits := []int{7, 8, 9, 4, 5, 6, 1, 2, 3, 0}
-	prev := ""
 	for _, d := range digits {
 		id := "desktop.button-digit-" + strconv.Itoa(d)
-		al := []string{strconv.Itoa(d), digitWords[d]}
-		add(id, "digit "+strconv.Itoa(d), "the "+strconv.Itoa(d)+" button of a number pad", KindDesktop, aliases(al...), salient())
-		e("desktop.calculator", id, RelHasPart, 0.8, map[string]any{"optional": true})
+		add(id, "digit "+strconv.Itoa(d)+" button", "the "+strconv.Itoa(d)+" button of a number pad; a simple calculator always has it", KindDesktop, aliases(strconv.Itoa(d), digitWords[d]), salient())
+		e("desktop.number-pad", id, RelHasPart, 0.9, nil)
 		e(id, "desktop.press-button", RelIsA, 0.95, nil)
 		e(id, "act.click", RelAffords, 0.95, nil)
-		e(id, "desktop.calculator", RelLocated, 0.9, map[string]any{"spatial": "rel.near"})
-		if prev != "" {
-			e(prev, id, RelLocated, 0.8, map[string]any{"spatial": "rel.right"})
+		e(id, "desktop.label", RelShows, 0.85, map[string]any{"text": strconv.Itoa(d)})
+	}
+	// The pad's layout: right-of inside a row, below between rows.
+	rows := [][]int{{7, 8, 9}, {4, 5, 6}, {1, 2, 3}, {0}}
+	for _, row := range rows {
+		for i := 1; i < len(row); i++ {
+			a := "desktop.button-digit-" + strconv.Itoa(row[i-1])
+			b2 := "desktop.button-digit-" + strconv.Itoa(row[i])
+			e(b2, a, RelLocated, 0.85, map[string]any{"spatial": "rel.right"}) // the right one is right of the left one
 		}
-		prev = id
 	}
-	names := map[string]string{"plus": "plus", "minus": "minus", "multiply": "multiply", "divide": "divide", "equals": "equals", "clear": "clear"}
-	for _, o := range []string{"plus", "minus", "multiply", "divide", "equals", "clear"} {
+	for r := 1; r < len(rows); r++ {
+		for c := 0; c < len(rows[r]); c++ {
+			if c < len(rows[r-1]) {
+				a := "desktop.button-digit-" + strconv.Itoa(rows[r-1][c])
+				b2 := "desktop.button-digit-" + strconv.Itoa(rows[r][c])
+				e(b2, a, RelLocated, 0.85, map[string]any{"spatial": "rel.below"}) // the lower one is below the upper one
+			}
+		}
+	}
+	// The operation column, right of the digits, stacked.
+	ops := []string{"clear", "plus", "minus", "multiply", "divide", "equals"}
+	prevOp := ""
+	for i, o := range ops {
 		id := "desktop.button-op-" + o
-		add(id, names[o]+" button", "a calculator operation button: "+names[o], KindDesktop, aliases(names[o]), salient())
-		e("desktop.calculator", id, RelHasPart, 0.7, map[string]any{"optional": true})
+		name := map[string]string{"plus": "plus", "minus": "minus", "multiply": "multiply", "divide": "divide", "equals": "equals", "clear": "clear"}[o]
+		add(id, name+" button", "a calculator operation button: "+name, KindDesktop, aliases(name), salient())
+		e("desktop.number-pad", id, RelHasPart, 0.7, map[string]any{"optional": true})
 		e(id, "desktop.press-button", RelIsA, 0.95, nil)
 		e(id, "act.click", RelAffords, 0.95, nil)
+		e(id, "desktop.label", RelShows, 0.8, map[string]any{"text": []string{"C", "+", "-", "*", "/", "="}[i]})
+		if i == 0 {
+			e(id, "desktop.button-digit-9", RelLocated, 0.8, map[string]any{"spatial": "rel.right"})
+		} else {
+			p := "desktop.button-op-" + ops[i-1]
+			e(id, p, RelLocated, 0.85, map[string]any{"spatial": "rel.below"})
+		}
+		prevOp = id
 	}
-	e("desktop.calculator", "desktop.display-area", RelHasPart, 0.9, nil)
-	e("desktop.calculator", "desktop.press-button", RelHasPart, 0.7, map[string]any{"optional": true})
+	_ = prevOp
 	add("desktop.prompt", "prompt", "the line in a terminal that waits for a command", KindDesktop, aliases("prompt", "command prompt"))
 	e("desktop.prompt", "desktop.label", RelIsA, 0.8, nil)
 	e("desktop.terminal", "desktop.prompt", RelHasPart, 0.8, map[string]any{"optional": true})
