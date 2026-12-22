@@ -12,6 +12,15 @@ XVFB_PID=$!
 # Wait for Xvfb to start
 sleep 3
 
+# A real arrow cursor: Xvfb's default is a bare cross. The theme is set as an
+# X resource (for X apps) and through Xsettings (Xfce applies it everywhere).
+mkdir -p "$HOME"
+printf 'Xcursor.theme: DMZ-White\nXcursor.size: 24\n' > "$HOME/.Xresources"
+xrdb -merge "$HOME/.Xresources" 2>/dev/null
+xsetroot -cursor_name left_ptr 2>/dev/null
+( sleep 6; DISPLAY=:2 xfconf-query -c xsettings -p /Gtk/CursorThemeName -n -t string -s DMZ-White 2>/dev/null
+  DISPLAY=:2 xfconf-query -c xsettings -p /Gtk/CursorThemeSize -n -t int -s 24 2>/dev/null ) &
+
 # Start the desktop in background (Xfce by default, KDE Plasma when DESKTOP=kde)
 if [ "${DESKTOP:-xfce}" = "kde" ]; then
   DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startplasma-x11 &

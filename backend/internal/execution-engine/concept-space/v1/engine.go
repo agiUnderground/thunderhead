@@ -684,7 +684,9 @@ func (r *Runner) Run(ctx context.Context) error {
 						}
 					}
 					if inst == nil {
-						notes = append(notes, r.unknownRepresentative(ctx, res, plan)...)
+						why := r.unknownRepresentative(ctx, res, plan)
+						notes = append(notes, why...)
+						r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s skipped: %s", r.describePlan(plan), strings.Join(why, "; ")))
 						break
 					}
 				} else {
@@ -1050,6 +1052,14 @@ func (r *Runner) usablePlans(all []Plan, res *Resolution, actOn string) []Plan {
 		}
 		out = append(out, p)
 	}
+	// A command that is installed here needs nothing found on screen first,
+	// so it leads over ways that depend on a menu entry or an icon being there.
+	sort.SliceStable(out, func(i, j int) bool {
+		if a, b := out[i].Command, out[j].Command; a != b {
+			return a && len(r.commandsFor(res, out[i])) > 0
+		}
+		return false
+	})
 	return out
 }
 
@@ -1614,6 +1624,11 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 			}
 		} else {
 			// Typed where the desktop runs commands: its field has the focus.
+			// The dialog keeps what was typed before (Xfce's Application Finder
+			// does), so the field is selected first and the command replaces it.
+			if r.actOnRunDialog(plan, inst) {
+				_ = r.deps.Actuator.TapKey(ctx, "a", []string{"ctrl"})
+			}
 			if actErr = r.deps.Actuator.TypeText(ctx, cmd); actErr == nil {
 				actErr = r.deps.Actuator.TapKey(ctx, "enter", nil)
 			}
@@ -1796,6 +1811,10 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		r.subtask(4, fmt.Sprintf("Expected %s observed after %dms", strings.Join(names, ", "), att.LatencyMs), false, nil)
 	} else {
 		att.Outcome = "missed"
+		if r.actOnRunDialog(plan, inst) && r.deps.Actuator != nil {
+			_ = r.deps.Actuator.TapKey(ctx, "esc", nil) // the run dialog stays open otherwise and accumulates text
+			r.event("explore", "desktop.run-dialog", "", "run dialog dismissed after the launch was not confirmed")
+		}
 		var notes []string
 		for _, e := range exps {
 			if e.Status == "missed" {
@@ -3054,4 +3073,9 @@ func capKind(list []*Instance, conceptID string, n int) []*Instance {
 		out = append(out, inst)
 	}
 	return out
+}
+
+// actOnRunDialog reports whether a way types into the desktop's run dialog.
+func (r *Runner) actOnRunDialog(plan Plan, inst *Instance) bool {
+	return plan.Target == "desktop.run-dialog" || (inst != nil && r.s.graph.IsA(inst.ConceptID, "desktop.run-dialog"))
 }
