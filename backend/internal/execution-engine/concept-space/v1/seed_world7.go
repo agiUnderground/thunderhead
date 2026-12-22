@@ -162,14 +162,14 @@ func seedTheWorld7(g *Graph) {
 
 	// 5. File formats & extensions (120+ formats) linked to their domain.
 	formats := map[string][]string{
-		"text":       {"txt", "md", "rst", "org", "log", "csv", "tsv", "ini", "cfg", "conf", "env", "json", "jsonl", "yaml", "yml", "toml", "xml", "html", "htm", "css", "scss", "less", "sql", "graphql", "tex", "bib", "rtf", "diff", "patch"},
-		"code":       {"go", "py", "js", "jsx", "ts", "tsx", "rs", "c", "h", "cpp", "hpp", "cc", "java", "kt", "swift", "rb", "php", "pl", "lua", "r", "m", "cs", "fs", "zig", "nim", "hs", "ex", "exs", "erl", "clj", "scala", "sh", "bash", "zsh", "fish", "ps1", "bat", "Makefile", "Dockerfile"},
-		"image":      {"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tiff", "tif", "avif", "heic", "psd", "xcf", "raw", "cr2", "nef", "ppm", "pgm"},
-		"audio":      {"mp3", "wav", "flac", "ogg", "opus", "aac", "m4a", "wma", "aiff", "mid", "midi"},
-		"video":      {"mp4", "mkv", "webm", "avi", "mov", "wmv", "flv", "m4v", "mpg", "mpeg", "3gp", "ts"},
-		"document":   {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "mobi", "djvu"},
-		"archive":    {"zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "iso", "img", "deb", "rpm", "apk", "flatpak", "snap", "appimage"},
-		"system":     {"desktop", "service", "socket", "timer", "mount", "target", "so", "a", "o", "bin", "elf", "db", "sqlite", "sqlite3", "lock", "pid", "sock", "pem", "crt", "key", "pub"},
+		"text":     {"txt", "md", "rst", "org", "log", "csv", "tsv", "ini", "cfg", "conf", "env", "json", "jsonl", "yaml", "yml", "toml", "xml", "html", "htm", "css", "scss", "less", "sql", "graphql", "tex", "bib", "rtf", "diff", "patch"},
+		"code":     {"go", "py", "js", "jsx", "ts", "tsx", "rs", "c", "h", "cpp", "hpp", "cc", "java", "kt", "swift", "rb", "php", "pl", "lua", "r", "m", "cs", "fs", "zig", "nim", "hs", "ex", "exs", "erl", "clj", "scala", "sh", "bash", "zsh", "fish", "ps1", "bat", "Makefile", "Dockerfile"},
+		"image":    {"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tiff", "tif", "avif", "heic", "psd", "xcf", "raw", "cr2", "nef", "ppm", "pgm"},
+		"audio":    {"mp3", "wav", "flac", "ogg", "opus", "aac", "m4a", "wma", "aiff", "mid", "midi"},
+		"video":    {"mp4", "mkv", "webm", "avi", "mov", "wmv", "flv", "m4v", "mpg", "mpeg", "3gp", "ts"},
+		"document": {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "mobi", "djvu"},
+		"archive":  {"zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "iso", "img", "deb", "rpm", "apk", "flatpak", "snap", "appimage"},
+		"system":   {"desktop", "service", "socket", "timer", "mount", "target", "so", "a", "o", "bin", "elf", "db", "sqlite", "sqlite3", "lock", "pid", "sock", "pem", "crt", "key", "pub"},
 	}
 	for cat, exts := range formats {
 		catID := "fmt.cat." + cat

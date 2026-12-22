@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -12,7 +13,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
 	"time"
+	config "useless-agent/internal/config"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -300,6 +303,9 @@ func (s *Space) applyTunableStats() {
 	if v, ok := s.envStats["cfg:learnRate"]; ok && v > 0 && v <= 1 {
 		s.config.EnvLearnRate = v
 	}
+	if s.envStats["cfg:notagi"] == 1 {
+		s.notAGI.Store(true)
+	}
 }
 
 // ---- What the probers did on the latest frame ------------------------------
@@ -353,6 +359,7 @@ type DebugView struct {
 	Tunables     Tunables          `json:"tunables"`
 	Step         *StepView         `json:"step,omitempty"`
 	RecordPixels bool              `json:"recordPixels"`
+	NotAGI       bool              `json:"notAGI"`
 	FrameID      int64             `json:"frameId"`
 	FrameAt      time.Time         `json:"frameAt"`
 	Pixels       int               `json:"pixels"`
@@ -362,7 +369,7 @@ type DebugView struct {
 // Debug returns the live debugging view: what each prober did on the latest
 // frame and where, plus the step state and the tunables.
 func (s *Space) Debug() *DebugView {
-	v := &DebugView{Tunables: s.Tunables(), Step: s.step.View(), RecordPixels: s.recordPixels.Load(), Probers: []DebugProberView{}}
+	v := &DebugView{Tunables: s.Tunables(), Step: s.step.View(), RecordPixels: s.recordPixels.Load(), NotAGI: s.notAGI.Load(), Probers: []DebugProberView{}}
 	obs := s.LatestFrame()
 	if obs == nil {
 		return v
@@ -630,4 +637,82 @@ func hue(p, q, t float64) float64 {
 		return p + (q-p)*(2.0/3-t)*6
 	}
 	return p
+}
+
+// ---- "Not AGI": the desktop's own window list as ground truth ---------------
+
+// SetNotAGI turns the X11 ground-truth tuning on or off (persisted per env).
+func (s *Space) SetNotAGI(on bool) error {
+	s.notAGI.Store(on)
+	s.mu.Lock()
+	s.envStats["cfg:notagi"] = map[bool]float64{true: 1, false: 0}[on]
+	s.statDirty["cfg:notagi"] = true
+	s.mu.Unlock()
+	return s.Flush()
+}
+
+// tuneFromX11 teaches the pixel window detector from the window manager's own
+// list (X11/xprop: geometry and titles of every real window): a pixel window
+// matching a real one is confirmed, a real one the pixels missed becomes a
+// taught window pattern, a pixel window with no real counterpart is a false
+// positive. The taught patterns persist, so detection stays reliable with the
+// switch off (and after a reboot).
+func (s *Space) tuneFromX11(obs *Observation) {
+	if !s.notAGI.Load() || obs.Windows == "" {
+		return
+	}
+	var wins []x11Window
+	_ = json.Unmarshal([]byte(obs.Windows), &wins)
+	for _, w := range x11WindowsCLI(*config.Display) { // wmctrl / xdotool: what Xfce's own tools report
+		wins = append(wins, w)
+	}
+	if len(wins) == 0 {
+		return
+	}
+	evs := obs.Evidence(CWindow)
+	matched := map[*Evidence]bool{}
+	real := 0
+	for _, w := range wins {
+		if w.OverrideRedirect || w.Width < 80 || w.Height < 60 {
+			continue
+		}
+		r := Rect{X0: w.X, Y0: w.Y, X1: w.X + w.Width, Y1: w.Y + w.Height}
+		if r.X1 <= 0 || r.Y1 <= 0 || r.X0 >= obs.W || r.Y0 >= obs.H {
+			continue
+		}
+		real++
+		var best *Evidence
+		bestIoU := 0.5
+		for _, ev := range evs {
+			if !matched[ev] && ev.Rect.IoU(r) > bestIoU {
+				best, bestIoU = ev, ev.Rect.IoU(r)
+			}
+		}
+		if best != nil {
+			matched[best] = true
+			continue
+		}
+		// Missed by the pixels: this is what a window looks like here.
+		if s.countPrototypes(CWindow) < 60 && !s.taughtRect[r] {
+			if err := s.TeachFrame(CWindow, obs, r); err == nil {
+				s.taughtRect[r] = true
+				s.memory.RecordEvent("fact", CWindow, "window", fmt.Sprintf("taught window pattern from X11: %q at (%d,%d %dx%d)", w.Title, r.X0, r.Y0, r.W(), r.H()), 0)
+			}
+		}
+	}
+	taught := 0
+	for _, ev := range evs {
+		if matched[ev] {
+			s.RecordOutcome(ev.ProberID, CWindow, true)
+		} else {
+			s.RecordOutcome(ev.ProberID, CWindow, false)
+			taught++
+		}
+	}
+	if len(s.taughtRect) > 500 {
+		s.taughtRect = map[Rect]bool{}
+	}
+	if real > 0 {
+		s.memory.SetFact("x11.windows", CWindow, fmt.Sprintf("%d real, %d pixel-matched, %d pixel-unmatched", real, len(matched), taught), 1.0, "probe", 30*time.Second)
+	}
 }

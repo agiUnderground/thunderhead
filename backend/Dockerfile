@@ -63,6 +63,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     xvfb \
     x11-utils \
     x11-xserver-utils \
+    wmctrl \
+    xdotool \
     xfce4 \
     xfce4-terminal \
     tesseract-ocr \
