@@ -653,6 +653,45 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
           </Section>
 
           {/* ---- Concept state ---------------------------------------------- */}
+          <Section title="Hierarchy" meta={rootConcept ? `structure of ${shortConcept(rootConcept)} · click any concept to walk the tree` : ''}>
+            {(() => {
+              if (!rootConcept || !graph) return <div className="cs-muted">Pick a concept (in the graph or any table) to see what it is, what it is made of, and what it can do.</div>;
+              const nameOf = (id: string) => graph.nodes.find(n => n.id === id)?.name ?? shortConcept(id);
+              const groups: Array<{ label: string; dir: 'out' | 'in'; rel: string; hint: string }> = [
+                { label: 'is a', dir: 'out', rel: 'is-a', hint: 'kinds it belongs to (generalization upward)' },
+                { label: 'subkinds', dir: 'in', rel: 'is-a', hint: 'more specific things of this kind' },
+                { label: 'made of', dir: 'out', rel: 'has-part', hint: 'structural parts and elements' },
+                { label: 'part of', dir: 'in', rel: 'has-part', hint: 'wholes that contain it' },
+                { label: 'requires', dir: 'out', rel: 'requires', hint: 'hard prerequisites' },
+                { label: 'can receive', dir: 'out', rel: 'affords', hint: 'actions this thing accepts' },
+                { label: 'done by', dir: 'in', rel: 'means', hint: 'ways this goal is reached' },
+              ];
+              return (
+                <div className="cs-hier">
+                  {groups.map(g => {
+                    const items = graph.edges
+                      .filter(e => e.relation === g.rel && (g.dir === 'out' ? e.from === rootConcept : e.to === rootConcept))
+                      .sort((a, b) => b.pEffective - a.pEffective);
+                    const other = (e: typeof items[number]) => (g.dir === 'out' ? e.to : e.from);
+                    return (
+                      <div key={g.label} className="cs-hier-group">
+                        <div className="cs-label">{g.label} <span className="cs-muted">· {g.hint}</span></div>
+                        {items.length === 0 ? <div className="cs-muted">—</div> : items.map(e => {
+                          const id = other(e);
+                          return (
+                            <div key={e.id} className="cs-clickable cs-hier-item" onClick={() => setSelectedConcept(id)}>
+                              {nameOf(id)} <span className="cs-muted">p {e.pEffective.toFixed(2)}{e.optional ? ' · optional' : ''}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </Section>
+
           <Section title="Concept state" meta={detail ? `${detail.concept.name} (${detail.concept.kind})` : rootConcept ? shortConcept(rootConcept) : 'select a concept in the graph or tables'}>
             {detail ? (
               <div className="cs-detail">

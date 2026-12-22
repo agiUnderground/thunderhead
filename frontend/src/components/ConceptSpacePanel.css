@@ -307,3 +307,9 @@
 
 .cs-btn.cs-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; opacity: 1; }
 .cs-btn.cs-toggle input { margin: 0; }
+
+/* Hierarchy tree of a concept */
+.cs-hier { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.cs-hier-group { min-width: 0; }
+.cs-hier-item { padding: 2px 0; font-size: 11px; }
+.cs-hier-item:hover { color: #8fe3bd; }
