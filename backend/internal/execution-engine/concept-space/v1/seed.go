@@ -178,7 +178,7 @@ func SeedGraph() *Graph {
 	add(CLabel, "text", "a run of glyphs: a word or a line of words, read as geometric letter forms", KindDesktop, prior(0.7), fpr(0.3), probes("pixel.text"), salient())
 	add(CIcon, "icon", "a small picture that stands for something: a program, a file, a folder", KindDesktop, prior(0.6), fpr(0.15), probes("pixel.icon", "pixel.desktop-icon"), aliases("icon", "desktop icon"), salient(), taskable())
 	add(CMenu, "menu", "a list of choices that pops up on the screen", KindDesktop, prior(0.2), fpr(0.05), probes("pixel.menu", "pixel.popup"), aliases("menu"), attr("area", true), salient(), taskable())
-	add(CWindow, "window", "a framed area that shows an application", KindDesktop, prior(0.7), fpr(0.3), probes("pixel.regions", "pixel.frame", "pixel.cover", "pixel.delta-window", "pixel.titlebar"), aliases("window"), attr("area", true), salient(), taskable())
+	add(CWindow, "window", "a framed area that shows an application", KindDesktop, prior(0.7), fpr(0.3), probes("pixel.regions", "pixel.frame", "pixel.cover", "pixel.delta-window", "pixel.titlebar", "pixel.desktop-delta"), aliases("window"), attr("area", true), salient(), taskable())
 	add("desktop.window-header", "header", "the strip at the top of a window with its title and buttons", KindDesktop, prior(0.8), fpr(0.3), probes("pixel.header"), salient())
 	add("desktop.window-button", "window button", "a button of a window: in its header, or in the body of a dialog", KindDesktop, prior(0.7), fpr(0.3), probes("pixel.header-buttons", "pixel.buttons"), salient())
 	add("desktop.window-button.close", "close button", "closes the window", KindDesktop, prior(0.8), fpr(0.1))

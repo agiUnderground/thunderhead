@@ -30,28 +30,80 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			return nil, nil
 		}
 	}
-	// The desktop's color: the middle of the screen or the open right side.
-	desktop := px.At(obs.W/2, obs.H/2)
-	if dist(px.At(obs.W-40, 90), desktop) > 40 {
-		desktop = px.At(obs.W-40, 90)
-	}
+	desktop := desktopColor(px, scope)
 	var out []*Evidence
 	var wins []Rect
+	// 1. The header is the top band of a window: for every window any prober
+	// placed, its top is the first row that is not the desktop (a candidate may
+	// start at the panel above it), that band is its header when it differs
+	// from the body under it or shows a few glyphs at its right (buttons), and
+	// a desktop-colored gap in the band splits neighbors that were merged.
+	// Where windows can begin: under the top panel.
+	panelBottom := 28
+	for _, pn := range obs.Evidence("desktop.panel") {
+		if pn.Rect.Y0 <= 8 && pn.Rect.Y1+2 > panelBottom {
+			panelBottom = pn.Rect.Y1 + 2
+		}
+	}
+	var fixed []Rect
+	for _, w := range obs.evidenceAll(CWindow) {
+		if w.Rect.H() < 80 || w.Rect.W() < 120 || w.DetailString("from") == "titlebar" && w.Rect.Y0 > 2 {
+			continue // already placed from its own title bar
+		}
+		if w.Rect.W() >= obs.W*19/20 && w.Rect.H() >= obs.H*3/5 {
+			continue // the whole screen is not a window candidate
+		}
+		for _, part := range splitAtGaps(px, obs, w.Rect, desktop, panelBottom) {
+			top := firstWindowRow(px, obs, part, desktop, panelBottom)
+			if top < 0 || top > part.Y0+part.H()/2 {
+				continue
+			}
+			band := Rect{X0: part.X0 + 2, Y0: top, X1: part.X1 - 2, Y1: top + min(30, (part.Y1-top)/3)}
+			body := Rect{X0: band.X0, Y0: band.Y1 + 2, X1: band.X1, Y1: min(part.Y1-2, band.Y1+30)}
+			if body.Y1 <= body.Y0 {
+				continue
+			}
+			buttons := Rect{X0: max(band.X0, band.X1-110), Y0: band.Y0, X1: band.X1, Y1: band.Y1}
+			gl := 1 - px.RectEstimate(buttons, 24, 40).Share
+			if dist(px.RectEstimate(band, 24, 40).Color, px.RectEstimate(body, 24, 40).Color) < 25 && gl < 0.01 {
+				continue
+			}
+			win := Rect{X0: part.X0, Y0: top, X1: part.X1, Y1: part.Y1}
+			fixed = append(fixed, win)
+			out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: p.ID(), Conf: 0.8, Rect: band})
+			out = append(out, &Evidence{ConceptID: "desktop.window-header", ProberID: p.ID(), Conf: 0.8, Rect: band, Details: map[string]any{"titleBar": true, "from": "window-top"}})
+		}
+	}
+	// The placed windows take their true tops (and separate where they were
+	// merged): the candidates they came from no longer describe them.
+	if len(fixed) > 0 {
+		obs.mu.Lock()
+		kept := obs.evidence[CWindow][:0]
+		for _, e := range obs.evidence[CWindow] {
+			if e.ProberID != p.ID() && overlapsAny(e.Rect, fixed) {
+				continue
+			}
+			kept = append(kept, e)
+		}
+		obs.evidence[CWindow] = kept
+		obs.mu.Unlock()
+		for _, win := range fixed {
+			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.88, Rect: win, Details: map[string]any{"from": "titlebar"}})
+		}
+	}
+	// 2. Without a candidate (a window the other probers could not place), a
+	// strip with a title at the left or buttons at the right is a title bar.
 	for y := 28; y < obs.H-40; y += 8 { // a title bar is at least 14 rows tall: an 8-row grid meets every one
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
 		for x := 0; x < obs.W-160; {
 			c := px.At(x, y)
-			if dist(c, desktop) < 40 {
-				x += 16
-				continue
-			}
 			x2 := x + 16
 			for x2 < obs.W && dist(px.At(x2, y), c) <= 30 {
 				x2 += 16
 			}
-			if x2-x < 168 {
+			if x2-x < 168 || dist(c, desktop) < 40 {
 				x = x2 + 16
 				continue
 			}
@@ -62,12 +114,22 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			for x2 < obs.W && dist(px.At(x2, y), c) <= 30 {
 				x2++
 			}
+			// The strip's height: the widest extent found at a few columns —
+			// the title may run far to the right, and the ends hold the icon
+			// and the buttons, any of which would cut a single column short.
 			y0, y1 := y, y
-			for y0 > 2 && dist(px.At(x+6, y0-1), c) <= 30 {
-				y0--
-			}
-			for y1 < obs.H-2 && dist(px.At(x+6, y1), c) <= 30 {
-				y1++
+			for _, f := range []int{2, 7, 4} { // thirds: middle, right of the title, between
+				xm := x + (x2-x)*f/10
+				a0, a1 := y, y
+				for a0 > 2 && dist(px.At(xm, a0-1), c) <= 30 {
+					a0--
+				}
+				for a1 < obs.H-2 && dist(px.At(xm, a1), c) <= 30 {
+					a1++
+				}
+				if a1-a0 > y1-y0 {
+					y0, y1 = a0, a1
+				}
 			}
 			// The scan row may run through the title: the strip's top rows are
 			// clean, so its true ends are found along them (title and buttons
@@ -83,21 +145,30 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			}
 			bar := Rect{X0: x, Y0: y0, X1: x2, Y1: y1}
 			x = x2 + 16
-			if bar.H() < 14 || bar.H() > 48 || bar.W() < 160 {
+			if bar.H() < 10 || bar.H() > 60 || bar.W() < 160 || bar.Y0 <= 2 {
 				continue
 			}
-			// Title at the left, nothing in the middle, buttons at the right.
+			// A panel is a band at the screen's edge, not a title bar.
+			isPanel := false
+			for _, pn := range obs.Evidence("desktop.panel") {
+				if pn.Rect.IoU(bar) > 0.3 {
+					isPanel = true
+					break
+				}
+			}
+			if isPanel {
+				continue
+			}
+			// Buttons at the right, a title somewhere in the left three fifths
+			// (it may be long, or centered: nothing is required to be empty).
 			w := bar.W()
-			left := Rect{X0: bar.X0 + 2, Y0: bar.Y0 + 2, X1: bar.X0 + w*45/100, Y1: bar.Y1 - 2}
-			mid := Rect{X0: bar.X0 + w*45/100, Y0: bar.Y0 + 2, X1: bar.X0 + w*75/100, Y1: bar.Y1 - 2}
+			left := Rect{X0: bar.X0 + 2, Y0: bar.Y0 + 2, X1: bar.X0 + w*60/100, Y1: bar.Y1 - 2}
 			right := Rect{X0: max(left.X1, bar.X1-110), Y0: bar.Y0 + 2, X1: bar.X1 - 2, Y1: bar.Y1 - 2}
 			// Tolerant of a gradient bar; sampled coarsely first and finely only
 			// where a title is plausible (the scan is most of this prober's cost).
-			gl := func(r Rect, n int) float64 { return 1 - px.RectEstimate(r, n, 70).Share }
-			if m, rg := gl(mid, 24), gl(right, 24); m > 0.06 || rg < 0.01 || rg > 0.5 {
-				continue
-			}
-			if l := gl(left, 60); l < 0.004 || l > 0.4 {
+			gl := func(r Rect, n int) float64 { return 1 - px.RectEstimate(r, n, 50).Share }
+			l, rg := gl(left, 40), gl(right, 24)
+			if (l < 0.004 || l > 0.4) && (rg < 0.01 || rg > 0.5) {
 				continue
 			}
 			win := Rect{X0: bar.X0, Y0: bar.Y0, X1: bar.X1, Y1: windowBottom(px, obs, bar, desktop)}
@@ -169,4 +240,61 @@ func rowIsWindow(px *Pixels, bar Rect, y int, desktop rgb) bool {
 		}
 	}
 	return n > 0 && hits*2 >= n
+}
+
+// firstWindowRow is the first row of a candidate where most of the width is
+// not the desktop: where the window (its header) really starts.
+func firstWindowRow(px *Pixels, obs *Observation, r Rect, desktop rgb, from int) int {
+	for y := max(r.Y0, from); y < r.Y1-40; y += 2 {
+		n, hits := 0, 0
+		for x := r.X0 + 2; x < r.X1-2 && n < 24; x += max(1, r.W()/24) {
+			n++
+			if dist(px.At(x, y), desktop) > bgTolerance {
+				hits++
+			}
+		}
+		if n > 0 && hits*2 >= n {
+			return y
+		}
+	}
+	return -1
+}
+
+// splitAtGaps splits a candidate at columns that show nothing but the desktop
+// from top to bottom (two windows side by side taken as one).
+func splitAtGaps(px *Pixels, obs *Observation, r Rect, desktop rgb, from int) []Rect {
+	col := func(x int) bool { // does this column hold anything that is not the desktop (panels and docks excluded)?
+		for y := max(r.Y0, from); y < min(r.Y1, obs.H-60); y += 12 {
+			if dist(px.At(x, y), desktop) > bgTolerance {
+				return true
+			}
+		}
+		return false
+	}
+	var parts []Rect
+	start, gap := r.X0, 0
+	for x := r.X0; x < r.X1; x += 4 {
+		if !col(x) {
+			gap += 4
+			continue
+		}
+		if gap >= 4 && x-gap-start >= 120 {
+			parts = append(parts, Rect{X0: start, Y0: r.Y0, X1: x - gap + 4, Y1: r.Y1})
+			start = x
+		}
+		gap = 0
+	}
+	if r.X1-start >= 120 {
+		parts = append(parts, Rect{X0: start, Y0: r.Y0, X1: r.X1, Y1: r.Y1})
+	}
+	return parts
+}
+
+func overlapsAny(r Rect, list []Rect) bool {
+	for _, o := range list {
+		if r.IoU(o) > 0.3 {
+			return true
+		}
+	}
+	return false
 }
