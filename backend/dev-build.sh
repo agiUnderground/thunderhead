@@ -28,7 +28,7 @@ build() {
 build
 while true; do
     sleep 1
-    changed=$(find /src -type f -newer "$STAMP" -not -path '*/.git/*' 2>/dev/null | head -1)
+    changed=$(find /src -type f -newer "$STAMP" \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) -not -path '*/.git/*' 2>/dev/null | head -1)
     [ -z "$changed" ] && continue
     sleep 1   # debounce: editors write several files in a row
     build

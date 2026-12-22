@@ -65,6 +65,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     x11-xserver-utils \
     wmctrl \
     xdotool \
+    galculator \
+    mousepad \
     xfce4 \
     xfce4-terminal \
     tesseract-ocr \
