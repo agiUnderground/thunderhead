@@ -84,8 +84,8 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	kept := obs.evidence[CWindow][:0]
 	for _, e := range obs.evidence[CWindow] {
 		// A window does not start in the panel; a candidate that does is not one.
-		if e.ProberID != p.ID() && (e.Rect.Y0 < panelBottom-2 && e.Rect.H() < obs.H-40 || overlapsAny(e.Rect, fixed)) {
-			continue
+		if e.ProberID != p.ID() && (e.Rect.Y0 < panelBottom-2 && e.Rect.H() < obs.H-40 || e.Rect.W() >= obs.W*19/20 && e.Rect.H() >= obs.H*3/5 || overlapsAny(e.Rect, fixed)) {
+			continue // starts in the panel, is the whole screen, or was placed anew from its title bar
 		}
 		kept = append(kept, e)
 	}

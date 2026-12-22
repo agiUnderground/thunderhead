@@ -271,7 +271,11 @@ func (o *Observation) Evidence(conceptID string) []*Evidence {
 		out := all[:0]
 		for _, e := range all {
 			if !e.gateChecked {
-				e.gateChecked, e.gated = true, o.onBackground(conceptID, e)
+				// What the title bar prober placed is a window by its own top
+				// band: the desktop may have been learned under a window that
+				// was open at startup, and must not hide it.
+				e.gateChecked = true
+				e.gated = e.ProberID != "pixel.titlebar" && o.onBackground(conceptID, e)
 			}
 			if !e.gated {
 				out = append(out, e)

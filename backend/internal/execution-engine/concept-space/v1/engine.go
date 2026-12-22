@@ -2328,7 +2328,7 @@ func (r *Runner) resetScreen(ctx context.Context) {
 	if !r.onScreen(CMenu) && !r.onScreen("desktop.dialog") && !r.onScreen("desktop.context-menu") {
 		screen := obsRectSize(r)
 		if r.deps.Actuator != nil {
-			_ = r.deps.Actuator.MoveTo(ctx, screen.X1-4, screen.Y1-4)
+			_ = r.deps.Actuator.MoveTo(ctx, screen.X1-60, screen.Y1-90)
 		}
 		return
 	}
@@ -2341,7 +2341,7 @@ func (r *Runner) resetScreen(ctx context.Context) {
 	}
 	screen := obsRectSize(r)
 	if r.deps.Actuator != nil {
-		_ = r.deps.Actuator.MoveTo(ctx, screen.X1-4, screen.Y1-4)
+		_ = r.deps.Actuator.MoveTo(ctx, screen.X1-60, screen.Y1-90)
 	}
 	r.event("explore", "", "", "screen reset: menus dismissed, cursor moved aside")
 }
