@@ -95,6 +95,33 @@ func MouseClickHandler(w http.ResponseWriter, r *http.Request) {
 	writeOK(w)
 }
 
+// MousePressHandler presses a mouse button at the current cursor position
+// (button: left | right; default left). The cursor was already moved there.
+func MousePressHandler(w http.ResponseWriter, r *http.Request) {
+	button := r.URL.Query().Get("button")
+	if button == "" {
+		button = "left"
+	}
+	if err := robotgo.Toggle(button, "down"); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeOK(w)
+}
+
+// MouseReleaseHandler releases the pressed mouse button.
+func MouseReleaseHandler(w http.ResponseWriter, r *http.Request) {
+	button := r.URL.Query().Get("button")
+	if button == "" {
+		button = "left"
+	}
+	if err := robotgo.Toggle(button, "up"); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeOK(w)
+}
+
 func writeOK(w http.ResponseWriter) {
 	jsonBytes, err := json.Marshal([]map[string]interface{}{{"result": "ok"}})
 	if err != nil {

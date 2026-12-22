@@ -129,6 +129,41 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       sendCursorPosition(q.x, q.y);
     }, 45);
   };
+  const dragButtonRef = useRef<'left' | 'right' | null>(null);
+
+  // A drag is press at down, moves while held, release at up — the throttle
+  // in handleCursorMove already streams the intermediate positions.
+  const handleCursorDown = async (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!cursorControl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const button: 'left' | 'right' = e.button === 2 ? 'right' : 'left';
+    const p = sessionPoint(e);
+    if (!p) return;
+    cursorPending.current = null;
+    cursorLastSend.current = performance.now();
+    try {
+      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-move?x=${p.x}&y=${p.y}`));
+      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-press?button=${button}`));
+      dragButtonRef.current = button;
+    } catch (error) {
+      console.error(`Error pressing ${button} button on ${session.ip}:`, error);
+    }
+  };
+  const handleCursorUp = async (e: React.MouseEvent<HTMLImageElement>) => {
+    const button = dragButtonRef.current;
+    if (!button) return;
+    dragButtonRef.current = null;
+    e.preventDefault();
+    e.stopPropagation();
+    const p = sessionPoint(e);
+    try {
+      if (p) await fetch(CONFIG.getHttpUrl(session.ip, `mouse-move?x=${p.x}&y=${p.y}`));
+      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-release?button=${button}`));
+    } catch (error) {
+      console.error(`Error releasing ${button} button on ${session.ip}:`, error);
+    }
+  };
   const handleCursorClick = async (e: React.MouseEvent<HTMLImageElement>, button: 'left' | 'right') => {
     e.preventDefault();
     e.stopPropagation();
@@ -601,8 +636,9 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
             draggable={false}
             onDoubleClick={cursorControl ? undefined : handleFullscreen}
             onMouseMove={handleCursorMove}
-            onClick={cursorControl ? (e) => handleCursorClick(e, 'left') : undefined}
-            onContextMenu={cursorControl ? (e) => handleCursorClick(e, 'right') : undefined}
+            onMouseDown={cursorControl ? handleCursorDown : undefined}
+            onMouseUp={cursorControl ? handleCursorUp : undefined}
+            onContextMenu={cursorControl ? (e) => e.preventDefault() : undefined}
             onLoad={handleImageLoad}
           />
           
