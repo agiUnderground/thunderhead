@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CONFIG } from '../config';
-import { sessionFrameEndpoint, sessionFrameIntervalMs, subscribeEngineView } from '../engineView';
+import { isEngineView, sessionFrameEndpoint, sessionFrameIntervalMs, subscribeEngineView } from '../engineView';
 import { createSessionRecorder, formatRecordingTime } from '../recording';
 import type { SessionRecorder } from '../recording';
 import './SessionContainer.css';
@@ -90,9 +90,13 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     const img = e.currentTarget;
     const r = img.getBoundingClientRect();
     if (!img.naturalWidth || !img.naturalHeight || r.width === 0 || r.height === 0) return null;
+    // In engine view the image is the engine's frame, scaled down from the
+    // session screen (1280 max for a 1920 screen): the point is mapped back
+    // to screen pixels, not to the smaller frame's pixels.
+    const scale = isEngineView() ? 1.5 : 1;
     return {
-      x: Math.min(img.naturalWidth - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * img.naturalWidth))),
-      y: Math.min(img.naturalHeight - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * img.naturalHeight))),
+      x: Math.min(img.naturalWidth * scale - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * img.naturalWidth * scale))),
+      y: Math.min(img.naturalHeight * scale - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * img.naturalHeight * scale))),
     };
   };
   const sendCursorPosition = useCallback(
