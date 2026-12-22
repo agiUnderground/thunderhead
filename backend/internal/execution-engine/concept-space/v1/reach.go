@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -481,7 +482,21 @@ func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, g
 	// A corner grab resizes: the window's bottom-right corner is dragged to
 	// the requested size (width/height, or smaller), by the requested amount.
 	if grab, _ := plan.Params["grab"].(string); grab == "bottom-right" {
+		// "wider by 300px", "a third taller": deltas in pixels or as a fraction
+		// of the window; width/height name the new size outright.
 		dx, dy := 160, 120
+		if n := intParam(res.Params, "dx"); n != 0 {
+			dx = n
+		}
+		if n := intParam(res.Params, "dy"); n != 0 {
+			dy = n
+		}
+		if f, ok := res.Params["fx"].(float64); ok && f != 0 {
+			dx = int(f * float64(inst.Rect.W()))
+		}
+		if f, ok := res.Params["fy"].(float64); ok && f != 0 {
+			dy = int(f * float64(inst.Rect.H()))
+		}
 		if w, ok := res.Params["width"].(int); ok && w > 100 {
 			dx = w - inst.Rect.W()
 		}
@@ -491,6 +506,9 @@ func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, g
 		if d, _ := res.Params["direction"].(string); d == "smaller" {
 			dx, dy = -120, -90
 		}
+		// Human perception: a resized window stays usable and on screen.
+		dx = max(200-inst.Rect.W(), min(screen.X1-8-inst.Rect.X1, dx))
+		dy = max(120-inst.Rect.H(), min(screen.Y1-8-inst.Rect.Y1, dy))
 		gx, gy := inst.Rect.X1-6, inst.Rect.Y1-6
 		return gx, gy, min(screen.X1-4, gx+dx), min(screen.Y1-4, gy+dy), nil
 	}
@@ -551,6 +569,11 @@ func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, g
 			}
 		}
 	}
+	for _, k := range []string{"fx", "fy", "toFx", "toFy"} {
+		if v, ok := res.Params[k].(float64); ok {
+			params[k] = v
+		}
+	}
 	margin := 16
 	topMargin := margin
 	if r.recogRef != nil {
@@ -586,8 +609,43 @@ func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, g
 	if dx, dy := intParam(params, "dx"), intParam(params, "dy"); dx != 0 || dy != 0 {
 		originX, originY = inst.Rect.X0+dx, inst.Rect.Y0+dy
 	}
+	// Fractions of the screen: "by a third" moves, "to the left third" places.
+	if f, ok := params["fx"].(float64); ok && f != 0 {
+		originX = inst.Rect.X0 + int(f*float64(screen.W()))
+	}
+	if f, ok := params["fy"].(float64); ok && f != 0 {
+		originY = inst.Rect.Y0 + int(f*float64(screen.H()))
+	}
+	if f, ok := params["toFx"].(float64); ok && f != 0 {
+		if f < 0 {
+			originX = int(-f * float64(screen.W()))
+		} else {
+			originX = int((1-f)*float64(screen.W())) - inst.Rect.W()
+		}
+	}
+	if f, ok := params["toFy"].(float64); ok && f != 0 {
+		if f < 0 {
+			originY = int(-f * float64(screen.H()))
+		} else {
+			originY = int((1-f)*float64(screen.H())) - inst.Rect.H()
+		}
+	}
+	// Human perception: a moved window stays whole on the screen and under the
+	// panel, as a person would leave it — unless the request says otherwise.
+	if !explicitlyOffscreen(res) {
+		if inst.Rect.W() <= screen.W()-2*margin {
+			originX = max(margin, min(screen.X1-inst.Rect.W()-margin, originX))
+		} else {
+			originX = max(0, min(screen.X1-inst.Rect.W(), originX))
+		}
+		if inst.Rect.H() <= screen.H()-topMargin-margin {
+			originY = max(topMargin, min(screen.Y1-inst.Rect.H()-margin, originY))
+		} else {
+			originY = max(0, min(screen.Y1-inst.Rect.H(), originY))
+		}
+	}
 	if originX == inst.Rect.X0 && originY == inst.Rect.Y0 {
-		return 0, 0, 0, 0, fmt.Errorf("dragging needs a destination")
+		return 0, 0, 0, 0, errAlreadyThere
 	}
 	tx = max(8, min(screen.X1-8, gx+(originX-inst.Rect.X0)))
 	ty = max(topMargin, min(screen.Y1-8, gy+(originY-inst.Rect.Y0)))
@@ -646,6 +704,21 @@ func (r *Runner) namesCmd(res *Resolution, cmd string) bool {
 	}
 	for _, t := range res.Tokens {
 		if t == bin || strings.HasPrefix(bin, t) && len(t) >= 4 || strings.HasPrefix(t, bin) && len(bin) >= 4 {
+			return true
+		}
+	}
+	return false
+}
+
+// errAlreadyThere: the window is already where the request would put it.
+var errAlreadyThere = errors.New("already there")
+
+// explicitlyOffscreen reports whether the request asks for a window to leave
+// the screen or be partly hidden — the one case where it should not stay whole.
+func explicitlyOffscreen(res *Resolution) bool {
+	for _, t := range res.Tokens {
+		switch t {
+		case "offscreen", "off-screen", "outside", "hidden", "partly", "partially", "beyond", "past", "overhang":
 			return true
 		}
 	}
