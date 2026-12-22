@@ -1259,6 +1259,7 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	}
 	// Environment statistics come from frames whose probers actually ran.
 	r.s.ObserveEnv(obs)
+	r.s.tuneFromX11(obs) // "not AGI": the desktop's own window list tunes the pixel detector
 	// Instances seen before keep their identity and history.
 	for _, inst := range r.seen {
 		inst.FirstSeen = obs.At

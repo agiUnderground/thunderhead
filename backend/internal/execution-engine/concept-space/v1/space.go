@@ -65,7 +65,9 @@ type Space struct {
 	bgAnyKnown atomic.Bool // some cell is known (read without the space's lock)
 
 	step         *StepState
-	recordPixels atomic.Bool // record individual pixel reads for the overlay
+	recordPixels atomic.Bool   // record individual pixel reads for the overlay
+	notAGI       atomic.Bool   // the desktop's window list is ground truth that tunes pixel detection
+	taughtRect   map[Rect]bool // windows already taught (keyed by bounds)
 
 	current         *Episode
 	episodes        []EpisodeRecord
@@ -162,6 +164,7 @@ func NewSpace(store Store, env string, cfg Config) (*Space, error) {
 		prototypes: map[string][]Prototype{},
 		memory:     NewConceptMemory(),
 		step:       &StepState{},
+		taughtRect: map[Rect]bool{},
 	}
 	registerProbers(s)
 	if err := store.SaveCatalog(s.graph); err != nil {

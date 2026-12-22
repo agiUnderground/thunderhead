@@ -304,3 +304,6 @@
 .cs-teach-message { margin-top: 6px; font-size: 10px !important; line-height: 1.45; }
 .cs-teach-message.is-ok { color: #5fd3a0 !important; }
 .cs-teach-message.is-bad { color: #e5786e !important; }
+
+.cs-btn.cs-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; opacity: 1; }
+.cs-btn.cs-toggle input { margin: 0; }
