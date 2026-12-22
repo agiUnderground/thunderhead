@@ -1,8 +1,8 @@
 services:
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    # Built with ./build.sh (plain docker build — compose's bake/provenance
+    # step stalls on this host). Rebuild by running ./build.sh.
+    image: useless-agent-backend:latest
     shm_size: 512m
     # Public resolvers (1.1.1.1, 9.9.9.9) everywhere instead of the host's
     # flaky chain (systemd-resolved -> libvirt 192.168.122.1), which
@@ -48,9 +48,7 @@ services:
   # dropped. To run it as another user instead, set CONTROLLER_UID, CONTROLLER_GID
   # and DOCKER_GID (the id of the group that owns /var/run/docker.sock).
   docker-controller:
-    build:
-      context: ./docker-controller
-      dockerfile: Dockerfile
+    image: useless-agent-docker-controller:latest
     environment:
       - CONTROLLER_TOKEN=${CONTROLLER_TOKEN:-}
       - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/uagent-controller/token}
