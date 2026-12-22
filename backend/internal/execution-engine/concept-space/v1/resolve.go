@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"useless-agent/internal/llm"
@@ -282,7 +284,7 @@ func init() {
 // Tokenize splits a request into lower-case words without stop words.
 func Tokenize(text string) []string {
 	var words []string
-	for _, w := range wordSplit.FindAllString(strings.ToLower(text), -1) {
+	for _, w := range wordSplit.FindAllString(normalizeMeasures(strings.ToLower(text)), -1) {
 		words = append(words, w)
 	}
 	// Two-word keys ("page up") become one token.
@@ -407,15 +409,41 @@ func destination(tokens []string) map[string]any {
 	}
 	// A shift: a direction word (with an optional amount) or an amount
 	// followed by a direction.
-	dirs := map[string][2]int{"left": {-1, 0}, "right": {1, 0}, "up": {0, -1}, "down": {0, 1}}
-	amount := 0
+	// "wider"/"taller" and their opposites size a window along the same axes.
+	dirs := map[string][2]int{"left": {-1, 0}, "right": {1, 0}, "up": {0, -1}, "down": {0, 1},
+		"wider": {1, 0}, "broader": {1, 0}, "narrower": {-1, 0}, "thinner": {-1, 0}, "taller": {0, 1}, "higher": {0, 1}, "shorter": {0, -1}, "lower": {0, -1}}
+	amount, frac, hasFrac := 0, 0.0, false
 	for _, w := range tokens {
 		if n, ok := pixelCount(w); ok {
 			amount = n
 		}
+		if f, ok := fracTokenValue(w); ok {
+			frac, hasFrac = f, true
+		}
+	}
+	byRel := false
+	for _, w := range tokens {
+		if w == "by" {
+			byRel = true
+		}
 	}
 	for _, w := range tokens {
 		if d, ok := dirs[w]; ok {
+			if hasFrac {
+				// "by a third" moves by a fraction of the screen; "to the left third"
+				// places the window at that fraction of it.
+				for axis, v := range map[string]float64{"x": float64(d[0]) * frac, "y": float64(d[1]) * frac} {
+					if v == 0 {
+						continue
+					}
+					if byRel {
+						out["f"+axis] = v
+					} else {
+						out["toF"+axis] = v
+					}
+				}
+				return out
+			}
 			n := amount
 			if n == 0 {
 				n = 150
@@ -910,8 +938,11 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 	if objectPhrase != nil && !strings.Contains(reason, "provided by") && !strings.Contains(reason, "kind of") {
 		reason = fmt.Sprintf("object %q via alias %q", target.Name, strings.Join(objectPhrase, " "))
 	}
-	return &Resolution{ConceptID: target.ID, ConceptName: target.Name, ActionID: actionID, ActionName: actionName,
-		Confidence: conf, Tokens: tokens, Reason: reason, Params: params, ActOn: actOn}
+	res := &Resolution{ConceptID: target.ID, ConceptName: target.Name, ActionID: actionID, ActionName: actionName, Confidence: conf, Tokens: tokens, Reason: reason, Params: params, ActOn: actOn}
+	if fixed := resizeAdjective(g, res, text); fixed != nil {
+		return fixed
+	}
+	return res
 }
 
 // providerOf returns the concept that shows the given one and affords the goal.
@@ -1209,4 +1240,96 @@ func extractUnknownProgram(text string, actionPhrase []string) string {
 		out = append(out, clean)
 	}
 	return strings.Join(out, " ")
+}
+
+// ---- measures -----------------------------------------------------------------
+
+var (
+	reMeasurePx   = regexp.MustCompile(`(\d+)\s*(?:px|pixels?|points?)\b`)
+	reMeasureFrac = regexp.MustCompile(`\b(\d+)\s*/\s*(\d+)\b`)
+	reMeasurePct  = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*(?:%|percent)\b`)
+	reMeasureWord = regexp.MustCompile(`\b(?:(one|two|three|an?|1|2|3)\s+)?(halves|half|thirds?|quarters?|fourths?)\b`)
+)
+
+// fracToken is a fraction of a whole as a word (f500 = half), so it survives
+// tokenizing like any other word.
+func fracToken(f float64) string { return fmt.Sprintf(" f%03d ", int(math.Round(f*1000))) }
+
+func fracTokenValue(w string) (float64, bool) {
+	if len(w) != 4 || w[0] != 'f' {
+		return 0, false
+	}
+	n, err := strconv.Atoi(w[1:])
+	if err != nil || n <= 0 || n >= 1000 {
+		return 0, false
+	}
+	return float64(n) / 1000, true
+}
+
+// normalizeMeasures rewrites the quantities of a request into fractions every
+// command understands: "300px", "300 pixels" stay a count of pixels, and
+// "1/3", "a third", "half", "20 percent" become a fraction of the whole
+// (the screen for a move, the window for a resize).
+func normalizeMeasures(text string) string {
+	text = reMeasurePx.ReplaceAllString(text, " $1 ")
+	text = reMeasureFrac.ReplaceAllStringFunc(text, func(m string) string {
+		parts := strings.Split(strings.TrimSpace(m), "/")
+		a, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
+		b, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if a == 0 || b == 0 {
+			return m
+		}
+		return fracToken(float64(a) / float64(b))
+	})
+	text = reMeasurePct.ReplaceAllStringFunc(text, func(m string) string {
+		v, _ := strconv.ParseFloat(reMeasurePct.FindStringSubmatch(m)[1], 64)
+		return fracToken(v / 100)
+	})
+	text = reMeasureWord.ReplaceAllStringFunc(text, func(m string) string {
+		parts := reMeasureWord.FindStringSubmatch(m)
+		mult := map[string]float64{"one": 1, "a": 1, "an": 1, "1": 1, "two": 2, "2": 2, "three": 3, "3": 3}[parts[1]]
+		if mult == 0 {
+			mult = 1
+		}
+		var base float64
+		switch strings.TrimSuffix(parts[2], "s") {
+		case "half", "halve":
+			base = 0.5
+		case "third":
+			base = 1.0 / 3
+		case "quarter", "fourth":
+			base = 0.25
+		}
+		if base == 0 {
+			return m
+		}
+		return fracToken(mult * base)
+	})
+	return text
+}
+
+// resizeAdjective turns a request that sizes something ("make the window
+// wider", "make it a third taller") into a resize: "make" must not read as
+// creating a window when a sizing word follows it.
+func resizeAdjective(g *Graph, res *Resolution, text string) *Resolution {
+	if res.ActionID == "act.resize" {
+		return nil
+	}
+	sizing := false
+	for _, w := range []string{"wider", "broader", "narrower", "thinner", "taller", "shorter", "bigger", "larger", "smaller", "resize"} {
+		if strings.Contains(" "+text+" ", " "+w+" ") {
+			sizing = true
+			break
+		}
+	}
+	if !sizing {
+		return nil
+	}
+	if a, ok := g.Get("act.resize"); ok {
+		res.ActionID, res.ActionName = "act.resize", a.Name
+		res.Params = destination(Tokenize(text))
+		res.Reason = "sized by a resize: " + res.Reason
+		return res
+	}
+	return nil
 }
