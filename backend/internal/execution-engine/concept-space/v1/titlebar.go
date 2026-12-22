@@ -150,6 +150,9 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			}
 			bar := Rect{X0: x, Y0: y0, X1: x2, Y1: y1}
 			x = x2 + 16
+			if bar.H() >= 10 {
+				y = max(y, bar.Y1-1) // the rest of this strip would only find the same bar
+			}
 			if bar.H() < 10 || bar.H() > 60 || bar.W() < 160 || bar.Y0 <= 2 {
 				continue
 			}
