@@ -1,6 +1,9 @@
 package conceptspace
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // seedVersion tags the seeded catalog in the store.
 const seedVersion = 1
@@ -607,6 +610,40 @@ func seedMoreOfTheWorld(g *Graph) {
 			e(pr.id, "command", RelDoneBy, c.p, meta)
 		}
 	}
+	// ---- What a calculator is made of: a display that only shows, and buttons
+	// that act; the number pad of a simple one is digits in rows 7-8-9 /
+	// 4-5-6 / 1-2-3 / 0 — so "press 5" names a button even before any button
+	// with a 5 on it was ever recognized: it is where 4 ends and 6 begins.
+	add("desktop.display-area", "display", "an area that only shows values: it is read, never clicked", KindDesktop, aliases("display", "screen", "readout", "read-only"), salient())
+	e("desktop.display-area", "not-clickable", RelIsA, 0.9, nil)
+	add("desktop.press-button", "button", "a small area that acts when clicked", KindDesktop, aliases("button", "clickable"), salient())
+	e("desktop.press-button", "act.click", RelAffords, 0.95, nil)
+	digitWords := map[int]string{0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
+	digits := []int{7, 8, 9, 4, 5, 6, 1, 2, 3, 0}
+	prev := ""
+	for _, d := range digits {
+		id := "desktop.button-digit-" + strconv.Itoa(d)
+		al := []string{strconv.Itoa(d), digitWords[d]}
+		add(id, "digit "+strconv.Itoa(d), "the "+strconv.Itoa(d)+" button of a number pad", KindDesktop, aliases(al...), salient())
+		e("desktop.calculator", id, RelHasPart, 0.8, map[string]any{"optional": true})
+		e(id, "desktop.press-button", RelIsA, 0.95, nil)
+		e(id, "act.click", RelAffords, 0.95, nil)
+		e(id, "desktop.calculator", RelLocated, 0.9, map[string]any{"spatial": "rel.near"})
+		if prev != "" {
+			e(prev, id, RelLocated, 0.8, map[string]any{"spatial": "rel.right"})
+		}
+		prev = id
+	}
+	names := map[string]string{"plus": "plus", "minus": "minus", "multiply": "multiply", "divide": "divide", "equals": "equals", "clear": "clear"}
+	for _, o := range []string{"plus", "minus", "multiply", "divide", "equals", "clear"} {
+		id := "desktop.button-op-" + o
+		add(id, names[o]+" button", "a calculator operation button: "+names[o], KindDesktop, aliases(names[o]), salient())
+		e("desktop.calculator", id, RelHasPart, 0.7, map[string]any{"optional": true})
+		e(id, "desktop.press-button", RelIsA, 0.95, nil)
+		e(id, "act.click", RelAffords, 0.95, nil)
+	}
+	e("desktop.calculator", "desktop.display-area", RelHasPart, 0.9, nil)
+	e("desktop.calculator", "desktop.press-button", RelHasPart, 0.7, map[string]any{"optional": true})
 	add("desktop.prompt", "prompt", "the line in a terminal that waits for a command", KindDesktop, aliases("prompt", "command prompt"))
 	e("desktop.prompt", "desktop.label", RelIsA, 0.8, nil)
 	e("desktop.terminal", "desktop.prompt", RelHasPart, 0.8, map[string]any{"optional": true})
