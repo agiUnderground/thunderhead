@@ -139,7 +139,10 @@ const ConceptCatalogue: React.FC = () => {
   }, [concepts, query, kind]);
 
   const current = byID.get(selected);
-  const childrenOf = (id: string) => edges.filter((e) => (e.relation === 'is-a' || e.relation === 'has-part') && e.from === id && e.to !== id);
+  // Children are what the concept consists of: its parts (has-part out) and
+  // its subkinds (is-a arriving into it). An is-a edge leaving the concept
+  // points at its KIND — that goes up, never down.
+  const childrenOf = (id: string) => edges.filter((e) => (e.relation === 'has-part' && e.from === id) || (e.relation === 'is-a' && e.to === id && e.from !== id));
   const parentsOf = (id: string) => edges.filter((e) => e.relation === 'is-a' && e.to === id && e.from !== id);
   const out = edges.filter((e) => e.from === selected);
   const inc = edges.filter((e) => e.to === selected && e.from !== selected);
