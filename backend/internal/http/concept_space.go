@@ -79,7 +79,11 @@ func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("live") == "1" {
-		if f := s.LatestFrame(); f == nil || time.Since(f.At) >= 500*time.Millisecond {
+		maxAge := 500 * time.Millisecond
+		if v, err := strconv.Atoi(r.URL.Query().Get("maxAge")); err == nil && v >= 60 {
+			maxAge = time.Duration(v) * time.Millisecond
+		}
+		if f := s.LatestFrame(); f == nil || time.Since(f.At) >= maxAge {
 			refreshEngineFrame(w, r, s)
 		}
 	}

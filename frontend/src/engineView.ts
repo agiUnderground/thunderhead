@@ -33,9 +33,13 @@ export const subscribeEngineView = (l: () => void): (() => void) => {
 };
 
 /** The endpoint the session image is fetched from (relative to the host). */
-export const sessionFrameEndpoint = (base: string): string =>
-  engineView ? `concept-space/frame?overlay=1&live=1${showPixels ? '&pixels=1' : ''}&t=${Date.now()}` : base;
+export const sessionFrameEndpoint = (base: string, fps = 2): string =>
+  engineView
+    ? `concept-space/frame?overlay=1&live=1&maxAge=${Math.max(120, Math.round(1000 / Math.max(1, fps)))}${showPixels ? '&pixels=1' : ''}&t=${Date.now()}`
+    : base;
 
-/** The poll interval of the session stream: the engine view is a full
- *  observation per frame, so it runs slower than the raw screenshot. */
-export const sessionFrameIntervalMs = (fps: number): number => (engineView ? 500 : 1000 / Math.max(1, fps));
+/** The poll interval of the session stream — engine view honors the FPS
+ *  setting too; the frame endpoint refreshes an observation older than the
+ *  same interval (maxAge), so each frame can be a new one. */
+export const sessionFrameIntervalMs = (fps: number): number =>
+  Math.max(engineView ? 120 : 30, Math.round(1000 / Math.max(1, fps)));
