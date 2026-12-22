@@ -110,11 +110,23 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 				continue
 			}
 			wins = append(wins, win)
+			// A window starts at its title bar: a region that merely overlaps it
+			// (from the panel down to its bottom) is not where the window is.
+			obs.mu.Lock()
+			kept := obs.evidence[CWindow][:0]
+			for _, e := range obs.evidence[CWindow] {
+				if e.ProberID != p.ID() && e.Rect.IoU(win) > 0.5 && abs64(e.Rect.Y0-win.Y0) > 12 {
+					continue
+				}
+				kept = append(kept, e)
+			}
+			obs.evidence[CWindow] = kept
+			obs.mu.Unlock()
 			// The bar is a rectangle (what a header requires) at the top of the window.
 			out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: p.ID(), Conf: 0.85, Rect: bar})
 			out = append(out, &Evidence{ConceptID: "desktop.window-header", ProberID: p.ID(), Conf: 0.85, Rect: bar, Details: map[string]any{"titleBar": true}})
 			out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: p.ID(), Conf: 0.8, Rect: win})
-			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.8, Rect: win, Details: map[string]any{"from": "titlebar"}})
+			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.88, Rect: win, Details: map[string]any{"from": "titlebar"}})
 		}
 	}
 	return out, nil
@@ -124,12 +136,30 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 // of the desktop's color is transparent to this, so the window's own border
 // (or the end of a colored body) is what ends it.
 func windowBottom(px *Pixels, obs *Observation, bar Rect, desktop rgb) int {
-	x := min(obs.W-1, bar.X0+4)
+	// The bottom is the last row that is not the desktop, but only while such
+	// rows keep coming: a dock or an icon far below the window must not
+	// stretch it. A body of the desktop's color is transparent to this, so a
+	// black window on a black desktop ends at its own border line.
 	last := bar.Y1
 	for y := bar.Y1; y < obs.H-28; y += 2 {
-		if dist(px.At(x, y), desktop) > 36 || dist(px.At(min(obs.W-1, bar.X1-5), y), desktop) > 36 {
+		if rowIsWindow(px, bar, y, desktop) {
 			last = y
+		} else if y-last > 24 {
+			break
 		}
 	}
 	return min(obs.H, last+3)
+}
+
+// rowIsWindow reports whether most of a row across the bar's width is not the
+// desktop color (a body row, or the window's border line).
+func rowIsWindow(px *Pixels, bar Rect, y int, desktop rgb) bool {
+	n, hits := 0, 0
+	for x := bar.X0 + 2; x < bar.X1-2 && n < 48; x += max(1, bar.W()/48) {
+		n++
+		if dist(px.At(x, y), desktop) > 36 {
+			hits++
+		}
+	}
+	return n > 0 && hits*2 >= n
 }
