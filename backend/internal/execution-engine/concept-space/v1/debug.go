@@ -529,28 +529,76 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 			anns = append(anns, ann{label: label, toX: ccx, toY: ccy, color: c})
 		}
 	}
-	// The labels go where the screen is empty: the quietest side column,
-	// stacked top down, each tied to its object with a line.
+	// The labels go where the desktop is still bare — a low-entropy area,
+	// checked against the remembered desktop cell by cell — tied to their
+	// objects with a line. When nothing is bare, they stack on the quietest
+	// side as before.
 	if len(anns) > 0 {
-		sideX := 12 // the left column by default
-		busy := func(x0, x1 int) int {
+		px := &Pixels{obs: obs, prober: "overlay"}
+		scope := Scope{Space: s}
+		desktop := desktopColor(px, scope)
+		lw, lh := 220, 24
+		// bare reports whether a label-sized box sits on bare desktop.
+		bare := func(x, y int) bool {
+			n, misses := 0, 0
+			for sx := x + 4; sx < min(w-2, x+lw-4) && n < 10; sx += lw / 10 {
+				n++
+				if dist(px.At(sx, y+lh/2), desktop) > 36 {
+					misses++
+				}
+			}
+			for sy := y + 4; sy < min(h-2, y+lh-4) && n < 20; sy += lh / 6 {
+				n++
+				if dist(px.At(x+6, sy), desktop) > 36 {
+					misses++
+				}
+			}
+			return n > 0 && misses == 0
+		}
+		// The side with more bare desktop wins.
+		sideFree := func(x int) int {
 			n := 0
-			for _, a := range anns {
-				if a.toX >= x0-60 && a.toX <= x1+60 {
+			for y := 30; y+lh < h-30; y += lh {
+				if bare(x, y) {
 					n++
 				}
 			}
 			return n
 		}
-		if busy(w-238, w) <= busy(12, 250) {
-			sideX = w - 238
+		sideX := 12
+		if sideFree(w-lw-12) > sideFree(12) {
+			sideX = w - lw - 12
 		}
+		usedTop := make([]bool, h)
 		for i, a := range anns {
-			ly := min(h-24, 36+i*22)
-			drawLabel(dst, a.label, sideX, ly, w, h, a.color)
-			x0, y0 := sideX+4, ly+8
-			for t := 0.0; t <= 1.0; t += 0.02 { // the line to the object
-				dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
+			lx := sideX
+			placed := false
+			for y := 30; y+lh < h-30; y += lh {
+				j := y / lh
+				if j < len(usedTop) && usedTop[j] {
+					continue
+				}
+				if !bare(lx, y) {
+					continue
+				}
+				if j < len(usedTop) {
+					usedTop[j] = true
+				}
+				drawLabel(dst, a.label, lx, y, w, h, a.color)
+				x0, y0 := lx+4, y+lh/2
+				for t := 0.0; t <= 1.0; t += 0.02 { // the line to the object
+					dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
+				}
+				placed = true
+				break
+			}
+			if !placed { // no bare slot: stack on the same side, as before
+				ly := min(h-24, 36+i*22)
+				drawLabel(dst, a.label, lx, ly, w, h, a.color)
+				x0, y0 := lx+4, ly+8
+				for t := 0.0; t <= 1.0; t += 0.02 {
+					dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
+				}
 			}
 		}
 	}
