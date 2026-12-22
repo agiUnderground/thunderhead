@@ -37,7 +37,7 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	}
 	var out []*Evidence
 	var wins []Rect
-	for y := 28; y < obs.H-40; y += 4 {
+	for y := 28; y < obs.H-40; y += 8 { // a title bar is at least 14 rows tall: an 8-row grid meets every one
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
@@ -91,14 +91,21 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			left := Rect{X0: bar.X0 + 2, Y0: bar.Y0 + 2, X1: bar.X0 + w*45/100, Y1: bar.Y1 - 2}
 			mid := Rect{X0: bar.X0 + w*45/100, Y0: bar.Y0 + 2, X1: bar.X0 + w*75/100, Y1: bar.Y1 - 2}
 			right := Rect{X0: max(left.X1, bar.X1-110), Y0: bar.Y0 + 2, X1: bar.X1 - 2, Y1: bar.Y1 - 2}
-			gl := func(r Rect) float64 { return 1 - px.RectEstimate(r, 120, 70).Share } // tolerant of a gradient bar
-			if l, m, rg := gl(left), gl(mid), gl(right); l < 0.01 || l > 0.4 || m > 0.02 || rg < 0.015 || rg > 0.5 {
+			// Tolerant of a gradient bar; sampled coarsely first and finely only
+			// where a title is plausible (the scan is most of this prober's cost).
+			gl := func(r Rect, n int) float64 { return 1 - px.RectEstimate(r, n, 70).Share }
+			if m, rg := gl(mid, 24), gl(right, 24); m > 0.06 || rg < 0.01 || rg > 0.5 {
+				continue
+			}
+			if l := gl(left, 60); l < 0.004 || l > 0.4 {
 				continue
 			}
 			win := Rect{X0: bar.X0, Y0: bar.Y0, X1: bar.X1, Y1: windowBottom(px, obs, bar, desktop)}
 			if win.H() < 60 {
 				continue
 			}
+			// The next strips below belong to this window: don't rescan them.
+			y = max(y, win.Y1)
 			if func() bool {
 				for _, o := range wins {
 					if o.IoU(win) > 0.5 {
@@ -110,11 +117,23 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 				continue
 			}
 			wins = append(wins, win)
+			// A window starts at its title bar: a region that merely overlaps it
+			// (from the panel down to its bottom) is not where the window is.
+			obs.mu.Lock()
+			kept := obs.evidence[CWindow][:0]
+			for _, e := range obs.evidence[CWindow] {
+				if e.ProberID != p.ID() && e.Rect.IoU(win) > 0.5 && abs64(e.Rect.Y0-win.Y0) > 12 {
+					continue
+				}
+				kept = append(kept, e)
+			}
+			obs.evidence[CWindow] = kept
+			obs.mu.Unlock()
 			// The bar is a rectangle (what a header requires) at the top of the window.
 			out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: p.ID(), Conf: 0.85, Rect: bar})
 			out = append(out, &Evidence{ConceptID: "desktop.window-header", ProberID: p.ID(), Conf: 0.85, Rect: bar, Details: map[string]any{"titleBar": true}})
 			out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: p.ID(), Conf: 0.8, Rect: win})
-			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.8, Rect: win, Details: map[string]any{"from": "titlebar"}})
+			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.88, Rect: win, Details: map[string]any{"from": "titlebar"}})
 		}
 	}
 	return out, nil
@@ -124,12 +143,30 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 // of the desktop's color is transparent to this, so the window's own border
 // (or the end of a colored body) is what ends it.
 func windowBottom(px *Pixels, obs *Observation, bar Rect, desktop rgb) int {
-	x := min(obs.W-1, bar.X0+4)
+	// The bottom is the last row that is not the desktop, but only while such
+	// rows keep coming: a dock or an icon far below the window must not
+	// stretch it. A body of the desktop's color is transparent to this, so a
+	// black window on a black desktop ends at its own border line.
 	last := bar.Y1
-	for y := bar.Y1; y < obs.H-28; y += 2 {
-		if dist(px.At(x, y), desktop) > 36 || dist(px.At(min(obs.W-1, bar.X1-5), y), desktop) > 36 {
+	for y := bar.Y1; y < obs.H-28; y += 4 {
+		if rowIsWindow(px, bar, y, desktop) {
 			last = y
+		} else if y-last > 24 {
+			break
 		}
 	}
 	return min(obs.H, last+3)
+}
+
+// rowIsWindow reports whether most of a row across the bar's width is not the
+// desktop color (a body row, or the window's border line).
+func rowIsWindow(px *Pixels, bar Rect, y int, desktop rgb) bool {
+	n, hits := 0, 0
+	for x := bar.X0 + 2; x < bar.X1-2 && n < 24; x += max(1, bar.W()/24) {
+		n++
+		if dist(px.At(x, y), desktop) > 36 {
+			hits++
+		}
+	}
+	return n > 0 && hits*2 >= n
 }
