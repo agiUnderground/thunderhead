@@ -590,7 +590,6 @@ func seedMoreOfTheWorld(g *Graph) {
 		add(pr.id, pr.name, "a program of the desktop", KindSoftware, aliases(al...), taskable(), fpr(0.05), probes("pixel.prototype", "pixel.letters"))
 		e(pr.id, "program", RelIsA, 0.95, nil)
 		e(pr.id, "desktop.window", RelExpect, 0.8, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000})
-		e(pr.id, CWindow, RelHasPart, 0.8, map[string]any{"optional": true, "visualRoot": true, "note": "the window is what the observer sees of it"})
 		e(pr.id, "program", RelHasPart, 0.9, map[string]any{"note": "it consists of the program that runs it"})
 		for _, c := range pr.cmds {
 			cmd := c.cmd
@@ -1101,7 +1100,7 @@ func seedDesktopWorld(g *Graph) {
 	e("program", "desktop.window", RelExpect, 0.8, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000})
 	// A program has a window only while it is running; an icon that stands
 	// for it must not be penalized for the window being absent.
-	e("program", "desktop.window", RelHasPart, 0.5, map[string]any{"optional": true, "note": "only while it is running"})
+	e("program", "desktop.window", RelHasPart, 0.5, map[string]any{"optional": true, "visualRoot": true, "note": "the window is what the observer sees of the program"})
 	e("process", "not-physical", RelIsA, 1.0, nil)
 	e("process", "program", RelRequires, 1.0, map[string]any{"hard": true})
 	e("process", "operating-system", RelRequires, 1.0, map[string]any{"hard": true})
@@ -1131,7 +1130,6 @@ func seedDesktopWorld(g *Graph) {
 	for _, id := range []string{"desktop.file-manager", "desktop.terminal", "desktop.web-browser", "desktop.text-editor", "desktop.settings"} {
 		e(id, "program", RelIsA, 0.95, nil)
 		e(id, "desktop.window", RelExpect, 0.8, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000})
-		e(id, CWindow, RelHasPart, 0.8, map[string]any{"optional": true, "visualRoot": true, "note": "the window is what the observer sees of it"})
 		e(id, "program", RelHasPart, 0.9, map[string]any{"note": "it consists of the program that runs it"})
 	}
 	// What programs show: naming a thing names the program that shows it.
