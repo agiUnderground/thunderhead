@@ -81,14 +81,17 @@ const TreeChildren: React.FC<{ id: string; edges: EdgeRow[]; name: (id: string) 
         {open ? '▾' : '▸'} consists of ({kids.length})
       </button>
       {open && (
-        <ul className="ev-tree">
+        <ul
+          className="ev-tree"
+          style={{ marginLeft: 14, paddingLeft: 8, borderLeft: '1px solid #39414e' }}
+        >
           {kids.map((k) => (
             <li key={k.id}>
               <button type="button" className="ev-link" onClick={() => select(k.to)}>
                 {name(k.to)}
               </button>{' '}
               {k.meta?.visualRoot ? <em className="ev-opt">visual root</em> : null}
-              <span className="ev-treerel">{k.relation}</span>
+              <span className="ev-treerel">{k.relation === 'has-part' ? 'part' : 'subkind'}</span>
               {k.meta?.note ? <span className="ev-treerel">— {String(k.meta.note)}</span> : null}
               <TreeChildren id={k.to} edges={edges} name={name} select={select} depth={depth + 1} path={[...path, k.to]} />
             </li>
