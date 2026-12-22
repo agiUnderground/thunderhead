@@ -25,6 +25,7 @@ func registerProbers(s *Space) {
 	r.Register(&prototypeProber{})
 	r.Register(&popupProber{})
 	r.Register(&headerProber{})
+	r.Register(&titlebarProber{})
 	r.Register(&headerButtonsProber{})
 	r.Register(&desktopIconProber{})
 	r.Register(&colorProber{})
