@@ -524,3 +524,18 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Concept hierarchy tree */
+.ev-tree { list-style: none; padding-left: 14px; margin: 6px 0; }
+.ev-tree li { padding: 2px 0; }
+.ev-treerel { color: var(--muted, #8a93a2); font-size: 12px; }
+
+/* Concept hierarchy tree */
+.ev-tree { list-style: none; padding-left: 14px; margin: 6px 0; }
+.ev-tree li { padding: 2px 0; }
+.ev-treerel { color: #8a93a2; font-size: 12px; }
+
+/* Concept hierarchy tree */
+.ev-tree { list-style: none; padding-left: 14px; margin: 6px 0; }
+.ev-tree li { padding: 2px 0; }
+.ev-treerel { color: #8a93a2; font-size: 12px; }

@@ -58,6 +58,43 @@ const json = (v: unknown) => {
   }
 };
 
+// TreeChildren renders the structure below a concept: its subkinds (is-a) and
+// its parts (has-part), folded past the first level, cycle-safe.
+const TreeChildren: React.FC<{ id: string; edges: EdgeRow[]; name: (id: string) => string; select: (id: string) => void; depth: number; path?: string[] }> = ({ id, edges, name, select, depth, path = [] }) => {
+  const [open, setOpen] = React.useState(depth < 1);
+  const kids = edges.filter((e) => (e.relation === 'is-a' || e.relation === 'has-part') && e.from === id && e.to !== id && !(path ?? []).includes(e.to));
+  if (kids.length === 0) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="ev-link"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(!open);
+        }}
+        style={{ marginLeft: depth * 14 }}
+      >
+        {open ? '▾' : '▸'} consists of ({kids.length})
+      </button>
+      {open && (
+        <ul className="ev-tree">
+          {kids.map((k) => (
+            <li key={k.id}>
+              <button type="button" className="ev-link" onClick={() => select(k.to)}>
+                {name(k.to)}
+              </button>{' '}
+              <span className="ev-treerel">{k.relation}</span>
+              <TreeChildren id={k.to} edges={edges} name={name} select={select} depth={depth + 1} path={[...path, k.to]} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+};
+
+
 const ConceptCatalogue: React.FC = () => {
   const [concepts, setConcepts] = useState<ConceptRow[]>([]);
   const [edges, setEdges] = useState<EdgeRow[]>([]);
@@ -102,6 +139,8 @@ const ConceptCatalogue: React.FC = () => {
   }, [concepts, query, kind]);
 
   const current = byID.get(selected);
+  const childrenOf = (id: string) => edges.filter((e) => (e.relation === 'is-a' || e.relation === 'has-part') && e.from === id && e.to !== id);
+  const parentsOf = (id: string) => edges.filter((e) => e.relation === 'is-a' && e.to === id && e.from !== id);
   const out = edges.filter((e) => e.from === selected);
   const inc = edges.filter((e) => e.to === selected && e.from !== selected);
   const name = (id: string) => byID.get(id)?.name ?? id;
@@ -213,6 +252,34 @@ const ConceptCatalogue: React.FC = () => {
               </div>
             </header>
 
+            <section className="ev-section">
+              <h3>Hierarchy</h3>
+              <p className="ev-desc">
+                What this concept is part of, what it is a kind of, and what it consists of — the structure the engine reasons with.
+                Click any node to select it.
+              </p>
+              <ul className="ev-tree">
+                {parentsOf(selected).map((e) => (
+                  <li key={'p' + e.id}>
+                    <span className="ev-treerel">is a kind of</span>{' '}
+                    <button type="button" className="ev-link" onClick={() => setSelected(e.from)}>
+                      {name(e.from)}
+                    </button>
+                    <ul>
+                      {parentsOf(e.from).map((e2) => (
+                        <li key={'pp' + e2.id}>
+                          <span className="ev-treerel">…is a</span>{' '}
+                          <button type="button" className="ev-link" onClick={() => setSelected(e2.from)}>
+                            {name(e2.from)}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+                <TreeChildren id={selected} edges={edges} name={name} select={setSelected} depth={0} />
+              </ul>
+            </section>
             <section className="ev-section">
               <h3>Beliefs</h3>
               <dl className="ev-facts">
