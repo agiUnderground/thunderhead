@@ -539,3 +539,6 @@
 .ev-tree { list-style: none; padding-left: 14px; margin: 6px 0; }
 .ev-tree li { padding: 2px 0; }
 .ev-treerel { color: #8a93a2; font-size: 12px; }
+
+.ev-hierblock { margin-bottom: 14px; }
+.ev-hierlabel { font-weight: 600; font-size: 12px; margin-bottom: 4px; }

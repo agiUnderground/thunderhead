@@ -258,30 +258,47 @@ const ConceptCatalogue: React.FC = () => {
             <section className="ev-section">
               <h3>Hierarchy</h3>
               <p className="ev-desc">
-                What this concept is part of, what it is a kind of, and what it consists of — the structure the engine reasons with.
+                The structure the engine reasons with: what this concept is a kind of (up), and what it consists of (down).
                 Click any node to select it.
               </p>
-              <ul className="ev-tree">
-                {parentsOf(selected).map((e) => (
-                  <li key={'p' + e.id}>
-                    <span className="ev-treerel">is a kind of</span>{' '}
-                    <button type="button" className="ev-link" onClick={() => setSelected(e.from)}>
-                      {name(e.from)}
-                    </button>
-                    <ul>
-                      {parentsOf(e.from).map((e2) => (
-                        <li key={'pp' + e2.id}>
-                          <span className="ev-treerel">…is a</span>{' '}
-                          <button type="button" className="ev-link" onClick={() => setSelected(e2.from)}>
-                            {name(e2.from)}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-                <TreeChildren id={selected} edges={edges} name={name} select={setSelected} depth={0} />
-              </ul>
+              {parentsOf(selected).length > 0 && (
+                <div className="ev-hierblock">
+                  <div className="ev-hierlabel">↑ is a kind of</div>
+                  <ul className="ev-tree">
+                    {parentsOf(selected).map((e) => (
+                      <li key={'p' + e.id}>
+                        <button type="button" className="ev-link" onClick={() => setSelected(e.from)}>
+                          {name(e.from)}
+                        </button>
+                        <ul className="ev-tree">
+                          {parentsOf(e.from).map((e2) => (
+                            <li key={'pp' + e2.id}>
+                              <button type="button" className="ev-link" onClick={() => setSelected(e2.from)}>
+                                {name(e2.from)}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="ev-hierblock">
+                <div className="ev-hierlabel">▼ consists of</div>
+                <ul className="ev-tree">
+                  {childrenOf(selected).map((e) => (
+                    <li key={'c' + e.id}>
+                      <button type="button" className="ev-link" onClick={() => setSelected(e.to)}>
+                        {name(e.to)}
+                      </button>{' '}
+                      <span className="ev-treerel">{e.relation === 'has-part' ? 'part' : 'subkind'}</span>
+                      <TreeChildren id={e.to} edges={edges} name={name} select={setSelected} depth={1} path={[selected, e.to]} />
+                    </li>
+                  ))}
+                  {childrenOf(selected).length === 0 && <li className="ev-treerel">nothing — it is a leaf concept</li>}
+                </ul>
+              </div>
             </section>
             <section className="ev-section">
               <h3>Beliefs</h3>
