@@ -664,6 +664,11 @@ func (r *Runner) Run(ctx context.Context) error {
 					planTry.Params["cmd"] = cmds[n]
 					plan = planTry
 				}
+				if plan.Via != "" && attempt == 1 {
+					if kc, ok := r.s.graph.Get(plan.Via); ok {
+						r.event("generalize", res.ConceptID, "", fmt.Sprintf("no way of its own to %s the %s: it is a %s, so the %s's way is used (%s)", plan.Goal[4:], res.ConceptName, kc.Name, kc.Name, r.describePlan(plan)))
+					}
+				}
 				r.subtask(2, fmt.Sprintf("Observe screen and recognize %s (way %d/%d, try %d)", res.ConceptName, pi+1, len(plans), attempt), true, nil)
 				if plan.Target != "" && !plan.Part && plan.Primitive != "act.run" {
 					// The way acts on something that stands for the target and is

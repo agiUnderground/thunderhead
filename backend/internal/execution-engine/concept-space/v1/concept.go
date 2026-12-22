@@ -692,3 +692,15 @@ func sigmoid(x float64) float64 {
 func normalizeText(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
+
+// aliasTaken reports whether some concept already has the alias.
+func (g *Graph) aliasTaken(alias string) bool {
+	for _, c := range g.concepts {
+		for _, a := range c.Aliases {
+			if a == alias {
+				return true
+			}
+		}
+	}
+	return false
+}

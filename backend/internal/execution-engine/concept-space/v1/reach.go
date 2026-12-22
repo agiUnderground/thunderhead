@@ -274,7 +274,8 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		p         float64
 		edge      *Edge
 		installed bool
-		deMatch   int // 2 = matches active DE, 1 = generic, 0 = other DE
+		deMatch   int  // 2 = matches active DE, 1 = generic, 0 = other DE
+		named     bool // the request names this very command ("open thunar")
 		skip      bool
 		why       string
 	}
@@ -296,7 +297,7 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 				continue
 			}
 			seen[cmd] = true
-			c := cand{cmd: cmd, p: r.s.EdgeProb(e), edge: e, deMatch: 1}
+			c := cand{cmd: cmd, p: r.s.EdgeProb(e), edge: e, deMatch: 1, named: r.namesCmd(res, cmd)}
 			req := strings.ToLower(e.MetaString("requires"))
 			if req != "" && req != "none" {
 				if de != "" && req == de {
@@ -322,6 +323,9 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		}
 	}
 	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].named != cands[j].named {
+			return cands[i].named
+		}
 		if cands[i].installed != cands[j].installed {
 			return cands[i].installed
 		}
@@ -474,6 +478,22 @@ func (r *Runner) colorImage(hex string) (string, error) {
 // says: a corner, a point, or a shift.
 func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, gy, tx, ty int, err error) {
 	screen := obsRectSize(r)
+	// A corner grab resizes: the window's bottom-right corner is dragged to
+	// the requested size (width/height, or smaller), by the requested amount.
+	if grab, _ := plan.Params["grab"].(string); grab == "bottom-right" {
+		dx, dy := 160, 120
+		if w, ok := res.Params["width"].(int); ok && w > 100 {
+			dx = w - inst.Rect.W()
+		}
+		if h, ok := res.Params["height"].(int); ok && h > 80 {
+			dy = h - inst.Rect.H()
+		}
+		if d, _ := res.Params["direction"].(string); d == "smaller" {
+			dx, dy = -120, -90
+		}
+		gx, gy := inst.Rect.X1-6, inst.Rect.Y1-6
+		return gx, gy, min(screen.X1-4, gx+dx), min(screen.Y1-4, gy+dy), nil
+	}
 	extent := inst.Rect
 	if r.recogRef != nil {
 		extent = r.s.ExtentOn(context.Background(), r.recogRef, inst)
@@ -604,12 +624,30 @@ func (r *Runner) dragExpectation(res *Resolution, plan Plan, inst *Instance) *Ex
 	_ = gx
 	_ = gy
 	expected := inst.Rect
-	expected.X0 += tx - gx
-	expected.Y0 += ty - gy
-	expected.X1 += tx - gx
-	expected.Y1 += ty - gy
+	if plan.Goal == "act.resize" {
+		expected.X1, expected.Y1 = tx+6, ty+6 // the corner landed where the drag ended
+	} else {
+		expected.X0 += tx - gx
+		expected.Y0 += ty - gy
+		expected.X1 += tx - gx
+		expected.Y1 += ty - gy
+	}
 	if c, ok := r.s.graph.Get(CWindow); ok {
 		return &ExpectationState{ConceptID: CWindow, ConceptName: c.Name, Relation: "at-rect", Rect: expected, MinMs: 200, MaxMs: 3500}
 	}
 	return &ExpectationState{ConceptID: CWindow, ConceptName: "window", Relation: "at-rect", Rect: expected, MinMs: 200, MaxMs: 3500}
+}
+
+// namesCmd reports whether the request names this command's program.
+func (r *Runner) namesCmd(res *Resolution, cmd string) bool {
+	bin := strings.ToLower(commandBinary(cmd))
+	if bin == "" {
+		return false
+	}
+	for _, t := range res.Tokens {
+		if t == bin || strings.HasPrefix(bin, t) && len(t) >= 4 || strings.HasPrefix(t, bin) && len(bin) >= 4 {
+			return true
+		}
+	}
+	return false
 }

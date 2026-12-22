@@ -152,7 +152,8 @@ func SeedGraph() *Graph {
 	add("act.type", "type", "type text", KindAction, prior(0.5), fpr(0.5), aliases("type", "write", "enter", "input"))
 	add("act.key", "key", "press a key", KindAction, prior(0.5), fpr(0.5), aliases("key", "hotkey", "shortcut"))
 	add("act.wait", "wait", "do nothing for a while", KindAction, prior(0.5), fpr(0.5), aliases("wait"))
-	for _, id := range []string{CAbstractActClick, "act.move", "act.type", "act.key", "act.wait"} {
+	add("act.resize", "resize", "make a window larger or smaller (by its edge or corner)", KindAction, prior(0.5), fpr(0.3), aliases("resize", "rescale", "enlarge", "make bigger", "make larger", "bigger", "larger", "shrink", "make smaller", "smaller", "maximize window"))
+	for _, id := range []string{CAbstractActClick, "act.move", "act.type", "act.key", "act.wait", "act.resize"} {
 		e(id, "action", RelIsA, 1.0, nil)
 	}
 	e(CAbstractActClick, "time.short", RelDuration, 0.9, map[string]any{"minMs": 50, "maxMs": 200})
@@ -591,6 +592,14 @@ func seedMoreOfTheWorld(g *Graph) {
 			if strings.Contains(cmd, "{file}") {
 				continue
 			}
+			// The program's own names name the thing it does: "thunar" is the
+			// file manager, "galculator" the calculator — both ways.
+			if bin := commandBinary(cmd); bin != "" && !strings.ContainsAny(bin, "{} ") && !containsString(al, bin) && !g.aliasTaken(bin) {
+				al = append(al, bin)
+				if pc, ok := g.Get(pr.id); ok {
+					pc.Aliases = append(pc.Aliases, bin)
+				}
+			}
 			meta := map[string]any{"cmd": cmd}
 			if c.req != "" {
 				meta["requires"] = c.req
@@ -674,6 +683,7 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	add("corner.bottom-left", "bottom-left corner", "the corner at the bottom and the left of the screen", KindRelation, hidden())
 	add("corner.bottom-right", "bottom-right corner", "the corner at the bottom and the right of the screen", KindRelation, hidden())
 	add("corner.center", "center", "the middle of the screen", KindRelation, hidden(), aliases("center", "middle"))
+	e("act.resize", "act.drag", RelMeans, 0.75, map[string]any{"scope": "desktop.window", "grab": "bottom-right", "note": "any window is resized by dragging its bottom-right corner (width/height name the new size)"})
 	e("act.move", "act.drag", RelMeans, 0.85, map[string]any{"scope": "desktop.window", "target": "desktop.window-header", "note": "a window is carried by its header"})
 	e("act.move", "act.move", RelMeans, 0.9, map[string]any{"scope": "desktop.cursor", "note": "the cursor itself"})
 	e("desktop.window-header", "act.drag", RelAffords, 0.9, nil)

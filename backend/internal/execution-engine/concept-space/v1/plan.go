@@ -29,6 +29,7 @@ type Plan struct {
 	Target    string         `json:"target,omitempty"`   // the way acts on an instance of this concept that represents the target
 	Command   bool           `json:"command,omitempty"`  // the way needs a command text (knowledge about the environment)
 	Part      bool           `json:"part,omitempty"`     // the target of the way is a part of the thing acted on (its close button)
+	Via       string         `json:"via,omitempty"`      // the way belongs to the thing's kind (a calculator moved as a program): generalization
 	EdgeID    string         `json:"edgeId,omitempty"`   // the graph edge this way comes from (what outcomes teach)
 }
 
@@ -112,7 +113,30 @@ func (s *Space) Representatives(ctx context.Context, obs *Observation, target, r
 // methods written for the target's kind come before generic ones, then by
 // probability. A primitive goal is its own single plan. Nothing here is
 // specific to a concept: it all comes from `means` edges of the graph.
+// Plans lists the ways of reaching a goal on a target. A thing with no way
+// of its own uses the way of its kind — a calculator is a program, and a
+// program's window is moved by its header — so everything true of the kind
+// holds for it (generalization); such plans carry the kind in Via.
 func (s *Space) Plans(goal, target string) []Plan {
+	if plans := s.plansFor(goal, target); len(plans) > 0 {
+		return plans
+	}
+	for _, kind := range s.graph.Lineage(target) {
+		if kind == target {
+			continue
+		}
+		if plans := s.plansFor(goal, kind); len(plans) > 0 {
+			for i := range plans {
+				plans[i].Via = kind
+				plans[i].Part = plans[i].Target != "" && s.partOf(target, plans[i].Target)
+			}
+			return plans
+		}
+	}
+	return nil
+}
+
+func (s *Space) plansFor(goal, target string) []Plan {
 	var plans []Plan
 	for _, e := range s.graph.Out(goal, RelMeans) {
 		if !primitives[e.To] {
@@ -120,6 +144,11 @@ func (s *Space) Plans(goal, target string) []Plan {
 		}
 		scope := e.MetaString("scope")
 		if !s.scopeMatches(target, scope) {
+			continue
+		}
+		// The cursor's own motion (move → move) moves the cursor, never the
+		// thing named with "move": a window is moved by dragging, not by it.
+		if e.To == "act.move" && e.From == "act.move" && target != "desktop.cursor" && !s.graph.IsA(target, "desktop.cursor") {
 			continue
 		}
 		params := map[string]any{}
