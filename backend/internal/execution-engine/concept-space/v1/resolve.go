@@ -421,10 +421,13 @@ func destination(tokens []string) map[string]any {
 			frac, hasFrac = f, true
 		}
 	}
-	byRel := false
+	byRel, neg := false, false
 	for _, w := range tokens {
 		if w == "by" {
 			byRel = true
+		}
+		if w == "neg" || w == "minus" {
+			neg = true
 		}
 	}
 	for _, w := range tokens {
@@ -432,6 +435,9 @@ func destination(tokens []string) map[string]any {
 			if hasFrac {
 				// "by a third" moves by a fraction of the screen; "to the left third"
 				// places the window at that fraction of it.
+				if neg {
+					frac = -frac
+				}
 				for axis, v := range map[string]float64{"x": float64(d[0]) * frac, "y": float64(d[1]) * frac} {
 					if v == 0 {
 						continue
@@ -447,6 +453,9 @@ func destination(tokens []string) map[string]any {
 			n := amount
 			if n == 0 {
 				n = 150
+			}
+			if neg {
+				n = -n
 			}
 			if d[0] != 0 {
 				out["dx"] = d[0] * n
@@ -1247,7 +1256,7 @@ func extractUnknownProgram(text string, actionPhrase []string) string {
 var (
 	reMeasurePx   = regexp.MustCompile(`(\d+)\s*(?:px|pixels?|points?)\b`)
 	reMeasureFrac = regexp.MustCompile(`\b(\d+)\s*/\s*(\d+)\b`)
-	reMeasurePct  = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*(?:%|percent)\b`)
+	reMeasurePct  = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*(?:%|percent\b)`)
 	reMeasureWord = regexp.MustCompile(`\b(?:(one|two|three|an?|1|2|3)\s+)?(halves|half|thirds?|quarters?|fourths?)\b`)
 )
 
@@ -1285,6 +1294,7 @@ func normalizeMeasures(text string) string {
 		v, _ := strconv.ParseFloat(reMeasurePct.FindStringSubmatch(m)[1], 64)
 		return fracToken(v / 100)
 	})
+	text = strings.ReplaceAll(text, "-", " neg ") // a minus before a value flips it: "-80%" shrinks
 	text = reMeasureWord.ReplaceAllStringFunc(text, func(m string) string {
 		parts := reMeasureWord.FindStringSubmatch(m)
 		mult := map[string]float64{"one": 1, "a": 1, "an": 1, "1": 1, "two": 2, "2": 2, "three": 3, "3": 3}[parts[1]]
