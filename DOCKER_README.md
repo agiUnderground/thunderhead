@@ -338,3 +338,16 @@ disposable copies inherit the backend's list). Image **builds** take their
 resolvers from the Docker daemon, so the same servers are set there too:
 `/etc/docker/daemon.json` → `{"dns": ["1.1.1.1", "9.9.9.9"]}` (restart Docker
 after changing it). Without it, builds resolve through the host's flaky chain.
+
+### If a build hangs at "resolving provenance for metadata file"
+
+BuildKit resolves base-image provenance online; on a flaky resolver that step
+can stall forever. Run builds with attestations off (it only disables build
+metadata, not the image):
+
+```sh
+BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+Never run two builds at once — a second build waits on the one holding the
+builder, which looks exactly like this hang.
