@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"log"
@@ -1507,7 +1508,9 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 		if !inst.Identified || r.wasFailed(inst.Rect) {
 			continue
 		}
-		if r.s.findInside(ctx, r.recogRef, part, r.s.ExtentOn(ctx, r.recogRef, inst)) != nil {
+		within := r.s.ExtentOn(ctx, r.recogRef, inst)
+		within.Y0 = max(0, within.Y0-60)
+		if r.s.findInside(ctx, r.recogRef, part, within) != nil {
 			if best == nil || inst.Rect.Area() > best.Rect.Area() {
 				best = inst
 			}
@@ -1545,7 +1548,9 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		}
 	} else if tgt := plan.Target; tgt != "" && tgt != res.ConceptID {
 		// The way acts on a part of the target (e.g. the close button of a window).
-		sub = r.s.findInside(ctx, r.recogRef, tgt, r.s.ExtentOn(ctx, r.recogRef, inst))
+		within := r.s.ExtentOn(ctx, r.recogRef, inst)
+		within.Y0 = max(0, within.Y0-60) // the title bar is above the client area
+		sub = r.s.findInside(ctx, r.recogRef, tgt, within)
 		if sub == nil {
 			att.Outcome = "error"
 			if c, ok := r.s.graph.Get(tgt); ok {
@@ -1583,6 +1588,8 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	}
 	var actErr error
 	var payload map[string]interface{}
+	dragDesc := ""
+
 	switch plan.Primitive {
 	case "act.move":
 		actErr = r.deps.Actuator.MoveTo(ctx, cx, cy)
@@ -1598,13 +1605,24 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		if dir, _ := res.Params["direction"].(string); dir == "up" {
 			amount = 3
 		}
+		if n := intParam(res.Params, "dy"); n != 0 { // "scroll down 300 pixels": about 80 px per wheel click
+			amount = max(-20, min(20, -n/80))
+		}
 		actErr = r.deps.Actuator.Scroll(ctx, cx, cy, amount)
 		payload = map[string]interface{}{"action": "scrollSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}, "duration": amount}
 	case "act.drag":
+		dragDesc = ""
 		gx, gy, tx, ty, derr := r.dragGeometry(res, plan, inst)
+		if errors.Is(derr, errAlreadyThere) {
+			// How a person would see it: the window is already where it was asked to be.
+			r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, derr))
+			att.Outcome, att.Note = "met", "already there"
+			return true, att
+		}
 		if derr != nil {
 			actErr = derr
 		} else {
+			dragDesc = fmt.Sprintf("%s: drag (%d,%d) → (%d,%d)", plan.Goal, gx, gy, tx, ty)
 			cx, cy = gx, gy
 			actErr = r.deps.Actuator.DragTo(ctx, gx, gy, tx, ty)
 		}
@@ -1719,6 +1737,9 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		r.s.Memory().RecordAction(inst.ConceptID, inst.ConceptName, desc)
 	} else {
 		desc := fmt.Sprintf("%s: %s at (%d,%d)", plan.Goal, plan.Primitive, cx, cy)
+		if dragDesc != "" {
+			desc = dragDesc
+		}
 		r.event("act", inst.ConceptID, "", desc)
 		r.s.Memory().RecordAction(inst.ConceptID, inst.ConceptName, desc)
 	}
