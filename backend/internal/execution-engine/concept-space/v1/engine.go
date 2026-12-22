@@ -1833,6 +1833,24 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	}
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
 	met := exitVerified || r.verify(ctx, res, exps, inst, actStart)
+	// A closed window is one that is gone. The expected change may have been
+	// met while the window itself still stands (a confirm dialog opened, the
+	// key went to the wrong place): it is looked at once more, honestly.
+	if met && (res.ActionID == "act.close" || res.ActionID == "act.minimize") {
+		if again := r.observe(ctx, true); again != nil {
+			for _, inst2 := range r.s.NewEvaluator(again).Evaluate(ctx, res.ConceptID, 8) {
+				if inst2.Identified && inst2.Rect.IoU(inst.Rect) >= 0.5 {
+					met = false
+					expNote := "the " + res.ConceptName + " is still on screen after " + res.ActionName + " (a dialog may be asking for confirmation)"
+					for _, e := range exps {
+						e.Status = "missed"
+					}
+					r.event("guard", res.ConceptID, "", expNote)
+					break
+				}
+			}
+		}
+	}
 	if met {
 		att.Outcome = "met"
 		for _, e := range exps {
