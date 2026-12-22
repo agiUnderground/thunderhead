@@ -10,7 +10,7 @@ RUN rm -f /etc/apt/apt.conf.d/docker-clean \
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends \
+    apt-get update && rm -f /var/cache/apt/archives/*.deb && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     build-essential \
@@ -57,7 +57,7 @@ RUN rm -f /etc/apt/apt.conf.d/docker-clean \
 # Install X11, XFCE, Tesseract 5, and runtime dependencies in a single layer
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends \
+    apt-get update && rm -f /var/cache/apt/archives/*.deb && apt-get install -y --no-install-recommends \
     ca-certificates \
     dbus-x11 \
     xvfb \

@@ -53,7 +53,11 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		if w.Rect.W() >= obs.W*19/20 && w.Rect.H() >= obs.H*3/5 {
 			continue // the whole screen is not a window candidate
 		}
-		for _, part := range splitAtGaps(px, obs, w.Rect, desktop, panelBottom) {
+		parts := []Rect{w.Rect}
+		if w.Rect.W() > 400 {
+			parts = splitAtGaps(px, obs, w.Rect, desktop, panelBottom)
+		}
+		for _, part := range parts {
 			top := firstWindowRow(px, obs, part, desktop, panelBottom)
 			if top < 0 || top > part.Y0+part.H()/2 {
 				continue
@@ -76,17 +80,18 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	}
 	// The placed windows take their true tops (and separate where they were
 	// merged): the candidates they came from no longer describe them.
-	if len(fixed) > 0 {
-		obs.mu.Lock()
-		kept := obs.evidence[CWindow][:0]
-		for _, e := range obs.evidence[CWindow] {
-			if e.ProberID != p.ID() && overlapsAny(e.Rect, fixed) {
-				continue
-			}
-			kept = append(kept, e)
+	obs.mu.Lock()
+	kept := obs.evidence[CWindow][:0]
+	for _, e := range obs.evidence[CWindow] {
+		// A window does not start in the panel; a candidate that does is not one.
+		if e.ProberID != p.ID() && (e.Rect.Y0 < panelBottom-2 && e.Rect.H() < obs.H-40 || overlapsAny(e.Rect, fixed)) {
+			continue
 		}
-		obs.evidence[CWindow] = kept
-		obs.mu.Unlock()
+		kept = append(kept, e)
+	}
+	obs.evidence[CWindow] = kept
+	obs.mu.Unlock()
+	if len(fixed) > 0 {
 		for _, win := range fixed {
 			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.88, Rect: win, Details: map[string]any{"from": "titlebar"}})
 		}
@@ -245,7 +250,7 @@ func rowIsWindow(px *Pixels, bar Rect, y int, desktop rgb) bool {
 // firstWindowRow is the first row of a candidate where most of the width is
 // not the desktop: where the window (its header) really starts.
 func firstWindowRow(px *Pixels, obs *Observation, r Rect, desktop rgb, from int) int {
-	for y := max(r.Y0, from); y < r.Y1-40; y += 2 {
+	for y := max(r.Y0, from); y < r.Y1-40; y += 4 {
 		n, hits := 0, 0
 		for x := r.X0 + 2; x < r.X1-2 && n < 24; x += max(1, r.W()/24) {
 			n++
@@ -264,7 +269,7 @@ func firstWindowRow(px *Pixels, obs *Observation, r Rect, desktop rgb, from int)
 // from top to bottom (two windows side by side taken as one).
 func splitAtGaps(px *Pixels, obs *Observation, r Rect, desktop rgb, from int) []Rect {
 	col := func(x int) bool { // does this column hold anything that is not the desktop (panels and docks excluded)?
-		for y := max(r.Y0, from); y < min(r.Y1, obs.H-60); y += 12 {
+		for y := max(r.Y0, from); y < min(r.Y1, obs.H-60); y += 32 {
 			if dist(px.At(x, y), desktop) > bgTolerance {
 				return true
 			}
@@ -273,12 +278,12 @@ func splitAtGaps(px *Pixels, obs *Observation, r Rect, desktop rgb, from int) []
 	}
 	var parts []Rect
 	start, gap := r.X0, 0
-	for x := r.X0; x < r.X1; x += 4 {
+	for x := r.X0; x < r.X1; x += 16 {
 		if !col(x) {
-			gap += 4
+			gap += 16
 			continue
 		}
-		if gap >= 4 && x-gap-start >= 120 {
+		if gap >= 16 && x-gap-start >= 120 {
 			parts = append(parts, Rect{X0: start, Y0: r.Y0, X1: x - gap + 4, Y1: r.Y1})
 			start = x
 		}

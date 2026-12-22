@@ -35,14 +35,18 @@ func (p desktopDeltaProber) Probe(ctx context.Context, obs *Observation, px *Pix
 	}
 	changed := make([]bool, gw*gh)
 	knownCells := 0
-	for i := range changed {
-		if !s.bgKnown[i] {
-			continue
-		}
-		knownCells++
-		x, y := (i%gw)*bgStride+bgStride/2, (i/gw)*bgStride+bgStride/2
-		if dist(obs.Pix[min(obs.H-1, y)*obs.W+min(obs.W-1, x)], s.bgVal[i]) > bgTolerance+16 {
-			changed[i] = true
+	// Every other cell (16 px) is enough to see a window-sized cluster.
+	for cy := 0; cy < gh; cy += 2 {
+		for cx := 0; cx < gw; cx += 2 {
+			i := cy*gw + cx
+			if !s.bgKnown[i] {
+				continue
+			}
+			knownCells++
+			x, y := cx*bgStride+bgStride/2, cy*bgStride+bgStride/2
+			if dist(obs.Pix[min(obs.H-1, y)*obs.W+min(obs.W-1, x)], s.bgVal[i]) > bgTolerance+16 {
+				changed[i] = true
+			}
 		}
 	}
 	if knownCells < gw*gh/4 {
@@ -51,7 +55,7 @@ func (p desktopDeltaProber) Probe(ctx context.Context, obs *Observation, px *Pix
 	var out []*Evidence
 	seen := make([]bool, len(changed))
 	for start := range changed {
-		if !changed[start] || seen[start] {
+		if !changed[start] || seen[start] || (start%gw)%2 != 0 || (start/gw)%2 != 0 {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -68,9 +72,9 @@ func (p desktopDeltaProber) Probe(ctx context.Context, obs *Observation, px *Pix
 			n++
 			cx, cy := i%gw, i/gw
 			x0, y0, x1, y1 = min(x0, cx), min(y0, cy), max(x1, cx), max(y1, cy)
-			for _, d := range [4]int{1, -1, gw, -gw} {
+			for _, d := range [4]int{2, -2, 2 * gw, -2 * gw} {
 				j := i + d
-				if d == 1 && cx == gw-1 || d == -1 && cx == 0 || j < 0 || j >= len(changed) || seen[j] || !changed[j] {
+				if d == 2 && cx >= gw-2 || d == -2 && cx < 2 || j < 0 || j >= len(changed) || seen[j] || !changed[j] {
 					continue
 				}
 				seen[j] = true
@@ -78,7 +82,7 @@ func (p desktopDeltaProber) Probe(ctx context.Context, obs *Observation, px *Pix
 			}
 		}
 		box := Rect{X0: x0 * bgStride, Y0: y0 * bgStride, X1: min(obs.W, (x1+1)*bgStride), Y1: min(obs.H, (y1+1)*bgStride)}
-		if box.W() < 160 || box.H() < 100 || n*10 < (x1-x0+1)*(y1-y0+1)*4 { // big enough, and at least 40% dense
+		if box.W() < 160 || box.H() < 100 || n*10 < (x1-x0+1)/2*((y1-y0+1)/2)*4 { // big enough, and at least 40% dense
 			continue
 		}
 		if p.isPanel(obs, box) {
