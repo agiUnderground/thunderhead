@@ -33,8 +33,8 @@ interface EdgeRow {
   relation: string;
   p: number;
   pPrior: number;
-  optional?: boolean;
   meta?: Record<string, unknown>;
+  optional?: boolean;
 }
 
 const CONCEPT_SPACE = 'Concept space';
@@ -62,7 +62,10 @@ const json = (v: unknown) => {
 // its parts (has-part), folded past the first level, cycle-safe.
 const TreeChildren: React.FC<{ id: string; edges: EdgeRow[]; name: (id: string) => string; select: (id: string) => void; depth: number; path?: string[] }> = ({ id, edges, name, select, depth, path = [] }) => {
   const [open, setOpen] = React.useState(depth < 1);
-  const kids = edges.filter((e) => (e.relation === 'is-a' || e.relation === 'has-part') && e.from === id && e.to !== id && !(path ?? []).includes(e.to));
+  const kids = edges
+    .filter((e) => (e.relation === 'has-part' && e.from === id) || (e.relation === 'is-a' && e.to === id && e.from !== id))
+    .filter((e) => !(path ?? []).includes(e.to))
+    .sort((a, b) => Number(Boolean(b.meta?.visualRoot)) - Number(Boolean(a.meta?.visualRoot)));
   if (kids.length === 0) return null;
   return (
     <>
@@ -84,7 +87,9 @@ const TreeChildren: React.FC<{ id: string; edges: EdgeRow[]; name: (id: string) 
               <button type="button" className="ev-link" onClick={() => select(k.to)}>
                 {name(k.to)}
               </button>{' '}
+              {k.meta?.visualRoot ? <em className="ev-opt">visual root</em> : null}
               <span className="ev-treerel">{k.relation}</span>
+              {k.meta?.note ? <span className="ev-treerel">— {String(k.meta.note)}</span> : null}
               <TreeChildren id={k.to} edges={edges} name={name} select={select} depth={depth + 1} path={[...path, k.to]} />
             </li>
           ))}
@@ -142,7 +147,13 @@ const ConceptCatalogue: React.FC = () => {
   // Children are what the concept consists of: its parts (has-part out) and
   // its subkinds (is-a arriving into it). An is-a edge leaving the concept
   // points at its KIND — that goes up, never down.
-  const childrenOf = (id: string) => edges.filter((e) => (e.relation === 'has-part' && e.from === id) || (e.relation === 'is-a' && e.to === id && e.from !== id));
+  // Consists-of: everything the concept is made of — parts, subkinds, and
+  // things like the program or the executable file that runs it. The visual
+  // root (what the observer sees first) leads.
+  const childrenOf = (id: string) =>
+    edges
+      .filter((e) => (e.relation === 'has-part' && e.from === id) || (e.relation === 'is-a' && e.to === id && e.from !== id))
+      .sort((a, b) => Number(Boolean(b.meta?.visualRoot)) - Number(Boolean(a.meta?.visualRoot)));
   const parentsOf = (id: string) => edges.filter((e) => e.relation === 'is-a' && e.to === id && e.from !== id);
   const out = edges.filter((e) => e.from === selected);
   const inc = edges.filter((e) => e.to === selected && e.from !== selected);
@@ -292,7 +303,9 @@ const ConceptCatalogue: React.FC = () => {
                       <button type="button" className="ev-link" onClick={() => setSelected(e.to)}>
                         {name(e.to)}
                       </button>{' '}
+                      {e.meta?.visualRoot ? <em className="ev-opt">visual root</em> : null}
                       <span className="ev-treerel">{e.relation === 'has-part' ? 'part' : 'subkind'}</span>
+                      {e.meta?.note ? <span className="ev-treerel">— {String(e.meta.note)}</span> : null}
                       <TreeChildren id={e.to} edges={edges} name={name} select={setSelected} depth={1} path={[selected, e.to]} />
                     </li>
                   ))}
