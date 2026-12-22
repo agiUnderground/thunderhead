@@ -152,7 +152,7 @@ func SeedGraph() *Graph {
 	add("act.type", "type", "type text", KindAction, prior(0.5), fpr(0.5), aliases("type", "write", "enter", "input"))
 	add("act.key", "key", "press a key", KindAction, prior(0.5), fpr(0.5), aliases("key", "hotkey", "shortcut"))
 	add("act.wait", "wait", "do nothing for a while", KindAction, prior(0.5), fpr(0.5), aliases("wait"))
-	add("act.resize", "resize", "make a window larger or smaller (by its edge or corner)", KindAction, prior(0.5), fpr(0.3), aliases("resize", "rescale", "enlarge", "make bigger", "make larger", "bigger", "larger", "shrink", "make smaller", "smaller", "maximize window"))
+	add("act.resize", "resize", "make a window larger or smaller (by its edge or corner)", KindAction, prior(0.5), fpr(0.3), aliases("resize", "rescale", "enlarge", "make bigger", "make larger", "bigger", "larger", "shrink", "make smaller", "smaller"))
 	for _, id := range []string{CAbstractActClick, "act.move", "act.type", "act.key", "act.wait", "act.resize"} {
 		e(id, "action", RelIsA, 1.0, nil)
 	}
