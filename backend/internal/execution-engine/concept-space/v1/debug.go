@@ -494,21 +494,14 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	if obs == nil {
 		return nil, errors.New("no observation yet")
 	}
-	const maxW = 1280
-	factor := 1
-	for obs.W/factor > maxW {
-		factor++
-	}
-	var img image.Image = obs.Img
-	if factor > 1 {
-		pix, w, h := downscale(obs.Pix, obs.W, obs.H, factor)
-		img = toImage(pix, w, h)
-	}
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	// Full resolution: the browser scales it for display, and a click on the
+	// displayed image maps 1:1 to screen pixels — no scale to guess anywhere.
+	img := obs.Img
+	w, h := obs.W, obs.H
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
 	for _, ev := range obs.AllEvidence() {
-		drawOutline(dst, scaledRect(ev.Rect, factor, w, h), proberColor(ev.ProberID))
+		drawOutline(dst, scaledRect(ev.Rect, w, h), proberColor(ev.ProberID))
 	}
 	// Recognized objects: a bold frame and a name tag at each one's bounds.
 	anns := []ann{}
@@ -517,7 +510,7 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 			if inst == nil || !inst.Identified || inst.Rect.Empty() {
 				continue
 			}
-			r := scaledRect(inst.Rect, factor, w, h)
+			r := scaledRect(inst.Rect, w, h)
 			c := proberColor("concept:" + inst.ConceptID)
 			for i := 0; i < 2; i++ {
 				drawOutline(dst, Rect{X0: r.X0 - i, Y0: r.Y0 - i, X1: r.X1 + i, Y1: r.Y1 + i}, c)
@@ -567,7 +560,7 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		pts := append([]readPoint(nil), obs.readPoints...)
 		obs.readMu.Unlock()
 		step := 1
-		for len(pts)/step > 12000 {
+		for len(pts)/step > 20000 {
 			step++
 		}
 		for i := 0; i < len(pts); i += step {
@@ -575,15 +568,10 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 			if int(pt.P) >= len(names) {
 				continue
 			}
-			x, y := int(pt.X)/factor, int(pt.Y)/factor
+			x, y := int(pt.X), int(pt.Y)
 			c := proberColor(names[pt.P])
-			for dy := 0; dy < 2; dy++ {
-				for dx := 0; dx < 2; dx++ {
-					if x+dx < w && y+dy < h {
-						dst.Set(x+dx, y+dy, c)
-					}
-				}
-			}
+			dst.Set(x, y, c)
+
 		}
 	}
 	var buf bytes.Buffer
@@ -614,10 +602,8 @@ func drawLabel(img *image.RGBA, text string, x, y, w, h int, c color.RGBA) {
 	d.DrawString(text)
 }
 
-func scaledRect(r Rect, factor, w, h int) Rect {
-	out := Rect{X0: r.X0 / factor, Y0: r.Y0 / factor, X1: max(r.X0/factor+1, r.X1/factor), Y1: max(r.Y0/factor+1, r.Y1/factor)}
-	out.X0, out.Y0 = max(0, out.X0), max(0, out.Y0)
-	out.X1, out.Y1 = min(w, out.X1), min(h, out.Y1)
+func scaledRect(r Rect, w, h int) Rect {
+	out := Rect{X0: max(0, r.X0), Y0: max(0, r.Y0), X1: min(w, max(r.X0+1, r.X1)), Y1: min(h, max(r.Y0+1, r.Y1))}
 	return out
 }
 
