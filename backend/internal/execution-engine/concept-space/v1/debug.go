@@ -129,6 +129,10 @@ type steppingActuator struct {
 }
 
 func (a *steppingActuator) before(what string) error {
+	if err := a.r.guardDialog(); err != nil {
+		return err
+	}
+	a.r.lastActionAt = time.Now() // from here on the screen may change because of this action
 	if a.r.checkpoint("action", what) {
 		return nil
 	}
@@ -715,4 +719,72 @@ func (s *Space) tuneFromX11(obs *Observation) {
 	if real > 0 {
 		s.memory.SetFact("x11.windows", CWindow, fmt.Sprintf("%d real, %d pixel-matched, %d pixel-unmatched", real, len(matched), taught), 1.0, "probe", 30*time.Second)
 	}
+}
+
+// guardDialog notices that something appeared on screen while the engine is
+// about to act — a dialog, a prompt, a popup — from the sentinel grid alone:
+// the fixed 16×9 samples (one per 120 px cell) compared with the previous
+// frame show a cluster of changed cells, and that box is the new thing. A
+// change right after the engine's own action is expected; any other is a
+// stranger: it is dismissed with Escape — never with its own buttons — and if
+// it stays, the task stops with the reason instead of acting through it.
+func (r *Runner) guardDialog() error {
+	if r.deps.Capture == nil || r.raw == nil || r.ctx == nil || time.Since(r.lastDialogCheck) < 1500*time.Millisecond {
+		return nil
+	}
+	r.lastDialogCheck = time.Now()
+	if r.lastActionAt.IsZero() || time.Since(r.lastActionAt) < 2500*time.Millisecond {
+		return nil // nothing of the engine's yet, or the screen is still settling after its action
+	}
+	obs := r.observe(r.ctx, false)
+	if obs == nil {
+		return nil
+	}
+	box, changed, total := sentinelChange(obs)
+	if total == 0 || changed*50 < total || box.Empty() || box.W() > obs.W*7/10 || box.H() > obs.H*7/10 {
+		return nil
+	}
+	if r.plan.Target != "" && r.s.graph.IsA(r.plan.Target, "desktop.dialog") {
+		return nil // the way acts on a dialog it opens itself
+	}
+	r.event("guard", "desktop.dialog", "", fmt.Sprintf("something appeared on screen since the last step (%d of %d sentinel cells changed, at %v): dismissing it with Escape, nothing of it is clicked", changed, total, box))
+	_ = r.raw.TapKey(r.ctx, "esc", nil)
+	sleepCtx(r.ctx, 700*time.Millisecond)
+	if again := r.observe(r.ctx, false); again != nil {
+		if box2, ch2, tot2 := sentinelChange(again); tot2 > 0 && ch2*50 >= tot2 && !box2.Empty() {
+			r.s.Memory().RecordEvent("guard", "desktop.dialog", "dialog", fmt.Sprintf("something is still on screen at %v after Escape: the task stops rather than acting through it", box2), 0)
+			return fmt.Errorf("a dialog or popup is open on screen (at %v) that this task did not open and did not go away — close it and try again", box2)
+		}
+	}
+	r.event("guard", "desktop.dialog", "", "it is gone")
+	return nil
+}
+
+// sentinelChange compares the fixed sentinel grid of a frame with the previous
+// frame's: how many cells changed and the box they lie in.
+func sentinelChange(obs *Observation) (Rect, int, int) {
+	ref := obs.Prev()
+	if ref == nil || ref.W != obs.W || ref.H != obs.H {
+		return Rect{}, 0, 0
+	}
+	a, b := obs.Sentinel(), ref.Sentinel()
+	const cols, rows = 16, 9
+	if len(a) < cols*rows || len(b) < cols*rows {
+		return Rect{}, 0, 0
+	}
+	x0, y0, x1, y1 := cols, rows, -1, -1
+	changed := 0
+	for i := 0; i < cols*rows; i++ {
+		if dist(a[i], b[i]) <= 40 {
+			continue
+		}
+		changed++
+		cx, cy := i%cols, i/cols
+		x0, y0, x1, y1 = min(x0, cx), min(y0, cy), max(x1, cx), max(y1, cy)
+	}
+	if changed == 0 {
+		return Rect{}, 0, cols * rows
+	}
+	cw, ch := obs.W/cols, obs.H/rows
+	return Rect{X0: x0 * cw, Y0: y0 * ch, X1: (x1 + 1) * cw, Y1: (y1 + 1) * ch}, changed, cols * rows
 }

@@ -378,24 +378,27 @@ type RunnerDeps struct {
 
 // Runner drives one episode: resolve, observe, recognize, act, verify, learn.
 type Runner struct {
-	deps        RunnerDeps
-	ctx         context.Context // the task's context (steps wait on it)
-	s           *Space
-	ep          *Episode
-	seq         int
-	lastEmit    time.Time
-	failed      []Rect       // instances that already failed (skipped by later attempts)
-	recogRef    *Observation // frame the recognition of the current attempt used
-	rep         *Instance    // representative instance (icon/launcher) the current way acts on
-	lastLightAt time.Time    // capture time of the last frame used by a light observation
-	bestChain   []*ChainItem
-	bestPost    float64
-	bestReason  string
-	before      []*Instance     // windows identified before the action of the current attempt
-	seen        []*Instance     // everything identified on the last full observation (the on-screen summary is a capped view of it)
-	produced    map[string]bool // things already brought on screen by reaching for them
-	reached     map[string]bool // ways whose missing piece was already reached for once
-	plan        Plan            // the way of the current attempt
+	deps            RunnerDeps
+	ctx             context.Context // the task's context (steps wait on it)
+	lastDialogCheck time.Time       // the dialog guard looks at most every 1.5 s
+	lastActionAt    time.Time       // the engine's last action (screen changes right after it are expected)
+	s               *Space
+	ep              *Episode
+	seq             int
+	lastEmit        time.Time
+	failed          []Rect       // instances that already failed (skipped by later attempts)
+	recogRef        *Observation // frame the recognition of the current attempt used
+	rep             *Instance    // representative instance (icon/launcher) the current way acts on
+	lastLightAt     time.Time    // capture time of the last frame used by a light observation
+	bestChain       []*ChainItem
+	bestPost        float64
+	bestReason      string
+	before          []*Instance     // windows identified before the action of the current attempt
+	seen            []*Instance     // everything identified on the last full observation (the on-screen summary is a capped view of it)
+	raw             Actuator        // the actuator under the stepping guard (the guard itself uses it)
+	produced        map[string]bool // things already brought on screen by reaching for them
+	reached         map[string]bool // ways whose missing piece was already reached for once
+	plan            Plan            // the way of the current attempt
 }
 
 // NewRunner creates a runner for one task.
@@ -429,6 +432,7 @@ func NewRunner(deps RunnerDeps) *Runner {
 		Phase: PhaseResolve, StartedAt: time.Now(), UpdatedAt: time.Now()}
 	r := &Runner{deps: deps, s: s, ep: ep, produced: map[string]bool{}, reached: map[string]bool{}}
 	if deps.Actuator != nil {
+		r.raw = deps.Actuator
 		r.deps.Actuator = &steppingActuator{Actuator: deps.Actuator, r: r} // every action is a step while investigating
 	}
 	s.SetCurrentEpisode(ep)
@@ -2723,6 +2727,7 @@ func (r *Runner) event(typ, concept, prober, note string, nums ...int64) {
 // recordAction notes an action on the episode timeline and on the world
 // timeline, where it becomes the cause of the screen transitions that follow.
 func (r *Runner) recordAction(conceptID, conceptName, summary string) {
+	r.lastActionAt = time.Now()
 	r.event("act", conceptID, "", summary)
 	r.s.Memory().RecordAction(conceptID, conceptName, summary)
 }

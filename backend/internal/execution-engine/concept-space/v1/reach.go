@@ -484,7 +484,7 @@ func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, g
 	if grab, _ := plan.Params["grab"].(string); grab == "bottom-right" {
 		// "wider by 300px", "a third taller": deltas in pixels or as a fraction
 		// of the window; width/height name the new size outright.
-		dx, dy := 160, 120
+		dx, dy := 0, 0 // only what was asked changes ("shorter" must not also widen)
 		if n := intParam(res.Params, "dx"); n != 0 {
 			dx = n
 		}
@@ -496,6 +496,15 @@ func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, g
 		}
 		if f, ok := res.Params["fy"].(float64); ok && f != 0 {
 			dy = int(f * float64(inst.Rect.H()))
+		}
+		if f, ok := res.Params["toFx"].(float64); ok && f != 0 && dx == 0 { // "a third wider": a fraction of the window
+			dx = int(f * float64(inst.Rect.W()))
+		}
+		if f, ok := res.Params["toFy"].(float64); ok && f != 0 && dy == 0 {
+			dy = int(f * float64(inst.Rect.H()))
+		}
+		if dx == 0 && dy == 0 {
+			dx, dy = 160, 120 // a plain "resize" grows a little
 		}
 		if w, ok := res.Params["width"].(int); ok && w > 100 {
 			dx = w - inst.Rect.W()
@@ -509,7 +518,8 @@ func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, g
 		// Human perception: a resized window stays usable and on screen.
 		dx = max(200-inst.Rect.W(), min(screen.X1-8-inst.Rect.X1, dx))
 		dy = max(120-inst.Rect.H(), min(screen.Y1-8-inst.Rect.Y1, dy))
-		gx, gy := inst.Rect.X1-6, inst.Rect.Y1-6
+		// The frame's outer edge is the resize handle; a few pixels further in is the body.
+		gx, gy := inst.Rect.X1-2, inst.Rect.Y1-2
 		return gx, gy, min(screen.X1-4, gx+dx), min(screen.Y1-4, gy+dy), nil
 	}
 	extent := inst.Rect
