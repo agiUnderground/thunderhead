@@ -511,6 +511,7 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		drawOutline(dst, scaledRect(ev.Rect, factor, w, h), proberColor(ev.ProberID))
 	}
 	// Recognized objects: a bold frame and a name tag at each one's bounds.
+	anns := []ann{}
 	if ep := s.CurrentEpisode(); ep != nil {
 		for _, inst := range ep.OnScreen {
 			if inst == nil || !inst.Identified || inst.Rect.Empty() {
@@ -525,7 +526,39 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 			if inst.Posterior > 0 {
 				label += fmt.Sprintf(" %.2f", inst.Posterior)
 			}
-			drawLabel(dst, label, r.X0, r.Y0, w, h, c)
+			// Where a person would put a label: in the empty part of the
+			// screen, with a line to the thing it names — never over the
+			// object itself, where it would hide what is being named.
+			ccx, ccy := r.Center()
+			if r.X1 > w/2 {
+				ccx = r.X0
+			}
+			anns = append(anns, ann{label: label, toX: ccx, toY: ccy, color: c})
+		}
+	}
+	// The labels go where the screen is empty: the quietest side column,
+	// stacked top down, each tied to its object with a line.
+	if len(anns) > 0 {
+		sideX := 12 // the left column by default
+		busy := func(x0, x1 int) int {
+			n := 0
+			for _, a := range anns {
+				if a.toX >= x0-60 && a.toX <= x1+60 {
+					n++
+				}
+			}
+			return n
+		}
+		if busy(w-238, w) <= busy(12, 250) {
+			sideX = w - 238
+		}
+		for i, a := range anns {
+			ly := min(h-24, 36+i*22)
+			drawLabel(dst, a.label, sideX, ly, w, h, a.color)
+			x0, y0 := sideX+4, ly+8
+			for t := 0.0; t <= 1.0; t += 0.02 { // the line to the object
+				dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
+			}
 		}
 	}
 	if withPixels {
@@ -787,4 +820,11 @@ func sentinelChange(obs *Observation) (Rect, int, int) {
 	}
 	cw, ch := obs.W/cols, obs.H/rows
 	return Rect{X0: x0 * cw, Y0: y0 * ch, X1: (x1 + 1) * cw, Y1: (y1 + 1) * ch}, changed, cols * rows
+}
+
+// ann is one label placed away from its object and tied to it with a line.
+type ann struct {
+	label    string
+	toX, toY int
+	color    color.RGBA
 }
