@@ -1015,9 +1015,21 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 	}
 	// Pass 2: a lone glyph is a label too — a digit on a button, a sign on a
 	// key, a letter on a keycap. It must have a body (not a border line or a
-	// gradient: at least 3 px wide and a real share of ink) and be of glyph size.
+	// gradient: at least 3 px wide and a real share of ink) and be of glyph
+	// size. A glyph that lies inside a label already found (a word's letter,
+	// a title's letter with its shadow) is not a label of its own.
 	for i, sg := range segs {
 		if used[i] {
+			continue
+		}
+		inside := false
+		for _, o := range out {
+			if o.Rect.Pad(2).ContainsRect(Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}) {
+				inside = true
+				break
+			}
+		}
+		if inside {
 			continue
 		}
 		sw, sh := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
@@ -1725,8 +1737,27 @@ func (p headerButtonsProber) Probe(ctx context.Context, obs *Observation, px *Pi
 	// Which button is which is a matter of order: on Linux desktops the
 	// close button is the rightmost, the maximize button next to it, the
 	// minimize button next (minimize, maximize, close from left to right).
+	// The title's glyphs — dark letters with a light gradient shadow — are
+	// clusters too, and a header with a gradient yields dozens of them. The
+	// buttons are one group at the right end: from the rightmost cluster the
+	// group extends left only while the next cluster is a button's width
+	// away and about as wide; the first large gap is the title.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Rect.X0 > out[j].Rect.X0 })
+	group := out[:0]
+	if len(out) > 0 {
+		first := out[0]
+		group = append(group, first)
+		for _, c := range out[1:] {
+			prev := group[len(group)-1]
+			gap := prev.Rect.X0 - c.Rect.X1
+			if gap > max(28, prev.Rect.W()*3/2) || abs64(c.Rect.W()-first.Rect.W()) > first.Rect.W()*2/5 {
+				break
+			}
+			group = append(group, c)
+		}
+	}
+	out = group
 	buttons := out
-	sort.SliceStable(buttons, func(i, j int) bool { return buttons[i].Rect.X0 > buttons[j].Rect.X0 })
 	// A fourth button left of the three is the shade button (the window rolls
 	// up into its header): Xfce's default theme has it.
 	names := []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"}
