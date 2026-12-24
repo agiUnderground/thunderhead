@@ -1,0 +1,90 @@
+[
+  {
+    "seq": 0,
+    "session": "live-seq00",
+    "step": 1,
+    "prompt": "open applications menu",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": read tcp 127.0.0.1:42630-\u003e127.0.0.1:8080: read: connection reset by peer",
+    "seconds": 0,
+    "shot": ""
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 1,
+    "prompt": "close right terminal window",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": EOF",
+    "seconds": 0,
+    "shot": ""
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 2,
+    "prompt": "close left terminal window",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": read tcp 127.0.0.1:42660-\u003e127.0.0.1:8080: read: connection reset by peer",
+    "seconds": 0,
+    "shot": ""
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 3,
+    "prompt": "close the window",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": read tcp 127.0.0.1:42662-\u003e127.0.0.1:8080: read: connection reset by peer",
+    "seconds": 0,
+    "shot": ""
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 4,
+    "prompt": "close window",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": read tcp 127.0.0.1:42668-\u003e127.0.0.1:8080: read: connection reset by peer",
+    "seconds": 0,
+    "shot": ""
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 5,
+    "prompt": "close the window",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": EOF",
+    "seconds": 0,
+    "shot": ""
+  },
+  {
+    "seq": 2,
+    "session": "live-seq02",
+    "step": 1,
+    "prompt": "open a file manager",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": read tcp 127.0.0.1:42702-\u003e127.0.0.1:8080: read: connection reset by peer",
+    "seconds": 0,
+    "shot": ""
+  },
+  {
+    "seq": 2,
+    "session": "live-seq02",
+    "step": 2,
+    "prompt": "close thunar window",
+    "followup": false,
+    "status": "error",
+    "detail": "Post \"http://localhost:8080/llm-input\": read tcp 127.0.0.1:42714-\u003e127.0.0.1:8080: read: connection reset by peer",
+    "seconds": 0,
+    "shot": ""
+  }
+]

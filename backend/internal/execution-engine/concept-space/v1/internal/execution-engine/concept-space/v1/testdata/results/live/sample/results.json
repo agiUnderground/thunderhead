@@ -1,0 +1,90 @@
+[
+  {
+    "seq": 0,
+    "session": "live-seq00",
+    "step": 1,
+    "prompt": "open applications menu",
+    "followup": false,
+    "status": "completed",
+    "detail": "open applications menu: open by click, applications menu confirmed after 170ms",
+    "seconds": 2.5077313500000002,
+    "shot": "seq00_step01.png"
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 1,
+    "prompt": "close right terminal window",
+    "followup": false,
+    "status": "completed",
+    "detail": "close right terminal window: no windows were open",
+    "seconds": 0.502783099,
+    "shot": "seq01_step01.png"
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 2,
+    "prompt": "close left terminal window",
+    "followup": false,
+    "status": "completed",
+    "detail": "close left terminal window: no windows were open",
+    "seconds": 0.50282812,
+    "shot": "seq01_step02.png"
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 3,
+    "prompt": "close the window",
+    "followup": false,
+    "status": "completed",
+    "detail": "close the window: no windows were open",
+    "seconds": 0.502527468,
+    "shot": "seq01_step03.png"
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 4,
+    "prompt": "close window",
+    "followup": false,
+    "status": "completed",
+    "detail": "close window: no windows were open",
+    "seconds": 0.502667898,
+    "shot": "seq01_step04.png"
+  },
+  {
+    "seq": 1,
+    "session": "live-seq01",
+    "step": 5,
+    "prompt": "close the window",
+    "followup": false,
+    "status": "completed",
+    "detail": "close the window: no windows were open",
+    "seconds": 0.502965402,
+    "shot": "seq01_step05.png"
+  },
+  {
+    "seq": 2,
+    "session": "live-seq02",
+    "step": 1,
+    "prompt": "open a file manager",
+    "followup": false,
+    "status": "completed",
+    "detail": "open a file manager: open by run a command (exo-open --launch FileManager), window confirmed after 190ms",
+    "seconds": 4.515122693,
+    "shot": "seq02_step01.png"
+  },
+  {
+    "seq": 2,
+    "session": "live-seq02",
+    "step": 2,
+    "prompt": "close thunar window",
+    "followup": false,
+    "status": "broken",
+    "detail": "did not succeed: closed 0 of 1 requested window(s), 1 still open (window at (635,296) is covered by another window; not closed; window at (635,296) is covered by another window; not closed; window at (635,296) is covered by another window; not closed; window at (635,296) is covered by another window; not closed; window at (635,296) is covered by another window; not closed; window at (635,296) is covered by another window; not closed)",
+    "seconds": 2.508377916,
+    "shot": "seq02_step02.png"
+  }
+]

@@ -3,14 +3,11 @@ package conceptspace
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
-	"useless-agent/internal/config"
 	executionengine "useless-agent/internal/execution-engine"
 )
 
@@ -78,31 +75,59 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 
 // Speaker shows a message on the desktop that goes away by itself.
 type Speaker interface {
-	Say(ctx context.Context, text string, seconds int) error
+	Say(ctx context.Context, text string, seconds int, x, y int) error
 }
 
-// Say shows a message box on the desktop (solid color, a border, text) for
-// the given number of seconds, then it disappears.
-func (HostActuator) Say(ctx context.Context, text string, seconds int) error {
-	if seconds < 2 {
-		seconds = 2
+// Say shows a message box on the desktop for the given number of seconds at
+// (x, y): rendered with the engine's font, override-redirect, taken down after.
+func (HostActuator) Say(ctx context.Context, text string, seconds int, x, y int) error {
+	return ShowMessage(ctx, text, seconds, x, y)
+}
+
+// quietSpot is where a box of the given size sits on the quietest part of the
+// screen: low entropy (bare desktop, not text or detail) and under no window
+// the window manager lists. A grid of 24 px cells is costed and a box-sized
+// window is slid over it; the centre of the screen is the fallback.
+func (r *Runner) quietSpot(w, h int) (int, int) {
+	obs := r.s.LatestFrame()
+	if obs == nil {
+		return 960 - w/2, 540 - h/2
 	}
-	sessionEnvOnce.Do(func() {
-		if addr := sessionBusAddress(); addr != "" {
-			_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
+	const cell = 24
+	cols, rows := max(1, obs.W/cell), max(1, obs.H/cell)
+	cost := make([]float64, cols*rows)
+	for cy := 0; cy < rows; cy++ {
+		for cx := 0; cx < cols; cx++ {
+			rect := Rect{X0: cx * cell, Y0: cy * cell, X1: min(obs.W, (cx+1)*cell), Y1: min(obs.H, (cy+1)*cell)}
+			c := RegionEntropy(obs, rect, 4)
+			if obs.underX11Window(rect) {
+				c += 6
+			}
+			cost[cy*cols+cx] = c
 		}
-	})
-	cmd := exec.Command("xmessage", "-center", "-timeout", fmt.Sprint(seconds), "-name", "thunderhead",
-		"-bg", "#1e2228", "-fg", "#f2f2f2", "-bordercolor", "#e0a000", "-borderwidth", "2", "-buttons", "", text)
-	cmd.Env = append(os.Environ(), "DISPLAY="+*config.Display)
-	if err := cmd.Start(); err != nil {
-		return err
 	}
-	go func() { _ = cmd.Wait() }() // it goes away by itself
-	return nil
+	bw, bh := max(1, (w+cell-1)/cell), max(1, (h+cell-1)/cell)
+	best, bx, by := 1e9, (obs.W-w)/2, (obs.H-h)/2
+	for cy := 0; cy+bh <= rows; cy++ {
+		for cx := 0; cx+bw <= cols; cx++ {
+			sum := 0.0
+			for y := cy; y < cy+bh; y++ {
+				for x := cx; x < cx+bw; x++ {
+					sum += cost[y*cols+x]
+				}
+			}
+			// Slightly prefer the middle of the screen among equally quiet places.
+			sum += float64(abs64(cx+bw/2-cols/2)+abs64(cy+bh/2-rows/2)) * 0.01
+			if sum < best {
+				best, bx, by = sum, cx*cell, cy*cell
+			}
+		}
+	}
+	return max(0, bx), max(0, by)
 }
 
-// say reports the answer on the desktop when the actuator can show messages.
+// say reports the answer on the desktop when the actuator can show messages:
+// large, where the screen is quiet, for long enough to read.
 func (r *Runner) say(ctx context.Context, text string) string {
 	act := r.deps.Actuator
 	if sa, ok := act.(*steppingActuator); ok && sa.Actuator != nil {
@@ -112,15 +137,15 @@ func (r *Runner) say(ctx context.Context, text string) string {
 	if !ok {
 		return ""
 	}
-	seconds := len(strings.Fields(text)) / 5
-	if seconds < 2 {
-		seconds = 2
-	}
-	if err := sp.Say(ctx, text, seconds); err != nil {
+	words := len(strings.Fields(text))
+	seconds := max(sayMinSec, int(float64(words)*saySecPerWord+0.5))
+	w, h := MeasureMessage(text, sayFontPx)
+	x, y := r.quietSpot(w, h)
+	if err := sp.Say(ctx, text, seconds, x, y); err != nil {
 		logf("answer box: %v", err)
 		return ""
 	}
-	return fmt.Sprintf("shown on the desktop for %ds", seconds)
+	return fmt.Sprintf("shown on the desktop for %ds at (%d,%d)", seconds, x, y)
 }
 
 // answer finds the answer to a question and reports it.

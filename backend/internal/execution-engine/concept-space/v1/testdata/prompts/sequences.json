@@ -1,0 +1,1291 @@
+{
+ "source": "session logs (Received message lines), deduplicated per task; sequences keep the order of one chat session so follow-ups stay after their tasks",
+ "sequences": [
+  {
+   "session": "20261121_173417_172-18-0-1_1795282448247.log",
+   "prompts": [
+    "open a menu",
+    "open xfce terminal"
+   ]
+  },
+  {
+   "session": "20261121_174244_172-18-0-1_1795282941899.log",
+   "prompts": [
+    "open xfce terminal",
+    "close menu"
+   ]
+  },
+  {
+   "session": "20261121_180235_172-18-0-1_ws-1795284155.log",
+   "prompts": [
+    "open menu"
+   ]
+  },
+  {
+   "session": "20261121_180241_172-18-0-1_1795284155811.log",
+   "prompts": [
+    "open a menu",
+    "open a file manager"
+   ]
+  },
+  {
+   "session": "20261121_182655_172-18-0-1_1795285539280.log",
+   "prompts": [
+    "open a menu",
+    "close menu"
+   ]
+  },
+  {
+   "session": "20261121_183238_172-18-0-1_1795285944907.log",
+   "prompts": [
+    "open a menu"
+   ]
+  },
+  {
+   "session": "20261121_184519_172-18-0-1_1795286690883.log",
+   "prompts": [
+    "close menu"
+   ]
+  },
+  {
+   "session": "20261121_185119_172-18-0-1_1795287068011.log",
+   "prompts": [
+    "close menu",
+    "open menu"
+   ]
+  },
+  {
+   "session": "20261121_212310_172-18-0-1_1795296176750.log",
+   "prompts": [
+    "open a menu",
+    "open applications menu"
+   ]
+  },
+  {
+   "session": "20261121_213721_172-18-0-1_1795297012922.log",
+   "prompts": [
+    "open applications menu"
+   ]
+  },
+  {
+   "session": "20261122_104950_172-18-0-1_1795344565950.log",
+   "prompts": [
+    "open applications menu",
+    "open a file manager"
+   ]
+  },
+  {
+   "session": "20261122_110748_172-18-0-1_1795345652388.log",
+   "prompts": [
+    "open a file manager"
+   ]
+  },
+  {
+   "session": "20261122_112126_172-18-0-1_1795346467662.log",
+   "prompts": [
+    "move thunar window to the right part of the screen"
+   ]
+  },
+  {
+   "session": "20261122_113802_172-18-0-1_1795347459465.log",
+   "prompts": [
+    "open a file manager",
+    "close thunar window"
+   ]
+  },
+  {
+   "session": "20261122_114435_172-18-0-1_1795347864466.log",
+   "prompts": [
+    "open file manager"
+   ]
+  },
+  {
+   "session": "20261122_125133_172-18-0-1_1795351881666.log",
+   "prompts": [
+    "open a file manager",
+    "open a terminal"
+   ]
+  },
+  {
+   "session": "20261122_131117_172-18-0-1_1795353068709.log",
+   "prompts": [
+    "open a file manager",
+    "drag file manager to the left then close it after a 3 seconds"
+   ]
+  },
+  {
+   "session": "20261122_161435_172-18-0-1_1795363901645.log",
+   "prompts": [
+    "open appliations menu"
+   ]
+  },
+  {
+   "session": "20261124_072652_172-18-0-1_1795364427184.log",
+   "prompts": [
+    "open a menu and wait for 2 minutes"
+   ]
+  },
+  {
+   "session": "20261124_073146_172-18-0-1_1795505469963.log",
+   "prompts": [
+    "wait for 3 minutes",
+    "wait for 5 minutes"
+   ]
+  },
+  {
+   "session": "20261124_074419_172-18-0-1_1795505574015.log",
+   "prompts": [
+    "wait for 5 minutes"
+   ]
+  },
+  {
+   "session": "20261124_075537_172-18-0-1_1795506854444.log",
+   "prompts": [
+    "open a menu, and sleep for a minute"
+   ]
+  },
+  {
+   "session": "20261124_075630_172-18-0-1_1795506854444.log",
+   "prompts": [
+    "asdfasdf"
+   ]
+  },
+  {
+   "session": "20261124_080224_172-18-0-1_ws-1795507344.log",
+   "prompts": [
+    "open a menu and wait for 2 minutes, without burding tokens, just wait."
+   ]
+  },
+  {
+   "session": "20261124_080856_172-18-0-1_1795507690943.log",
+   "prompts": [
+    "opena menu and wait for minute, without fucking waitups and spending tokens, just fucking wait.",
+    "asdfsadf"
+   ]
+  },
+  {
+   "session": "20261124_083152_172-18-0-1_1795509064480.log",
+   "prompts": [
+    "sleep for one minute. do not fucking burn tokens, only sleep.",
+    "asdfasdfsdf"
+   ]
+  },
+  {
+   "session": "20261124_084038_172-18-0-1_1795509587503.log",
+   "prompts": [
+    "wait for 2 minutes, do not burn tokens, no fucking need to do api request every 5 seconds, just fucking wait."
+   ]
+  },
+  {
+   "session": "20261124_093120_172-18-0-1_1795511183532.log",
+   "prompts": [
+    "open terminal and install firefox"
+   ]
+  },
+  {
+   "session": "20261124_093534_172-18-0-1_1795511183532.log",
+   "prompts": [
+    "install firefox"
+   ]
+  },
+  {
+   "session": "20261124_094041_172-18-0-1_1795513069805.log",
+   "prompts": [
+    "instal firefox",
+    "install firefox"
+   ]
+  },
+  {
+   "session": "20261124_095034_172-18-0-1_1795513069805.log",
+   "prompts": [
+    "close terminal window"
+   ]
+  },
+  {
+   "session": "20261124_095558_172-18-0-1_1795514114724.log",
+   "prompts": [
+    "open a file manager and drag it's window around the screen, then wait a few seconds and close"
+   ]
+  },
+  {
+   "session": "20261125_184441_172-18-0-1_1795612118865.log",
+   "prompts": [
+    "change desktop background to pink."
+   ]
+  },
+  {
+   "session": "20261126_082040_172-18-0-1_1795612118865.log",
+   "prompts": [
+    "change background",
+    "change desktop background color to pink."
+   ]
+  },
+  {
+   "session": "20261126_135522_172-18-0-1_1795701303889.log",
+   "prompts": [
+    "open a file manager and drag it all over the screen."
+   ]
+  },
+  {
+   "session": "20261126_142049_172-18-0-1_1795702810398.log",
+   "prompts": [
+    "change desktop background color to pink."
+   ]
+  },
+  {
+   "session": "20261215_112341_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open a menuy"
+   ]
+  },
+  {
+   "session": "20261215_165919_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open applications menu",
+    "open a menu"
+   ]
+  },
+  {
+   "session": "20261215_170850_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open a menu",
+    "open a mneu"
+   ]
+  },
+  {
+   "session": "20261215_191729_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "close the window",
+    "close a file manager window",
+    "close window"
+   ]
+  },
+  {
+   "session": "20261215_232807_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open a file manager",
+    "open a menu"
+   ]
+  },
+  {
+   "session": "20261216_005011_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open applications menu",
+    "close menu",
+    "open a file manager",
+    "open a file manager program",
+    "change background to orange"
+   ]
+  },
+  {
+   "session": "20261216_021049_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "close menu",
+    "open a file manager",
+    "open file manager",
+    "open a browser",
+    "open a browser, browser should be inside application menu somewhere",
+    "change background to orange",
+    "open a terminal"
+   ]
+  },
+  {
+   "session": "20261216_025254_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open a file manager",
+    "open terminal",
+    "open app menu",
+    "close app menu",
+    "close fucking menu",
+    "select other workspace",
+    "change background color to orange",
+    "change backgroud to orange",
+    "open men",
+    "menu make it open",
+    "open a file manager"
+   ]
+  },
+  {
+   "session": "20261216_094859_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open a file manager",
+    "close menu",
+    "open a terminal",
+    "close menu and change background",
+    "change background to orange",
+    "change background to blue",
+    "chnage workspace",
+    "change workspace",
+    "select new xfce workspace",
+    "open a menu",
+    "open menu",
+    "open a menu"
+   ]
+  },
+  {
+   "session": "20261216_101117_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open applications menu",
+    "close app menu",
+    "close menu",
+    "open applications menu",
+    "close the menu",
+    "open a menu then in submenu open terminal"
+   ]
+  },
+  {
+   "session": "20261216_111309_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open applications menu",
+    "close menu",
+    "move cursor to the center of the screen",
+    "I've said move cursor to the center of the screen and validate that it is at the center of the screen",
+    "open a file manager",
+    "move the window to the left on 300 pixels",
+    "move window to the right top of the screen",
+    "open a terminal",
+    "move file manager window to the left bottom of the screen, leave 50 pixels from the border",
+    "move window to the center of the screen",
+    "open a terminal",
+    "move window to the center",
+    "move window itself to the center",
+    "close window",
+    "update packages",
+    "open a browser",
+    "close terminal window",
+    "close temirnal window, it is open at the top left part of the screen"
+   ]
+  },
+  {
+   "session": "20261216_113342_172-18-0-1_1797333737817.log",
+   "prompts": [
+    "open a file manger and create a new dir with a name \"supernew\"",
+    "open file manager and create a new dir",
+    "maximize window",
+    "open a file manger and then maximize it",
+    "open a clock",
+    "open clock"
+   ]
+  },
+  {
+   "session": "20261216_184835_172-18-0-1_live2.log",
+   "prompts": [
+    "create a folder called probe",
+    "open the file manager",
+    "close"
+   ]
+  },
+  {
+   "session": "20261216_185131_172-18-0-1_live2.log",
+   "prompts": [
+    "create a folder called probe2"
+   ]
+  },
+  {
+   "session": "20261222_004236_172-18-0-1_t1.log",
+   "prompts": [
+    "open the calculator",
+    "open the terminal"
+   ]
+  },
+  {
+   "session": "20261222_004357_172-18-0-1_t1.log",
+   "prompts": [
+    "open the terminal"
+   ]
+  },
+  {
+   "session": "20261222_005416_172-18-0-1_t1.log",
+   "prompts": [
+    "close all windows",
+    "open the terminal",
+    "move the terminal window to the left"
+   ]
+  },
+  {
+   "session": "20261222_005857_172-18-0-1_t1.log",
+   "prompts": [
+    "move the terminal window to the left"
+   ]
+  },
+  {
+   "session": "20261222_010127_172-18-0-1_t1.log",
+   "prompts": [
+    "move the terminal window to the left",
+    "move the terminal window to the right"
+   ]
+  },
+  {
+   "session": "20261222_073523_172-18-0-1_t1.log",
+   "prompts": [
+    "open the terminal",
+    "move the terminal window to the left"
+   ]
+  },
+  {
+   "session": "20261222_074142_172-18-0-1_t1.log",
+   "prompts": [
+    "move the terminal window to the left by 300px",
+    "move the terminal window 300 pixels right",
+    "make the terminal window a third wider"
+   ]
+  },
+  {
+   "session": "20261222_074330_172-18-0-1_t1.log",
+   "prompts": [
+    "move the terminal window 300 pixels right",
+    "make the terminal window a third wider",
+    "move the terminal window to the right by 1/4 of the screen",
+    "make the terminal window 200 pixels shorter",
+    "scroll down 300 pixels"
+   ]
+  },
+  {
+   "session": "20261222_074508_172-18-0-1_t1.log",
+   "prompts": [
+    "move the terminal window 300 pixels right",
+    "make the terminal window a third wider",
+    "move the terminal window to the right by 1/4 of the screen",
+    "make the terminal window a third wider",
+    "make the terminal window 200 pixels shorter",
+    "move the terminal window to the right by 1/4 of the screen",
+    "scroll down 300 pixels",
+    "make the terminal window 200 pixels shorter"
+   ]
+  },
+  {
+   "session": "20261222_125030_172-18-0-1_t1.log",
+   "prompts": [
+    "open the terminal",
+    "move the terminal window to the right by 300px"
+   ]
+  },
+  {
+   "session": "20261222_125854_172-18-0-1_t1.log",
+   "prompts": [
+    "close all windows",
+    "open the terminal",
+    "move the terminal window to the right by 300px"
+   ]
+  },
+  {
+   "session": "20261222_130555_172-18-0-1_t1.log",
+   "prompts": [
+    "move the terminal window to the right by 300px"
+   ]
+  },
+  {
+   "session": "20261222_130805_172-18-0-1_t1.log",
+   "prompts": [
+    "open the terminal",
+    "move the terminal window to the right by 300px",
+    "make the terminal window a third wider"
+   ]
+  },
+  {
+   "session": "20261222_130901_172-18-0-1_t1.log",
+   "prompts": [
+    "make the terminal window a third wider",
+    "make the terminal window 200 pixels shorter"
+   ]
+  },
+  {
+   "session": "20261224_122937_172-18-0-1_thtest.log",
+   "prompts": [
+    "close right terminal window"
+   ]
+  },
+  {
+   "session": "20261224_123722_172-18-0-1_thtest.log",
+   "prompts": [
+    "close right terminal window",
+    "close left terminal window",
+    "close the window",
+    "close window",
+    "close the window"
+   ]
+  },
+  {
+   "session": "20261224_125315_172-18-0-1_thtest.log",
+   "prompts": [
+    "open terminal",
+    "close the window"
+   ]
+  },
+  {
+   "session": "20261224_125637_172-18-0-1_thtest.log",
+   "prompts": [
+    "open terminal",
+    "close it",
+    "maximize"
+   ]
+  },
+  {
+   "session": "20261224_130212_172-18-0-1_1798117329558.log",
+   "prompts": [
+    "open terminal",
+    "close it"
+   ]
+  },
+  {
+   "session": "20261224_130641_172-18-0-1_thtest.log",
+   "prompts": [
+    "open terminal and update packages"
+   ]
+  },
+  {
+   "session": "20261224_130716_172-18-0-1_thtest.log",
+   "prompts": [
+    "open terminal and update packages",
+    "maximize the window"
+   ]
+  },
+  {
+   "session": "20261224_131027_172-18-0-1_thtest.log",
+   "prompts": [
+    "maximize the window"
+   ]
+  },
+  {
+   "session": "20261224_133200_172-18-0-1_thtest.log",
+   "prompts": [
+    "what time clock shows",
+    "How many windows currently open?",
+    "is the terminal running?",
+    "where is the terminal?"
+   ]
+  },
+  {
+   "session": "20261224_133304_172-18-0-1_thtest.log",
+   "prompts": [
+    "what time clock shows",
+    "where is the terminal?",
+    "How many windows currently open?",
+    "How many windows currently open and is the terminal running?"
+   ]
+  },
+  {
+   "session": "20261224_133421_172-18-0-1_thtest.log",
+   "prompts": [
+    "How many windows currently open and is the terminal running?"
+   ]
+  },
+  {
+   "session": "20261224_134200_172-18-0-1_thtest.log",
+   "prompts": [
+    "what time clock shows"
+   ]
+  },
+  {
+   "session": "20261224_140242_172-18-0-1_thtest.log",
+   "prompts": [
+    "How many windows currently open?",
+    "close the window"
+   ]
+  },
+  {
+   "session": "20261224_145942_172-18-0-1_thtest.log",
+   "prompts": [
+    "open terminal",
+    "move the window to the left"
+   ]
+  },
+  {
+   "session": "20261224_150010_172-18-0-1_thtest.log",
+   "prompts": [
+    "move the window to the left"
+   ]
+  },
+  {
+   "session": "20261224_152005_172-18-0-1_thtest.log",
+   "prompts": [
+    "close all windows",
+    "open terminal",
+    "open another terminal",
+    "close the right terminal window"
+   ]
+  },
+  {
+   "session": "20261224_152417_172-18-0-1_thtest.log",
+   "prompts": [
+    "move the window to the right",
+    "maximize"
+   ]
+  },
+  {
+   "session": "20261224_152510_172-18-0-1_thtest.log",
+   "prompts": [
+    "close it"
+   ]
+  },
+  {
+   "session": "20261224_152548_172-18-0-1_thm.log",
+   "prompts": [
+    "open another terminal"
+   ]
+  },
+  {
+   "session": "20261224_152840_172-18-0-1_thm.log",
+   "prompts": [
+    "open terminal",
+    "open another terminal",
+    "open terminal",
+    "open another terminal",
+    "close the right terminal window"
+   ]
+  },
+  {
+   "session": "20261224_153023_172-18-0-1_ws-1798126223.log",
+   "prompts": [
+    "close the right terminal window"
+   ]
+  },
+  {
+   "session": "20261224_154159_172-18-0-1_thm.log",
+   "prompts": [
+    "move the window to the left",
+    "move it to the right"
+   ]
+  },
+  {
+   "session": "20261224_154832_172-18-0-1_thm.log",
+   "prompts": [
+    "move the window to the left",
+    "move it to the right",
+    "close it"
+   ]
+  }
+ ],
+ "prompts": [
+  {
+   "text": "open a menu",
+   "count": 23,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open applications menu",
+   "count": 16,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a file manager",
+   "count": 15,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close menu",
+   "count": 11,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open the terminal",
+   "count": 11,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open terminal",
+   "count": 9,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the terminal window to the right by 300px",
+   "count": 7,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the window to the left",
+   "count": 7,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "make the terminal window a third wider",
+   "count": 6,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close right terminal window",
+   "count": 6,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close the right terminal window",
+   "count": 6,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open menu",
+   "count": 5,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a terminal",
+   "count": 5,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close the window",
+   "count": 5,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close it",
+   "count": 5,
+   "followup": true,
+   "slow": false
+  },
+  {
+   "text": "close all windows",
+   "count": 4,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the terminal window to the left",
+   "count": 4,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "make the terminal window 200 pixels shorter",
+   "count": 4,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open terminal and update packages",
+   "count": 4,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "what time clock shows",
+   "count": 4,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open another terminal",
+   "count": 4,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "asdfasdf",
+   "count": 3,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close window",
+   "count": 3,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "change background to orange",
+   "count": 3,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the terminal window 300 pixels right",
+   "count": 3,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the terminal window to the right by 1/4 of the screen",
+   "count": 3,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "How many windows currently open?",
+   "count": 3,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open xfce terminal",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open file manager",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "wait for 5 minutes",
+   "count": 2,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "install firefox",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close terminal window",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "change desktop background color to pink.",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a browser",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close app menu",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "scroll down 300 pixels",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "maximize",
+   "count": 2,
+   "followup": true,
+   "slow": false
+  },
+  {
+   "text": "maximize the window",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "where is the terminal?",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "How many windows currently open and is the terminal running?",
+   "count": 2,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move it to the right",
+   "count": 2,
+   "followup": true,
+   "slow": false
+  },
+  {
+   "text": "move thunar window to the right part of the screen",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close thunar window",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "drag file manager to the left then close it after a 3 seconds",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open appliations menu",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a menu and wait for 2 minutes",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "wait for 3 minutes",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "open a menu, and sleep for a minute",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "open a menu and wait for 2 minutes, without burding tokens, just wait.",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "opena menu and wait for minute, without fucking waitups and spending tokens, just fucking wait.",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "asdfsadf",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "sleep for one minute. do not fucking burn tokens, only sleep.",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "asdfasdfsdf",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "wait for 2 minutes, do not burn tokens, no fucking need to do api request every 5 seconds, just fucking wait.",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "open terminal and install firefox",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "instal firefox",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a file manager and drag it's window around the screen, then wait a few seconds and close",
+   "count": 1,
+   "followup": false,
+   "slow": true
+  },
+  {
+   "text": "change desktop background to pink.",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "change background",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a file manager and drag it all over the screen.",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a menuy",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a mneu",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close a file manager window",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a file manager program",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a browser, browser should be inside application menu somewhere",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open app menu",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close fucking menu",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "select other workspace",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "change background color to orange",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "change backgroud to orange",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open men",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "menu make it open",
+   "count": 1,
+   "followup": true,
+   "slow": false
+  },
+  {
+   "text": "close menu and change background",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "change background to blue",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "chnage workspace",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "change workspace",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "select new xfce workspace",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close the menu",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a menu then in submenu open terminal",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move cursor to the center of the screen",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "I've said move cursor to the center of the screen and validate that it is at the center of the screen",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the window to the left on 300 pixels",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move window to the right top of the screen",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move file manager window to the left bottom of the screen, leave 50 pixels from the border",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move window to the center of the screen",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move window to the center",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move window itself to the center",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "update packages",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close temirnal window, it is open at the top left part of the screen",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a file manger and create a new dir with a name \"supernew\"",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open file manager and create a new dir",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "maximize window",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a file manger and then maximize it",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open a clock",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open clock",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "create a folder called probe",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open the file manager",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close",
+   "count": 1,
+   "followup": true,
+   "slow": false
+  },
+  {
+   "text": "create a folder called probe2",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "open the calculator",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the terminal window to the right",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the terminal window to the left by 300px",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "close left terminal window",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "is the terminal running?",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  },
+  {
+   "text": "move the window to the right",
+   "count": 1,
+   "followup": false,
+   "slow": false
+  }
+ ]
+}

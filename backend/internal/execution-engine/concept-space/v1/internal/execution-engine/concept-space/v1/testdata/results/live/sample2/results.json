@@ -1,0 +1,13 @@
+[
+  {
+    "seq": 0,
+    "session": "live-seq00",
+    "step": 1,
+    "prompt": "open applications menu",
+    "followup": false,
+    "status": "completed",
+    "detail": "open applications menu: open by click, applications menu confirmed after 165ms",
+    "seconds": 2.506958013,
+    "shot": "seq00_step01.png"
+  }
+]
