@@ -36,6 +36,8 @@ export interface PersistedTask {
   sequenceNumber?: number;
   createdAt?: number;
   completedAt?: number;
+  /** The user's verdict of the finished task (thumbs on its card). */
+  feedback?: 'approved' | 'rejected';
 }
 
 export interface WorkspaceSelection {

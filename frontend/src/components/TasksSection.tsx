@@ -79,6 +79,7 @@ interface Task {
   sequenceNumber?: number;
   createdAt?: number;
   completedAt?: number; // Store when task was completed or cancelled
+  feedback?: 'approved' | 'rejected';
   timerInterval?: number;
   isPlaceholder?: boolean; // Flag to identify placeholder tasks
   originalMessage?: string; // Store original message to match with backend response
@@ -87,6 +88,7 @@ interface Task {
 interface TasksSectionProps {
   tasks: Task[];
   onCancelTask: (taskId: string) => void;
+  onTaskFeedback?: (taskId: string, approved: boolean) => void;
   onActivateUserAssist: (taskId: string, event?: React.MouseEvent) => void;
   onOpenSessionWindow?: (sessionId: string, sessionIp: string) => void;
   userAssistActive: boolean;
@@ -99,6 +101,7 @@ interface TasksSectionProps {
 const TasksSection: React.FC<TasksSectionProps> = ({
   tasks,
   onCancelTask,
+  onTaskFeedback,
   onActivateUserAssist,
   onOpenSessionWindow,
   userAssistActive,
@@ -258,6 +261,8 @@ const TasksSection: React.FC<TasksSectionProps> = ({
                 sequenceNumber: task.sequenceNumber || index + 1 // Ensure sequence numbers start from 1
               }}
               onCancel={handleCancelTask}
+              onFeedback={onTaskFeedback}
+              feedback={task.feedback}
               onActivateUserAssist={handleTaskCardClick}
               onOpenSessionWindow={onOpenSessionWindow}
               userAssistActive={userAssistActive}

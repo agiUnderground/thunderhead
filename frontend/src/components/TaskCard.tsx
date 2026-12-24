@@ -16,11 +16,14 @@ interface Task {
   timerInterval?: number;
   isPlaceholder?: boolean; // Flag to identify placeholder tasks
   originalMessage?: string; // Store original message to match with backend response
+  feedback?: 'approved' | 'rejected'; // the user's verdict of the finished task
 }
 
 interface TaskCardProps {
   task: Task;
   onCancel: (taskId: string) => void;
+  feedback?: 'approved' | 'rejected';
+  onFeedback?: (taskId: string, approved: boolean) => void;
   onActivateUserAssist: (taskId: string, event: React.MouseEvent) => void;
   onOpenSessionWindow?: (sessionId: string, sessionIp: string) => void;
   userAssistActive: boolean;
@@ -31,6 +34,7 @@ interface TaskCardProps {
 const TaskCard: React.FC<TaskCardProps> = ({
   task,
   onCancel,
+  onFeedback,
   onActivateUserAssist,
   onOpenSessionWindow,
   userAssistActive,
@@ -93,7 +97,8 @@ const TaskCard: React.FC<TaskCardProps> = ({
     const actionableElements = [
       '.task-session-window-icon',
       '.task-cancel-btn',
-      '.task-info-icon'
+      '.task-info-icon',
+      '.task-feedback'
     ];
     
     const clickedElement = e.target as HTMLElement;
@@ -244,6 +249,43 @@ const TaskCard: React.FC<TaskCardProps> = ({
           model: {task.model}{task.thinkingLevel ? ` · ${task.thinkingLevel}` : ''}
         </div>
       )}
+
+      {/* Thumbs: was the task completed successfully? The engine adopts the
+          verdict: what it learned from the task is reinforced or weakened. */}
+      {task.status === 'completed' || task.status === 'broken' ? (
+        <div className="task-feedback" role="group" aria-label="Was the task completed successfully?">
+          <button
+            type="button"
+            className={`task-feedback-btn up ${task.feedback === 'approved' ? 'active' : ''}`}
+            title="Completed successfully — reinforce what the engine learned"
+            aria-label="Task completed successfully"
+            aria-pressed={task.feedback === 'approved'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onFeedback?.(task.id, true);
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+              <path d="M5 7.5l2.2-4.4c.2-.4.7-.6 1.1-.5.6.2.9.8.8 1.4L9 6.5h3.3c.8 0 1.4.8 1.2 1.5l-1.2 4.2c-.2.5-.6.8-1.2.8H5M5 7.5H3v5h2M5 7.5v5" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`task-feedback-btn down ${task.feedback === 'rejected' ? 'active' : ''}`}
+            title="Not completed successfully — weaken what the engine learned"
+            aria-label="Task not completed successfully"
+            aria-pressed={task.feedback === 'rejected'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onFeedback?.(task.id, false);
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+              <path d="M11 8.5L8.8 12.9c-.2.4-.7.6-1.1.5-.6-.2-.9-.8-.8-1.4L7 9.5H3.7c-.8 0-1.4-.8-1.2-1.5l1.2-4.2c.2-.5.6-.8 1.2-.8H11M11 8.5h2v-5h-2M11 8.5v-5" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 };

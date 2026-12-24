@@ -10,6 +10,7 @@
 * Removed the **Default engine** (the LLM-per-move engine); the **Concept space** engine is the only engine and the default selection.
 
 #### Features
+* Thumbs up / down at the bottom right of every finished task card. The verdict is the user's: the engine adopts it (`POST /concept-space/feedback`) — the way it used and the recognition behind it are reinforced or weakened and persist, and the action's user-judged success rate is kept per concept (`verdict:<concept>:<action>`). The verdict stays on the task.
 * **Concept space** follow-up requests: a message that names only an action or a wanted change ("close it", "maximize", "make it bigger", "again") takes its subject from the previous request (the task before it in the same session) — "close it" after "open terminal" is "close terminal".
 * **Concept space** knows minimized windows: the window manager's list (new `x11.windows` prober, evidence for the program and for the program a window is named after) includes minimized windows, so a running program is never "not open". "open <program>" with its window minimized shows that window again (its panel entry when the desktop has one, else Alt+Tab) instead of starting a second copy; "close the window" with only a minimized one shows it again and closes it. The window manager naming a window also confirms "a program runs here" in the chain (a terminal on Xfce: p 0.31 → 0.79).
 

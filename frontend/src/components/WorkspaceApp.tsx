@@ -1008,6 +1008,29 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   };
 
   // Handle task cancellation
+  // The thumbs on a finished task: the engine adopts the verdict (what it
+  // took for a success is reinforced or weakened). Sent to the task's own
+  // session server; the verdict is kept on the task.
+  const handleTaskFeedback = async (taskId: string, approved: boolean) => {
+    setTasks((prevTasks) =>
+      prevTasks.map((task) => (task.id === taskId ? { ...task, feedback: approved ? 'approved' : 'rejected' } : task))
+    );
+    const task = tasks.find((t) => t.id === taskId);
+    const base = task?.sessionIp ? CONFIG.getHttpUrl(task.sessionIp, '') : CONFIG.BACKEND_URL;
+    try {
+      const response = await fetch(`${base}/concept-space/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId, approved })
+      });
+      if (!response.ok) {
+        console.warn('Task feedback not adopted:', response.statusText);
+      }
+    } catch (error) {
+      console.warn('Task feedback could not be sent:', error);
+    }
+  };
+
   const handleCancelTask = async (taskId: string) => {
     // Find the task to get its session information
     const taskToCancel = tasks.find(task => task.id === taskId);
@@ -2137,6 +2160,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
           serverOffline={serverOffline}
           tasks={tasks}
           onCancelTask={handleCancelTask}
+          onTaskFeedback={handleTaskFeedback}
           onActivateUserAssist={handleActivateUserAssist}
           onOpenSessionWindow={handleOpenSessionWindow}
           userAssistTaskCard={userAssistTaskCard}

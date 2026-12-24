@@ -484,6 +484,102 @@ func (s *Space) ApplyVerdict(attemptIndex int, success bool, note string) error 
 	return s.Flush()
 }
 
+// ApplyTaskVerdict adopts the user's judgement of a finished task (the
+// thumbs on its card): what the engine took for a success is reinforced or
+// weakened as if it had verified the outcome itself, the verdict is kept as
+// the concept's success rate for that action, and everything persists. The
+// task's episodes are found by task id (a chain of tasks has several).
+func (s *Space) ApplyTaskVerdict(taskID string, approved bool, note string) error {
+	s.mu.RLock()
+	var recs []EpisodeRecord
+	for i := range s.episodes {
+		if s.episodes[i].TaskID == taskID {
+			recs = append(recs, s.episodes[i])
+		}
+	}
+	s.mu.RUnlock()
+	if len(recs) == 0 {
+		return fmt.Errorf("no episode of task %s is remembered", taskID)
+	}
+	learned := 0
+	var targets []string
+	for _, rec := range recs {
+		var ep Episode
+		if err := json.Unmarshal(rec.Detail, &ep); err != nil || ep.Target == nil {
+			continue
+		}
+		targets = append(targets, ep.Target.ConceptName)
+		// An approved task: the recognition of the target and every attempt
+		// that met its expectation were right. A rejected one: what the engine
+		// believed succeeded was wrong — those ways and recognitions weaken.
+		judge := func(chain []*ChainItem, edgeID string, met bool) {
+			if !met {
+				return
+			}
+			if edgeID != "" {
+				if e, ok := s.graph.EdgeByID(edgeID); ok {
+					s.Learn(e, "", approved)
+					learned++
+				}
+			}
+			for _, item := range chain {
+				if e, ok := s.graph.EdgeByID(item.EdgeID); ok {
+					s.Learn(e, "", approved)
+					learned++
+				}
+				for _, ev := range item.Evidence {
+					s.RecordOutcome(ev.ProberID, ev.ConceptID, approved)
+				}
+			}
+		}
+		judge(ep.Chain, "", approved)
+		for _, att := range ep.Attempts {
+			judge(att.Chain, att.PlanEdge, att.Outcome == "met")
+		}
+	}
+	verdict := "rejected"
+	if approved {
+		verdict = "approved"
+	}
+	target := strings.Join(uniqStrings(targets), ", ")
+	withNote := verdict
+	if note != "" {
+		withNote += " (" + note + ")"
+	}
+	s.memory.RecordEvent("verdict", "", target, fmt.Sprintf("task %s %s by the user: %d relation(s) %s", taskID, withNote, learned,
+		map[bool]string{true: "reinforced", false: "weakened"}[approved]), 0)
+	// The action's success rate for this concept, as the user judges it.
+	for _, cid := range uniqStrings(conceptIDs(recs)) {
+		key := "verdict:" + cid + ":" + actionID(recs)
+		counts := map[string]any{}
+		if f, ok := s.memory.GetFact(key); ok {
+			if m, ok := f.Value.(map[string]any); ok {
+				counts = m
+			}
+		}
+		n, _ := counts[verdict].(float64)
+		counts[verdict] = n + 1
+		counts["last"] = verdict
+		s.memory.SetFact(key, cid, counts, 1.0, "user", 0)
+	}
+	return s.Flush()
+}
+
+func conceptIDs(recs []EpisodeRecord) []string {
+	var out []string
+	for _, rec := range recs {
+		out = append(out, rec.Target)
+	}
+	return out
+}
+
+func actionID(recs []EpisodeRecord) string {
+	if len(recs) == 0 {
+		return ""
+	}
+	return recs[0].Action
+}
+
 // ---- Overlay: what the engine sees ------------------------------------------
 
 // Overlay renders the latest observation with every prober's evidence areas

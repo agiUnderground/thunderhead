@@ -71,6 +71,7 @@ type WorkspaceTask struct {
 	SequenceNumber         int    `json:"sequenceNumber,omitempty"`
 	CreatedAt              int64  `json:"createdAt,omitempty"`
 	CompletedAt            int64  `json:"completedAt,omitempty"`
+	Feedback               string `json:"feedback,omitempty"` // the user's verdict of the finished task: "approved" | "rejected"
 }
 
 type WorkspaceWithState struct {
@@ -310,6 +311,7 @@ func InitDB(dbPath string) error {
 		`ALTER TABLE inventory_servers ADD COLUMN container_id TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE inventory_servers ADD COLUMN desktop TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE inventory_servers ADD COLUMN container_id TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE workspace_tasks ADD COLUMN feedback TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE workspace_tasks ADD COLUMN execution_engine TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE workspace_tasks ADD COLUMN execution_engine_version TEXT NOT NULL DEFAULT '';`,
 	}
@@ -656,7 +658,7 @@ func ListWorkspaces(userID string) ([]WorkspaceWithState, error) {
 		_ = sRows.Close()
 
 		tRows, err := conn.Query(`
-			SELECT id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at
+			SELECT id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at, feedback
 			FROM workspace_tasks
 			WHERE workspace_id = ?
 			ORDER BY sequence_number ASC, created_at ASC
@@ -669,7 +671,7 @@ func ListWorkspaces(userID string) ([]WorkspaceWithState, error) {
 			if err := tRows.Scan(
 				&t.ID, &t.SessionID, &t.SessionIP, &t.Status, &t.Message,
 				&t.Model, &t.ThinkingLevel, &t.ExecutionEngine, &t.ExecutionEngineVersion,
-				&t.SequenceNumber, &t.CreatedAt, &t.CompletedAt,
+				&t.SequenceNumber, &t.CreatedAt, &t.CompletedAt, &t.Feedback,
 			); err != nil {
 				_ = tRows.Close()
 				return nil, err
@@ -806,9 +808,9 @@ func SaveWorkspaceState(userID, workspaceID string, sessions []WorkspaceSession,
 	for _, t := range tasks {
 		if _, err := tx.Exec(`
 			INSERT OR REPLACE INTO workspace_tasks
-			(id, workspace_id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, t.ID, workspaceID, t.SessionID, t.SessionIP, t.Status, t.Message, t.Model, t.ThinkingLevel, t.ExecutionEngine, t.ExecutionEngineVersion, t.SequenceNumber, t.CreatedAt, t.CompletedAt); err != nil {
+			(id, workspace_id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at, feedback)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, t.ID, workspaceID, t.SessionID, t.SessionIP, t.Status, t.Message, t.Model, t.ThinkingLevel, t.ExecutionEngine, t.ExecutionEngineVersion, t.SequenceNumber, t.CreatedAt, t.CompletedAt, t.Feedback); err != nil {
 			return err
 		}
 	}

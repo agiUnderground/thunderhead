@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
@@ -393,4 +394,32 @@ func ConceptSpaceDebugVerdictHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"result": "adopted", "index": req.Index, "success": req.Success})
+}
+
+// ConceptSpaceFeedbackHandler handles POST /concept-space/feedback: the
+// user's verdict of a finished task ({"taskId":"...","approved":bool}),
+// which the engine adopts (ways and recognitions reinforced or weakened).
+func ConceptSpaceFeedbackHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		TaskID   string `json:"taskId"`
+		Approved bool   `json:"approved"`
+		Note     string `json:"note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.TaskID) == "" {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if err := s.ApplyTaskVerdict(req.TaskID, req.Approved, req.Note); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"result": "adopted", "taskId": req.TaskID, "approved": req.Approved})
 }

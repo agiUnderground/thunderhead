@@ -259,3 +259,47 @@
   }
 }
 
+
+/* Thumbs at the bottom right of a finished task: the user's verdict of the
+   task, which the engine adopts (reinforce / weaken what it learned). */
+.task-feedback {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  padding: 2px;
+  display: flex;
+  gap: 2px;
+  opacity: 0.35;
+  transition: opacity 0.14s ease;
+}
+
+.task-card:hover .task-feedback,
+.task-feedback:has(.active) {
+  opacity: 1;
+}
+
+.task-feedback-btn {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.task-feedback-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.task-feedback-btn.up.active {
+  color: #5fd3a0;
+}
+
+.task-feedback-btn.down.active {
+  color: #e0524f;
+}

@@ -95,6 +95,7 @@ func main() {
 	mux.HandleFunc("/concept-space/debug/step", httpHandlers.ConceptSpaceDebugStepHandler)
 	mux.HandleFunc("/concept-space/debug/pixels", httpHandlers.ConceptSpaceDebugPixelsHandler)
 	mux.HandleFunc("/concept-space/debug/verdict", httpHandlers.ConceptSpaceDebugVerdictHandler)
+	mux.HandleFunc("/concept-space/feedback", httpHandlers.ConceptSpaceFeedbackHandler)
 	mux.HandleFunc("/concept-space/debug/not-agi", httpHandlers.ConceptSpaceDebugNotAGIHandler)
 	mux.HandleFunc("/ping", httpHandlers.PingHandler)
 	mux.HandleFunc("/api/version", httpHandlers.VersionHandler)

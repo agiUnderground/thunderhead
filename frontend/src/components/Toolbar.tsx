@@ -37,6 +37,7 @@ interface ToolbarProps {
   serverOffline: boolean;
   tasks: Task[];
   onCancelTask: (taskId: string) => void;
+  onTaskFeedback?: (taskId: string, approved: boolean) => void;
   onActivateUserAssist: (taskId: string, event?: React.MouseEvent) => void;
   userAssistTaskCard: Task | null;
   onDeactivateUserAssist: () => void;
@@ -72,6 +73,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
   serverOffline = false,
   tasks,
   onCancelTask,
+  onTaskFeedback,
   onActivateUserAssist,
   userAssistTaskCard,
   onDeactivateUserAssist,
@@ -429,6 +431,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
       <TasksSection
         tasks={tasks}
         onCancelTask={onCancelTask}
+        onTaskFeedback={onTaskFeedback}
         onActivateUserAssist={onActivateUserAssist}
         onOpenSessionWindow={onOpenSessionWindow}
         userAssistActive={userAssistActive}
