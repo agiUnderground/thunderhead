@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
 )
@@ -18,6 +19,11 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "open concept space:", err)
 		os.Exit(1)
+	}
+	// CHAIN=<concept id>: print what the concept is made of, down the tree
+	// (has-part, then is-a and the prober/validator relations at each level).
+	if root := os.Getenv("CHAIN"); root != "" {
+		printChain(s.Graph(), root, 0, map[string]bool{})
 	}
 	prev := os.Getenv("PREV")
 	for _, text := range os.Args[1:] {
@@ -42,6 +48,43 @@ func main() {
 		}
 		for _, cid := range res.Tokens {
 			_ = cid
+		}
+	}
+}
+
+func printChain(g *conceptspace.Graph, id string, depth int, seen map[string]bool) {
+	c, ok := g.Get(id)
+	if !ok {
+		fmt.Printf("%s%s: unknown\n", strings.Repeat("  ", depth), id)
+		return
+	}
+	kind := ""
+	if g.IsA(id, "desktop.press-button") {
+		kind = " (a button)"
+	}
+	fmt.Printf("%s%s [%s]%s", strings.Repeat("  ", depth), c.Name, c.Kind, kind)
+	if c.Entropy != nil {
+		fmt.Printf("  ≈%.2f bits ±%.2f", c.Entropy.Typical, c.Entropy.Tolerance)
+	}
+	if len(c.Probers) > 0 {
+		fmt.Printf("  probers: %s", strings.Join(c.Probers, ", "))
+	}
+	fmt.Println()
+	if depth > 7 || seen[id] {
+		return
+	}
+	seen[id] = true
+	for _, rel := range []string{"has-part", "is-a", "shows", "probed-by", "validated-by", "measures"} {
+		for _, e := range g.Out(id, rel) {
+			if rel == "is-a" && depth > 0 {
+				continue
+			}
+			fmt.Printf("%s  → %s", strings.Repeat("  ", depth), rel)
+			if note := e.MetaString("note"); note != "" {
+				fmt.Printf(" (%s)", note)
+			}
+			fmt.Println()
+			printChain(g, e.To, depth+2, seen)
 		}
 	}
 }

@@ -90,8 +90,18 @@ func seedEntropyAndStructure(g *Graph) {
 			e(id, "geo.primitive-form", RelIsA, 0.95, nil)
 		}
 	}
+	// A number pad is made of buttons — the generic button, of which the digit
+	// and operation buttons are the kinds by place; a button is a primitive
+	// geometry form (a rectangle) carrying something (a label, an icon).
+	if _, ok := g.concepts["desktop.number-pad"]; ok {
+		e("desktop.number-pad", "desktop.press-button", RelHasPart, 0.9, map[string]any{"note": "made of buttons: the digit and operation buttons are its buttons by kind and place"})
+	}
+	e("desktop.press-button", "geo.primitive-form", RelHasPart, 0.9, map[string]any{"note": "a button is a primitive geometry form — a rectangle — with something on it"})
+	e("desktop.press-button", "desktop.label", RelShows, 0.8, map[string]any{"optional": true, "note": "usually a label: a word or a glyph"})
 
 	// ---- Glyphs: what recognizes a symbol and what confirms it -------------
+	add("symbol.glyph", "glyph", "the written form of one letter, digit or symbol: what text is made of", KindSymbol, assumed(0.5), aliases("glyph", "letter form"))
+	e("desktop.label", "symbol.glyph", RelHasPart, 0.9, map[string]any{"note": "a label is made of glyphs", "structural": true})
 	add("prober.letters", "letter form prober", "reads letter forms geometrically from pixels (no templates, no OCR) and names the concepts the text mentions", KindProber, assumed(0.5), aliases("letter form prober"), hidden())
 	add("validator.entropy", "entropy validator", "confirms a glyph by the entropy inside its bounding box, compared with the concept's raw ink grid at a granularity that can be changed", KindValidator, assumed(0.5), aliases("entropy validator"), hidden(),
 		attr("modifiable", true), attr("granularity", []any{4, 3}))
@@ -127,6 +137,7 @@ func seedEntropyAndStructure(g *Graph) {
 		if r >= '0' && r <= '9' {
 			e(id, "digit", RelIsA, 0.95, nil)
 		}
+		e(id, "symbol.glyph", RelIsA, 0.95, nil)
 		e(id, "measure.bbox-entropy", RelHasPart, 0.9, map[string]any{"note": "measured inside its bounding box", "structural": true})
 		e(id, "prober.letters", RelProbedBy, 0.95, map[string]any{"note": "the specialized prober that reads it"})
 		e(id, "validator.entropy", RelValidatedBy, 0.95, map[string]any{"note": "its bounding-box entropy against its raw ink grid", "granularity": []any{4, 3}, "args": inkGridOf(byRune, r)})
@@ -141,15 +152,13 @@ func seedEntropyAndStructure(g *Graph) {
 			continue
 		}
 		sym := symbolFor(rune('0' + d))
-		e(btn, sym, RelShows, 0.9, map[string]any{"note": "through its label", "via": "desktop.label"})
+		// digit button → digit → "7": the button carries the glyph (through its label).
+		e(btn, sym, RelHasPart, 0.9, map[string]any{"note": "the digit it shows — the glyph on its label", "via": "desktop.label", "structural": true})
 		e(btn, "geo.rectangle", RelHasShape, 0.95, map[string]any{"hard": true, "attr": "shape", "value": "rectangle", "note": "a button is a rectangle: the primitive form of every control"})
 	}
-	// Letters of text generally: a label consists of glyph symbols.
-	if _, ok := g.concepts["desktop.label"]; ok {
-		for _, r := range "abcde" {
-			sym := symbolFor(r)
-			e("desktop.label", sym, RelHasPart, 0.5, map[string]any{"optional": true, "note": "a label is made of glyphs", "structural": true})
-		}
+	// The kinds of glyphs a label is made of hang under the generic glyph.
+	for _, r := range "abcde" {
+		symbolFor(r)
 	}
 
 	// ---- Approximate entropy and size of the visual concepts ----------------
@@ -165,22 +174,22 @@ func seedEntropyAndStructure(g *Graph) {
 		"desktop.window":        {e: 3.0, tol: 2.0, w0: 160, w1: 3840, h0: 100, h1: 2160, aspect: 1.4},
 		"desktop.window-header": {e: 2.0, tol: 1.2, w0: 160, w1: 3840, h0: 20, h1: 60, aspect: 20},
 		"desktop.window-button": {e: 0.6, tol: 0.5, w0: 12, w1: 60, h0: 12, h1: 40, aspect: 1.0},
-		"desktop.panel":         {e: 2.0, tol: 1.5, w0: 200, w1: 3840, h0: 20, h1: 80, aspect: 24},
-		"desktop.panel-button":  {e: 1.0, tol: 0.9, w0: 20, w1: 400, h0: 20, h1: 60, aspect: 3},
-		"desktop.label":         {e: 0.9, tol: 0.6, w0: 8, w1: 800, h0: 6, h1: 60, aspect: 6},
-		"desktop.text-area":     {e: 0.95, tol: 0.5, w0: 40, w1: 1900, h0: 12, h1: 1000, aspect: 1.5},
-		"desktop.button":        {e: 0.6, tol: 0.6, w0: 16, w1: 400, h0: 14, h1: 120, aspect: 2.5},
-		"desktop.press-button":  {e: 0.6, tol: 0.6, w0: 16, w1: 200, h0: 14, h1: 80, aspect: 1.6},
-		"desktop.icon":          {e: 2.0, tol: 1.5, w0: 12, w1: 128, h0: 12, h1: 128, aspect: 1.0},
-		"desktop.launcher":      {e: 2.0, tol: 1.5, w0: 16, w1: 96, h0: 16, h1: 96, aspect: 1.0},
-		"desktop.menu":          {e: 1.5, tol: 1.2, w0: 80, w1: 800, h0: 40, h1: 900, aspect: 0.6},
-		"desktop.dialog":        {e: 1.8, tol: 1.4, w0: 200, w1: 1200, h0: 80, h1: 800, aspect: 1.3},
-		"desktop.prompt":        {e: 0.9, tol: 0.6, w0: 30, w1: 800, h0: 8, h1: 40, aspect: 12},
-		"desktop.output":        {e: 0.95, tol: 0.5, w0: 40, w1: 1900, h0: 12, h1: 1000, aspect: 1.5},
+		"desktop.panel":         {e: 1.8, tol: 1.5, w0: 200, w1: 3840, h0: 20, h1: 80, aspect: 24},
+		"desktop.panel-button":  {e: 1.4, tol: 0.9, w0: 20, w1: 400, h0: 20, h1: 60, aspect: 3},
+		"desktop.label":         {e: 2.3, tol: 0.6, w0: 8, w1: 800, h0: 6, h1: 60, aspect: 6},
+		"desktop.text-area":     {e: 2.6, tol: 0.8, w0: 40, w1: 1900, h0: 12, h1: 1000, aspect: 1.5},
+		"desktop.button":        {e: 0.8, tol: 0.6, w0: 16, w1: 400, h0: 14, h1: 120, aspect: 2.5},
+		"desktop.press-button":  {e: 0.7, tol: 0.6, w0: 16, w1: 200, h0: 14, h1: 80, aspect: 1.6},
+		"desktop.icon":          {e: 2.4, tol: 1.5, w0: 12, w1: 128, h0: 12, h1: 128, aspect: 1.0},
+		"desktop.launcher":      {e: 2.2, tol: 1.5, w0: 16, w1: 96, h0: 16, h1: 96, aspect: 1.0},
+		"desktop.menu":          {e: 2.0, tol: 1.2, w0: 80, w1: 800, h0: 40, h1: 900, aspect: 0.6},
+		"desktop.dialog":        {e: 2.2, tol: 1.4, w0: 200, w1: 1200, h0: 80, h1: 800, aspect: 1.3},
+		"desktop.prompt":        {e: 2.2, tol: 0.7, w0: 30, w1: 800, h0: 8, h1: 40, aspect: 12},
+		"desktop.output":        {e: 2.6, tol: 0.8, w0: 40, w1: 1900, h0: 12, h1: 1000, aspect: 1.5},
 		"desktop.cursor":        {e: 0.3, tol: 0.5, w0: 6, w1: 48, h0: 6, h1: 48, aspect: 1.0},
 		"background":            {e: 0.2, tol: 0.6, w0: 100, w1: 3840, h0: 100, h1: 2160, aspect: 1.78},
-		"desktop.number-pad":    {e: 1.0, tol: 0.8, w0: 80, w1: 400, h0: 100, h1: 500, aspect: 0.9},
-		"desktop.display-area":  {e: 0.9, tol: 0.6, w0: 60, w1: 600, h0: 16, h1: 80, aspect: 8},
+		"desktop.number-pad":    {e: 1.2, tol: 0.8, w0: 80, w1: 400, h0: 100, h1: 500, aspect: 0.9},
+		"desktop.display-area":  {e: 1.6, tol: 0.9, w0: 60, w1: 600, h0: 16, h1: 80, aspect: 8},
 		"geo.rectangle":         {e: 1.0, tol: 1.5, w0: 8, w1: 3840, h0: 8, h1: 2160, aspect: 1.0},
 		"ui.resize-handle":      {e: 0.4, tol: 0.5, w0: 6, w1: 24, h0: 6, h1: 24, aspect: 1.0},
 	}

@@ -3,7 +3,10 @@ services:
     # Built with ./build.sh (plain docker build — compose's bake/provenance
     # step stalls on this host). Rebuild by running ./build.sh.
     image: useless-agent-backend:latest
-    shm_size: 512m
+    # No CPU or memory limit is set on purpose: the backend (and the desktop
+    # it runs) gets every core and all the RAM of the host. /dev/shm is
+    # enlarged for X11/KDE apps (Docker's default 64 MiB starves them).
+    shm_size: 2gb
     # Public resolvers (1.1.1.1, 9.9.9.9) everywhere instead of the host's
     # flaky chain (systemd-resolved -> libvirt 192.168.122.1), which
     # intermittently returns SERVFAIL and failed whole LLM tasks. Disposable

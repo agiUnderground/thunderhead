@@ -222,6 +222,10 @@ func CancelTask(taskID string) bool {
 	}
 	snapshot.Detail = "Task canceled by user"
 	t.Detail = snapshot.Detail
+	// A canceled task must never keep the queue: an engine that does not
+	// return promptly (stuck in a driver call, a deadlocked prober) is left
+	// behind after a grace period and the next task starts without it.
+	go detachIfStuck(taskID)
 
 	SendTaskUpdate(&snapshot)
 	BroadcastExecutionEngineUpdate("taskUpdate", map[string]interface{}{
@@ -235,6 +239,29 @@ func CancelTask(taskID string) bool {
 	})
 
 	return true
+}
+
+// cancelGrace is how long a canceled engine has to return before the queue
+// moves on without it.
+const cancelGrace = 5 * time.Second
+
+// detachIfStuck frees the running slot when a canceled task's engine has not
+// returned within the grace period. The goroutine is left to itself: its later
+// updates concern a task that is already canceled.
+func detachIfStuck(taskID string) {
+	time.Sleep(cancelGrace)
+	managerMutex.Lock()
+	if runningTask != nil && runningTask.ID == taskID && runningTask.Status == StatusCanceled {
+		log.Printf("Task %s: engine did not return %s after cancel; the queue moves on without it", taskID, cancelGrace)
+		runningTask = nil
+		hasMore := len(taskQueue) > 0
+		managerMutex.Unlock()
+		if hasMore {
+			ProcessNextTask()
+		}
+		return
+	}
+	managerMutex.Unlock()
 }
 
 // EnqueueTask adds a task to the queue and starts processing immediately if idle.

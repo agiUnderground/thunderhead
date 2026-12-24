@@ -475,7 +475,8 @@ func ConceptSpaceEntropyRegionHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		X0, Y0, X1, Y1 int
 		Step           int `json:"step"`
-		Cols, Rows     int `json:"cols"`
+		Cols           int `json:"cols"`
+		Rows           int `json:"rows"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.X1 <= req.X0 || req.Y1 <= req.Y0 {
 		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")

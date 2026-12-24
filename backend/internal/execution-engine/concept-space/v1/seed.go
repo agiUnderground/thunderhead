@@ -644,13 +644,17 @@ func seedMoreOfTheWorld(g *Graph) {
 	add("desktop.button-group", "button group", "several buttons laid out together in rows or a column", KindDesktop, aliases("button group", "button row"), salient())
 	add("desktop.number-pad", "number pad", "the grid of digit buttons with its operation column", KindDesktop, aliases("number pad", "keypad", "numpad", "digit pad"), salient())
 	e("desktop.number-pad", "desktop.button-group", RelIsA, 0.9, nil)
-	add("desktop.calculator-window", "calculator window", "the window of a calculator: a display on top and the number pad below", KindDesktop, aliases("calculator window"), salient())
-	e("desktop.calculator-window", CWindow, RelIsA, 0.95, nil)
-	e("desktop.calculator-window", "desktop.display-area", RelHasPart, 0.9, map[string]any{"spatial": "rel.above"})
-	e("desktop.calculator-window", "desktop.number-pad", RelHasPart, 0.9, map[string]any{"spatial": "rel.below"})
+	// The calculator is made of the general window — not a special "calculator
+	// window" concept: a window whose upper part is a display and whose lower
+	// part is the number pad. The pad is made of buttons (generic); each digit
+	// button is a button — a primitive geometry form, a rectangle — that
+	// shows a digit, and the glyph hangs below it down to the prober that
+	// reads it and the entropy validator that confirms it (seed_entropy.go).
+	e("desktop.calculator", CWindow, RelHasPart, 0.9, map[string]any{"note": "the window the calculator is shown in: display above, number pad below", "visual root": true})
+	e("desktop.calculator", "desktop.display-area", RelHasPart, 0.9, map[string]any{"spatial": "rel.above"})
+	e("desktop.calculator", "desktop.number-pad", RelHasPart, 0.9, map[string]any{"spatial": "rel.below"})
 	e("desktop.display-area", "desktop.number-pad", RelLocated, 0.9, map[string]any{"spatial": "rel.above"})
-	e("desktop.calculator", "desktop.calculator-window", RelHasPart, 0.9, nil)
-	e("desktop.calculator", "desktop.calculator-window", RelExpect, 0.85, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000})
+	e("desktop.calculator", CWindow, RelExpect, 0.85, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000})
 	digitWords := map[int]string{0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
 	digits := []int{7, 8, 9, 4, 5, 6, 1, 2, 3, 0}
 	for _, d := range digits {

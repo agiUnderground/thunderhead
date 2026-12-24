@@ -122,6 +122,38 @@ func requestNamesTerminal(s *Space, request string) bool {
 	return false
 }
 
+// steerByAssist reads a user-assist message waiting for this task, if any,
+// and makes it the task: the message is read as a follow-up of the request
+// ("no, the left one" → "… the left one") and run in this task's place.
+// done tells whether the task ended with it.
+func (r *Runner) steerByAssist(ctx context.Context) (bool, error) {
+	if r.deps.Reporter == nil || ctx.Err() != nil {
+		return false, nil
+	}
+	msg, ok := r.deps.Reporter.GetUserAssist(r.deps.TaskID)
+	if !ok || strings.TrimSpace(msg) == "" {
+		return false, nil
+	}
+	msg = strings.TrimSpace(msg)
+	if eff, ok := CompleteFollowup(r.s.graph, msg, r.deps.Request); ok {
+		r.event("assist", r.ep.Target.ConceptID, "", fmt.Sprintf("user assist %q read as %q (a follow-up of this task)", msg, eff))
+		msg = eff
+	} else {
+		r.event("assist", r.ep.Target.ConceptID, "", fmt.Sprintf("user assist %q: the task changes to it", msg))
+	}
+	r.subtask(2, "User assist: "+msg, true, nil)
+	r.closeAfter(ctx, r.plan)
+	r.deps.Reporter.CleanupUserAssist(r.deps.TaskID)
+	// The same task, a new request: a runner for it, on the same host
+	// capabilities, with the same task id so the report stays the task's.
+	rd := r.deps
+	rd.Request = msg
+	rd.Actuator = r.raw
+	rd.PreferTerminal = rd.PreferTerminal || requestNamesTerminal(r.s, msg)
+	nr := NewRunner(rd)
+	return true, nr.Run(ctx)
+}
+
 // chainReporter forwards progress but holds back the task status: a chain
 // of tasks is one task, reported when the chain is done.
 type chainReporter struct {
@@ -659,6 +691,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
 		return r.cancel(ctx)
 	}
+	// A message from the user while the task runs steers it.
+	if done, err := r.steerByAssist(ctx); done {
+		return err
+	}
 	r.unlockIfLocked(ctx)
 	// Backward-chain from target goal to current observed state: rank plans by
 	// expected utility (probability / approx cost + risk, accounting for what
@@ -713,6 +749,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		for pi, plan := range r.usablePlans(plans, res, actOn) {
 			if ctx.Err() != nil {
 				return r.cancel(ctx)
+			}
+			// A message from the user while the task runs steers it.
+			if done, err := r.steerByAssist(ctx); done {
+				return err
 			}
 			if timedOut() {
 				break
@@ -3117,7 +3157,9 @@ func (s *Space) Snapshot(ep *Episode) *Snapshot {
 		}
 		snap.Foci = sent.Foci()
 	}
-	snap.Areas = s.EntropyAreas()
+	// Read under the lock already held (EntropyAreas would lock again: a
+	// recursive read lock deadlocks as soon as a writer is waiting).
+	snap.Areas = append([]HighEntropyRegion(nil), s.entropyAreas...)
 	return snap
 }
 

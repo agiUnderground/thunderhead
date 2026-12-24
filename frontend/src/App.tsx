@@ -466,10 +466,18 @@ const App: React.FC = () => {
 
   const handleDeleteWorkspace = async (wsId: string) => {
     if (!auth) return;
+    // Cancel every queued/running/paused task of this workspace first — best
+    // effort: a task that cannot be canceled (its server is unreachable, or
+    // it is stuck) must not keep the user from deleting the workspace. The
+    // server detaches a stuck engine from its queue on cancel.
+    let cancelFailure: string | null = null;
     try {
-      // Cancel every queued/running/paused task of this workspace first.
-      // The workspace is only deleted if all cancellations succeed.
       await cancelWorkspaceTasks(wsId);
+    } catch (err) {
+      cancelFailure = err instanceof Error ? err.message : String(err);
+      console.warn('Workspace tasks: not all could be canceled, deleting anyway:', cancelFailure);
+    }
+    try {
       await api.deleteWorkspace(auth.token, wsId);
       setWorkspaces((prev) => {
         const remaining = prev.filter((w) => w.id !== wsId);
@@ -485,12 +493,17 @@ const App: React.FC = () => {
       });
       setWorkspaceToDelete(null);
       setDeleteError(null);
+      if (cancelFailure) {
+        // The workspace is gone; a task of it may still run on its session
+        // server until the kill switch reaches it.
+        setDeleteError(cancelFailure);
+      }
     } catch (err) {
       console.error('Failed to delete workspace:', err);
       setDeleteError(
         err instanceof Error
           ? `${err.message}. Workspace was not deleted.`
-          : 'Failed to cancel workspace tasks. Workspace was not deleted.'
+          : 'Failed to delete workspace.'
       );
     }
   };

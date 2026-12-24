@@ -42,7 +42,7 @@ const (
 	labelOwner       = "uagent.owner"
 	labelComposeSvc  = "com.docker.compose.service"
 	namePrefix       = "uagent-disp-"
-	pidsLimit        = 1024
+	pidsLimit        = 4096 // processes of a whole desktop session; no fork bomb, no starvation
 	socketPath       = "/var/run/docker.sock"
 	tokenFileDefault = "/run/uagent-controller/token"
 	// maxConfigBytes bounds the config.json a caller may seed into a copy.
@@ -537,11 +537,14 @@ func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, 
 		"User":       src.Config.User,
 		"HostConfig": map[string]any{
 			"PidsLimit": pidsLimit,
-			// Never throttle CPU via cgroups; give desktop apps (KDE/Qt/X11)
-			// generous /dev/shm (512 MiB instead of Docker's 64 MiB default).
+			// No CPU and no memory limit: a disposable desktop gets every core
+			// and as much RAM as the host has (NanoCpus/CpuQuota/Memory 0 =
+			// unlimited). Desktop apps (KDE/Qt/X11) get a generous /dev/shm
+			// (2 GiB instead of Docker's 64 MiB default).
 			"NanoCpus": int64(0),
 			"CpuQuota": int64(0),
-			"ShmSize":  int64(512 << 20),
+			"Memory":   int64(0),
+			"ShmSize":  int64(2 << 30),
 			"Binds":    append([]string{name + ":/data"}, sharedBinds(src)...),
 			// Same resolvers as the template (e.g. compose dns: 1.1.1.1 ...).
 			// Every desktop is created by this one function, so Xfce and KDE
