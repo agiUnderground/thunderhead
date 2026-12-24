@@ -192,8 +192,15 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 		// menu or a dropdown: it is on screen exactly as long as it is
 		// listed, whatever its pixels look like and whoever owns it.
 		if w.OverrideRedirect && w.Width >= 60 && w.Height >= 40 && !w.Minimized {
-			out = append(out, &Evidence{ConceptID: "desktop.menu", ProberID: p.ID(), Conf: 0.8, Rect: rect, At: time.Now(),
-				Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "popup": true}})
+			// The window manager's word that this is a popup menu is strong:
+			// its type says so outright, else an unmanaged popup of this size
+			// is one in practice (the applications menu has no type set).
+			conf := 0.9
+			if t := strings.ToLower(w.Type); strings.Contains(t, "menu") || strings.Contains(t, "dropdown") || strings.Contains(t, "popup") {
+				conf = 0.95
+			}
+			out = append(out, &Evidence{ConceptID: "desktop.menu", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
+				Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "popup": true, "type": w.Type}})
 		}
 		if !w.app() {
 			continue
