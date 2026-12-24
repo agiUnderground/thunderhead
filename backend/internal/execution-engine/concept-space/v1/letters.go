@@ -737,9 +737,13 @@ func (g *glyph) classify(px *Pixels, bg rgb) {
 
 // glyphScores is what one letter box tells about each letter.
 type glyphScores struct {
-	best rune
-	conf float64
-	s    map[rune]float64
+	best      rune
+	conf      float64
+	s         map[rune]float64
+	grid      []float64 // the entropy validator's raw arguments: ink per grid cell
+	dist      float64   // distance of the grid from the chosen form's reference grid
+	validated bool      // the entropy validator confirmed the reading
+	corrected bool      // …and changed it
 }
 
 func (g *glyph) score() glyphScores {
@@ -939,7 +943,7 @@ func (lr *lineReader) items(boxes []Rect) []glyphItem {
 				it = glyphItem{g: g, s: glyphScores{best: ' ', s: map[rune]float64{}}, raw: b}
 				it.g.Rect = Rect{} // skipped
 			} else {
-				it = glyphItem{g: g, s: g.score(), raw: b}
+				it = glyphItem{g: g, s: g.validateByEntropy(g.score()), raw: b}
 			}
 			lr.cache[b] = it
 		}

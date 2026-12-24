@@ -210,18 +210,22 @@ func binaryEntropy(p float64) float64 {
 
 // GlyphEntropy is the entropy inside one letter's bounding box.
 type GlyphEntropy struct {
-	Rune    rune    `json:"rune"`
-	Word    string  `json:"word"`
-	X0      int     `json:"x0"`
-	Y0      int     `json:"y0"`
-	X1      int     `json:"x1"`
-	Y1      int     `json:"y1"`
-	W       int     `json:"w"`
-	H       int     `json:"h"`
-	Ink     float64 `json:"ink"`     // share of the box that is ink
-	Entropy float64 `json:"entropy"` // bits, ink against ground
-	Color   float64 `json:"colorEntropy"`
-	FontPx  int     `json:"fontPx"` // font size the box height implies (0 = unknown)
+	Rune      rune      `json:"rune"`
+	Word      string    `json:"word"`
+	X0        int       `json:"x0"`
+	Y0        int       `json:"y0"`
+	X1        int       `json:"x1"`
+	Y1        int       `json:"y1"`
+	W         int       `json:"w"`
+	H         int       `json:"h"`
+	Ink       float64   `json:"ink"`     // share of the box that is ink
+	Entropy   float64   `json:"entropy"` // bits, ink against ground
+	Color     float64   `json:"colorEntropy"`
+	Grid      []float64 `json:"grid,omitempty"`         // the entropy validator's raw arguments (ink per cell, 4×3)
+	Dist      float64   `json:"gridDistance,omitempty"` // distance from the read form's reference grid
+	Validated bool      `json:"validated,omitempty"`    // the entropy validator confirmed the reading
+	Corrected bool      `json:"corrected,omitempty"`    // …or changed it
+	FontPx    int       `json:"fontPx"`                 // font size the box height implies (0 = unknown)
 }
 
 // GlyphEntropies measures every letter of a text line: its box, ink share,
@@ -250,9 +254,11 @@ func GlyphEntropies(img *Observation, line Rect, vocab map[string]bool, known []
 				continue
 			}
 			h, ink := DualEntropy(img, r, 1, 0)
-			g := GlyphEntropy{X0: r.X0, Y0: r.Y0, X1: r.X1, Y1: r.Y1, W: r.W(), H: r.H(), Ink: round(ink, 3), Entropy: h, Color: RegionEntropy(img, r, 1), Word: text}
+			g := GlyphEntropy{X0: r.X0, Y0: r.Y0, X1: r.X1, Y1: r.Y1, W: r.W(), H: r.H(), Ink: round(ink, 3), Entropy: h, Color: RegionEntropy(img, r, 1), Word: text,
+				Grid: it.s.grid, Dist: round(it.s.dist, 3), Validated: it.s.validated, Corrected: it.s.corrected}
+			g.Rune = it.s.best // as read (geometric form, confirmed by the entropy validator)
 			if ii < len(runes) {
-				g.Rune = runes[ii]
+				g.Word = text
 			}
 			if g.H > maxH {
 				maxH = g.H

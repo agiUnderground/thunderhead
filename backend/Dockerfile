@@ -15,8 +15,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     curl \
     build-essential \
     git \
-    libleptonica-dev \
-    libtesseract-dev \
     libx11-dev \
     libxrandr-dev \
     libxtst-dev \
@@ -54,7 +52,7 @@ ENV DISPLAY=:2
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
     && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 
-# Install X11, XFCE, Tesseract 5, and runtime dependencies in a single layer
+# Install X11, XFCE, and runtime dependencies in a single layer
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && rm -f /var/cache/apt/archives/*.deb && apt-get install -y --no-install-recommends \
@@ -70,9 +68,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     dmz-cursor-theme \
     xfce4 \
     xfce4-terminal \
-    tesseract-ocr \
-    tesseract-ocr-eng \
-    libtesseract5 \
     && (apt-get remove -y xfce4-screensaver || true) \
     && apt-get autoremove -y
 
@@ -103,7 +98,7 @@ ENTRYPOINT ["/app/start.sh"]
 FROM runtime AS dev
 
 ENV DEBIAN_FRONTEND=noninteractive GOPATH=/go
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked     --mount=type=cache,target=/var/lib/apt,sharing=locked     apt-get update && apt-get install -y --no-install-recommends     ca-certificates curl build-essential git     libleptonica-dev libtesseract-dev libx11-dev libxrandr-dev libxtst-dev libxi-dev
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked     --mount=type=cache,target=/var/lib/apt,sharing=locked     apt-get update && apt-get install -y --no-install-recommends     ca-certificates curl build-essential git     libx11-dev libxrandr-dev libxtst-dev libxi-dev
 RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout 8 https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
 ENV PATH=/usr/local/go/bin:$GOPATH/bin:$PATH
 COPY dev-build.sh dev-entry.sh /app/

@@ -5,7 +5,7 @@
 // concept (a word or short piece of text) is a node whose meaning comes only
 // from its relations to other concepts and the probabilities carried by those
 // relations. Concepts are recognized on screen through probers (low-level
-// pixel/OCR/X11 mechanisms) and a requirement chain: the most probable
+// pixel / entropy / window-manager mechanisms) and a requirement chain: the most probable
 // requirements are tested first, hard requirements must be confirmed before a
 // concept can be marked as identified, optional ones only shift probability.
 package conceptspace

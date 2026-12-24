@@ -56,13 +56,52 @@ var (
 	referenceErr  error
 )
 
-// GlyphReference renders and measures the English reference glyphs (once).
+// GlyphReference renders and measures the English reference glyphs at the
+// default size (once).
 func GlyphReference() (*ReferenceTable, error) {
-	referenceOnce.Do(func() { reference, referenceErr = buildGlyphReference() })
+	referenceOnce.Do(func() { reference, referenceErr = buildGlyphReference(24) })
 	return reference, referenceErr
 }
 
-func buildGlyphReference() (*ReferenceTable, error) {
+// Reference sizes the validator's arguments are taken at: the implied font
+// size of a reading picks the nearest one (a grid taken at 24 px does not fit
+// a letter printed at 10 px).
+var referenceSizes = []int{8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32}
+
+var (
+	referenceMu   sync.Mutex
+	referenceByPx = map[int]*ReferenceTable{}
+)
+
+// GlyphReferenceAt renders and measures the reference glyphs at a font size
+// (cached per size).
+func GlyphReferenceAt(fontPx int) (*ReferenceTable, error) {
+	if fontPx <= 0 {
+		return GlyphReference()
+	}
+	best := referenceSizes[0]
+	for _, sz := range referenceSizes {
+		if abs64(sz-fontPx) < abs64(best-fontPx) {
+			best = sz
+		}
+	}
+	referenceMu.Lock()
+	t, ok := referenceByPx[best]
+	referenceMu.Unlock()
+	if ok {
+		return t, nil
+	}
+	t, err := buildGlyphReference(best)
+	if err != nil {
+		return nil, err
+	}
+	referenceMu.Lock()
+	referenceByPx[best] = t
+	referenceMu.Unlock()
+	return t, nil
+}
+
+func buildGlyphReference(fontPx int) (*ReferenceTable, error) {
 	raw, err := config.Fonts.ReadFile("assets/fonts/JetBrainsMono-Regular.ttf")
 	if err != nil {
 		return nil, fmt.Errorf("read font: %w", err)
@@ -71,15 +110,15 @@ func buildGlyphReference() (*ReferenceTable, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse font: %w", err)
 	}
-	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: 24, DPI: 72, Hinting: font.HintingNone})
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: float64(fontPx), DPI: 72, Hinting: font.HintingNone})
 	if err != nil {
 		return nil, fmt.Errorf("make face: %w", err)
 	}
 	defer face.Close()
-	t := &ReferenceTable{FontPx: 24, BucketStep: 0.05}
+	t := &ReferenceTable{FontPx: fontPx, BucketStep: 0.05}
 	byEntropy := map[string]string{}
 	for _, r := range referenceRunes {
-		g := renderGlyph(face, r)
+		g := renderGlyph(face, r, fontPx)
 		if g == nil {
 			continue
 		}
@@ -100,15 +139,15 @@ func buildGlyphReference() (*ReferenceTable, error) {
 }
 
 // renderGlyph draws one rune in black on white and measures its box.
-func renderGlyph(face font.Face, r rune) *ReferenceGlyph {
-	const size = 64
+func renderGlyph(face font.Face, r rune, fontPx int) *ReferenceGlyph {
+	size := max(64, fontPx*3)
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	for i := 0; i < len(img.Pix); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 0xff, 0xff, 0xff, 0xff // white paper
 	}
 	d := &font.Drawer{Dst: img, Face: face, Src: image.NewUniform(color.Black)}
 	adv := face.Metrics().Ascent.Ceil()
-	d.Dot = fixed.P(16, adv+8)
+	d.Dot = fixed.P(fontPx, adv+fontPx/2)
 	d.DrawString(string(r))
 	pix, pw, ph := toRGB(img)
 	obs := &Observation{W: pw, H: ph, Pix: pix}

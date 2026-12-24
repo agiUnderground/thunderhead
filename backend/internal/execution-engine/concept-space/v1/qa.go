@@ -3,7 +3,6 @@ package conceptspace
 import (
 	"context"
 	"fmt"
-	"image"
 	"os"
 	"os/exec"
 	"regexp"
@@ -13,7 +12,6 @@ import (
 
 	"useless-agent/internal/config"
 	executionengine "useless-agent/internal/execution-engine"
-	"useless-agent/internal/ocr"
 )
 
 // ---- Questions and answers ---------------------------------------------------------
@@ -39,6 +37,7 @@ var (
 	whereWords      = regexp.MustCompile(`^(where|in which part|on which side)`)
 	whatWords       = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
 	timeValue       = regexp.MustCompile(`\b([01]?\d|2[0-3]):[0-5]\d\b`)
+	clockPattern    = regexp.MustCompile(`\b([01]?\d|2[0-3])\s*[:.lI|;]\s*([0-5]\d)\b`)
 	ambiguousOpener = regexp.MustCompile(`^(show me|tell me|list|name)\b`)
 )
 
@@ -163,26 +162,41 @@ func aboutSuffix(r *Runner, id string) string {
 	return " about " + id
 }
 
-// readClock answers what the clock shows: the panel clock's text when it can
-// be read (OCR of the clock's area: digits in a small font are beyond the
-// geometric letter reader), else the clock popup's, else the system time
-// (said to be so).
+// readClock answers what the clock shows with the geometric letter reader:
+// the panel clock's time line (the lower line of its area), else the clock
+// popup's large digits (the clock is clicked open for that), else the system
+// time (said to be so).
 func (r *Runner) readClock(ctx context.Context) string {
-	readIn := func(obs *Observation, r Rect) string {
-		r = r.Clamp(obs.W, obs.H)
-		if r.Empty() {
+	readIn := func(obs *Observation, area Rect) string {
+		area = area.Clamp(obs.W, obs.H)
+		if area.Empty() {
 			return ""
 		}
-		sub := obs.Img
-		if o, ok := sub.(interface {
-			SubImage(image.Rectangle) image.Image
-		}); ok {
-			sub = o.SubImage(image.Rect(r.X0, r.Y0, r.X1, r.Y1))
-		}
-		for _, box := range ocr.OCR(sub) {
-			if m := timeValue.FindString(box.Text); m != "" {
-				return m
+		px := &Pixels{obs: obs, prober: "qa"}
+		// Labels inside the area (the clock's own lines), the lower ones first:
+		// the time is below the date.
+		var labels []*Evidence
+		for _, l := range obs.Evidence("desktop.label") {
+			if area.Pad(2).ContainsRect(l.Rect) {
+				labels = append(labels, l)
 			}
+		}
+		sort.SliceStable(labels, func(i, j int) bool { return labels[i].Rect.Y0 > labels[j].Rect.Y0 })
+		for _, l := range labels {
+			if t := l.DetailString("text"); t != "" {
+				if m := clockValue(t); m != "" {
+					return m
+				}
+			}
+			if t, _ := readText(px, l.Rect, r.s.words()); t != "" {
+				if m := clockValue(t); m != "" {
+					return m
+				}
+			}
+		}
+		// No label was found: read the lower half of the area itself.
+		if t, _ := readText(px, Rect{X0: area.X0, Y0: area.Y0 + area.H()/2, X1: area.X1, Y1: area.Y1}, r.s.words()); t != "" {
+			return clockValue(t)
 		}
 		return ""
 	}
@@ -213,6 +227,22 @@ func (r *Runner) readClock(ctx context.Context) string {
 		break
 	}
 	return "The clock on the panel could not be read; the system time is " + time.Now().Format("15:04") + "."
+}
+
+// clockValue finds a time of day in a reading. The letter reader may take a
+// colon for a dot, a space or a letter, and drop a leading zero: "13:33",
+// "9 05", "13.33" are all times.
+func clockValue(text string) string {
+	t := strings.ToLower(text)
+	m := clockPattern.FindStringSubmatch(t)
+	if m == nil {
+		return ""
+	}
+	h := strings.TrimLeft(m[1], "0")
+	if h == "" {
+		h = "0"
+	}
+	return h + ":" + m[2]
 }
 
 // programTitle names a window's program from its title (the part before " - ").

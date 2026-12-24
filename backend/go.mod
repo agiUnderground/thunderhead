@@ -15,6 +15,7 @@ require (
 	github.com/lufia/plan9stats v0.0.0-20261101121723-be84dd9509a0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.2.1 // indirect
+	github.com/otiai10/gosseract/v2 v2.4.1 // indirect
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/shirou/gopsutil/v4 v4.26.11 // indirect
@@ -45,7 +46,6 @@ require (
 	github.com/go-vgo/robotgo v1.3.9
 	github.com/gorilla/websocket v1.5.3
 	github.com/openai/openai-go v1.12.0
-	github.com/otiai10/gosseract/v2 v2.4.1
 	github.com/trustsight-io/deepseek-go v0.1.1
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.49.0

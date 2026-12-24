@@ -173,7 +173,11 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		}
 		return best
 	}
-	for _, m := range matchNames(rd.Words, scope.Space.graph) {
+	matches := matchNames(rd.Words, scope.Space.graph)
+	if len(matches) > 0 {
+		scope.Anchor.Details["named"] = true // the reading names something: it is a confirmed text
+	}
+	for _, m := range matches {
 		c, ok := scope.Space.graph.Get(m.ConceptID)
 		if !ok {
 			continue

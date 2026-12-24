@@ -9,7 +9,7 @@ const (
 	EngineName        = "Concept space"
 	EngineFullName    = "Probabilistic concept space"
 	EngineVersion     = "1"
-	EngineDescription = "Recognizes concepts through a probabilistic requirement chain of local probers (pixels, OCR, X11), acts on them and learns from every outcome."
+	EngineDescription = "Recognizes concepts through a probabilistic requirement chain of local probers (geometric primitives, entropy, pixels, the window manager), acts on them and learns from every outcome."
 )
 
 // EngineInfo identifies the engine in snapshots.
