@@ -1,10 +1,8 @@
-# useless-agent
+# Thunderhead
 
 ![](/assets/img/useless-agent-main-v0.4.0.png)
 
 ![](/assets/img/useless-agent-main-v0.4.0-2.png)
-
-**What can this agent do?** Basically nothing, that’s why it is the useless-agent.
 
 For full documentation, see [docs/README-FULL.md](docs/README-FULL.md).
 
@@ -17,10 +15,6 @@ For full documentation, see [docs/README-FULL.md](docs/README-FULL.md).
 
 # Donations
 
-Support the project.
-All tokens will be converted into LLM tokens.
-* Bitcoin Native Segwit `bc1q776stw2zg92yfuugtn82wmfxtfe69kyewgz2ne`
+Without your support, I will be unable to continue developing this project, as the sole bottleneck is token pricing.
 * Ethereum `0x435d6c084df6Ad32371A59B994ACC11ab71Bc5Ed`
-* Solana `Hp1fPB1k551sNAhHzU2o18w54mQYSncC8wBWMLW868Y6`
-* BNB Chain `0x435d6c084df6Ad32371A59B994ACC11ab71Bc5Ed`
-* Bitcoin Taproot `bc1pua843feaphhlm6rsgrpynz235e3lg8nsqznwg00nfn5nt4fc5haqce725q`
+<img src="/assets/img/thunderhead-donations-ethereum-qrcode.png" width="300" height="300">
