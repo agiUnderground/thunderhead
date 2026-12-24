@@ -82,7 +82,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				clause = replacePronoun(clause, last.ConceptName)
 			}
 			chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
-			res, err := runOne(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal)
+			res, err := runOneInContext(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal, request)
 			if res != nil && (res.ConceptID == "desktop.terminal" || r_namesTerminal(s, res)) {
 				inTerminal = true
 			}
@@ -96,6 +96,13 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				}
 				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, strings.Join(results, "; "))
 				return fmt.Errorf("%s", strings.Join(results, "; "))
+			}
+			if chain.ended {
+				// The user stepped in during this clause and the task ended
+				// with what they asked: the rest of the chain is not run.
+				results = append(results, fmt.Sprintf("%d. %s — replaced by the user's assist: %s", i+1, clause, chain.lastDetail))
+				chain.Reporter.UpdateTaskStatus(task.ID, chain.lastStatus, strings.Join(results, "; "))
+				return nil
 			}
 			results = append(results, fmt.Sprintf("%d. %s — done", i+1, clause))
 		}
@@ -135,7 +142,7 @@ func (r *Runner) steerByAssist(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	msg = strings.TrimSpace(msg)
-	if eff, ok := CompleteFollowup(r.s.graph, msg, r.deps.Request); ok {
+	if eff, ok := completeAssist(r.s.graph, msg, r.deps.Context, r.deps.Request); ok {
 		r.event("assist", r.ep.Target.ConceptID, "", fmt.Sprintf("user assist %q read as %q (a follow-up of this task)", msg, eff))
 		msg = eff
 	} else {
@@ -148,6 +155,7 @@ func (r *Runner) steerByAssist(ctx context.Context) (bool, error) {
 	// capabilities, with the same task id so the report stays the task's.
 	rd := r.deps
 	rd.Request = msg
+	rd.Context = msg
 	rd.Actuator = r.raw
 	rd.PreferTerminal = rd.PreferTerminal || requestNamesTerminal(r.s, msg)
 	nr := NewRunner(rd)
@@ -158,9 +166,18 @@ func (r *Runner) steerByAssist(ctx context.Context) (bool, error) {
 // of tasks is one task, reported when the chain is done.
 type chainReporter struct {
 	executionengine.Reporter
+	ended      bool
+	lastStatus string
+	lastDetail string
 }
 
-func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {}
+func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {
+	// Held back for the chain's own report — but remembered: a status that
+	// arrives during a clause means the user's assist ended the task there.
+	if status == executionengine.StatusCompleted || status == executionengine.StatusBroken || status == executionengine.StatusCanceled {
+		c.ended, c.lastStatus, c.lastDetail = true, status, message
+	}
+}
 
 // hasBarePronoun reports whether a clause says "it", "them" or "that".
 func hasBarePronoun(clause string) bool {
@@ -186,10 +203,17 @@ func replacePronoun(clause, name string) string {
 
 // runOne executes one task (one clause of a request) on the concept space.
 func runOne(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool) (*Resolution, error) {
+	return runOneInContext(ctx, task, deps, s, request, index, total, inTerminal, request)
+}
+
+// runOneInContext runs one clause of a request; contextOf is the whole request
+// (what a user-assist follow-up during the clause is about).
+func runOneInContext(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string) (*Resolution, error) {
 	r := NewRunner(RunnerDeps{
 		Space:          s,
 		TaskID:         task.ID,
 		Request:        request,
+		Context:        contextOf,
 		PreferTerminal: inTerminal,
 		Reporter:       deps.Reporter,
 		LLM:            deps.LLM,
@@ -432,6 +456,7 @@ type RunnerDeps struct {
 	MaxTime        time.Duration // the time budget of a task: rounds of trying stop here
 	NoSentinel     bool          // do not start background entropy probing (tests)
 	PreferTerminal bool          // run commands inside a terminal window when one is there (the request opened one for it)
+	Context        string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
 
 	PollBase          time.Duration        // first poll interval while verifying
 	PollMax           time.Duration        // largest poll interval

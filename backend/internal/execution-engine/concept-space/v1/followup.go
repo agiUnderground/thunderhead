@@ -67,3 +67,81 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	}
 	return effective, true
 }
+
+// completeAssist completes a user-assist message ("close it") with the subject
+// of the task it assists: the whole request's clauses are looked at from the
+// last to the first, and the thing the user can point at on screen — a
+// program, a window, a desktop thing — is preferred over a notion the task
+// was about in passing (after "open terminal and update packages", "it" is
+// the terminal, not the packages).
+func completeAssist(g *Graph, msg, contextOf, current string) (string, bool) {
+	if subject, where := assistSubject(g, contextOf, current); subject != "" {
+		if eff, ok := completeWith(g, msg, subject, where); ok {
+			return eff, true
+		}
+	}
+	return CompleteFollowup(g, msg, current)
+}
+
+// assistSubject is what a follow-up of the task is about.
+func assistSubject(g *Graph, contextOf, current string) (concept, where string) {
+	for _, text := range []string{contextOf, current} {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		clauses := Clauses(text)
+		fallback, fallbackWhere := "", ""
+		for i := len(clauses) - 1; i >= 0; i-- {
+			res := ResolveLocal(g, clauses[i])
+			if res == nil || res.ConceptID == "display" || res.ConceptID == "desktop" {
+				continue
+			}
+			if fallback == "" {
+				fallback, fallbackWhere = res.ConceptName, whereOf(res)
+			}
+			if g.IsA(res.ConceptID, "program") || res.ConceptID == CWindow || g.IsA(res.ConceptID, CWindow) {
+				if c, ok := g.Get(res.ConceptID); ok {
+					return c.Name, whereOf(res)
+				}
+			}
+		}
+		if fallback != "" {
+			return fallback, fallbackWhere
+		}
+	}
+	return "", ""
+}
+
+func whereOf(res *Resolution) string {
+	w, _ := res.Params["where"].(string)
+	return w
+}
+
+// completeWith completes a subject-less message with a given subject.
+func completeWith(g *Graph, msg, subject, where string) (string, bool) {
+	request := strings.TrimSpace(msg)
+	if request == "" {
+		return request, false
+	}
+	own := ResolveLocal(g, request)
+	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
+		return request, false // it names its own subject
+	}
+	var effective string
+	if loc := pronounRe.FindStringIndex(request); loc != nil {
+		effective = request[:loc[0]] + subject + request[loc[1]:]
+	} else {
+		effective = strings.TrimSpace(request + " " + subject)
+	}
+	hasWhere := false
+	if own != nil {
+		_, hasWhere = own.Params["where"].(string)
+	}
+	if where != "" && !hasWhere {
+		effective = strings.TrimSpace(effective + " on the " + where)
+	}
+	if res := ResolveLocal(g, effective); res == nil {
+		return request, false
+	}
+	return effective, true
+}
