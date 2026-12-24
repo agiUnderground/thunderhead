@@ -43,6 +43,11 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	lower := strings.ToLower(request)
+	// A complete request names its action and needs no subject: a key
+	// ("press escape", "ctrl+c"), a pause, a scroll direction.
+	if own := ResolveLocal(g, request); own != nil && (own.ActionID == "act.key" || own.ActionID == "act.wait" || own.ActionID == "act.scroll" || strings.HasPrefix(own.ActionID, "act.scroll-")) {
+		return request, false
+	}
 	// "again", "do it again", "repeat that": the previous step once more.
 	if regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`).MatchString(strings.NewReplacer("please", "", "now", "").Replace(lower)) {
 		clauses := Clauses(strings.TrimSpace(previous))

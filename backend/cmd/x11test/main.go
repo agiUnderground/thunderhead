@@ -14,6 +14,7 @@ import (
 	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
 	"useless-agent/internal/xconn"
 
+	"github.com/BurntSushi/xgb"
 	"github.com/BurntSushi/xgb/xproto"
 )
 
@@ -40,14 +41,30 @@ func main() {
 		_ = nerr
 		fmt.Printf("  0x%x: map=%d iconic=%v geom=%v/%v translate=%v/%v\n", win, attrs.MapState, false, geom, gerr, tr, terr)
 	}
-	for i := 0; i < 1; i++ {
+	for i := 0; i < 2; i++ {
 		snap, err := conceptspace.X11Snapshot(*xd)
 		if err != nil {
 			fmt.Println("snapshot:", err)
 			return
 		}
 		n := strings.Count(snap, `"id"`)
-		fmt.Printf("snapshot %d: %d windows, terminal listed: %v\n", i, n, strings.Contains(snap, "Terminal"))
+		fmt.Printf("snapshot %d: %d windows, popup listed: %v\n", i, n, strings.Contains(snap, "185"))
+		if i == 0 {
+			// open the applications menu like the engine does, then snapshot again
+			_ = os.Setenv("DISPLAY", *xd)
+		}
 		time.Sleep(300 * time.Millisecond)
 	}
+	// A fresh, unshared connection: does it see what the shared one misses?
+	freshConn, _ := xgb.NewConn()
+	freshScreen := xproto.Setup(freshConn).DefaultScreen(freshConn)
+	freshTree, _ := xproto.QueryTree(freshConn, freshScreen.Root).Reply()
+	fresh := 0
+	for _, win := range freshTree.Children {
+		if attrs, err := xproto.GetWindowAttributes(freshConn, win).Reply(); err == nil && attrs.MapState == xproto.MapStateViewable {
+			fresh++
+		}
+	}
+	fmt.Printf("fresh connection: %d root children, %d viewable\n", len(freshTree.Children), fresh)
+	freshConn.Close()
 }
