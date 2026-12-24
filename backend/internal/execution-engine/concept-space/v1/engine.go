@@ -495,6 +495,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.subtask(1, "Resolve request → target concept", true, nil)
 	res := r.resolve(ctx)
 	if res == nil {
+		// A question about nothing in particular ("what is on the screen?").
+		if q := parseQuestion(r.deps.Request, "", ""); q != nil {
+			res = &Resolution{ConceptID: "display", ConceptName: "display", ActionID: "act.ask", ActionName: "ask", Confidence: 0.5, Params: map[string]any{}, Question: q, By: "local"}
+		}
+	}
+	if res == nil {
 		r.subtask(1, "Request could not be mapped to a concept", false, nil)
 		return r.fail(ctx, "could not map the request to a known concept; known targets: "+strings.Join(r.taskableNames(), ", "))
 	}
@@ -547,6 +553,13 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.finish(executionengine.StatusCompleted, "unlocked the lock screen")
 		}
 		return r.fail(ctx, "lock screen is still active after unlock attempts")
+	}
+	// A question ("what time does the clock show", "how many windows are
+	// open", "is the terminal running", "where is the terminal") asks for
+	// information, not a change: the engine looks for the answer and reports
+	// it — whatever the words would have resolved to as an action.
+	if res.Question != nil {
+		return r.answer(ctx, res)
 	}
 	// Unknown/unlisted program launch ("launch spotify", "open nonexistentapp"):
 	// probe PATH and .desktop entries locally before wasting time on screen retries.

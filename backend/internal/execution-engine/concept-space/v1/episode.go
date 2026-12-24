@@ -42,8 +42,9 @@ type Resolution struct {
 	Confidence  float64        `json:"confidence"`
 	Tokens      []string       `json:"tokens,omitempty"`
 	Reason      string         `json:"reason,omitempty"`
-	Params      map[string]any `json:"params,omitempty"` // key, mods, text named by the request
-	ActOn       string         `json:"actOn,omitempty"`  // concept acted on when it differs from the named one
+	Params      map[string]any `json:"params,omitempty"`   // key, mods, text named by the request
+	ActOn       string         `json:"actOn,omitempty"`    // concept acted on when it differs from the named one
+	Question    *Question      `json:"question,omitempty"` // the request asks for information, not a change
 }
 
 // Attempt is one try of acting on a recognized instance and verifying the

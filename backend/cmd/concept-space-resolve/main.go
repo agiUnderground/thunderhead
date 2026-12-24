@@ -34,7 +34,7 @@ func main() {
 			fmt.Printf("%q -> nil\n", text)
 			continue
 		}
-		fmt.Printf("%q -> %s (%s) / %s (%s) actOn=%s p=%.2f params=%v\n  %s\n", text, res.ConceptID, res.ConceptName, res.ActionID, res.ActionName, res.ActOn, res.Confidence, res.Params, res.Reason)
+		fmt.Printf("%q -> %s (%s) / %s (%s) actOn=%s p=%.2f params=%v question=%v\n  %s\n", text, res.ConceptID, res.ConceptName, res.ActionID, res.ActionName, res.ActOn, res.Confidence, res.Params, res.Question, res.Reason)
 		if plans {
 			for i, p := range s.Plans(res.ActionID, res.ActOn) {
 				fmt.Printf("  way %d: goal=%s via=%s prim=%s target=%s scope=%s part=%v p=%.2f params=%v\n", i+1, p.Goal, p.Via, p.Primitive, p.Target, p.Scope, p.Part, p.P, p.Params)

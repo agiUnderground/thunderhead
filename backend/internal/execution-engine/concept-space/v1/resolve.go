@@ -972,6 +972,7 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 		reason = fmt.Sprintf("object %q via alias %q", target.Name, strings.Join(objectPhrase, " "))
 	}
 	res := &Resolution{ConceptID: target.ID, ConceptName: target.Name, ActionID: actionID, ActionName: actionName, Confidence: conf, Tokens: tokens, Reason: reason, Params: params, ActOn: actOn}
+	res.Question = parseQuestion(text, target.ID, target.Name)
 	if fixed := resizeAdjective(g, res, text); fixed != nil {
 		return fixed
 	}

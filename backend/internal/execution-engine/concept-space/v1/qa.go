@@ -1,0 +1,410 @@
+package conceptspace
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"os"
+	"os/exec"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"useless-agent/internal/config"
+	executionengine "useless-agent/internal/execution-engine"
+	"useless-agent/internal/ocr"
+)
+
+// ---- Questions and answers ---------------------------------------------------------
+//
+// A question asks for information, not for a change: what the clock shows, how
+// many windows are open, whether a program runs, where a thing is, what is on
+// the screen. The request is parsed for what is asked and about what; the
+// engine then looks — and acts where it must to see (opens the clock popup) —
+// until it holds the value, and reports it: on the task and as a message on
+// the desktop that goes away by itself (a word takes a fifth of a second).
+
+// Question is what a request asks.
+type Question struct {
+	Kind  string `json:"kind"`  // time | count | exists | where | what
+	About string `json:"about"` // concept the question is about ("" = the desktop)
+}
+
+var (
+	questionStart   = regexp.MustCompile(`^(what|which|how many|how much|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
+	timeWords       = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
+	countWords      = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
+	existsWords     = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
+	whereWords      = regexp.MustCompile(`^(where|in which part|on which side)`)
+	whatWords       = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
+	timeValue       = regexp.MustCompile(`\b([01]?\d|2[0-3]):[0-5]\d\b`)
+	ambiguousOpener = regexp.MustCompile(`^(show me|tell me|list|name)\b`)
+)
+
+// parseQuestion tells whether a request is a question and what it asks.
+func parseQuestion(text string, conceptID, conceptName string) *Question {
+	t := strings.ToLower(strings.TrimSpace(text))
+	// "show me the terminal" is a command; "tell me the time" is a question:
+	// the ambiguous openers ask only when information words follow.
+	if !strings.HasSuffix(t, "?") && ambiguousOpener.MatchString(t) && !timeWords.MatchString(t) && !countWords.MatchString(t) && !existsWords.MatchString(t) && !whatWords.MatchString(t) {
+		return nil
+	}
+	asked := strings.HasSuffix(t, "?") || questionStart.MatchString(t)
+	if !asked {
+		return nil
+	}
+	q := &Question{About: conceptID}
+	switch {
+	case timeWords.MatchString(t) && (countWords.MatchString(t) == false || strings.Contains(t, "time")):
+		q.Kind = "time"
+	case countWords.MatchString(t):
+		q.Kind = "count"
+	case whereWords.MatchString(t):
+		q.Kind = "where"
+	case whatWords.MatchString(t):
+		q.Kind = "what"
+	case existsWords.MatchString(t):
+		q.Kind = "exists"
+	default:
+		q.Kind = "what"
+	}
+	// "what time is it", "what's on the screen": the display is not the subject.
+	if q.Kind == "time" || (q.Kind == "what" && (conceptID == "display" || conceptID == "desktop")) {
+		q.About = ""
+	}
+	_ = conceptName
+	return q
+}
+
+// Speaker shows a message on the desktop that goes away by itself.
+type Speaker interface {
+	Say(ctx context.Context, text string, seconds int) error
+}
+
+// Say shows a message box on the desktop (solid color, a border, text) for
+// the given number of seconds, then it disappears.
+func (HostActuator) Say(ctx context.Context, text string, seconds int) error {
+	if seconds < 2 {
+		seconds = 2
+	}
+	sessionEnvOnce.Do(func() {
+		if addr := sessionBusAddress(); addr != "" {
+			_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
+		}
+	})
+	cmd := exec.Command("xmessage", "-center", "-timeout", fmt.Sprint(seconds), "-name", "thunderhead",
+		"-bg", "#1e2228", "-fg", "#f2f2f2", "-bordercolor", "#e0a000", "-borderwidth", "2", "-buttons", "", text)
+	cmd.Env = append(os.Environ(), "DISPLAY="+*config.Display)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }() // it goes away by itself
+	return nil
+}
+
+// say reports the answer on the desktop when the actuator can show messages.
+func (r *Runner) say(ctx context.Context, text string) string {
+	act := r.deps.Actuator
+	if sa, ok := act.(*steppingActuator); ok && sa.Actuator != nil {
+		act = sa.Actuator // the stepping guard wraps the host actuator
+	}
+	sp, ok := act.(Speaker)
+	if !ok {
+		return ""
+	}
+	seconds := len(strings.Fields(text)) / 5
+	if seconds < 2 {
+		seconds = 2
+	}
+	if err := sp.Say(ctx, text, seconds); err != nil {
+		logf("answer box: %v", err)
+		return ""
+	}
+	return fmt.Sprintf("shown on the desktop for %ds", seconds)
+}
+
+// answer finds the answer to a question and reports it.
+func (r *Runner) answer(ctx context.Context, res *Resolution) error {
+	q := res.Question
+	if q == nil {
+		return nil
+	}
+	r.event("judge", res.ConceptID, "", fmt.Sprintf("a question (%s%s): look for the answer", q.Kind, aboutSuffix(r, q.About)))
+	var text string
+	switch q.Kind {
+	case "time":
+		text = r.readClock(ctx)
+	case "count":
+		text = r.countAnswer(ctx, res, q)
+	case "exists":
+		text = r.existsAnswer(ctx, res, q)
+	case "where":
+		text = r.whereAnswer(ctx, res, q)
+	default:
+		text = r.whatAnswer(ctx, res)
+	}
+	if text == "" {
+		return r.fail(ctx, fmt.Sprintf("the question is understood (%s%s) but the concept space knows no way to find the answer yet", q.Kind, aboutSuffix(r, q.About)))
+	}
+	if shown := r.say(ctx, text); shown != "" {
+		text += " (" + shown + ")"
+	}
+	return r.finish(executionengine.StatusCompleted, text)
+}
+
+func aboutSuffix(r *Runner, id string) string {
+	if id == "" {
+		return ""
+	}
+	if c, ok := r.s.graph.Get(id); ok {
+		return " about the " + c.Name
+	}
+	return " about " + id
+}
+
+// readClock answers what the clock shows: the panel clock's text when it can
+// be read (OCR of the clock's area: digits in a small font are beyond the
+// geometric letter reader), else the clock popup's, else the system time
+// (said to be so).
+func (r *Runner) readClock(ctx context.Context) string {
+	readIn := func(obs *Observation, r Rect) string {
+		r = r.Clamp(obs.W, obs.H)
+		if r.Empty() {
+			return ""
+		}
+		sub := obs.Img
+		if o, ok := sub.(interface {
+			SubImage(image.Rectangle) image.Image
+		}); ok {
+			sub = o.SubImage(image.Rect(r.X0, r.Y0, r.X1, r.Y1))
+		}
+		for _, box := range ocr.OCR(sub) {
+			if m := timeValue.FindString(box.Text); m != "" {
+				return m
+			}
+		}
+		return ""
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	for _, e := range obs.Evidence("de.panel-clock") {
+		if v := readIn(obs, e.Rect); v != "" {
+			return "The panel clock shows " + v + "."
+		}
+	}
+	// The clock popup shows the time in large digits: open it and read again.
+	for _, clk := range obs.Evidence("de.panel-clock") {
+		cx, cy := clk.Rect.Center()
+		r.event("act", "de.panel-clock", "", fmt.Sprintf("open the clock popup at (%d,%d) to read the time", cx, cy))
+		_ = r.deps.Actuator.Click(ctx, cx, cy)
+		sleepCtx(ctx, 900*time.Millisecond)
+		again := r.observe(ctx, true)
+		if again != nil {
+			if v := readIn(again, Rect{X0: cx - 500, Y0: cy - 20, X1: cx + 500, Y1: cy + 700}); v != "" {
+				_ = r.deps.Actuator.TapKey(ctx, "esc", nil) // close the popup
+				sleepCtx(ctx, 300*time.Millisecond)
+				return "The clock shows " + v + " (read from its popup)."
+			}
+			_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+		}
+		break
+	}
+	return "The clock on the panel could not be read; the system time is " + time.Now().Format("15:04") + "."
+}
+
+// programTitle names a window's program from its title (the part before " - ").
+func programTitle(title string) string {
+	if i := strings.Index(title, " - "); i > 0 {
+		return title[i+3:]
+	}
+	return title
+}
+
+// countAnswer counts what the question is about: windows (the window
+// manager's, visible and minimized), a program's windows, or the instances of
+// a concept recognized on screen.
+func (r *Runner) countAnswer(ctx context.Context, res *Resolution, q *Question) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	about := q.About
+	if about == "" {
+		if res.ConceptID == CWindow || res.ConceptID == "program" {
+			about = res.ConceptID
+		}
+	}
+	if about == CWindow || about == "program" || about == "" {
+		var visible, minimized []string
+		for _, w := range x11WindowsOf(obs) {
+			if !w.app() || w.Title == "" {
+				continue
+			}
+			if w.Minimized {
+				minimized = append(minimized, programTitle(w.Title))
+			} else {
+				visible = append(visible, programTitle(w.Title))
+			}
+		}
+		n := len(visible) + len(minimized)
+		switch {
+		case n == 0:
+			return "No window is open."
+		case len(minimized) == 0:
+			return fmt.Sprintf("%d window(s) are open: %s.", n, strings.Join(visible, ", "))
+		case len(visible) == 0:
+			return fmt.Sprintf("%d window(s) are open, all minimized: %s.", n, strings.Join(minimized, ", "))
+		default:
+			return fmt.Sprintf("%d window(s) are open: %s; minimized: %s.", n, strings.Join(visible, ", "), strings.Join(minimized, ", "))
+		}
+	}
+	cid := about
+	if r.s.graph.IsA(cid, "program") {
+		var visible, minimized []string
+		for _, w := range r.x11ProgramWindows(obs, cid) {
+			if w.Minimized {
+				minimized = append(minimized, w.Title)
+			} else {
+				visible = append(visible, w.Title)
+			}
+		}
+		name := res.ConceptName
+		if c, ok := r.s.graph.Get(cid); ok {
+			name = c.Name
+		}
+		n := len(visible) + len(minimized)
+		if n == 0 {
+			return fmt.Sprintf("No %s window is open.", name)
+		}
+		return fmt.Sprintf("%d %s window(s) are open (%d minimized).", n, name, len(minimized))
+	}
+	// Anything else: what is recognized of it on screen.
+	n := 0
+	for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, cid, 24) {
+		if inst.Identified {
+			n++
+		}
+	}
+	return fmt.Sprintf("%d %s(s) recognized on screen.", n, res.ConceptName)
+}
+
+// existsAnswer says whether the thing is there: a window or a program (also
+// when minimized, also when merely installed).
+func (r *Runner) existsAnswer(ctx context.Context, res *Resolution, q *Question) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	about := q.About
+	if about == "" || about == "program" {
+		about = res.ConceptID
+	}
+	if about == CWindow || about == "desktop" || about == "display" || about == "" {
+		var titles []string
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && w.Title != "" {
+				titles = append(titles, programTitle(w.Title))
+			}
+		}
+		if len(titles) == 0 {
+			return "No. No window is open."
+		}
+		return "Yes. Open: " + strings.Join(titles, ", ") + "."
+	}
+	if r.s.graph.IsA(about, "program") {
+		ws := r.x11ProgramWindows(obs, about)
+		if len(ws) > 0 {
+			min := 0
+			for _, w := range ws {
+				if w.Minimized {
+					min++
+				}
+			}
+			if min == len(ws) {
+				return fmt.Sprintf("Yes. The %s is running, minimized (%d window).", res.ConceptName, min)
+			}
+			return fmt.Sprintf("Yes. The %s is running (%d window(s), %d minimized).", res.ConceptName, len(ws), min)
+		}
+		if n := len(r.commandsFor(&Resolution{ConceptID: about, ActOn: about, ActionID: "act.open", ConceptName: res.ConceptName}, Plan{Command: true})); n > 0 {
+			return fmt.Sprintf("No. The %s is installed but not running.", res.ConceptName)
+		}
+		return fmt.Sprintf("No %s is running.", res.ConceptName)
+	}
+	for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, about, 8) {
+		if inst.Identified {
+			return fmt.Sprintf("Yes. The %s is on screen at (%d,%d)–(%d,%d).", res.ConceptName, inst.Rect.X0, inst.Rect.Y0, inst.Rect.X1, inst.Rect.Y1)
+		}
+	}
+	return fmt.Sprintf("No %s is on screen.", res.ConceptName)
+}
+
+// whereAnswer says where the thing is on screen, in pixels and in words.
+func (r *Runner) whereAnswer(ctx context.Context, res *Resolution, q *Question) string {
+	cid := q.About
+	if cid == "" {
+		cid = res.ConceptID
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	var best *Instance
+	for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, cid, 8) {
+		if inst.Identified && (best == nil || inst.Posterior > best.Posterior) {
+			best = inst
+		}
+	}
+	if best == nil {
+		return fmt.Sprintf("The %s is not on screen.", res.ConceptName)
+	}
+	screen := obsRectSize(r)
+	var parts []string
+	for _, side := range []string{"left", "right", "top", "bottom"} {
+		if inScreenRegion(best.Rect, side, screen) {
+			parts = append(parts, map[string]string{"left": "left half", "right": "right half", "top": "upper half", "bottom": "lower half"}[side])
+		}
+	}
+	return fmt.Sprintf("The %s is at (%d,%d)–(%d,%d), %s.", res.ConceptName, best.Rect.X0, best.Rect.Y0, best.Rect.X1, best.Rect.Y1, strings.Join(parts, ", "))
+}
+
+// whatAnswer lists what is on screen: the concepts recognized, with counts
+// (and the window manager's windows when the question is about them).
+func (r *Runner) whatAnswer(ctx context.Context, res *Resolution) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	counts := map[string]int{}
+	for _, inst := range r.seen {
+		if inst != nil && inst.Identified {
+			counts[inst.ConceptName]++
+		}
+	}
+	if len(counts) == 0 {
+		counts = map[string]int{}
+		for _, e := range obs.AllEvidence() {
+			if c, ok := r.s.graph.Get(e.ConceptID); ok && !c.Hidden {
+				counts[c.Name]++
+			}
+		}
+	}
+	if res.ConceptID == CWindow {
+		return r.countAnswer(ctx, res, &Question{Kind: "count", About: CWindow})
+	}
+	if len(counts) == 0 {
+		return "Nothing is recognized on the screen."
+	}
+	names := make([]string, 0, len(counts))
+	for n := range counts {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var parts []string
+	for _, n := range names {
+		parts = append(parts, fmt.Sprintf("%s ×%d", n, counts[n]))
+	}
+	return "On screen: " + strings.Join(parts, ", ") + "."
+}
