@@ -1,6 +1,6 @@
-# Docker Setup for Useless-Agent
+# Docker Setup for Thunderhead
 
-This document explains how to build and run the useless-agent application using Docker.
+This document explains how to build and run Thunderhead using Docker. Command examples keep the historical `useless-agent` image and container names (the images are still built under them).
 
 ## Prerequisites
 

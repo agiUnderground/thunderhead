@@ -1,6 +1,6 @@
-# Useless Agent Frontend
+# Thunderhead Frontend
 
-This is the frontend for the Useless Agent application.
+This is the frontend for the Thunderhead application.
 
 ## Getting Started
 

@@ -73,7 +73,7 @@ export default function LoginPage({ onAuthSuccess }: LoginPageProps) {
   return (
     <div className="login-page">
       <div className="login-card">
-        <h1 className="login-title">useless_agent</h1>
+        <h1 className="login-title">thunderhead</h1>
         <div className="login-toggle" role="tablist">
           <button
             type="button"

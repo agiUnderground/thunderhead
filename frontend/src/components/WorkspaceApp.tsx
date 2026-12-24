@@ -232,7 +232,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const [selectedThinkingLevel, setSelectedThinkingLevel] = useState<string>(initialModelSelection?.thinkingLevel || '');
   const [availableEngines, setAvailableEngines] = useState<ExecutionEngineOption[]>([]);
   const [selectedEngine, setSelectedEngine] = useState<{ name: string; version: string }>(
-    initialEngineSelection ? { ...initialEngineSelection } : { name: 'Default', version: '1' }
+    initialEngineSelection ? { ...initialEngineSelection } : { name: 'Concept space', version: '1' }
   );
   const selectedEngineName = selectedEngine.name;
   const selectedEngineVersion = selectedEngine.version;

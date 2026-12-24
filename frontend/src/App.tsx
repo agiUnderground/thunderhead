@@ -612,7 +612,7 @@ const App: React.FC = () => {
       <aside className="shell-nav">
         <div className="shell-brand">
           <span className="shell-brand-mark" aria-hidden="true" />
-          <span className="shell-brand-name">useless-agent</span>
+          <span className="shell-brand-name">thunderhead</span>
         </div>
 
         <nav className="shell-nav-items" aria-label="Primary navigation">

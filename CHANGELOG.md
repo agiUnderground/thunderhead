@@ -2,6 +2,13 @@
 
 ### Unreleased
 
+#### Changes
+* **Thunderhead**: the project is renamed from "useless-agent" (UI title, brand, login and package names; Docker image names are unchanged for now).
+* Removed the **Default engine** (the LLM-per-move engine); the **Concept space** engine is the only engine and the default selection.
+
+#### Fixes
+* `go.sum` is committed, so a fresh clone builds with `./build.sh`.
+
 #### Features
 * **Concept space** real-time delta window detection, universal window headers, desktop input focus, reliable lock-screen unlock, and no artificial task timeouts:
   * Added `pixel.delta-window` (`deltaWindowProber`) to detect newly appeared windows directly as dense rectangular clusters of changed pixels against the previous frame (works on any wallpaper or theme with zero prior memory).

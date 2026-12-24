@@ -35,7 +35,7 @@ func (Engine) LLMOptional() bool { return true }
 
 // Info returns the engine identity.
 func (Engine) Info() executionengine.Info {
-	return executionengine.Info{Name: EngineName, Version: EngineVersion, Description: EngineDescription}
+	return executionengine.Info{Name: EngineName, Version: EngineVersion, Description: EngineDescription, IsDefault: true}
 }
 
 // Run executes a task on the concept space.
