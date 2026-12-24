@@ -6,6 +6,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -25,6 +26,19 @@ func main() {
 	// (has-part, then is-a and the prober/validator relations at each level).
 	if root := os.Getenv("CHAIN"); root != "" {
 		printChain(s.Graph(), root, 0, map[string]bool{})
+	}
+	// PLAN=<request>: plan from the current state to the desired state and
+	// print the path (needs the display).
+	flag.Parse()
+	if req := os.Getenv("PLAN"); req != "" && len(flag.Args()) == 0 {
+		sp, _ := conceptspace.Open(":memory:", "xfce4")
+		res := conceptspace.ResolveLocal(sp.Graph(), req)
+		if res == nil {
+			fmt.Printf("%q -> nil\n", req)
+			return
+		}
+		fmt.Printf("path: %v\n", conceptspace.PlanPathFor(sp, req, conceptspace.HostCapture, conceptspace.HostWindows))
+		return
 	}
 	prev := os.Getenv("PREV")
 	for _, text := range os.Args[1:] {

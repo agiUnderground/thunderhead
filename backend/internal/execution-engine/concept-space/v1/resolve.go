@@ -717,12 +717,17 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	objectAt := -1
 	// A key combination names its keys, not objects: in "press Control plus c"
 	// the "c" is a key (it is also the alias of a concept — source code).
-	if actionID == "act.key" || (len(actionPhrase) > 0 && (actionPhrase[0] == "press" || actionPhrase[0] == "hit" || actionPhrase[0] == "push")) || containsAnyToken(tokens, "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta") {
+	withModifier := containsAnyToken(tokens, "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta")
+	if actionID == "act.key" || ((len(actionPhrase) > 0 && (actionPhrase[0] == "press" || actionPhrase[0] == "hit" || actionPhrase[0] == "push")) && withModifier) || (actionID == "" && withModifier) {
 		keyish := func(c *match) bool {
 			if len(c.phrase) != 1 {
 				return false
 			}
-			if _, _, ok := normalizeKey(c.phrase[0]); ok {
+			// A letter is a key when a combination is spoken ("control plus c");
+			// a lone digit after "press" is a button (a calculator's 5) unless
+			// a modifier is spoken too.
+			if k, _, ok := normalizeKey(c.phrase[0]); ok && (c.phrase[0][0] < '0' || c.phrase[0][0] > '9' || withModifier) {
+				_ = k
 				return true
 			}
 			// "plus" joins a spoken combination ("control plus c"): the plus

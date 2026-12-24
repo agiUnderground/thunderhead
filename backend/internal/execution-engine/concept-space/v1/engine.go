@@ -805,6 +805,42 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.cancel(ctx)
 		}
 	}
+	// No way can run now (what it needs is not on screen, the program is not
+	// installed): the path from the current state to one where the goal is
+	// executable is planned from both ends and walked step by step — "open
+	// firefox" on a computer without it becomes "install firefox, open
+	// firefox"; typing into a terminal with none open opens one first.
+	if len(r.usablePlans(plans, res, actOn)) == 0 {
+		if path := r.planPath(res, r.planFacts(r.s.LatestFrame())); len(path) > 0 {
+			var reqs []string
+			for _, st := range path {
+				reqs = append(reqs, st.request)
+			}
+			r.event("plan", res.ConceptID, "planner.bidir", fmt.Sprintf("current state lacks what %s needs; path to the desired state: %s → %s", goal, strings.Join(reqs, ", "), goal))
+			cr := &chainReporter{Reporter: r.deps.Reporter}
+			rd := r.deps
+			rd.Reporter = cr
+			for i, st := range path {
+				if ctx.Err() != nil {
+					return r.cancel(ctx)
+				}
+				r.subtask(2, fmt.Sprintf("Path step %d of %d: %s (%s)", i+1, len(path), st.request, st.why), true, nil)
+				nr := NewRunner(rd)
+				nr.deps.Request, nr.deps.Context = st.request, st.request
+				if err := nr.Run(ctx); err != nil {
+					return r.fail(ctx, fmt.Sprintf("%s needs %s first, and that step did not succeed: %v", goal, st.request, err))
+				}
+				sleepCtx(ctx, 300*time.Millisecond)
+			}
+			if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
+				return r.cancel(ctx)
+			}
+			plans = r.usablePlans(r.s.Plans(res.ActionID, actOn), res, actOn)
+			if len(plans) == 0 {
+				return r.fail(ctx, fmt.Sprintf("%s: the path (%s) was walked but the goal is still not reachable: %s", goal, strings.Join(reqs, ", "), strings.Join(r.taskableNames()[:min(4, len(r.taskableNames()))], ", ")))
+			}
+		}
+	}
 	// The engine does not give up after one pass: the ways are tried in
 	// order, and when none worked the screen is put back in order and they
 	// are tried again (a second look reads what the first missed), for up
