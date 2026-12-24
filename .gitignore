@@ -129,7 +129,6 @@ vendor/
 /docker-controller/docker-controller
 
 # Go modules
-go.sum
 
 # Go workspace
 go.work
