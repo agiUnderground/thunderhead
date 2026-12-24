@@ -512,6 +512,19 @@ func (s *Space) runProber(ctx context.Context, p Prober, obs *Observation, scope
 		if e.Conf <= 0 {
 			continue
 		}
+		// The same thing found twice (two scopes over one header, bands that
+		// overlap) is one evidence: a near-identical rect of the same prober
+		// and concept already on record replaces it.
+		dup := false
+		for _, o := range obs.evidenceAll(e.ConceptID) {
+			if o.ProberID == e.ProberID && o.Rect.IoU(e.Rect) >= 0.8 {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
 		// A window header or window button never lies inside a panel: what
 		// the probers see there are the panel's own buttons and the task
 		// list (a header prober run on the panel's lower edge is a false

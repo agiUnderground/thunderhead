@@ -1013,6 +1013,47 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 		}
 		i += len(run) - 1 // runs do not overlap: continue after this one
 	}
+	// Pass 1b: letters with a gradient shadow split into pieces the strict run
+	// test rejects; clusters that sit in a line with letter gaps are a word
+	// all the same — one label for the word, never one per letter.
+	type line struct {
+		segs []segment
+	}
+	var lines []line
+	for i, sg := range segs {
+		if used[i] || sg.X1-sg.X0+1 > 34 || sg.YMax-sg.YMin+1 < 5 || sg.YMax-sg.YMin+1 > 44 {
+			continue
+		}
+		if len(lines) > 0 {
+			l := &lines[len(lines)-1]
+			last := l.segs[len(l.segs)-1]
+			if sg.X0-last.X1-1 <= 5 && abs64(sg.YMax-last.YMax) <= 5 {
+				l.segs = append(l.segs, sg)
+				continue
+			}
+		}
+		lines = append(lines, line{segs: []segment{sg}})
+	}
+	for _, l := range lines {
+		if len(l.segs) < 4 {
+			continue
+		}
+		first, last := l.segs[0], l.segs[len(l.segs)-1]
+		y0, y1 := first.YMin, first.YMax
+		for _, sg := range l.segs {
+			y0, y1 = min(y0, sg.YMin), max(y1, sg.YMax)
+		}
+		r := Rect{X0: first.X0, Y0: y0, X1: last.X1 + 1, Y1: y1 + 1}
+		out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.55, Rect: r, At: time.Now(),
+			Details: map[string]any{"glyphs": len(l.segs), "glyphH": y1 - y0 + 1, "glyphW": round(float64(r.W())/float64(len(l.segs)), 1), "word": true, "contentRect": rectDetails(r)}})
+		for _, sg := range l.segs {
+			for i, o := range segs {
+				if !used[i] && o.X0 == sg.X0 && o.X1 == sg.X1 && o.YMin == sg.YMin {
+					used[i] = true
+				}
+			}
+		}
+	}
 	// Pass 2: a lone glyph is a label too — a digit on a button, a sign on a
 	// key, a letter on a keycap. It must have a body (not a border line or a
 	// gradient: at least 3 px wide and a real share of ink) and be of glyph
