@@ -138,3 +138,17 @@ the sentinel watches: a new window appearing while the cursor rests on a
 candidate launcher or icon teaches the engine that this candidate is the
 target and that the window is the target's window. Candidates are raw
 prober evidence (dock items, icons), not only identified instances.
+
+## Looking at what the detectors see
+
+`GET /concept-space/frame?overlay=1` is the engine view: every prober's evidence
+outlined, recognized concepts named. For a close look at a region (a header with a
+gradient, a button, a label):
+
+    curl -s -X POST 'localhost:8080/concept-space/observe?concept=desktop.window' >/dev/null
+    curl -s 'localhost:8080/concept-space/frame?overlay=1&crop=990,290,1740,360&scale=2' -o crop.png
+
+`GET /concept-space/evidence[?concept=…&prober=…]` lists the raw evidence (before
+the background gate) with the window manager's window list; `GET /concept-space/x11`
+is that list alone. `go run ./cmd/concept-space-resolve "…"` shows how a request
+resolves (with `PLANS=1` the ways, `CHAIN=<id>` what a concept is made of).
