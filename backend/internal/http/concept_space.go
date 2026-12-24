@@ -541,6 +541,22 @@ func ConceptSpaceEntropyReferenceHandler(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, t)
 }
 
+// ConceptSpaceX11Handler handles GET /concept-space/x11: the window
+// manager snapshot as the engine reads it right now (debugging).
+func ConceptSpaceX11Handler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	snap, err := conceptspace.HostWindows(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(snap))
+}
+
 // ConceptSpaceEvidenceHandler handles GET /concept-space/evidence: the raw
 // evidence of the latest frame (every prober's, before any gating), optionally
 // filtered by ?concept= and ?prober= — for finding out why something is not
