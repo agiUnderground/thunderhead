@@ -237,8 +237,10 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 		Thinking:       task.ThinkingLevel,
 		Capture:        deps.Session.CaptureScreenshot,
 		Cursor:         func() (image.Point, bool) { x, y := deps.Session.CursorPosition(); return image.Pt(x, y), true },
-		Windows:        deps.Session.WindowsJSON,
-		Actuator:       HostActuator{},
+		// The engine's own window-manager snapshot (client list, frames,
+		// shaded windows) rather than the host's window list.
+		Windows:  HostWindows,
+		Actuator: HostActuator{},
 		LLMRequests: func(n int) {
 			if n > 0 {
 				deps.Reporter.AddTokens(n)
