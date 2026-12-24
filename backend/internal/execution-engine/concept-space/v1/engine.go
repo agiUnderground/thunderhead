@@ -435,6 +435,7 @@ type Runner struct {
 	plan            Plan            // the way of the current attempt
 	typedRef        *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
 	typedRect       Rect            // the terminal the command was typed in
+	x11Before       []x11Window     // the window manager's windows before the action of the current attempt
 }
 
 // NewRunner creates a runner for one task.
@@ -1628,6 +1629,10 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	sub := (*Instance)(nil)
 	r.plan = plan
 	r.before = r.windowsBefore()
+	r.x11Before = nil
+	if f := r.s.LatestFrame(); f != nil {
+		r.x11Before = x11WindowsOf(f)
+	}
 	if r.rep != nil && plan.Target != "" {
 		// The way acts on the representative (icon/launcher) of the target.
 		// A target found inside what represents it (a menu entry naming the
@@ -1928,6 +1933,14 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	}
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
 	met := exitVerified || r.verify(ctx, res, exps, inst, actStart)
+	mistake := ""
+	if !met {
+		// A miss is the expected state not being observed; a mistake is an
+		// unwanted state being caused instead (the window the action was for
+		// is gone: a key closed it instead of maximizing it). The mistake is
+		// named, undone where the engine can, and kept in mind.
+		mistake, _ = r.correctMistake(ctx, res, plan)
+	}
 	// A closed window is one that is gone. The expected change may have been
 	// met while the window itself still stands (a confirm dialog opened, the
 	// key went to the wrong place): it is looked at once more, honestly.
@@ -1979,6 +1992,9 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		att.Note = strings.Join(notes, "; ")
 		if att.Note == "" {
 			att.Note = "canceled"
+		}
+		if mistake != "" {
+			att.Note += "; " + mistake
 		}
 		r.s.Memory().RecordEvent("goal-missed", res.ConceptID, res.ConceptName, att.Note, time.Since(actStart).Milliseconds())
 		r.subtask(4, att.Note, false, nil)
@@ -2238,6 +2254,22 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				if e.Relation == "fills-screen" {
+					// The window manager knows a maximized window even where the
+					// pixels do not (a window filling the screen has no frame to
+					// see): the window that was acted on reports itself maximized.
+					for _, w := range x11WindowsOf(obs) {
+						if w.app() && w.Maximized && !w.Minimized && w.rect().Overlaps(inst.Rect.Pad(60)) {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							e.Rect = w.rect()
+							r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("%s is maximized: the window manager reports it so (%dx%d)", e.ConceptName, w.Width, w.Height), e.MinMs, e.MaxMs, e.ActualMs)
+							break
+						}
+					}
+					if e.Status == "met" {
+						continue
+					}
 					// A window that covers (almost) the whole screen is a
 					// maximized one; a window of the desktop's color that merely
 					// changed does not count, nor does the desktop itself.

@@ -29,6 +29,7 @@ type x11Window struct {
 	Active           bool     `json:"active"`
 	State            []string `json:"state,omitempty"`
 	Minimized        bool     `json:"minimized,omitempty"`
+	Maximized        bool     `json:"maximized,omitempty"`
 }
 
 // X11Snapshot returns a JSON list of the mapped top-level windows of a
@@ -82,7 +83,9 @@ func X11Snapshot(display string) (string, error) {
 		w.Instance, w.Class = x11WMClass(conn, win)
 		w.Title = x11WMName(conn, win)
 		w.Type = x11WindowType(conn, win)
-		w.Minimized = minimized
+		w.State = x11WindowStates(conn, win)
+		w.Minimized = minimized || x11HiddenState(w.State)
+		w.Maximized = x11MaximizedState(w.State)
 		windows = append(windows, w)
 	}
 	raw, err := json.Marshal(map[string]interface{}{"windows": windows})
@@ -90,6 +93,29 @@ func X11Snapshot(display string) (string, error) {
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// x11WindowStates reads _NET_WM_STATE of a window (empty when absent).
+func x11WindowStates(conn *xgb.Conn, win xproto.Window) []string {
+	v := x11Property(conn, win, "_NET_WM_STATE")
+	var out []string
+	for i := 0; i+4 <= len(v); i += 4 {
+		if name, err := xproto.GetAtomName(conn, xproto.Atom(xgb.Get32(v[i:]))).Reply(); err == nil {
+			out = append(out, name.Name)
+		}
+	}
+	return out
+}
+
+// x11MaximizedState reports whether the states mark the window maximized
+// (in at least one direction).
+func x11MaximizedState(states []string) bool {
+	for _, st := range states {
+		if strings.Contains(st, "MAXIMIZED") {
+			return true
+		}
+	}
+	return false
 }
 
 // x11WMStateIconic reports whether the window is in the iconic (minimized)

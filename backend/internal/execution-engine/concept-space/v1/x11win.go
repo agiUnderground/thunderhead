@@ -50,6 +50,10 @@ func x11WindowsOf(obs *Observation) []x11Window {
 		if (w.Visible != nil && !*w.Visible) || x11HiddenState(w.State) {
 			xw.Minimized = true
 		}
+		if w.State != nil {
+			xw.State = w.State
+		}
+		xw.Maximized = xw.Maximized || x11MaximizedState(w.State)
 		out = append(out, xw)
 	}
 	return out
