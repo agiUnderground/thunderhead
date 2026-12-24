@@ -1147,7 +1147,13 @@ func uncoveredPoint(r Rect, all []x11Window, self uint32) (int, int, bool) {
 			if w.ID == self || w.Minimized || !w.app() {
 				continue
 			}
-			if w.rect().ContainsPoint(x, y) {
+			wr := w.rect()
+			// The target's own window (found by the pixels, so without the
+			// window manager's id here) does not cover itself.
+			if wr.IoU(r) >= 0.5 || r.ContainsRect(wr) || wr.ContainsRect(r) {
+				continue
+			}
+			if wr.ContainsPoint(x, y) {
 				return true
 			}
 		}

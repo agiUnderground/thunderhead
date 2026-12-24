@@ -180,11 +180,21 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 	g := scope.Space.Graph()
 	var out []*Evidence
 	for _, w := range x11WindowsOf(obs) {
-		if !w.app() || w.Width <= 0 || w.Height <= 0 {
+		if w.Width <= 0 || w.Height <= 0 {
 			continue
 		}
 		rect := w.rect().Clamp(obs.W, obs.H)
 		if rect.Empty() {
+			continue
+		}
+		// A popup the window manager does not manage (override-redirect) is a
+		// menu or a dropdown: it is on screen exactly as long as it is
+		// listed, whatever its pixels look like and whoever owns it.
+		if w.OverrideRedirect && w.Width >= 60 && w.Height >= 40 && !w.Minimized {
+			out = append(out, &Evidence{ConceptID: "desktop.menu", ProberID: p.ID(), Conf: 0.8, Rect: rect, At: time.Now(),
+				Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "popup": true}})
+		}
+		if !w.app() {
 			continue
 		}
 		det := map[string]any{"static": true, "title": w.Title, "class": w.Class, "instance": w.Instance, "minimized": w.Minimized}
