@@ -252,7 +252,7 @@ func seedTheWorld(g *Graph) {
 		{"app.kate", "Kate", "kate,kwrite", "file.text"}, {"app.gedit", "gedit", "gedit,gnome text editor,text editor", "file.text"}, {"app.mousepad", "Mousepad", "mousepad", "file.text"}, {"app.xed", "xed", "xed", "file.text"},
 		{"app.vim", "Vim", "vim,neovim,nvim,vi", "file.text"}, {"app.nano", "nano", "nano", "file.text"}, {"app.emacs", "Emacs", "emacs", "file.text"},
 		{"app.vscode", "VS Code", "vscode,visual studio code,code,code-oss,vscodium,codium", "file.text"}, {"app.intellij", "IntelliJ IDEA", "intellij,idea,pycharm,clion,rustRover", "file.text"},
-		{"app.libreoffice-writer", "LibreOffice Writer", "libreoffice writer,writer,libreoffice,word processor,office", "file.text"}, {"app.libreoffice-calc", "LibreOffice Calc", "libreoffice calc,calc,spreadsheet,excel,onlyoffice", "file.spreadsheet"},
+		{"app.libreoffice-writer", "LibreOffice Writer", "libreoffice writer,writer,libreoffice,word processor,office", "file.text"}, {"app.libreoffice-calc", "LibreOffice Calc", "libreoffice calc,calc,libreoffice spreadsheet,spreadsheet,excel,onlyoffice", "file.spreadsheet"},
 		{"app.libreoffice-impress", "LibreOffice Impress", "libreoffice impress,impress,presentation,slides,powerpoint", "file.presentation"},
 		{"app.thunderbird", "Thunderbird", "thunderbird,email client,mail,mail reader,evolution,kmail,geary", "email"},
 		{"app.vlc", "VLC", "vlc,video player,movie player,media player", "file.video"}, {"app.mpv", "mpv", "mpv", "file.video"}, {"app.totem", "Videos", "totem,videos,gnome videos,celluloid,parole", "file.video"},

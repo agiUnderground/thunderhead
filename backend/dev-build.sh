@@ -6,7 +6,8 @@
 #
 # Changes are detected by polling mtimes (find -newer), not inotify: on a
 # bind mount the host's writes may not reach the container as inotify events
-# (the frontend dev server polls for the same reason).
+# (the frontend dev server polls for the same reason). Test files do not
+# trigger a rebuild: the server is not made of them.
 cd /src || exit 1
 OUT=/app/bin/main
 STAMP=/tmp/.dev-last-build
@@ -29,7 +30,7 @@ build() {
 build
 while true; do
     sleep 1
-    changed=$(find /src -type f -newer "$STAMP" \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) -not -path '*/.git/*' 2>/dev/null | head -1)
+    changed=$(find /src -type f -newer "$STAMP" \( \( -name '*.go' ! -name '*_test.go' \) -o -name 'go.mod' -o -name 'go.sum' \) -not -path '*/.git/*' 2>/dev/null | head -1)
     [ -z "$changed" ] && continue
     sleep 1   # debounce: editors write several files in a row
     build

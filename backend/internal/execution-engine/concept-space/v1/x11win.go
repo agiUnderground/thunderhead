@@ -79,8 +79,26 @@ func (w x11Window) app() bool {
 	if i := strings.LastIndex(t, "_"); i >= 0 && strings.HasPrefix(t, "_net_") {
 		t = t[i+1:]
 	}
-	return t == "" || t == "normal" || t == "dialog"
+	if t != "" && t != "normal" && t != "dialog" {
+		return false
+	}
+	// The root/desktop is listed as a class-less window covering the screen:
+	// not an application's window.
+	if (w.Class == "" && w.Instance == "") && int64(w.Width)*int64(w.Height) >= 1920*1080/2 {
+		return false
+	}
+	hay := strings.ToLower(w.Class + " " + w.Instance + " " + w.Title)
+	for _, sh := range shellClasses {
+		if strings.Contains(hay, sh) {
+			return false // the desktop, a panel, the session, the window manager: the shell, not a program's window
+		}
+	}
+	return true
 }
+
+// shellClasses are the desktop's own processes (their windows are not
+// application windows: the desktop, the panels, the session, settings daemons).
+var shellClasses = []string{"xfdesktop", "xfce4-panel", "xfce4-session", "xfsettingsd", "xfwm4", "wrapper-2.0", "xfce4-settings", "plasmashell", "kwin", "gnome-shell", "mutter", "xfconfd", "at-spi", "dbus"}
 
 // programNames are the words the program is known by: its name and aliases.
 func (r *Runner) programNames(conceptID string) []string {
@@ -166,6 +184,18 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 			conf = 0.9
 		}
 		out = append(out, &Evidence{ConceptID: "program", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: det})
+		// The window manager is the ground truth of what windows exist and
+		// where: a window is a window even where the pixels cannot see its
+		// frame (covered, black on black, mid-move); a dialog-type or
+		// transient window is a dialog. The pixels confirm and describe.
+		if !w.Minimized && w.Width >= 100 && w.Height >= 60 && w.Title != "" && w.Class != "" {
+			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.9, Rect: rect, At: time.Now(), Details: copyDetails(det, "from", "window-manager")})
+			t := strings.ToLower(w.Type)
+			if strings.Contains(t, "dialog") || strings.Contains(t, "utility") || strings.Contains(strings.ToLower(w.Title), "log out") {
+				_, modal := sessionDialogIn([]x11Window{w})
+				out = append(out, &Evidence{ConceptID: "desktop.dialog", ProberID: p.ID(), Conf: 0.9, Rect: rect, At: time.Now(), Details: copyDetails(det, "modal", modal)})
+			}
+		}
 		if c := programNamedBy(g, w); c != "" {
 			out = append(out, &Evidence{ConceptID: c, ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: det})
 		}
@@ -291,4 +321,15 @@ func (r *Runner) dismissSessionDialog(ctx context.Context) bool {
 	}
 	r.event("guard", "desktop.dialog", "", "the session's dialog is gone")
 	return true
+}
+
+func copyDetails(d map[string]any, kv ...any) map[string]any {
+	out := map[string]any{}
+	for k, v := range d {
+		out[k] = v
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		out[kv[i].(string)] = kv[i+1]
+	}
+	return out
 }

@@ -1254,7 +1254,29 @@ func (r *Runner) ObserveOnce(ctx context.Context, conceptID string) error {
 
 // resolve maps the request to a concept and action, locally first.
 func (r *Runner) resolve(ctx context.Context) *Resolution {
-	res := ResolveLocal(r.s.graph, r.deps.Request)
+	obs := r.s.LatestFrame()
+	res := ResolveLocalCtx(r.s.graph, r.deps.Request, ResolveContext{
+		Whole: r.deps.Context,
+		OnScreen: func(id string) bool {
+			if obs == nil {
+				return false
+			}
+			return len(obs.Evidence(id)) > 0
+		},
+		History: func(id string) float64 {
+			n := 0.0
+			for _, act := range []string{"act.open", "act.click", "act.close"} {
+				if f, ok := r.s.Memory().GetFact("verdict:" + id + ":" + act); ok {
+					if m, ok := f.Value.(map[string]any); ok {
+						if v, ok := m["approved"].(float64); ok {
+							n += v
+						}
+					}
+				}
+			}
+			return n
+		},
+	})
 	if res != nil {
 		res.By = "local"
 		r.event("resolve", res.ConceptID, "", "local tokenizer: "+strings.Join(res.Tokens, " "))

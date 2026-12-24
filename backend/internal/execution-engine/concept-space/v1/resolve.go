@@ -259,7 +259,42 @@ func Clauses(text string) []string {
 			out = []string{merged}
 		}
 	}
-	return out
+	// "press 4 + 4", "type 2 * 3 =": a sequence of keys pressed one after
+	// the other, each its own step ("press 4", "press plus", "press 4").
+	expanded := make([]string, 0, len(out))
+	for _, c := range out {
+		if seq, ok := keySequence(c); ok {
+			expanded = append(expanded, seq...)
+			continue
+		}
+		expanded = append(expanded, c)
+	}
+	return expanded
+}
+
+var keySequenceRe = regexp.MustCompile(`^(?i)(press|click|hit|push|enter)\s+([0-9+\-*/=().,\s]+?)\s*(on (the )?(calculator|calc|keypad|number pad))?$`)
+
+// keySequence expands "press 4 + 4" into the steps it names, when the text
+// after the verb is a sequence of at least two keys (digits and operators).
+func keySequence(clause string) ([]string, bool) {
+	m := keySequenceRe.FindStringSubmatch(strings.TrimSpace(clause))
+	if m == nil {
+		return nil, false
+	}
+	keys := strings.Fields(m[2])
+	if len(keys) < 2 {
+		return nil, false
+	}
+	names := map[string]string{"+": "plus", "-": "minus", "*": "multiply", "x": "multiply", "/": "divide", "=": "equals", ".": "point", "(": "left parenthesis", ")": "right parenthesis", ",": "comma"}
+	verb := strings.ToLower(m[1])
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if n, ok := names[strings.ToLower(k)]; ok {
+			k = n
+		}
+		out = append(out, verb+" "+k)
+	}
+	return out, true
 }
 
 // actionWords_ are the words that name a goal in any request.
@@ -535,7 +570,24 @@ func primaryAffordance(g *Graph, conceptID string) (string, string, bool) {
 // (the goal) using only the concept space: aliases name the object, action
 // aliases and key names name the goal. Without an object the whole display is
 // the target ("press escape").
+// ResolveContext is what an ambiguous alias is routed by: the whole request
+// (a clause is resolved in the light of the task it belongs to), what is on
+// screen, and what the user approved before.
+type ResolveContext struct {
+	Whole    string                  // the whole request
+	OnScreen func(id string) bool    // the concept is identified on screen now
+	History  func(id string) float64 // approved by the user before (0 = never)
+}
+
+// ResolveLocal maps a request to a concept and an action with the local
+// tokenizer alone (no context).
 func ResolveLocal(g *Graph, text string) *Resolution {
+	return ResolveLocalCtx(g, text, ResolveContext{})
+}
+
+// ResolveLocalCtx maps a request to a concept and an action, routing ambiguous
+// aliases (several concepts share one) by context.
+func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// Strip quoted literals and explicit name values ("named photos",
 	// "called terminal") before matching objects/actions so user-supplied
 	// names never hijack the target concept or action.
@@ -607,6 +659,7 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 		c      *Concept
 		phrase []string
 		at     int
+		route  float64 // context score when the alias is shared
 	}
 	var matches []match
 	for _, c := range g.Concepts() {
@@ -641,9 +694,24 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 	objectAt := -1
 	if len(matches) > 0 {
 		isBackdrop := func(id string) bool { return id == "display" || id == "desktop" || id == "screen" }
+		// Aliases shared by several concepts ("calc" is the calculator and
+		// LibreOffice Calc) are routed by context: what the whole task is about
+		// (pressing digits and summing → the thing with a number pad), what is on
+		// screen, the prior, and what the user approved before.
+		phrases := make([][]string, 0, len(matches))
+		for _, m := range matches {
+			phrases = append(phrases, m.phrase)
+		}
+		ctxTokens := contextTokens(g, rc.Whole, phrases)
+		for i := range matches {
+			matches[i].route = routeScore(g, matches[i].c, ctxTokens, rc)
+		}
 		sort.SliceStable(matches, func(i, j int) bool {
 			if len(matches[i].phrase) != len(matches[j].phrase) {
 				return len(matches[i].phrase) > len(matches[j].phrase)
+			}
+			if matches[i].at == matches[j].at && matches[i].c.ID != matches[j].c.ID && matches[i].route != matches[j].route {
+				return matches[i].route > matches[j].route
 			}
 			// Of equally long names, the one that can be acted on wins
 			// ("the window ... of the screen"); concrete UI objects always
@@ -1405,4 +1473,112 @@ func resizeAdjective(g *Graph, res *Resolution, text string) *Resolution {
 		return res
 	}
 	return nil
+}
+
+// contextTokens are the content words of the whole request that lie outside
+// the matched alias phrases: what the task is about beyond the name.
+func contextTokens(g *Graph, whole string, phrases [][]string) map[string]bool {
+	if strings.TrimSpace(whole) == "" {
+		return nil
+	}
+	vocab := vocabulary(g)
+	tokens := Tokenize(whole)
+	for i, w := range tokens {
+		tokens[i] = lemmatize(w, vocab)
+	}
+	inPhrase := map[string]bool{}
+	for _, ph := range phrases {
+		for _, w := range ph {
+			inPhrase[w] = true
+		}
+	}
+	out := map[string]bool{}
+	for _, w := range tokens {
+		if stopWords[w] || inPhrase[w] || len(w) < 2 {
+			continue
+		}
+		out[w] = true
+	}
+	return out
+}
+
+// routeScore grades a candidate for a shared alias by context: the task's
+// words met in the concept's neighborhood (its parts, kinds, what it affords,
+// what it shows — two levels), the concept being on screen, its prior, and
+// the user's approvals of it before.
+func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) float64 {
+	if len(ctx) == 0 && rc.OnScreen == nil && rc.History == nil {
+		return 0
+	}
+	neigh := map[string]bool{}
+	addTokens := func(id string) {
+		if n, ok := g.Get(id); ok {
+			for _, w := range Tokenize(n.Name) {
+				neigh[w] = true
+			}
+			for _, a := range n.Aliases {
+				for _, w := range Tokenize(a) {
+					neigh[w] = true
+				}
+			}
+		}
+	}
+	addTokens(c.ID)
+	// What the concept is made of and what it can do (one level), then what
+	// those are made of and can do (two levels). Subkinds count only under a
+	// part (the digit buttons of a number pad), never under the concept's own
+	// kind: every program is a subkind of "program", and that says nothing.
+	neighTokens := func(id string, withSubkinds bool) {
+		addTokens(id)
+		if len(g.In(id, RelIsA)) > 8 {
+			// A generic hub reached as a part ("program", "file", "window"):
+			// its own relations belong to every program alike — not context.
+			return
+		}
+		for _, rel := range []string{RelHasPart, RelAffords, RelShows, RelRequires, RelExpect, RelLocated, RelMeans, RelDoneBy, RelValidatedBy, RelProbedBy, RelIsA} {
+			for _, e := range g.Out(id, rel) {
+				addTokens(e.To)
+			}
+		}
+		// Subkinds of a part only when the part is a thing with a few kinds (a
+		// number pad's digit buttons), not a generic hub ("program", "file",
+		// "process": their subkinds are every program, every file).
+		if withSubkinds && len(g.In(id, RelIsA)) <= 8 {
+			for _, e := range g.In(id, RelIsA) {
+				addTokens(e.From)
+			}
+		}
+	}
+	for _, rel := range []string{RelHasPart, RelAffords, RelShows, RelRequires, RelExpect, RelLocated, RelMeans, RelDoneBy, RelValidatedBy, RelProbedBy} {
+		for _, e := range g.Out(c.ID, rel) {
+			neighTokens(e.To, rel == RelHasPart)
+			if len(g.In(e.To, RelIsA)) <= 8 && len(g.In(e.To, RelIsA)) >= 0 {
+				for _, rel2 := range []string{RelHasPart, RelAffords, RelShows, RelMeans, RelIsA} {
+					for _, e2 := range g.Out(e.To, rel2) {
+						addTokens(e2.To)
+					}
+				}
+			}
+		}
+	}
+	if len(g.In(c.ID, RelIsA)) <= 8 {
+		for _, e := range g.In(c.ID, RelIsA) {
+			addTokens(e.From) // the concept's own subkinds (a calculator's kinds)
+		}
+	}
+	hits := 0
+	for w := range ctx {
+		if neigh[w] {
+			hits++
+		}
+	}
+	score := 2.0 * float64(hits) / float64(max(1, len(ctx)))
+	if rc.OnScreen != nil && rc.OnScreen(c.ID) {
+		score += 3
+	}
+	score += c.Prior * 0.5
+	if rc.History != nil {
+		score += min(2, rc.History(c.ID))
+	}
+	return round(score, 3)
 }

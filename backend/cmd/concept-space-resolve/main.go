@@ -2,6 +2,7 @@
 // target concept, an action and parameters, without touching the screen:
 //
 //	go run ./cmd/concept-space-resolve "close the window" "close all windows"
+//	WHOLE="open a calc and press 4 + 4" go run ./cmd/concept-space-resolve "open calc"   # alias routed by the whole task
 package main
 
 import (
@@ -35,7 +36,7 @@ func main() {
 				fmt.Printf("%q --not a follow-up-->\n", text)
 			}
 		}
-		res := conceptspace.ResolveLocal(s.Graph(), text)
+		res := conceptspace.ResolveLocalCtx(s.Graph(), text, conceptspace.ResolveContext{Whole: os.Getenv("WHOLE")})
 		if res == nil {
 			fmt.Printf("%q -> nil\n", text)
 			continue

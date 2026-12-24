@@ -567,7 +567,7 @@ func seedMoreOfTheWorld(g *Graph) {
 			p   float64
 			req string
 		}{{"xarchiver", 0.6, "xfce"}, {"file-roller", 0.6, "gnome"}, {"ark", 0.6, "kde"}, {"engrampa", 0.5, "mate"}}},
-		{"desktop.calculator", "calculator", "calculator", []struct {
+		{"desktop.calculator", "calculator", "calculator,calc", []struct {
 			cmd string
 			p   float64
 			req string
