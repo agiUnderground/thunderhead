@@ -82,10 +82,34 @@ func CreateTaskWithEngine(message, provider, model, thinkingLevel, sessionID, en
 	taskIDCounter++
 	taskID := fmt.Sprintf("task-%d-%d", taskIDCounter, time.Now().Unix())
 
+	// The request before this one (the same session's, else the latest) is
+	// what a follow-up that names no subject is about.
+	previous := ""
+	for _, p := range tasks {
+		if p.SessionID == sessionID && (previous == "" || p.CreatedAt.After(tasks[previous].CreatedAt)) {
+			previous = p.ID
+		}
+	}
+	if previous == "" {
+		for id, p := range tasks {
+			if previous == "" || p.CreatedAt.After(tasks[previous].CreatedAt) {
+				previous = id
+			}
+		}
+	}
+	previousMessage := ""
+	if p := tasks[previous]; p != nil {
+		previousMessage = p.Subject
+		if previousMessage == "" {
+			previousMessage = p.Message
+		}
+	}
+
 	t := &Task{
 		ID:                     taskID,
 		Status:                 StatusQueued,
 		Message:                message,
+		PreviousMessage:        previousMessage,
 		Provider:               provider,
 		Model:                  model,
 		ThinkingLevel:          thinkingLevel,
@@ -576,17 +600,27 @@ func runTask(t *Task) {
 		ctx = context.Background()
 	}
 	engineTask := &executionengine.Task{
-		ID:            t.ID,
-		Message:       t.Message,
-		Provider:      t.Provider,
-		Model:         t.Model,
-		ThinkingLevel: t.ThinkingLevel,
-		SessionID:     t.SessionID,
-		Context:       ctx,
-		CancelFunc:    t.CancelFunc,
+		ID:              t.ID,
+		Message:         t.Message,
+		PreviousMessage: t.PreviousMessage,
+		Provider:        t.Provider,
+		Model:           t.Model,
+		ThinkingLevel:   t.ThinkingLevel,
+		SessionID:       t.SessionID,
+		Context:         ctx,
+		CancelFunc:      t.CancelFunc,
 	}
 
-	if err := runEngineSafely(engine, ctx, engineTask, deps); err != nil {
+	err := runEngineSafely(engine, ctx, engineTask, deps)
+	if engineTask.Subject != "" && engineTask.Subject != t.Message {
+		// Keep how the engine read this request for the follow-up to come.
+		managerMutex.Lock()
+		if cur, ok := tasks[t.ID]; ok {
+			cur.Subject = engineTask.Subject
+		}
+		managerMutex.Unlock()
+	}
+	if err != nil {
 		log.Printf("Execution engine %s/%s failed for task %s: %v", engineName, engineVersion, t.ID, err)
 		if !isTerminalStatus(taskStatus(t.ID)) {
 			UpdateTaskStatus(t.ID, StatusBroken, fmt.Sprintf("Execution engine error: %v", err))

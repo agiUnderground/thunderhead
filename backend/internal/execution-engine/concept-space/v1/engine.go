@@ -50,9 +50,19 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	if err != nil {
 		return fmt.Errorf("open concept space: %w", err)
 	}
+	// A follow-up ("close it", "maximize", "make it bigger", "again") names
+	// no subject: it is what the previous request was about.
+	request := strings.TrimSpace(task.Message)
+	if task.PreviousMessage != "" && task.PreviousMessage != request {
+		if effective, ok := CompleteFollowup(s.graph, request, task.PreviousMessage); ok {
+			logf("follow-up %q read as %q (subject from the previous request)", request, effective)
+			request = effective
+		}
+	}
+	task.Subject = request
 	// A request that names several tasks ("open a menu and click settings")
 	// is executed as the tasks it names, in order.
-	clauses := Clauses(task.Message)
+	clauses := Clauses(request)
 	if len(clauses) > 1 {
 		// The chain is one task: its status is reported once, when the last
 		// clause is done (or a clause failed and the rest were abandoned),
@@ -86,7 +96,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 		return nil
 	}
-	_, err = runOne(ctx, task, deps, s, task.Message, 1, 1)
+	_, err = runOne(ctx, task, deps, s, request, 1, 1)
 	return err
 }
 

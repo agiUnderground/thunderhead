@@ -19,7 +19,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "open concept space:", err)
 		os.Exit(1)
 	}
+	prev := os.Getenv("PREV")
 	for _, text := range os.Args[1:] {
+		if prev != "" {
+			if eff, ok := conceptspace.CompleteFollowup(s.Graph(), text, prev); ok {
+				fmt.Printf("%q --follow-up--> %q\n", text, eff)
+				text = eff
+			} else {
+				fmt.Printf("%q --not a follow-up-->\n", text)
+			}
+		}
 		res := conceptspace.ResolveLocal(s.Graph(), text)
 		if res == nil {
 			fmt.Printf("%q -> nil\n", text)

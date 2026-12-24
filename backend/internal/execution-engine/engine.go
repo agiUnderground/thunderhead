@@ -30,8 +30,14 @@ const (
 // Task is the engine-agnostic description of a unit of work. It carries the
 // main task text plus the LLM selection the user made in the chat section.
 type Task struct {
-	ID            string
-	Message       string
+	ID      string
+	Message string
+	// PreviousMessage is the request before this one (as the engine read
+	// it): the subject of a follow-up that names none.
+	PreviousMessage string
+	// Subject is this request as the engine read it (a follow-up completed
+	// with its subject); the host keeps it for the next request.
+	Subject       string
 	Provider      string
 	Model         string
 	ThinkingLevel string

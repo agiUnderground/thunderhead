@@ -8,9 +8,11 @@ import (
 // Task represents a running task
 type Task struct {
 	ID                     string             `json:"id"`
-	Status                 string             `json:"status"`           // "in-the-queue", "in-progress", "completed", "broken", "canceled"
-	Message                string             `json:"message"`          // the user's prompt; never replaced by a status reason
-	Detail                 string             `json:"detail,omitempty"` // terminal status reason/summary (why it broke, what happened)
+	Status                 string             `json:"status"`            // "in-the-queue", "in-progress", "completed", "broken", "canceled"
+	Message                string             `json:"message"`           // the user's prompt; never replaced by a status reason
+	Subject                string             `json:"subject,omitempty"` // the request as the engine read it (a follow-up completed with its subject)
+	PreviousMessage        string             `json:"-"`                 // the previous request: the subject of a follow-up that names none
+	Detail                 string             `json:"detail,omitempty"`  // terminal status reason/summary (why it broke, what happened)
 	Provider               string             `json:"provider,omitempty"`
 	Model                  string             `json:"model,omitempty"`
 	ThinkingLevel          string             `json:"thinkingLevel,omitempty"`
