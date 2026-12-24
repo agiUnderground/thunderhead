@@ -84,6 +84,13 @@ func (w x11Window) app() bool {
 	if t != "" && t != "normal" && t != "dialog" {
 		return false
 	}
+	// A window the window manager describes with neither a class, an
+	// instance nor a title is a frame or a container around a client (the
+	// window manager's own window for it), not an application's window: it
+	// would otherwise "cover" the very window it belongs to.
+	if w.Class == "" && w.Instance == "" && strings.TrimSpace(w.Title) == "" {
+		return false
+	}
 	// The root/desktop is listed as a class-less window covering the screen:
 	// not an application's window.
 	if (w.Class == "" && w.Instance == "") && int64(w.Width)*int64(w.Height) >= 1920*1080/2 {

@@ -740,7 +740,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 	if already := r.alreadySo(ctx, res, actOn); already && !wantsAnother(r.deps.Context) {
-		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: already so — %s is on screen, nothing to do", r.ep.Request, res.ConceptName))
+		what := fmt.Sprintf("already so — %s is on screen, nothing to do", res.ConceptName)
+		switch res.ActionID {
+		case "act.close", "act.close-all", "act.minimize", "act.minimize-all", "act.show-desktop":
+			what = fmt.Sprintf("nothing to %s — no %s is on screen", res.ActionName, res.ConceptName)
+		}
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s", r.ep.Request, what))
 	}
 	plans := r.s.Plans(res.ActionID, actOn)
 	if len(plans) == 0 {
