@@ -366,7 +366,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				ok, att := r.actAndVerify(ctx, &Resolution{ConceptID: t.ConceptID, ConceptName: t.ConceptName, ActionID: goal, ActionName: shortName(goal), ActOn: t.ConceptID, Params: map[string]any{}}, way, t, 0)
 				if ok {
 					closed++
-					report = append(report, fmt.Sprintf("%s at (%d,%d) %sd", t.ConceptName, t.Rect.X0, t.Rect.Y0, strings.TrimPrefix(goal, "act.")))
+					report = append(report, fmt.Sprintf("%s at (%d,%d) %s (%s)", t.ConceptName, t.Rect.X0, t.Rect.Y0, strings.TrimPrefix(goal, "act."), r.describePlan(way)))
 					done = true
 					break
 				}

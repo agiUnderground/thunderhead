@@ -519,6 +519,9 @@ func (s *Space) Words() map[string]bool { return s.words() }
 // get evidence there. A text label appearing anywhere is a high-entropy
 // area before anything reads it.
 
+// textByEntropy are the concepts a high-entropy area is evidence for.
+var textByEntropy = map[string]bool{"desktop.label": true, "desktop.text-area": true, "desktop.output": true, "desktop.prompt": true, "desktop.display-area": true}
+
 type entropyProber struct{}
 
 func (entropyProber) ID() string   { return "pixel.entropy" }
@@ -557,6 +560,13 @@ func (p entropyProber) Probe(ctx context.Context, obs *Observation, _ *Pixels, s
 		for i, m := range r.Matches {
 			if !m.InTolerance || i >= 6 {
 				break
+			}
+			// Entropy alone poses as text and text-like things only: a
+			// high-entropy area is a label before anything reads it. It does
+			// not make an icon, a panel or a launcher (their entropy ranges
+			// overlap with everything detailed); those it merely names.
+			if !textByEntropy[m.ConceptID] {
+				continue
 			}
 			conf := round(clamp(0.4+0.5*(1-m.Distance/max(0.05, mDistance(m.ConceptID, scope.Space))), 0, 0.9), 2)
 			out = append(out, &Evidence{ConceptID: m.ConceptID, ProberID: p.ID(), Conf: conf, Rect: r.Rect, At: time.Now(),

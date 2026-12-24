@@ -23,7 +23,8 @@
 
 #### Fixes
 * **Concept space**: "open terminal and update packages" runs the command inside the terminal the request opened (typed at its prompt, confirmed by the terminal showing the command's output) instead of running it on the host in the background.
-* **Concept space**: "close the window" / "close window" (one window, unnamed) go through the same path as "close all windows" instead of failing with "no window detected".
+* **Concept space**: "close the window" / "close window" (one window, unnamed) and "<program> window" go through the same path as "close all windows" instead of failing with "no window detected"; the report names the way that closed each window.
+* The entropy prober poses only as text and text-like things (a high-entropy area is a label before anything reads it); it does not turn icons, panels or launchers into extra candidates.
 * **Concept space** spatial awareness: "<program> window" resolves to the program with the window as its part ("close the right terminal window" is the terminal's window on the right, not any window on the right); the place named in the request ("right", "left", …) now ranks the instance a part-based way acts on (it used to pick the largest candidate, i.e. the left one), and candidates are sorted by the named side. When the pixels are not sure which windows are the program's, the window manager's list (title/class) names them.
 * Dev tools: `cmd/concept-space-resolve` (how a request resolves, with `PLANS=1` the ways) and `cmd/concept-space-observe` (what is identified on the current screen).
 * Tasks list stays scrolled to the bottom while a task card grows (the engine adds its result text after the status changed); it only follows when the list was at the bottom.

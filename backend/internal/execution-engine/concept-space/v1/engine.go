@@ -585,7 +585,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		// first window that fits, through the same path as "close all
 		// windows" (which finds windows where the generic instance path
 		// does not).
-		if actOn == CWindow || r.s.graph.IsA(actOn, "program") {
+		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
 			return r.closeWindows(ctx, res, 1, false, false)
 		}
 		// "close" with nothing named: everything there is to close.
@@ -596,7 +596,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, true, false)
 		}
-		if actOn == CWindow || r.s.graph.IsA(actOn, "program") {
+		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
 			return r.closeWindows(ctx, res, 1, true, false)
 		}
 	case "act.close-all", "act.close-others":
