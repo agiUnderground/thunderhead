@@ -909,16 +909,53 @@ func (textProber) Kind() string { return "pixel" }
 func (textProber) Desc() string {
 	return "Recognizes text as a run of glyph-like pixel clusters (narrow, same height, evenly spaced); no OCR."
 }
-func (textProber) Needs() []string { return []string{"desktop.panel-button", "desktop.window-header"} }
+
+// Text is looked for on panel buttons, in window headers and inside windows
+// (a button's digit, a field's caption): wherever labels are drawn.
+func (textProber) Needs() []string {
+	return []string{"desktop.panel-button", "desktop.window-header", CWindow}
+}
 
 func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	pr := scope.Rect.Clamp(obs.W, obs.H)
 	if pr.Area() == 0 || pr.W() < 12 {
 		return nil, nil
 	}
+	// A strip (a panel button, a header) is read as one line; a tall area (a
+	// window's content) is read band by band, or its sampled rows would step
+	// over the labels.
+	if pr.H() > 40 {
+		var out []*Evidence
+		for y := pr.Y0; y < pr.Y1; y += 16 {
+			band := Rect{X0: pr.X0, Y0: y, X1: pr.X1, Y1: min(pr.Y1, y+24)}
+			if band.H() < 8 {
+				break
+			}
+			evs, err := p.Probe(ctx, obs, px, Scope{Space: scope.Space, ConceptID: scope.ConceptID, Rect: band, Anchor: scope.Anchor})
+			if err != nil {
+				return out, err
+			}
+			for _, e := range evs {
+				// Bands overlap: a glyph found in two of them is one label.
+				dup := false
+				for _, o := range out {
+					if o.Rect.IoU(e.Rect) > 0.5 || o.Rect.ContainsRect(e.Rect) || e.Rect.ContainsRect(o.Rect) {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					out = append(out, e)
+				}
+			}
+		}
+		return out, nil
+	}
 	sp := px.stripProfileTol(pr, 60)
 	segs := px.segments(sp, 0) // every gap separates glyphs
 	var out []*Evidence
+	// Pass 1: runs of glyphs (words).
+	used := make([]bool, len(segs))
 	for i := 0; i < len(segs); i++ {
 		// Glyphs must be narrow; a wide cluster is an icon or a block, not text.
 		if segs[i].X1-segs[i].X0+1 > 12 {
@@ -971,7 +1008,27 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 		r := Rect{X0: run[0].X0, Y0: run[0].YMin, X1: run[len(run)-1].X1 + 1, Y1: run[0].YMax + 1}
 		out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: round(conf, 2), Rect: r, At: time.Now(),
 			Details: map[string]any{"glyphs": len(run), "glyphH": h, "glyphW": round(float64(r.W())/float64(len(run)), 1), "regularity": round(regularity, 2), "contentRect": rectDetails(r)}})
+		for k := i; k < i+len(run); k++ {
+			used[k] = true
+		}
 		i += len(run) - 1 // runs do not overlap: continue after this one
+	}
+	// Pass 2: a lone glyph is a label too — a digit on a button, a sign on a
+	// key, a letter on a keycap. It must have a body (not a border line or a
+	// gradient: at least 3 px wide and a real share of ink) and be of glyph size.
+	for i, sg := range segs {
+		if used[i] {
+			continue
+		}
+		sw, sh := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
+		if sw >= 3 && sw <= 34 && sh >= 8 && sh <= 44 && inkDensity(px, Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}, sp.Bg) >= 0.12 {
+			// The sampled rows may have cut the glyph (a 4's bar, a J's hook):
+			// the box grows to the glyph's full ink extent.
+			r := Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}
+			r = growToInk(px, r, sp.Bg)
+			out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.62, Rect: r, At: time.Now(),
+				Details: map[string]any{"glyphs": 1, "glyphH": sh, "glyphW": sw, "single": true, "contentRect": rectDetails(r)}})
+		}
 	}
 	return out, nil
 }
@@ -2769,4 +2826,58 @@ func (p panelClockProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 		}
 	}
 	return out, nil
+}
+
+// inkDensity is the share of a small rectangle's pixels that differ from the
+// ground (a glyph has a body; a border line or a gradient has little).
+func inkDensity(px *Pixels, r Rect, ground rgb) float64 {
+	if r.Empty() {
+		return 0
+	}
+	ink := 0
+	for y := r.Y0; y < r.Y1; y++ {
+		for x := r.X0; x < r.X1; x++ {
+			if dist(px.At(x, y), ground) > 60 {
+				ink++
+			}
+		}
+	}
+	return float64(ink) / float64(r.Area())
+}
+
+// growToInk extends a glyph box to the full extent of its ink: sideways
+// while the next column has ink in or just beside the box's rows, then up
+// and down while the next row has ink in or just beside its columns.
+func growToInk(px *Pixels, r Rect, ground rgb) Rect {
+	inkCol := func(x int, y0, y1 int) bool {
+		for y := max(0, y0); y <= min(px.obs.H-1, y1); y++ {
+			if dist(px.At(x, y), ground) > 60 {
+				return true
+			}
+		}
+		return false
+	}
+	inkRow := func(y int, x0, x1 int) bool {
+		for x := max(0, x0); x <= min(px.obs.W-1, x1); x++ {
+			if dist(px.At(x, y), ground) > 60 {
+				return true
+			}
+		}
+		return false
+	}
+	for k := 0; k < 2; k++ { // two rounds: the sides, then the top and bottom
+		for r.X0 > 0 && inkCol(r.X0-1, r.Y0-2, r.Y1+1) && r.W() < 40 {
+			r.X0--
+		}
+		for r.X1 < px.obs.W && inkCol(r.X1, r.Y0-2, r.Y1+1) && r.W() < 40 {
+			r.X1++
+		}
+		for r.Y0 > 0 && inkRow(r.Y0-1, r.X0-2, r.X1+1) && r.H() < 48 {
+			r.Y0--
+		}
+		for r.Y1 < px.obs.H && inkRow(r.Y1, r.X0-2, r.X1+1) && r.H() < 48 {
+			r.Y1++
+		}
+	}
+	return r
 }

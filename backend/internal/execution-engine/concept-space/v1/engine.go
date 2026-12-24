@@ -177,18 +177,12 @@ func wantsAnother(request string) bool {
 // of tasks is one task, reported when the chain is done.
 type chainReporter struct {
 	executionengine.Reporter
-	ended      bool
+	ended      bool // a user assist ended the task during a clause (set by steerByAssist)
 	lastStatus string
 	lastDetail string
 }
 
-func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {
-	// Held back for the chain's own report — but remembered: a status that
-	// arrives during a clause means the user's assist ended the task there.
-	if status == executionengine.StatusCompleted || status == executionengine.StatusBroken || status == executionengine.StatusCanceled {
-		c.ended, c.lastStatus, c.lastDetail = true, status, message
-	}
-}
+func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {}
 
 // hasBarePronoun reports whether a clause says "it", "them" or "that".
 func hasBarePronoun(clause string) bool {
