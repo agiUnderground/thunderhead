@@ -236,7 +236,9 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 		Model:          task.Model,
 		Thinking:       task.ThinkingLevel,
 		Capture:        deps.Session.CaptureScreenshot,
-		Cursor:         func() (image.Point, bool) { x, y := deps.Session.CursorPosition(); return image.Pt(x, y), true },
+		// The cursor as the X server reports it (not a library's memory of
+		// where it meant to put it).
+		Cursor: HostCursor,
 		// The engine's own window-manager snapshot (client list, frames,
 		// shaded windows) rather than the host's window list.
 		Windows:  HostWindows,
@@ -275,39 +277,53 @@ type HostActuator struct{}
 
 // mouseTo puts the cursor on a point before an action, and makes sure it
 // got there: a click lands where the cursor is, not where it was told to go.
-func mouseTo(x, y int) {
-	robotgo.Move(x, y)
-	for i := 0; i < 3; i++ {
-		cx, cy := mouse.GetCursorPosition()
-		if abs64(cx-x) <= 1 && abs64(cy-y) <= 1 {
-			return
-		}
-		robotgo.MoveSmooth(x, y)
-		time.Sleep(20 * time.Millisecond)
+// mouseTo moves the cursor to (x, y) and confirms it against the X server.
+// It returns false when the pointer did not get there: nothing is clicked then.
+func mouseTo(x, y int) bool {
+	if err := movePointer(x, y); err != nil {
+		logf("%v", err)
+		return false
 	}
+	return true
 }
+
+// mouseToLibrary is the input library's own motion (the fallback after a warp).
+func mouseToLibrary(x, y int) {
+	robotgo.Move(x, y)
+	robotgo.MoveSmooth(x, y)
+}
+
+func robotgoToggleUp() error { return robotgo.Toggle("left", "up") }
 
 // Click moves to (x,y) and left-clicks.
 func (HostActuator) Click(ctx context.Context, x, y int) error {
-	mouseTo(x, y)
+	if !mouseTo(x, y) {
+		return fmt.Errorf("click at (%d,%d) not sent: the mouse could not be moved there", x, y)
+	}
 	return robotgo.Click("left")
 }
 
 // DoubleClick moves to (x,y) and double-clicks.
 func (HostActuator) DoubleClick(ctx context.Context, x, y int) error {
-	mouseTo(x, y)
+	if !mouseTo(x, y) {
+		return fmt.Errorf("double-click at (%d,%d) not sent: the mouse could not be moved there", x, y)
+	}
 	return robotgo.MultiClick("left", 2)
 }
 
 // RightClick moves to (x,y) and right-clicks.
 func (HostActuator) RightClick(ctx context.Context, x, y int) error {
-	mouseTo(x, y)
+	if !mouseTo(x, y) {
+		return fmt.Errorf("right-click at (%d,%d) not sent: the mouse could not be moved there", x, y)
+	}
 	return robotgo.Click("right")
 }
 
 // MoveTo moves the cursor.
 func (HostActuator) MoveTo(ctx context.Context, x, y int) error {
-	mouseTo(x, y)
+	if !mouseTo(x, y) {
+		return fmt.Errorf("mouse could not be moved to (%d,%d)", x, y)
+	}
 	return nil
 }
 
@@ -330,7 +346,9 @@ func (HostActuator) TapKey(ctx context.Context, key string, mods []string) error
 
 // Scroll turns the wheel at (x,y); a negative amount scrolls down.
 func (HostActuator) Scroll(ctx context.Context, x, y, amount int) error {
-	mouseTo(x, y)
+	if !mouseTo(x, y) {
+		return fmt.Errorf("scroll at (%d,%d) not sent: the mouse could not be moved there", x, y)
+	}
 	return robotgo.ScrollSmooth(amount)
 }
 
@@ -338,7 +356,9 @@ func (HostActuator) Scroll(ctx context.Context, x, y, amount int) error {
 // Explicit press -> stepped move -> release is far more reliable on X11 WMs
 // (xfwm4, kwin, mutter) than robotgo.DragSmooth alone.
 func (HostActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
-	mouseTo(x, y)
+	if !mouseTo(x, y) {
+		return fmt.Errorf("drag from (%d,%d) not started: the mouse could not be moved there", x, y)
+	}
 	if err := robotgo.Toggle("left", "down"); err != nil {
 		return err
 	}
@@ -351,10 +371,15 @@ func (HostActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
 		}
 		nx := x + (toX-x)*i/steps
 		ny := y + (toY-y)*i/steps
-		robotgo.Move(nx, ny)
+		_ = warpPointer(nx, ny)
 		time.Sleep(14 * time.Millisecond)
 	}
 	time.Sleep(60 * time.Millisecond)
+	if cx, cy, err := pointerPosition(); err == nil && (abs64(cx-toX) > 2 || abs64(cy-toY) > 2) {
+		// The pointer did not follow: the drag is released where it is.
+		_ = robotgo.Toggle("left", "up")
+		return fmt.Errorf("drag did not reach (%d,%d): the pointer is at (%d,%d)", toX, toY, cx, cy)
+	}
 	return nil
 }
 
@@ -443,6 +468,9 @@ func HostCapture(ctx context.Context) (image.Image, error) {
 
 // HostCursor returns the cursor position.
 func HostCursor() (image.Point, bool) {
+	if p, err := X11CursorPosition(); err == nil {
+		return image.Pt(p.X, p.Y), true
+	}
 	x, y := mouse.GetCursorPosition()
 	return image.Pt(x, y), true
 }
