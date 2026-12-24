@@ -1,10 +1,12 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/png"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -12,6 +14,8 @@ import (
 	"time"
 
 	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 // conceptSpace returns the process-wide concept space or writes an error.
@@ -110,6 +114,32 @@ func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// ?crop=x0,y0,x1,y1[&scale=N]: a region of the frame as PNG, enlarged —
+	// the close look at what the detectors drew (a header, a button).
+	if crop := r.URL.Query().Get("crop"); crop != "" {
+		var c [4]int
+		if _, err := fmt.Sscanf(crop, "%d,%d,%d,%d", &c[0], &c[1], &c[2], &c[3]); err == nil {
+			img, _, err := image.Decode(bytes.NewReader(data))
+			if err == nil {
+				scale := 1
+				if v, err := strconv.Atoi(r.URL.Query().Get("scale")); err == nil && v > 1 && v <= 8 {
+					scale = v
+				}
+				cr := image.Rect(max(0, c[0]), max(0, c[1]), min(img.Bounds().Dx(), c[2]), min(img.Bounds().Dy(), c[3])).Intersect(img.Bounds())
+				if !cr.Empty() {
+					dst := image.NewRGBA(image.Rect(0, 0, cr.Dx()*scale, cr.Dy()*scale))
+					xdraw.NearestNeighbor.Scale(dst, dst.Bounds(), img, cr, xdraw.Over, nil)
+					var buf bytes.Buffer
+					if err := png.Encode(&buf, dst); err == nil {
+						w.Header().Set("Content-Type", "image/png")
+						w.Header().Set("Cache-Control", "no-store")
+						w.Write(buf.Bytes())
+						return
+					}
+				}
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
