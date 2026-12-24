@@ -421,11 +421,18 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 			// Fallback for a headerless/CSD window whose close button wasn't found:
 			// click inside the window's top bar to focus it, then send Alt+F4.
-			if !done && !minimize && t.ConceptID == CWindow && r.deps.Actuator != nil {
+			if !done && !minimize && t.ConceptID == CWindow && r.deps.Actuator != nil && r.windowFocused(ctx, t.Rect) {
 				fx := t.Rect.X0 + max(20, t.Rect.W()/3)
 				fy := t.Rect.Y0 + min(14, max(4, t.Rect.H()/10))
 				_ = r.deps.Actuator.Click(ctx, fx, fy)
 				sleepCtx(ctx, 120*time.Millisecond)
+				if !r.windowFocused(ctx, t.Rect) {
+					// Alt+F4 goes to whatever has focus: with the target not
+					// focused it would close another window — or, on an empty
+					// desktop, open the session's log out dialog.
+					report = append(report, fmt.Sprintf("%s at (%d,%d) could not be focused for Alt+F4; skipped", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+					break
+				}
 				keyWay := Plan{Goal: goal, Primitive: "act.key", Params: map[string]any{"key": "alt+f4"}, P: 0.5, Scope: CWindow}
 				r.plan = keyWay
 				ok, _ := r.actAndVerify(ctx, &Resolution{ConceptID: t.ConceptID, ConceptName: t.ConceptName, ActionID: goal, ActionName: shortName(goal), ActOn: t.ConceptID, Params: map[string]any{}}, keyWay, t, 0)
@@ -1150,4 +1157,19 @@ func uncoveredPoint(r Rect, all []x11Window, self uint32) (int, int, bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// windowFocused reports whether the window manager's active window lies over
+// the rect (after a click meant to focus it).
+func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if w.Active && w.rect().Overlaps(rct) {
+			return true
+		}
+	}
+	return false
 }

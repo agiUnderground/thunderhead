@@ -3,25 +3,37 @@ package conceptspace
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
+
+	"useless-agent/internal/config"
 )
 
 // x11WindowsOf parses the window manager's window list of an observation.
 // Two spellings of the same list are in use: the engine's own X11Snapshot
 // (x/y/width/height, instance, type) and the host's window list
-// (position/size, name, windowType); both are read. Empty when unavailable.
+// (position/size, name, windowType, visible, active, state). Both are read.
 func x11WindowsOf(obs *Observation) []x11Window {
 	if obs == nil || obs.Windows == "" {
 		return nil
 	}
 	var snap struct {
 		Windows []struct {
-			x11Window
+			ID         uint32   `json:"id"`
+			Title      string   `json:"title"`
+			Class      string   `json:"class"`
+			Instance   string   `json:"instance"`
 			Name       string   `json:"name"`
+			Type       string   `json:"type"`
 			WindowType string   `json:"windowType"`
 			Visible    *bool    `json:"visible"`
+			Active     bool     `json:"active"`
 			State      []string `json:"state"`
+			X          int      `json:"x"`
+			Y          int      `json:"y"`
+			Width      int      `json:"width"`
+			Height     int      `json:"height"`
 			Position   struct {
 				X int `json:"x"`
 				Y int `json:"y"`
@@ -37,21 +49,18 @@ func x11WindowsOf(obs *Observation) []x11Window {
 	}
 	out := make([]x11Window, 0, len(snap.Windows))
 	for _, w := range snap.Windows {
-		xw := w.x11Window
-		if xw.Width == 0 && w.Size.Width > 0 {
-			xw.X, xw.Y, xw.Width, xw.Height = w.Position.X, w.Position.Y, w.Size.Width, w.Size.Height
-		}
+		xw := x11Window{ID: w.ID, Title: w.Title, Class: w.Class, Instance: w.Instance, Type: w.Type, X: w.X, Y: w.Y, Width: w.Width, Height: w.Height, Active: w.Active, State: w.State}
 		if xw.Instance == "" {
 			xw.Instance = w.Name
 		}
 		if xw.Type == "" {
 			xw.Type = w.WindowType
 		}
+		if xw.Width == 0 && w.Size.Width > 0 {
+			xw.X, xw.Y, xw.Width, xw.Height = w.Position.X, w.Position.Y, w.Size.Width, w.Size.Height
+		}
 		if (w.Visible != nil && !*w.Visible) || x11HiddenState(w.State) {
 			xw.Minimized = true
-		}
-		if w.State != nil {
-			xw.State = w.State
 		}
 		xw.Maximized = xw.Maximized || x11MaximizedState(w.State)
 		out = append(out, xw)
@@ -216,4 +225,70 @@ func (o *Observation) X11Windows() []X11WindowView {
 		out = append(out, X11WindowView{Title: w.Title, Class: w.Class, Rect: w.rect(), Minimized: w.Minimized})
 	}
 	return out
+}
+
+// sessionDialogClasses name the windows a desktop session asks in (log out,
+// restart, shut down): modal, they swallow every click and key meant for
+// anything else, and Alt+F4 on an empty desktop opens one.
+var sessionDialogClasses = []string{"xfce4-session", "xfce4-session-logout", "ksmserver", "gnome-session-quit", "logout", "shutdown", "shutdown-dialog", "sessreg"}
+
+// sessionDialog is the session's modal dialog on screen, if any.
+func sessionDialog(obs *Observation) (x11Window, bool) {
+	if obs == nil {
+		return x11Window{}, false
+	}
+	ws := x11WindowsOf(obs)
+	if w, ok := sessionDialogIn(ws); ok {
+		return w, true
+	}
+	// The host's window list skips windows it cannot describe (the session's
+	// dialog among them): the full tree is read directly.
+	if snap, err := X11Snapshot(*config.Display); err == nil && snap != "" {
+		var o Observation
+		o.Windows = snap
+		return sessionDialogIn(x11WindowsOf(&o))
+	}
+	return x11Window{}, false
+}
+
+func sessionDialogIn(ws []x11Window) (x11Window, bool) {
+	for _, w := range ws {
+		if w.Minimized || w.Width < 150 || w.Height < 80 {
+			continue
+		}
+		hay := strings.ToLower(w.Class + " " + w.Instance + " " + w.Title)
+		if strings.Contains(hay, "log out") || strings.Contains(hay, "logout") {
+			return w, true
+		}
+		for _, c := range sessionDialogClasses {
+			if strings.Contains(hay, c) {
+				return w, true
+			}
+		}
+	}
+	return x11Window{}, false
+}
+
+// dismissSessionDialog closes the session's modal dialog with Escape (its
+// Cancel) when one is on screen; it reports whether one was there.
+func (r *Runner) dismissSessionDialog(ctx context.Context) bool {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return false
+	}
+	w, ok := sessionDialog(obs)
+	if !ok {
+		return false
+	}
+	r.event("guard", "desktop.dialog", "x11.windows", fmt.Sprintf("the session's dialog is open at %v (%s): closed with Escape — it would swallow every action", w.rect(), w.Class))
+	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+	sleepCtx(ctx, 600*time.Millisecond)
+	if again := r.observe(ctx, true); again != nil {
+		if _, still := sessionDialog(again); still {
+			r.event("guard", "desktop.dialog", "", "the session's dialog is still open after Escape")
+			return true
+		}
+	}
+	r.event("guard", "desktop.dialog", "", "the session's dialog is gone")
+	return true
 }

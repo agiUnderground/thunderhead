@@ -132,6 +132,11 @@ func (a *steppingActuator) before(what string) error {
 	if err := a.r.guardDialog(); err != nil {
 		return err
 	}
+	// The session's modal dialog (log out / shut down) swallows every action:
+	// it is closed before anything is done.
+	if a.r.ctx != nil && a.r.deps.Actuator != nil {
+		a.r.dismissSessionDialog(a.r.ctx)
+	}
 	a.r.lastActionAt = time.Now() // from here on the screen may change because of this action
 	if a.r.checkpoint("action", what) {
 		return nil

@@ -732,6 +732,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return err
 	}
 	r.unlockIfLocked(ctx)
+	r.dismissSessionDialog(ctx)
 	// Backward-chain from target goal to current observed state: rank plans by
 	// expected utility (probability / approx cost + risk, accounting for what
 	// is already on screen and which commands are installed locally).
