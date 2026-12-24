@@ -29,15 +29,15 @@ func TestExecutionEnginesHandlerListsDefaultEngine(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("invalid JSON response: %v", err)
 	}
-	if resp.DefaultEngine != "Default" || resp.DefaultVersion != "1" {
-		t.Fatalf("expected default Default/1, got %s/%s", resp.DefaultEngine, resp.DefaultVersion)
+	if resp.DefaultEngine != "Concept space" || resp.DefaultVersion != "1" {
+		t.Fatalf("expected default Concept space/1, got %s/%s", resp.DefaultEngine, resp.DefaultVersion)
 	}
 	if len(resp.Engines) == 0 {
 		t.Fatal("expected at least one registered engine")
 	}
 	found := false
 	for _, e := range resp.Engines {
-		if e.Name == "Default" && e.Version == "1" && e.IsDefault {
+		if e.Name == "Concept space" && e.Version == "1" && e.IsDefault {
 			found = true
 		}
 	}
