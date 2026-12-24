@@ -2296,7 +2296,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.minimize" {
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName, Gone: true, MinMs: 100, MaxMs: 2500})
 	}
-	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.shade" {
+	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.shade" && res.ActionID == "act.shade" {
 		// Rolled up: the window is still there, only as high as its header.
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " rolled up to its header", Relation: "header-only", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
 	}
