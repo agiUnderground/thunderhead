@@ -372,6 +372,10 @@ func locationOf(tokens []string) string {
 // shift along a direction ("right by 200", "up 50 pixels", "down").
 func destination(tokens []string) map[string]any {
 	out := map[string]any{}
+	if side, ok := towardsSide(strings.Join(tokens, " ")); ok {
+		out["corner"] = side + "-center"
+		return out
+	}
 	for i := 0; i < len(tokens); i++ {
 		w := tokens[i]
 		switch w {
@@ -470,6 +474,29 @@ func destination(tokens []string) map[string]any {
 }
 
 // pixelCount reads a number of pixels ("200").
+var towardsSideRe = regexp.MustCompile(`\b(to|towards|into)\s+(the\s+|a\s+)?(left|right|top|bottom)\b\s*(by|[0-9]+)?`)
+
+// towardsSide matches "to the left" in the raw request: towards a side of the
+// screen (a place), unless an amount follows ("to the left by 200").
+func towardsSide(raw string) (string, bool) {
+	for _, m := range towardsSideRe.FindAllStringSubmatch(strings.ToLower(raw), -1) {
+		if m[4] == "" {
+			return m[3], true
+		}
+	}
+	return "", false
+}
+
+func sideWord(w string) bool {
+	switch w {
+	case "left", "right", "top", "bottom", "center", "middle", "side", "edge", "corner":
+		return true
+	}
+	return false
+}
+
+func isPixelCount(w string) bool { _, ok := pixelCount(w); return ok }
+
 func pixelCount(w string) (int, bool) {
 	if len(w) == 0 || len(w) > 5 {
 		return 0, false
@@ -596,6 +623,12 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 				// (e.g. "find" in "find config.json", "open" in "open blah") is
 				// the verb, not the object.
 				if len(phrase) == 1 && inAction(at) {
+					continue
+				}
+				// A side word of a destination ("to the right") is where the
+				// thing goes, not the thing: "rights" is not the object of "move it
+				// to the right".
+				if (actionID == "act.move" || actionID == "act.drag" || actionID == "act.resize") && len(phrase) == 1 && sideWord(phrase[0]) {
 					continue
 				}
 				matches = append(matches, match{c: c, phrase: phrase, at: at})
@@ -763,6 +796,11 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 	if actionID == "act.drag" || actionID == "act.move" {
 		for k, v := range destination(tokens) {
 			params[k] = v
+		}
+		if side, ok := towardsSide(text); ok {
+			params["corner"] = side + "-center"
+			delete(params, "dx")
+			delete(params, "dy")
 		}
 	}
 

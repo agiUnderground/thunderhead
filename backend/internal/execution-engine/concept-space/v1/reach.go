@@ -275,6 +275,7 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		p         float64
 		edge      *Edge
 		installed bool
+		install   bool // installs the program with a package manager: last resort
 		deMatch   int  // 2 = matches active DE, 1 = generic, 0 = other DE
 		named     bool // the request names this very command ("open thunar")
 		skip      bool
@@ -315,6 +316,7 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 			}
 			// Check whether the command's primary executable is installed locally.
 			first := commandBinary(cmd)
+			c.install = strings.Contains(cmd, "{installer}")
 			if strings.HasPrefix(first, "{") {
 				c.installed = true // template resolved later by fillCommand
 			} else if first != "" {
@@ -339,13 +341,19 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 	// drop uninstalled commands so we never waste seconds on missing binaries.
 	anyInstalled := false
 	for _, c := range cands {
-		if !c.skip && c.installed {
+		if !c.skip && c.installed && !c.install {
 			anyInstalled = true
 			break
 		}
 	}
 	var out []string
 	for _, c := range cands {
+		// Installing a program is the last resort: never while a command that
+		// starts it is installed (it was tried after a mere verification miss).
+		if c.install && anyInstalled {
+			r.event("plan", target, "", fmt.Sprintf("command %q skipped: the program is installed", c.cmd))
+			continue
+		}
 		if c.skip {
 			if concept, ok := r.s.graph.Get(c.why); ok {
 				r.event("plan", target, "", fmt.Sprintf("command %q skipped: for %s", c.cmd, concept.Name))

@@ -225,16 +225,56 @@ func windowBottom(px *Pixels, obs *Observation, bar Rect, desktop rgb) int {
 	// The bottom is the last row that is not the desktop, but only while such
 	// rows keep coming: a dock or an icon far below the window must not
 	// stretch it. A body of the desktop's color is transparent to this, so a
-	// black window on a black desktop ends at its own border line.
+	// black window on a black desktop ends at its own border line: its side
+	// borders (found just under the bar) are followed down to the bottom.
 	last := bar.Y1
+	l, r := frameSides(px, obs, bar, desktop)
 	for y := bar.Y1; y < obs.H-28; y += 4 {
-		if rowIsWindow(px, bar, y, desktop) {
+		if rowIsWindow(px, bar, y, desktop) || sidesHold(px, l, r, y, desktop) {
 			last = y
 		} else if y-last > 24 {
 			break
 		}
 	}
 	return min(obs.H, last+3)
+}
+
+// frameSides finds the window's outer side borders: on a row under the bar,
+// the first non-desktop pixel from outside the bar's ends. (-1 when none.)
+func frameSides(px *Pixels, obs *Observation, bar Rect, desktop rgb) (int, int) {
+	y := min(obs.H-1, bar.Y1+8)
+	l, r := -1, -1
+	// The bar's ends may overshoot the frame by a few pixels (a shadow read
+	// as part of the strip), so the search reaches well inside them too.
+	for x := max(0, bar.X0-14); x <= min(obs.W-1, bar.X0+24); x++ {
+		if dist(px.At(x, y), desktop) > 36 {
+			l = x
+			break
+		}
+	}
+	for x := min(obs.W-1, bar.X1+14); x >= max(0, bar.X1-24); x-- {
+		if dist(px.At(x, y), desktop) > 36 {
+			r = x
+			break
+		}
+	}
+	return l, r
+}
+
+// sidesHold reports whether both side borders are still present on a row.
+func sidesHold(px *Pixels, l, r, y int, desktop rgb) bool {
+	if l < 0 || r < 0 {
+		return false
+	}
+	hold := func(x int) bool {
+		for d := -1; d <= 1; d++ {
+			if dist(px.At(x+d, y), desktop) > 36 {
+				return true
+			}
+		}
+		return false
+	}
+	return hold(l) && hold(r)
 }
 
 // rowIsWindow reports whether most of a row across the bar's width is not the

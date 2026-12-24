@@ -276,8 +276,10 @@ func (o *Observation) Evidence(conceptID string) []*Evidence {
 				// was open at startup, and must not hide it.
 				e.gateChecked = true
 				// The window manager's word is not pixels: a minimized window's
-				// entry lies on the desktop by nature and is still true.
-				e.gated = e.ProberID != "pixel.titlebar" && e.ProberID != "x11.windows" && o.onBackground(conceptID, e)
+				// entry lies on the desktop by nature and is still true; and
+				// what lies inside a window the window manager lists is never
+				// "on the desktop", whatever was remembered there.
+				e.gated = e.ProberID != "pixel.titlebar" && e.ProberID != "x11.windows" && !o.underX11Window(e.Rect) && o.onBackground(conceptID, e)
 			}
 			if !e.gated {
 				out = append(out, e)
@@ -287,6 +289,27 @@ func (o *Observation) Evidence(conceptID string) []*Evidence {
 		return append([]*Evidence(nil), out...)
 	}
 	return append([]*Evidence(nil), all...)
+}
+
+// underX11Window reports whether an evidence lies mostly inside an
+// application window the window manager lists (and so is not the desktop).
+func (o *Observation) underX11Window(r Rect) bool {
+	if o.Windows == "" || r.Empty() {
+		return false
+	}
+	for _, w := range x11WindowsOf(o) {
+		if !w.app() || w.Minimized {
+			continue
+		}
+		wr := w.rect()
+		if wr.Empty() {
+			continue
+		}
+		if wr.Intersection(r).Area()*10 >= r.Area()*6 {
+			return true
+		}
+	}
+	return false
 }
 
 // onBackground reports whether an evidence lies on the empty desktop.
@@ -539,3 +562,15 @@ func topEvidence(list []*Evidence, n int, minConf float64) []*Evidence {
 }
 
 func logf(format string, args ...any) { log.Printf("[concept-space] "+format, args...) }
+
+// RawEvidence returns every evidence of the frame by concept, before the
+// background gate (debugging).
+func (o *Observation) RawEvidence() map[string][]*Evidence {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := map[string][]*Evidence{}
+	for cid, list := range o.evidence {
+		out[cid] = append([]*Evidence(nil), list...)
+	}
+	return out
+}

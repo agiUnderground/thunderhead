@@ -109,7 +109,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 		return nil
 	}
-	_, err = runOne(ctx, task, deps, s, request, 1, 1, requestNamesTerminal(s, request))
+	_, err = runOne(ctx, task, deps, s, request, 1, 1, false)
 	return err
 }
 
@@ -157,9 +157,20 @@ func (r *Runner) steerByAssist(ctx context.Context) (bool, error) {
 	rd.Request = msg
 	rd.Context = msg
 	rd.Actuator = r.raw
-	rd.PreferTerminal = rd.PreferTerminal || requestNamesTerminal(r.s, msg)
 	nr := NewRunner(rd)
 	return true, nr.Run(ctx)
+}
+
+// wantsAnother reports whether the request asks for one more of a thing that
+// may already be there ("open another terminal", "a second window").
+func wantsAnother(request string) bool {
+	for _, w := range wordSplit.FindAllString(strings.ToLower(request), -1) {
+		switch w {
+		case "another", "second", "third", "fourth", "new", "additional", "extra", "more", "again":
+			return true
+		}
+	}
+	return false
 }
 
 // chainReporter forwards progress but holds back the task status: a chain
@@ -684,7 +695,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 	}
-	if already := r.alreadySo(ctx, res, actOn); already {
+	if already := r.alreadySo(ctx, res, actOn); already && !wantsAnother(r.deps.Context) {
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: already so — %s is on screen, nothing to do", r.ep.Request, res.ConceptName))
 	}
 	plans := r.s.Plans(res.ActionID, actOn)
@@ -1980,9 +1991,19 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 
 	exps := r.expectations(res, plan, inst)
 	if typedInTerminal {
-		// A command typed in a terminal is confirmed by the terminal showing
-		// the command's output, not by any change (typing already changed it).
-		if c, ok := r.s.graph.Get("desktop.output"); ok {
+		// A command typed in a terminal is confirmed by what it is for: a
+		// window when it opens a program (the normal expectations); otherwise
+		// by the terminal showing the command's output — never by any change
+		// (typing already changed it).
+		real := exps[:0]
+		for _, e := range exps {
+			if e.ConceptID != "change" {
+				real = append(real, e)
+			}
+		}
+		if len(real) > 0 {
+			exps = real
+		} else if c, ok := r.s.graph.Get("desktop.output"); ok {
 			exps = []*ExpectationState{{ConceptID: "desktop.output", ConceptName: c.Name + " after the command", Relation: "in-terminal", MinMs: 300, MaxMs: 8000, Rect: r.typedRect}}
 		}
 	}
@@ -2284,6 +2305,17 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				r.event("explore", "", "", "not seen where it was expected: looking over the whole screen")
 			}
 			for _, e := range pending {
+				if e.Gone && inst != nil && inst.Anchor != nil && inst.Anchor.ProberID == "x11.windows" {
+					// A window the window manager listed is gone when the window
+					// manager no longer shows a window there.
+					if !x11WindowAt(obs, inst.Rect) {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.event("met", e.ConceptID, "x11.windows", "the window manager no longer lists the window", e.MinMs, e.MaxMs, e.ActualMs)
+					}
+					continue
+				}
 				if e.Relation == "in-terminal" {
 					if r.typedRef != nil && regionChanged(obs, r.typedRef, e.Rect) {
 						e.Status = "met"
@@ -3356,4 +3388,21 @@ func capKind(list []*Instance, conceptID string, n int) []*Instance {
 // actOnRunDialog reports whether a way types into the desktop's run dialog.
 func (r *Runner) actOnRunDialog(plan Plan, inst *Instance) bool {
 	return plan.Target == "desktop.run-dialog" || (inst != nil && r.s.graph.IsA(inst.ConceptID, "desktop.run-dialog"))
+}
+
+// x11WindowAt reports whether a visible application window of the window
+// manager lies over the rect (most of it).
+func x11WindowAt(obs *Observation, r Rect) bool {
+	if obs == nil || r.Empty() {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if w.rect().Intersection(r).Area()*10 >= r.Area()*5 {
+			return true
+		}
+	}
+	return false
 }

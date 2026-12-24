@@ -907,6 +907,16 @@ func (s *Space) learnBackground(obs *Observation) {
 				break
 			}
 		}
+		// So is anything the window manager says is an application window — even
+		// one the pixels did not recognize in this frame (mid-move, mid-drag):
+		// otherwise its pixels would be learned as "desktop", and the gate would
+		// then hide the window at that place forever after.
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && !w.Minimized && w.rect().ContainsPoint(x, y) {
+				blocked = true
+				break
+			}
+		}
 		// So is a desktop icon whose label was read as a name (Trash, Home):
 		// it sits on the desktop but it is a thing one can act on.
 		for _, cid := range []string{"desktop.launcher", "desktop.icon"} {

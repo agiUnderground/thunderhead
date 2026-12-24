@@ -332,8 +332,10 @@ type HighEntropyRegion struct {
 	Color       float64        `json:"colorEntropy"`
 	Dual        float64        `json:"dualEntropy"`
 	Ink         float64        `json:"ink"`
+	RowPeak     float64        `json:"rowPeak"` // busiest row's ink over the average row: text lies in lines (≥ 2), a starfield does not
 	Granularity int            `json:"granularity"`
 	Matches     []EntropyMatch `json:"matches"`
+	TextLike    bool           `json:"textLike"`
 }
 
 // entropyRegions finds the areas of the frame whose color entropy is high
@@ -414,6 +416,15 @@ type EntropySurvey struct {
 // entropy is high, isolated in bounding boxes, and what each one's entropy
 // points to in the concept space.
 func (s *Space) SurveyEntropy(ctx context.Context, obs *Observation, tile, step int, threshold float64) *EntropySurvey {
+	return s.surveyEntropy(ctx, obs, tile, step, threshold, false)
+}
+
+// SurveyEntropyAll also lists the areas that are not text-like (debugging).
+func (s *Space) SurveyEntropyAll(ctx context.Context, obs *Observation, tile, step int, threshold float64) *EntropySurvey {
+	return s.surveyEntropy(ctx, obs, tile, step, threshold, true)
+}
+
+func (s *Space) surveyEntropy(ctx context.Context, obs *Observation, tile, step int, threshold float64, all bool) *EntropySurvey {
 	if obs == nil {
 		obs = s.LatestFrame()
 	}
@@ -432,7 +443,12 @@ func (s *Space) SurveyEntropy(ctx context.Context, obs *Observation, tile, step 
 		return 0
 	}
 	sv := &EntropySurvey{At: time.Now(), Tile: tile, Step: step, Threshold: threshold, Screen: RegionEntropy(obs, Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}, max(step, 4))}
-	for _, r := range entropyRegions(obs, tile, step, threshold) {
+	regions := entropyRegions(obs, tile, step, threshold)
+	textLikeRegions(obs, regions)
+	for _, r := range regions {
+		if !all && !r.TextLike {
+			continue
+		}
 		r.Matches = s.conceptsByEntropy(r.Color, salient)
 		sv.Regions = append(sv.Regions, r)
 	}
@@ -538,17 +554,30 @@ func (p entropyProber) Probe(ctx context.Context, obs *Observation, _ *Pixels, s
 	// (The host marks the run before calling: one run per observation.)
 	// What counts as high: above the entropy of a flat surface by a margin,
 	// and at most the entropy of a photo (which is not a thing on a desktop).
-	const tile, step, minEntropy = 32, 2, 1.8
+	const tile, step, minEntropy = 16, 1, 1.5
 	regions := entropyRegions(obs, tile, step, minEntropy)
+	// Text is small, dual-color (ink over a ground) and not the desktop: a
+	// wallpaper full of stars is high-entropy everywhere and is not a label.
+	textLikeRegions(obs, regions)
+	regions = filterRegions(regions, func(r *HighEntropyRegion) bool { return r.TextLike })
 	// The context: a concept that is on screen anyway (salient) ranks first
 	// among the candidates its entropy fits equally well.
+	// Salience is asked once per concept per observation (a chain evaluation
+	// is not cheap, and the same concepts recur across areas).
+	salientCache := map[string]float64{}
 	salient := func(id string) float64 {
+		if v, ok := salientCache[id]; ok {
+			return v
+		}
+		v := 0.0
 		for _, inst := range scope.Space.NewEvaluator(obs).Evaluate(ctx, id, 1) {
 			if inst.Identified {
-				return 1
+				v = 1
+				break
 			}
 		}
-		return 0
+		salientCache[id] = v
+		return v
 	}
 	var out []*Evidence
 	for ri := range regions {
@@ -576,6 +605,86 @@ func (p entropyProber) Probe(ctx context.Context, obs *Observation, _ *Pixels, s
 	}
 	scope.Space.setEntropyAreas(regions)
 	return out, nil
+}
+
+// textLikeRegions marks the high-entropy areas that can be text: a bounded
+// size, a real ink share against a ground, not mostly on the remembered
+// desktop, and ink gathered in lines rather than spread like a starfield.
+func textLikeRegions(obs *Observation, regions []HighEntropyRegion) {
+	for i := range regions {
+		r := &regions[i]
+		r.RowPeak = round(rowPeak(obs, r.Rect), 2)
+		r.TextLike = r.Rect.W() <= 900 && r.Rect.H() <= 130 && r.Rect.W() >= 24 && r.Rect.H() >= 10 && r.Rect.Area() >= 300 &&
+			r.Dual >= 0.25 && r.Ink >= 0.05 && r.Ink <= 0.8 &&
+			r.RowPeak >= 2.0 && !onRememberedDesktop(obs, r.Rect)
+	}
+}
+
+func filterRegions(regions []HighEntropyRegion, keep func(*HighEntropyRegion) bool) []HighEntropyRegion {
+	out := regions[:0]
+	for i := range regions {
+		if keep(&regions[i]) {
+			out = append(out, regions[i])
+		}
+	}
+	return out
+}
+
+// rowPeak is the ink of the busiest sampled row of an area over its average
+// row (1 = the same ink in every row; text: 3 and more).
+func rowPeak(obs *Observation, r Rect) float64 {
+	ground := dominantColor(obs, r, 2)
+	var rows []float64
+	for y := r.Y0; y < r.Y1; y += 2 {
+		ink, n := 0, 0
+		for x := r.X0; x < r.X1; x += 2 {
+			if x < 0 || y < 0 || x >= obs.W || y >= obs.H {
+				continue
+			}
+			n++
+			if dist(obs.Pix[y*obs.W+x], ground) > 48 {
+				ink++
+			}
+		}
+		if n > 0 {
+			rows = append(rows, float64(ink)/float64(n))
+		}
+	}
+	if len(rows) == 0 {
+		return 1
+	}
+	sum, maxRow := 0.0, 0.0
+	for _, v := range rows {
+		sum += v
+		maxRow = math.Max(maxRow, v)
+	}
+	mean := sum / float64(len(rows))
+	if mean <= 0 {
+		return 1
+	}
+	return maxRow / mean
+}
+
+// onRememberedDesktop reports whether most of an area's sample points are
+// the remembered desktop (the wallpaper), where no label appeared.
+func onRememberedDesktop(obs *Observation, r Rect) bool {
+	if obs.space == nil || !obs.space.AnyBackgroundKnown() {
+		return false
+	}
+	known, hits := 0, 0
+	for gy := 0; gy < 3; gy++ {
+		for gx := 0; gx < 4; gx++ {
+			x := min(obs.W-1, max(0, r.X0+(2*gx+1)*max(1, r.W())/8))
+			y := min(obs.H-1, max(0, r.Y0+(2*gy+1)*max(1, r.H())/6))
+			if f, ok := obs.space.backgroundAt(x, y); ok {
+				known++
+				if dist(obs.Pix[y*obs.W+x], f) <= bgTolerance {
+					hits++
+				}
+			}
+		}
+	}
+	return known >= 4 && hits*10 >= known*7
 }
 
 func mDistance(conceptID string, s *Space) float64 {

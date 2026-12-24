@@ -450,6 +450,10 @@ func ConceptSpaceEntropySurveyHandler(w http.ResponseWriter, r *http.Request) {
 	if step <= 0 {
 		step = 2
 	}
+	if r.URL.Query().Get("all") == "1" {
+		writeJSON(w, http.StatusOK, s.SurveyEntropyAll(r.Context(), nil, tile, step, minE))
+		return
+	}
 	sv := s.SurveyEntropy(r.Context(), nil, tile, step, minE)
 	if sv == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "no frame yet")
@@ -535,4 +539,52 @@ func ConceptSpaceEntropyReferenceHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// ConceptSpaceEvidenceHandler handles GET /concept-space/evidence: the raw
+// evidence of the latest frame (every prober's, before any gating), optionally
+// filtered by ?concept= and ?prober= — for finding out why something is not
+// recognized.
+func ConceptSpaceEvidenceHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	obs := s.LatestFrame()
+	if obs == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "no frame yet")
+		return
+	}
+	q := r.URL.Query()
+	out := map[string]interface{}{}
+	for cid, evs := range obs.RawEvidence() {
+		if c := q.Get("concept"); c != "" && c != cid {
+			continue
+		}
+		for _, e := range evs {
+			if p := q.Get("prober"); p != "" && p != e.ProberID {
+				continue
+			}
+			out[e.ID] = e
+		}
+	}
+	gated := []string{}
+	for _, cid := range []string{"desktop.window", "desktop.window-header", "desktop.label", "desktop.panel"} {
+		for _, e := range obs.Evidence(cid) {
+			gated = append(gated, e.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"frame": obs.ID, "evidence": out, "passedGate": gated, "x11": x11Summary(obs)})
+}
+
+func x11Summary(obs *conceptspace.Observation) []map[string]any {
+	var out []map[string]any
+	for _, w := range obs.X11Windows() {
+		out = append(out, map[string]any{"title": w.Title, "class": w.Class, "rect": w.Rect, "minimized": w.Minimized})
+	}
+	return out
 }

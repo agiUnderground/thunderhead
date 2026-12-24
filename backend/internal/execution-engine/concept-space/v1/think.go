@@ -240,7 +240,18 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				return cornerScore(where, a, obs) > cornerScore(where, b, obs)
 			})
 		}
-		if res.ConceptID != "desktop" && res.ConceptID != "display" && r.s.graph.IsA(res.ConceptID, "program") {
+		if res.ConceptID != "desktop" && res.ConceptID != "display" && r.s.graph.IsA(res.ConceptID, "program") && len(r.x11ProgramWindows(obs, res.ActOn)) > 0 {
+			// Inside one program: only its windows — and the window manager
+			// names them exactly (overlapping terminals read as one patch by
+			// the pixels, or as a patch that is neither).
+			for _, w := range r.x11ProgramWindows(obs, res.ActOn) {
+				if !w.Minimized {
+					targets = append(targets, x11Instance(w))
+				}
+			}
+			r.event("recognize", res.ActOn, "x11.windows", fmt.Sprintf("%d %s window(s) exactly as the window manager lists them", len(targets), res.ConceptName))
+			sortTargets()
+		} else if res.ConceptID != "desktop" && res.ConceptID != "display" && r.s.graph.IsA(res.ConceptID, "program") {
 			// Inside one program: only its windows.
 			for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, res.ActOn, 12) {
 				if !inst.Identified {
@@ -306,6 +317,15 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				targets = inRegion
 			}
 		}
+		// The window manager knows each window: overlapping terminals read as
+		// one patch by the pixels — such a target is split into the windows it
+		// spans, and a window the pixels missed is added.
+		targets = r.reconcileWithX11(targets, obs, res)
+		if count == 1 && where != "" && len(targets) > 1 {
+			// "the right one" names one window: if that one cannot be closed
+			// the task fails — another window is never closed in its place.
+			targets = targets[:1]
+		}
 		if len(targets) == 0 {
 			// Nothing to close on screen — but a window may be minimized: it
 			// is not "not open". It is shown again (panel entry, else Alt+Tab)
@@ -354,6 +374,33 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 			ways := r.s.Plans(goal, t.ConceptID)
 			done := false
+			if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" && !minimize {
+				// A window exactly as the window manager lists it: a click on
+				// its close button would need the pixels to find it under the
+				// windows above; a point of it that no other listed window
+				// covers focuses it, and Alt+F4 closes the focused window.
+				selfID, _ := t.Anchor.Details["id"].(uint32)
+				if px, py, ok := uncoveredPoint(t.Rect, x11WindowsOf(obs), selfID); ok && count == 1 && where != "" {
+					r.event("act", t.ConceptID, "x11.windows", fmt.Sprintf("focus the window at (%d,%d) — a point no other window covers — and close it with Alt+F4", px, py))
+					_ = r.deps.Actuator.Click(ctx, px, py)
+					sleepCtx(ctx, 150*time.Millisecond)
+					_ = r.deps.Actuator.TapKey(ctx, "f4", []string{"alt"})
+					keyWay := Plan{Goal: goal, Primitive: "act.key", Params: map[string]any{"key": "alt+f4"}, P: 0.5, Scope: CWindow}
+					r.plan = keyWay
+					ok, att := r.actAndVerify(ctx, &Resolution{ConceptID: t.ConceptID, ConceptName: t.ConceptName, ActionID: goal, ActionName: shortName(goal), ActOn: t.ConceptID, Params: map[string]any{}}, Plan{Goal: goal, Primitive: "act.wait", P: 0.5, Scope: CWindow}, t, 0)
+					_ = att
+					if ok {
+						closed++
+						report = append(report, fmt.Sprintf("%s at (%d,%d) closed (focused where uncovered, Alt+F4)", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+						done = true
+					}
+				} else {
+					// The named window is wholly under another: nothing else is
+					// closed in its place.
+					report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+					break
+				}
+			}
 			for _, way := range ways {
 				// Keys go to whatever has focus: with several things open, a
 				// key meant for one closes another — or, with nothing focused,
@@ -1005,4 +1052,102 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 	r.event("met", "de.panel-clock", "env.clock", "current time: "+formatted)
 	r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted, 0)
 	return r.finish("completed", fmt.Sprintf("current time: %s", formatted))
+}
+
+// reconcileWithX11 splits pixel window targets that span several of the
+// window manager's windows into those windows, and adds windows the pixels
+// did not find. Windows of another program than the request's are left out.
+func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Resolution) []*Instance {
+	xw := x11WindowsOf(obs)
+	if len(xw) == 0 {
+		return targets
+	}
+	var apps []x11Window
+	for _, w := range xw {
+		if w.app() && !w.Minimized && w.Width > 100 && w.Height > 60 && w.Title != "" {
+			apps = append(apps, w)
+		}
+	}
+	if len(apps) == 0 {
+		return targets
+	}
+	covered := map[int]bool{}
+	var out []*Instance
+	for _, t := range targets {
+		inside := []int{}
+		for i, w := range apps {
+			wr := w.rect()
+			if wr.Empty() {
+				continue
+			}
+			inter := wr.Intersection(t.Rect).Area()
+			if inter*10 >= wr.Area()*6 && inter*10 >= t.Rect.Area()*3 { // the target spans this window (and is not merely a sliver of it)
+				inside = append(inside, i)
+			}
+		}
+		if len(inside) >= 2 {
+			for _, i := range inside {
+				out = append(out, x11Instance(apps[i]))
+				covered[i] = true
+			}
+			continue
+		}
+		out = append(out, t)
+		for _, i := range inside {
+			covered[i] = true
+		}
+	}
+	for i, w := range apps {
+		if !covered[i] && !r.looksLikeMenu(r.s.NewEvaluator(obs), w.rect()) {
+			out = append(out, x11Instance(w))
+		}
+	}
+	return out
+}
+
+// x11Instance is a window instance as the window manager describes it.
+func x11Instance(w x11Window) *Instance {
+	c, _ := "window", "window"
+	_ = c
+	return &Instance{ID: "x11-" + strconv.Itoa(int(w.ID)), ConceptID: CWindow, ConceptName: "window", Rect: w.rect(), Prior: 1, Posterior: 0.9,
+		Identified: true, EvaluatedAt: time.Now(), Anchor: &Evidence{ID: "x11-" + strconv.Itoa(int(w.ID)), ConceptID: CWindow, ProberID: "x11.windows", Conf: 0.9, Rect: w.rect(), At: time.Now(),
+			Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "id": w.ID}}}
+}
+
+// uncoveredPoint is a point of a window that no other listed window covers
+// (the title band first: a click there only focuses). Windows later in the
+// window manager's list are above earlier ones.
+func uncoveredPoint(r Rect, all []x11Window, self uint32) (int, int, bool) {
+	if r.Empty() {
+		return 0, 0, false
+	}
+	candidates := [][2]int{}
+	// A dense grid, right to left (a window partly under another usually
+	// shows on its right and lower side), the title band first.
+	for fy := 0; fy <= 12; fy++ {
+		for fx := 12; fx >= 1; fx-- {
+			y := r.Y0 + 8 + fy*10
+			if fy > 2 {
+				y = r.Y0 + r.H()*fy/13
+			}
+			candidates = append(candidates, [2]int{r.X0 + r.W()*fx/13, y})
+		}
+	}
+	covered := func(x, y int) bool {
+		for _, w := range all {
+			if w.ID == self || w.Minimized || !w.app() {
+				continue
+			}
+			if w.rect().ContainsPoint(x, y) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range candidates {
+		if r.ContainsPoint(c[0], c[1]) && !covered(c[0], c[1]) {
+			return c[0], c[1], true
+		}
+	}
+	return 0, 0, false
 }

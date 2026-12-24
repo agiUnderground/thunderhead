@@ -200,3 +200,20 @@ func (r *Runner) terminalForCommand(ctx context.Context) *x11Window {
 	}
 	return nil
 }
+
+// X11WindowView is a window of the window manager's list for the UI/debug.
+type X11WindowView struct {
+	Title     string `json:"title"`
+	Class     string `json:"class"`
+	Rect      Rect   `json:"rect"`
+	Minimized bool   `json:"minimized"`
+}
+
+// X11Windows lists the window manager's windows of the observation.
+func (o *Observation) X11Windows() []X11WindowView {
+	var out []X11WindowView
+	for _, w := range x11WindowsOf(o) {
+		out = append(out, X11WindowView{Title: w.Title, Class: w.Class, Rect: w.rect(), Minimized: w.Minimized})
+	}
+	return out
+}
