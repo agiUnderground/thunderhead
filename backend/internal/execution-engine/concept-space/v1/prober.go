@@ -275,7 +275,9 @@ func (o *Observation) Evidence(conceptID string) []*Evidence {
 				// band: the desktop may have been learned under a window that
 				// was open at startup, and must not hide it.
 				e.gateChecked = true
-				e.gated = e.ProberID != "pixel.titlebar" && o.onBackground(conceptID, e)
+				// The window manager's word is not pixels: a minimized window's
+				// entry lies on the desktop by nature and is still true.
+				e.gated = e.ProberID != "pixel.titlebar" && e.ProberID != "x11.windows" && o.onBackground(conceptID, e)
 			}
 			if !e.gated {
 				out = append(out, e)

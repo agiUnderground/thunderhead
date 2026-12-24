@@ -112,8 +112,10 @@ func GetX11WindowsWithDisplay(display string) (string, error) {
 			continue
 		}
 
-		// Only include visible windows with titles
-		if window.Visible && window.Title != "" {
+		// Windows with titles: the visible ones, and the minimized ones (a
+		// minimized program still runs and still has its panel entry; the
+		// engine must not report it as not open). Visible stays false for them.
+		if window.Title != "" && (window.Visible || x11HiddenState(window.State)) {
 			windows = append(windows, window)
 		}
 	}
@@ -315,6 +317,17 @@ func getWindowClass(conn *xgb.Conn, windowID xproto.Window) (string, string, err
 	}
 
 	return "", "", fmt.Errorf("invalid WM_CLASS format")
+}
+
+// x11HiddenState reports whether a window state list marks the window as
+// hidden (minimized, on another desktop or shaded).
+func x11HiddenState(states []string) bool {
+	for _, s := range states {
+		if s == "_NET_WM_STATE_HIDDEN" {
+			return true
+		}
+	}
+	return false
 }
 
 // getWindowState retrieves the window state (maximized, minimized, etc.)

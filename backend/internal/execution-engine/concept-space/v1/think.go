@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -280,18 +281,6 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 			}
 			sortTargets()
-			if where != "" {
-				// Only what lies in the named region, when anything does.
-				inRegion := targets[:0]
-				for _, t := range targets {
-					if inScreenRegion(t.Rect, where, screen) {
-						inRegion = append(inRegion, t)
-					}
-				}
-				if len(inRegion) > 0 {
-					targets = inRegion
-				}
-			}
 			if count == 0 && where == "" {
 				for _, cid := range []string{CMenu, "desktop.dialog"} {
 					for _, m := range r.s.NewEvaluator(obs).Evaluate(ctx, cid, 24) {
@@ -302,7 +291,38 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 			}
 		}
+		if where != "" {
+			// Only what lies in the named region: for "everything on the left"
+			// strictly; for one named window ("the right one") the region may
+			// name a side among the candidates, so when nothing lies in it they
+			// all stay candidates, the side ranking first.
+			inRegion := targets[:0]
+			for _, t := range targets {
+				if inScreenRegion(t.Rect, where, screen) {
+					inRegion = append(inRegion, t)
+				}
+			}
+			if len(inRegion) > 0 || count == 0 {
+				targets = inRegion
+			}
+		}
 		if len(targets) == 0 {
+			// Nothing to close on screen — but a window may be minimized: it
+			// is not "not open". It is shown again (panel entry, else Alt+Tab)
+			// and closed like any other in the next round.
+			if r.deps.Actuator != nil && !(count > 0 && closed >= count) {
+				cid := ""
+				if r.s.graph.IsA(res.ConceptID, "program") {
+					cid = res.ActOn
+				}
+				if min := r.minimizedWindows(obs, cid, where); len(min) > 0 {
+					r.event("judge", res.ConceptID, "x11.windows", fmt.Sprintf("%d minimized window(s) (%s): shown again to be closed", len(min), x11Titles(min)))
+					if shown, via := r.showMinimized(ctx, cid, res.ConceptName); shown {
+						report = append(report, fmt.Sprintf("a minimized window shown again (%s)", via))
+						continue
+					}
+				}
+			}
 			break
 		}
 		// One thing once: a window seen as a window and as a dialog is one.
@@ -440,6 +460,126 @@ func epRequest(r *Runner) string {
 		return r.ep.Request
 	}
 	return "close"
+}
+
+// ---- Minimized windows --------------------------------------------------------
+
+// minimizedWindows lists the application windows the window manager holds
+// minimized: they run, but nothing of them is on screen except — where the
+// desktop has one — their panel entry. conceptID "" or "program" means any
+// program; where names a screen region as the request does.
+func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x11Window {
+	screen := obsRectSize(r)
+	var out []x11Window
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || !w.Minimized || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if conceptID != "" && conceptID != "program" && !r.windowNamesProgram(w, conceptID) {
+			continue
+		}
+		if !inScreenRegion(w.rect(), where, screen) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// windowNamesProgram reports whether the window manager's entry for the
+// window names the program (title, class or instance).
+func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
+	hay := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
+	for _, n := range r.programNames(conceptID) {
+		if strings.Contains(hay, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// visibleProgramWindows are the program's windows on screen (not minimized).
+func (r *Runner) visibleProgramWindows(obs *Observation, conceptID string) []x11Window {
+	var out []x11Window
+	for _, w := range r.x11ProgramWindows(obs, conceptID) {
+		if !w.Minimized {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// panelEntry is the panel item that stands for the program on screen: the
+// label inside a panel that names it (a task list button reading its name).
+func panelEntry(obs *Observation, conceptID string) *Evidence {
+	if conceptID == "" || conceptID == "program" {
+		return nil
+	}
+	panels := obs.Evidence("desktop.panel")
+	for _, e := range obs.Evidence(conceptID) {
+		if e.ProberID != "pixel.letters" {
+			continue
+		}
+		for _, pn := range panels {
+			if pn.Rect.Pad(2).ContainsRect(e.Rect) {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+// showMinimized brings a minimized window back on screen: through its panel
+// entry when the desktop shows one, otherwise through the window manager's
+// own window switching (Alt+Tab). It reports whether a window of the program
+// became visible.
+func (r *Runner) showMinimized(ctx context.Context, conceptID, name string) (bool, string) {
+	if r.deps.Actuator == nil {
+		return false, ""
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return false, ""
+	}
+	via := ""
+	if entry := panelEntry(obs, conceptID); entry != nil {
+		cx, cy := entry.Rect.Center()
+		via = fmt.Sprintf("its panel entry at (%d,%d)", cx, cy)
+		r.event("act", conceptID, "pixel.letters", "click the panel entry of the minimized "+name)
+		_ = r.deps.Actuator.Click(ctx, cx, cy)
+	} else {
+		via = "Alt+Tab"
+		r.event("act", conceptID, "", "no panel entry names the minimized "+name+": switch windows with Alt+Tab")
+		_ = r.deps.Actuator.TapKey(ctx, "tab", []string{"alt"})
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false, via
+		}
+		sleepCtx(ctx, 250*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			return false, via
+		}
+		for _, w := range x11WindowsOf(obs) {
+			if !w.app() || w.Minimized {
+				continue
+			}
+			if conceptID == "" || conceptID == "program" || r.windowNamesProgram(w, conceptID) {
+				return true, via
+			}
+		}
+	}
+	return false, via
+}
+
+func x11Titles(ws []x11Window) string {
+	var ts []string
+	for _, w := range ws {
+		ts = append(ts, strconv.Quote(w.Title))
+	}
+	return strings.Join(ts, ", ")
 }
 
 // toolAvailable reports whether a command-line tool exists on this computer.

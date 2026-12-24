@@ -535,7 +535,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		// first window that fits, through the same path as "close all
 		// windows" (which finds windows where the generic instance path
 		// does not).
-		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
+		if actOn == CWindow || r.s.graph.IsA(actOn, "program") {
 			return r.closeWindows(ctx, res, 1, false, false)
 		}
 		// "close" with nothing named: everything there is to close.
@@ -546,7 +546,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, true, false)
 		}
-		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
+		if actOn == CWindow || r.s.graph.IsA(actOn, "program") {
 			return r.closeWindows(ctx, res, 1, true, false)
 		}
 	case "act.close-all", "act.close-others":
@@ -560,6 +560,22 @@ func (r *Runner) Run(ctx context.Context) error {
 			return err
 		}
 		return nil
+	}
+	// A program that runs with its window minimized is open: "open it" shows
+	// that window again (its panel entry, else Alt+Tab) instead of starting
+	// a second copy — and it is never reported as not open.
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") {
+		if obs := r.observe(ctx, true); obs != nil && ctx.Err() == nil {
+			if len(r.visibleProgramWindows(obs, res.ConceptID)) == 0 {
+				if min := r.minimizedWindows(obs, res.ConceptID, ""); len(min) > 0 {
+					r.event("judge", res.ConceptID, "x11.windows", fmt.Sprintf("%s is running with %d minimized window(s): shown again instead of started twice", res.ConceptName, len(min)))
+					if shown, via := r.showMinimized(ctx, res.ConceptID, res.ConceptName); shown {
+						return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the %s was minimized; its window is shown again (%s)", ep.Request, res.ConceptName, via))
+					}
+					return r.fail(ctx, fmt.Sprintf("%s runs minimized (%s) but its window could not be shown again", res.ConceptName, x11Titles(min)))
+				}
+			}
+		}
 	}
 	if already := r.alreadySo(ctx, res, actOn); already {
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: already so — %s is on screen, nothing to do", r.ep.Request, res.ConceptName))

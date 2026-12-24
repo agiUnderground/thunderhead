@@ -1,8 +1,10 @@
 package conceptspace
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 // x11WindowsOf parses the window manager's window list of an observation.
@@ -16,8 +18,10 @@ func x11WindowsOf(obs *Observation) []x11Window {
 	var snap struct {
 		Windows []struct {
 			x11Window
-			Name       string `json:"name"`
-			WindowType string `json:"windowType"`
+			Name       string   `json:"name"`
+			WindowType string   `json:"windowType"`
+			Visible    *bool    `json:"visible"`
+			State      []string `json:"state"`
 			Position   struct {
 				X int `json:"x"`
 				Y int `json:"y"`
@@ -42,6 +46,9 @@ func x11WindowsOf(obs *Observation) []x11Window {
 		}
 		if xw.Type == "" {
 			xw.Type = w.WindowType
+		}
+		if (w.Visible != nil && !*w.Visible) || x11HiddenState(w.State) {
+			xw.Minimized = true
 		}
 		out = append(out, xw)
 	}
@@ -100,4 +107,75 @@ func (r *Runner) x11ProgramWindows(obs *Observation, conceptID string) []x11Wind
 		}
 	}
 	return out
+}
+
+// x11HiddenState reports whether a window state list marks the window as
+// hidden (minimized).
+func x11HiddenState(states []string) bool {
+	for _, st := range states {
+		if st == "_NET_WM_STATE_HIDDEN" {
+			return true
+		}
+	}
+	return false
+}
+
+// x11WindowsProber proposes what the window manager lists: every application
+// window is a running program, and a window titled or classed after a program
+// is that program. Unlike pixels it also knows the minimized windows, which
+// have nothing on screen but their panel entry.
+type x11WindowsProber struct{}
+
+func (x11WindowsProber) ID() string      { return "x11.windows" }
+func (x11WindowsProber) Kind() string    { return "env" }
+func (x11WindowsProber) Needs() []string { return nil }
+func (x11WindowsProber) Desc() string {
+	return "The window manager's window list: every application window is a running program; one titled or classed after a program is that program (minimized windows included)."
+}
+
+func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels, scope Scope) ([]*Evidence, error) {
+	if scope.Space == nil {
+		return nil, nil
+	}
+	g := scope.Space.Graph()
+	var out []*Evidence
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		rect := w.rect().Clamp(obs.W, obs.H)
+		if rect.Empty() {
+			continue
+		}
+		det := map[string]any{"static": true, "title": w.Title, "class": w.Class, "instance": w.Instance, "minimized": w.Minimized}
+		conf := 0.95
+		if w.Minimized {
+			conf = 0.9
+		}
+		out = append(out, &Evidence{ConceptID: "program", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: det})
+		if c := programNamedBy(g, w); c != "" {
+			out = append(out, &Evidence{ConceptID: c, ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: det})
+		}
+	}
+	return out, nil
+}
+
+// programNamedBy returns the program concept a window is named after (its
+// title, class or instance name contains one of the concept's names), the
+// most specific match first; "" when none.
+func programNamedBy(g *Graph, w x11Window) string {
+	hay := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
+	best, bestLen := "", 0
+	for _, c := range g.Concepts() {
+		if c.ID == "program" || !g.IsA(c.ID, "program") {
+			continue
+		}
+		for _, n := range append([]string{c.Name}, c.Aliases...) {
+			n = strings.ToLower(strings.TrimSpace(n))
+			if n != "" && strings.Contains(hay, n) && len(n) > bestLen {
+				best, bestLen = c.ID, len(n)
+			}
+		}
+	}
+	return best
 }

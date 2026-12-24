@@ -16,17 +16,19 @@ import (
 // x11Window is the compact description of a mapped X11 window used by the
 // X11 prober.
 type x11Window struct {
-	ID               uint32 `json:"id"`
-	Title            string `json:"title"`
-	Class            string `json:"class"`
-	Instance         string `json:"instance"`
-	Type             string `json:"type"`
-	X                int    `json:"x"`
-	Y                int    `json:"y"`
-	Width            int    `json:"width"`
-	Height           int    `json:"height"`
-	OverrideRedirect bool   `json:"overrideRedirect"`
-	Active           bool   `json:"active"`
+	ID               uint32   `json:"id"`
+	Title            string   `json:"title"`
+	Class            string   `json:"class"`
+	Instance         string   `json:"instance"`
+	Type             string   `json:"type"`
+	X                int      `json:"x"`
+	Y                int      `json:"y"`
+	Width            int      `json:"width"`
+	Height           int      `json:"height"`
+	OverrideRedirect bool     `json:"overrideRedirect"`
+	Active           bool     `json:"active"`
+	State            []string `json:"state,omitempty"`
+	Minimized        bool     `json:"minimized,omitempty"`
 }
 
 // X11Snapshot returns a JSON list of the mapped top-level windows of a
@@ -56,7 +58,13 @@ func X11Snapshot(display string) (string, error) {
 	var windows []x11Window
 	for _, win := range tree.Children {
 		attrs, err := xproto.GetWindowAttributes(conn, win).Reply()
-		if err != nil || attrs.MapState != xproto.MapStateViewable {
+		if err != nil {
+			continue
+		}
+		// A minimized (iconic) window is unmapped but still exists: it is
+		// listed as minimized, so a running program is never "not open".
+		minimized := attrs.MapState != xproto.MapStateViewable && x11WMStateIconic(conn, win)
+		if attrs.MapState != xproto.MapStateViewable && !minimized {
 			continue
 		}
 		geom, err := xproto.GetGeometry(conn, xproto.Drawable(win)).Reply()
@@ -74,6 +82,7 @@ func X11Snapshot(display string) (string, error) {
 		w.Instance, w.Class = x11WMClass(conn, win)
 		w.Title = x11WMName(conn, win)
 		w.Type = x11WindowType(conn, win)
+		w.Minimized = minimized
 		windows = append(windows, w)
 	}
 	raw, err := json.Marshal(map[string]interface{}{"windows": windows})
@@ -81,6 +90,13 @@ func X11Snapshot(display string) (string, error) {
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// x11WMStateIconic reports whether the window is in the iconic (minimized)
+// state according to WM_STATE.
+func x11WMStateIconic(conn *xgb.Conn, win xproto.Window) bool {
+	v := x11Property(conn, win, "WM_STATE")
+	return len(v) >= 4 && xgb.Get32(v) == 3 // IconicState
 }
 
 // x11Property reads a window property (nil when absent).

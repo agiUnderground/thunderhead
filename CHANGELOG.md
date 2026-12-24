@@ -9,6 +9,9 @@
 * **Thunderhead**: the project is renamed from "useless-agent" (UI title, brand, login and package names; Docker image names are unchanged for now).
 * Removed the **Default engine** (the LLM-per-move engine); the **Concept space** engine is the only engine and the default selection.
 
+#### Features
+* **Concept space** knows minimized windows: the window manager's list (new `x11.windows` prober, evidence for the program and for the program a window is named after) includes minimized windows, so a running program is never "not open". "open <program>" with its window minimized shows that window again (its panel entry when the desktop has one, else Alt+Tab) instead of starting a second copy; "close the window" with only a minimized one shows it again and closes it. The window manager naming a window also confirms "a program runs here" in the chain (a terminal on Xfce: p 0.31 → 0.79).
+
 #### Fixes
 * **Concept space**: "close the window" / "close window" (one window, unnamed) go through the same path as "close all windows" instead of failing with "no window detected".
 * **Concept space** spatial awareness: "<program> window" resolves to the program with the window as its part ("close the right terminal window" is the terminal's window on the right, not any window on the right); the place named in the request ("right", "left", …) now ranks the instance a part-based way acts on (it used to pick the largest candidate, i.e. the left one), and candidates are sorted by the named side. When the pixels are not sure which windows are the program's, the window manager's list (title/class) names them.
