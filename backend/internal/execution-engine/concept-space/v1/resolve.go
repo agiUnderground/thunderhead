@@ -603,6 +603,7 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 		}
 	}
 	target := (*Concept)(nil)
+	namedPart, namedAt := "", -1 // a generic part named next to its program ("terminal window")
 	var objectPhrase []string
 	objectAt := -1
 	if len(matches) > 0 {
@@ -638,6 +639,23 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 				if m.c.ID == CIcon && target.ID != CIcon && m.at < objectAt {
 					target = m.c
 					objectPhrase, objectAt = m.phrase, m.at
+					break
+				}
+			}
+		}
+		// "<program> window" ("close the terminal window", "maximize the
+		// firefox window"): the program is what the request is about and the
+		// window is its part through which it is done. The generic word next
+		// to a named program does not replace the program (otherwise "close
+		// the right terminal window" is read as "close the right window").
+		if target.ID == CWindow || target.ID == "desktop.dialog" {
+			for _, m := range matches {
+				if m.c.ID == target.ID || !g.IsA(m.c.ID, "program") {
+					continue
+				}
+				if m.at+len(m.phrase) == objectAt || objectAt+len(objectPhrase) == m.at {
+					namedPart, namedAt = target.ID, objectAt
+					target, objectPhrase, objectAt = m.c, m.phrase, m.at
 					break
 				}
 			}
@@ -678,6 +696,9 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 	}
 
 	params := map[string]any{}
+	if namedPart != "" {
+		params["part"] = namedPart
+	}
 	if actionID == "act.scroll" {
 		for _, w := range tokens {
 			if w == "up" || w == "down" || w == "left" || w == "right" {
@@ -751,6 +772,9 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 	for i, tok := range tokens {
 		if target != nil && i >= objectAt && i < objectAt+len(objectPhrase) {
 			continue
+		}
+		if i >= namedAt && i < namedAt+1 && namedAt >= 0 {
+			continue // the part word ("window") belongs to the object
 		}
 		if inAction(i) || i == keyAt {
 			continue

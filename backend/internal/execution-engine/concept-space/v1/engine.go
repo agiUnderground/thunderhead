@@ -530,6 +530,14 @@ func (r *Runner) Run(ctx context.Context) error {
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, false, false)
 		}
+		// One window, unnamed ("close the window", "close window") or named
+		// by its program and place ("close the right terminal window"): the
+		// first window that fits, through the same path as "close all
+		// windows" (which finds windows where the generic instance path
+		// does not).
+		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
+			return r.closeWindows(ctx, res, 1, false, false)
+		}
 		// "close" with nothing named: everything there is to close.
 		if actOn == "display" || actOn == "desktop" {
 			return r.closeAll(ctx, res, false, false)
@@ -537,6 +545,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	case "act.minimize":
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, true, false)
+		}
+		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
+			return r.closeWindows(ctx, res, 1, true, false)
 		}
 	case "act.close-all", "act.close-others":
 		return r.closeAll(ctx, res, false, res.ActionID == "act.close-others")
@@ -1525,6 +1536,10 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 	}
 	var best *Instance
 	cands := r.s.NewEvaluator(r.recogRef).Evaluate(ctx, conceptID, 12)
+	where := ""
+	if r.ep.Target != nil {
+		where, _ = r.ep.Target.Params["where"].(string)
+	}
 	for _, inst := range cands {
 		if !inst.Identified || r.wasFailed(inst.Rect) {
 			continue
@@ -1532,7 +1547,10 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 		within := r.s.ExtentOn(ctx, r.recogRef, inst)
 		within.Y0 = max(0, within.Y0-60)
 		if r.s.findInside(ctx, r.recogRef, part, within) != nil {
-			if best == nil || inst.Rect.Area() > best.Rect.Area() {
+			// The instance where the request says it is comes first ("the
+			// right terminal window"); only without a place does the largest win.
+			if best == nil || cornerScore(where, inst.Rect, r.recogRef) > cornerScore(where, best.Rect, r.recogRef) ||
+				(cornerScore(where, inst.Rect, r.recogRef) == cornerScore(where, best.Rect, r.recogRef) && inst.Rect.Area() > best.Rect.Area()) {
 				best = inst
 			}
 		}

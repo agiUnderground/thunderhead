@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -225,6 +226,19 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		}
 		var targets []*Instance
 		ev := r.s.NewEvaluator(obs)
+		// Where the request says the thing is ("the right terminal window")
+		// ranks the candidates: those in the named region first, then the one
+		// closest to that side ("right" = rightmost). A region nothing lies in
+		// (two windows left of the middle) still means the side among them.
+		sortTargets := func() {
+			sort.SliceStable(targets, func(i, j int) bool {
+				a, b := targets[i].Rect, targets[j].Rect
+				if inScreenRegion(a, where, screen) != inScreenRegion(b, where, screen) {
+					return inScreenRegion(a, where, screen)
+				}
+				return cornerScore(where, a, obs) > cornerScore(where, b, obs)
+			})
+		}
 		if res.ConceptID != "desktop" && res.ConceptID != "display" && r.s.graph.IsA(res.ConceptID, "program") {
 			// Inside one program: only its windows.
 			for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, res.ActOn, 12) {
@@ -237,10 +251,45 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 					}
 				}
 			}
+			if len(targets) == 0 {
+				// The pixels were not sure it is the program (p below the
+				// identification threshold), but the window manager names
+				// its windows: what lies under one of those is the program's.
+				if named := r.x11ProgramWindows(obs, res.ActOn); len(named) > 0 {
+					for _, w := range ev.Evaluate(ctx, CWindow, 24) {
+						if !w.Identified || r.looksLikeMenu(ev, w.Rect) || r.coveredByPanel(obs, w.Rect) {
+							continue
+						}
+						for _, nw := range named {
+							if w.Rect.Overlaps(nw.rect()) {
+								targets = append(targets, w)
+								break
+							}
+						}
+					}
+					if len(targets) > 0 {
+						r.event("recognize", res.ActOn, "x11.windows", fmt.Sprintf("%d %s window(s) known to the window manager", len(targets), res.ConceptName))
+					}
+				}
+			}
+			sortTargets()
 		} else {
 			for _, w := range ev.Evaluate(ctx, CWindow, 24) {
-				if w.Identified && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) && inScreenRegion(w.Rect, where, screen) {
+				if w.Identified && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) {
 					targets = append(targets, w)
+				}
+			}
+			sortTargets()
+			if where != "" {
+				// Only what lies in the named region, when anything does.
+				inRegion := targets[:0]
+				for _, t := range targets {
+					if inScreenRegion(t.Rect, where, screen) {
+						inRegion = append(inRegion, t)
+					}
+				}
+				if len(inRegion) > 0 {
+					targets = inRegion
 				}
 			}
 			if count == 0 && where == "" {

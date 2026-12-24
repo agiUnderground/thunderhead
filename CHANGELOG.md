@@ -10,6 +10,9 @@
 * Removed the **Default engine** (the LLM-per-move engine); the **Concept space** engine is the only engine and the default selection.
 
 #### Fixes
+* **Concept space**: "close the window" / "close window" (one window, unnamed) go through the same path as "close all windows" instead of failing with "no window detected".
+* **Concept space** spatial awareness: "<program> window" resolves to the program with the window as its part ("close the right terminal window" is the terminal's window on the right, not any window on the right); the place named in the request ("right", "left", …) now ranks the instance a part-based way acts on (it used to pick the largest candidate, i.e. the left one), and candidates are sorted by the named side. When the pixels are not sure which windows are the program's, the window manager's list (title/class) names them.
+* Dev tools: `cmd/concept-space-resolve` (how a request resolves, with `PLANS=1` the ways) and `cmd/concept-space-observe` (what is identified on the current screen).
 * Tasks list stays scrolled to the bottom while a task card grows (the engine adds its result text after the status changed); it only follows when the list was at the bottom.
 * `go.sum` is committed, so a fresh clone builds with `./build.sh`.
 
