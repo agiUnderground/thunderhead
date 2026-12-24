@@ -423,3 +423,115 @@ func ConceptSpaceFeedbackHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"result": "adopted", "taskId": req.TaskID, "approved": req.Approved})
 }
+
+// ---- Entropy -------------------------------------------------------------------
+
+// ConceptSpaceEntropySurveyHandler handles GET /concept-space/entropy: the
+// entropy map of the latest frame — the areas of high entropy isolated in
+// bounding boxes, each with its entropy and the concepts that entropy points
+// to (closest first). ?tile=N (tile size), ?step=N (sampling step, the
+// granularity), ?min=B (bits) tune the measurement.
+func ConceptSpaceEntropySurveyHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	tile, _ := strconv.Atoi(q.Get("tile"))
+	step, _ := strconv.Atoi(q.Get("step"))
+	minE, _ := strconv.ParseFloat(q.Get("min"), 64)
+	if tile <= 0 {
+		tile = 64
+	}
+	if step <= 0 {
+		step = 2
+	}
+	sv := s.SurveyEntropy(r.Context(), nil, tile, step, minE)
+	if sv == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "no frame yet")
+		return
+	}
+	writeJSON(w, http.StatusOK, sv)
+}
+
+// ConceptSpaceEntropyRegionHandler handles POST /concept-space/entropy/region:
+// the entropy of one rectangle of the latest frame
+// ({"x0":..,"y0":..,"x1":..,"y1":..,"step":2,"cols":4,"rows":3}): color
+// entropy, dual (ink/ground) entropy, ink share, the ink grid (the raw
+// arguments of the entropy validator) and the concepts the entropy points to.
+func ConceptSpaceEntropyRegionHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		X0, Y0, X1, Y1 int
+		Step           int `json:"step"`
+		Cols, Rows     int `json:"cols"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.X1 <= req.X0 || req.Y1 <= req.Y0 {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	obs := s.LatestFrame()
+	if obs == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "no frame yet")
+		return
+	}
+	rect := conceptspace.Rect{X0: req.X0, Y0: req.Y0, X1: req.X1, Y1: req.Y1}
+	h, ink := conceptspace.DualEntropy(obs, rect, req.Step, 0)
+	if req.Cols <= 0 {
+		req.Cols = 4
+	}
+	if req.Rows <= 0 {
+		req.Rows = 3
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"rect":         rect,
+		"colorEntropy": conceptspace.RegionEntropy(obs, rect, req.Step),
+		"dualEntropy":  h,
+		"ink":          ink,
+		"granularity":  req.Step,
+		"inkGrid":      conceptspace.InkGrid(obs, rect, req.Cols, req.Rows, 0),
+		"matches":      s.MatchesForEntropy(rect),
+	})
+}
+
+// ConceptSpaceEntropyGlyphsHandler handles GET /concept-space/entropy/glyphs:
+// every letter of every text label on the latest frame with the entropy
+// inside its bounding box, its ink share and the font size the boxes imply.
+func ConceptSpaceEntropyGlyphsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"labels": s.GlyphEntropySurvey(r.Context())})
+}
+
+// ConceptSpaceEntropyReferenceHandler handles GET /concept-space/entropy/reference:
+// the reference glyphs (English letters, digits, symbols rendered with the
+// engine's font) with their entropy, and whether entropy alone tells them apart.
+func ConceptSpaceEntropyReferenceHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	t, err := conceptspace.GlyphReference()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}

@@ -3104,6 +3104,7 @@ func (s *Space) Snapshot(ep *Episode) *Snapshot {
 		}
 		snap.Foci = sent.Foci()
 	}
+	snap.Areas = s.EntropyAreas()
 	return snap
 }
 

@@ -282,6 +282,10 @@ export interface CSConcept {
   falsePositive: number;
   salient?: boolean;
   taskable?: boolean;
+  /** What an instance approximates: its entropy (bits) and size on screen. */
+  entropy?: { typical: number; tolerance: number; granularity: number };
+  geometry?: { wMin: number; wMax: number; hMin: number; hMax: number; aspect: number };
+  attributes?: Record<string, unknown>;
 }
 
 export interface CSEdge {
@@ -633,13 +637,15 @@ export const normalizeGraph = (d: any): { graph: CSGraph; detail?: CSConceptDeta
     graph: { root: str(g?.root), nodes: list<any>(g?.nodes).map(n => ({
       id: str(n?.id), name: str(n?.name), description: str(n?.description), kind: str(n?.kind),
       aliases: list<string>(n?.aliases), probers: list<string>(n?.probers), prior: num(n?.prior), falsePositive: num(n?.falsePositive),
-      salient: !!n?.salient, taskable: !!n?.taskable
+      salient: !!n?.salient, taskable: !!n?.taskable, entropy: n?.entropy ?? undefined, geometry: n?.geometry ?? undefined,
+      attributes: n?.attributes ?? undefined
     })), edges: list<any>(g?.edges).map(edge) },
     detail: det ? {
       concept: {
         id: str(det?.concept?.id), name: str(det?.concept?.name), description: str(det?.concept?.description), kind: str(det?.concept?.kind),
         aliases: list<string>(det?.concept?.aliases), probers: list<string>(det?.concept?.probers), prior: num(det?.concept?.prior),
-        falsePositive: num(det?.concept?.falsePositive), salient: !!det?.concept?.salient, taskable: !!det?.concept?.taskable
+        falsePositive: num(det?.concept?.falsePositive), salient: !!det?.concept?.salient, taskable: !!det?.concept?.taskable,
+        entropy: det?.concept?.entropy ?? undefined, geometry: det?.concept?.geometry ?? undefined, attributes: det?.concept?.attributes ?? undefined
       },
       out: list<any>(det?.out).map(edge),
       in: list<any>(det?.in).map(edge),

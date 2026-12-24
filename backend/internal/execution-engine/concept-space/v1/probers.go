@@ -35,6 +35,7 @@ func registerProbers(s *Space) {
 	r.Register(&lettersProber{})
 	r.Register(&envProber{})
 	r.Register(&x11WindowsProber{})
+	r.Register(&entropyProber{})
 	r.Register(&backgroundProber{})
 	r.Register(&screenProber{})
 	r.Register(&coverProber{})

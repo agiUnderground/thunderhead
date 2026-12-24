@@ -165,22 +165,23 @@ type BeliefView struct {
 
 // Snapshot is the complete live state of the engine for the UI.
 type Snapshot struct {
-	Engine     EngineInfo     `json:"engine"`
-	Env        string         `json:"env"`
-	Phase      string         `json:"phase"`
-	UpdatedAt  time.Time      `json:"updatedAt"`
-	Concepts   int            `json:"concepts"`
-	Edges      int            `json:"edges"`
-	Task       *Episode       `json:"task"`
-	Frame      *FrameInfo     `json:"frame"`
-	OnScreen   []*Instance    `json:"onScreen"`
-	Probers    []ProberView   `json:"probers"`
-	Beliefs    []BeliefView   `json:"beliefs"`
-	Entropy    *EntropyReport `json:"entropy,omitempty"` // latest whole-screen entropy map
-	Foci       []Focus        `json:"foci,omitempty"`    // region watchers and their frequencies
-	Prototypes int            `json:"prototypes"`        // learned pixel patterns
-	Memory     *MemoryView    `json:"memory,omitempty"`  // working concept memory & world timeline
-	Step       *StepView      `json:"step,omitempty"`    // investigation: where the engine is paused
+	Engine     EngineInfo          `json:"engine"`
+	Env        string              `json:"env"`
+	Phase      string              `json:"phase"`
+	UpdatedAt  time.Time           `json:"updatedAt"`
+	Concepts   int                 `json:"concepts"`
+	Edges      int                 `json:"edges"`
+	Task       *Episode            `json:"task"`
+	Frame      *FrameInfo          `json:"frame"`
+	OnScreen   []*Instance         `json:"onScreen"`
+	Probers    []ProberView        `json:"probers"`
+	Beliefs    []BeliefView        `json:"beliefs"`
+	Entropy    *EntropyReport      `json:"entropy,omitempty"`      // latest whole-screen entropy map (change)
+	Areas      []HighEntropyRegion `json:"entropyAreas,omitempty"` // high-entropy areas isolated in bounding boxes, with the concepts they point to
+	Foci       []Focus             `json:"foci,omitempty"`         // region watchers and their frequencies
+	Prototypes int                 `json:"prototypes"`             // learned pixel patterns
+	Memory     *MemoryView         `json:"memory,omitempty"`       // working concept memory & world timeline
+	Step       *StepView           `json:"step,omitempty"`         // investigation: where the engine is paused
 	Thresholds struct {
 		Identify float64 `json:"identify"`
 		Hard     float64 `json:"hard"`

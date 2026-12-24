@@ -599,8 +599,28 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	for _, ev := range obs.AllEvidence() {
 		drawOutline(dst, scaledRect(ev.Rect, w, h), proberColor(ev.ProberID))
 	}
-	// Recognized objects: a bold frame and a name tag at each one's bounds.
+	// High-entropy areas, isolated in bounding boxes by the entropy prober:
+	// dashed frames (every other pixel) named by their entropy and the
+	// concept it points to. Invisible on the real screen; shown here.
 	anns := []ann{}
+	for _, a := range s.EntropyAreas() {
+		r := scaledRect(a.Rect, w, h)
+		for x := r.X0; x < r.X1; x += 2 {
+			drawOutline(dst, Rect{X0: x, Y0: r.Y0, X1: x + 1, Y1: r.Y0 + 1}, color.RGBA{R: 0xff, G: 0x80, B: 0x00, A: 0xff})
+			drawOutline(dst, Rect{X0: x, Y0: r.Y1 - 1, X1: x + 1, Y1: r.Y1}, color.RGBA{R: 0xff, G: 0x80, B: 0x00, A: 0xff})
+		}
+		for y := r.Y0; y < r.Y1; y += 2 {
+			drawOutline(dst, Rect{X0: r.X0, Y0: y, X1: r.X0 + 1, Y1: y + 1}, color.RGBA{R: 0xff, G: 0x80, B: 0x00, A: 0xff})
+			drawOutline(dst, Rect{X0: r.X1 - 1, Y0: y, X1: r.X1, Y1: y + 1}, color.RGBA{R: 0xff, G: 0x80, B: 0x00, A: 0xff})
+		}
+		label := fmt.Sprintf("≈%.2f bits", a.Color)
+		if len(a.Matches) > 0 {
+			label += " → " + a.Matches[0].ConceptName
+		}
+		ccx, ccy := r.Center()
+		anns = append(anns, ann{label: label, toX: ccx, toY: ccy, color: color.RGBA{R: 0xff, G: 0x80, B: 0x00, A: 0xff}})
+	}
+	// Recognized objects: a bold frame and a name tag at each one's bounds.
 	if ep := s.CurrentEpisode(); ep != nil {
 		for _, inst := range ep.OnScreen {
 			if inst == nil || !inst.Identified || inst.Rect.Empty() {

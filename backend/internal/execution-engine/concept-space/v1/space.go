@@ -53,6 +53,10 @@ type Space struct {
 	frameSeq int64
 	sentinel *Sentinel
 
+	// The high-entropy areas of the latest full observation, isolated in
+	// bounding boxes by the entropy prober (drawn as invisible boxes).
+	entropyAreas []HighEntropyRegion
+
 	// The desktop image as it was when nothing covered it (every bgStride
 	// pixels): what "the desktop" looks like at each place when it is a
 	// wallpaper and has no single color.
@@ -179,6 +183,20 @@ func NewSpace(store Store, env string, cfg Config) (*Space, error) {
 	}
 	s.episodes = eps
 	return s, nil
+}
+
+// setEntropyAreas remembers the high-entropy areas of the latest observation.
+func (s *Space) setEntropyAreas(areas []HighEntropyRegion) {
+	s.mu.Lock()
+	s.entropyAreas = areas
+	s.mu.Unlock()
+}
+
+// EntropyAreas are the high-entropy areas of the latest observation.
+func (s *Space) EntropyAreas() []HighEntropyRegion {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]HighEntropyRegion(nil), s.entropyAreas...)
 }
 
 // loadEnv loads learned weights, statistics, scores and prototypes for the environment.
@@ -397,6 +415,19 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 	ids := []string{conceptID}
 	if len(c.Probers) == 0 {
 		ids = s.graph.AnchorConcepts(conceptID)
+	}
+	// A visual concept (one with an entropy profile) is also looked for by
+	// its entropy: the entropy prober runs once per observation.
+	if c.Entropy != nil && !containsString(c.Probers, "pixel.entropy") {
+		if p := s.registry.Get("pixel.entropy"); p != nil && len(p.Needs()) == 0 {
+			key := p.ID() + "|screen"
+			if !obs.Ran(key) {
+				obs.MarkRan(key, ProberRun{ProberID: p.ID(), ConceptID: conceptID, Scope: "screen", At: time.Now()})
+				if err := s.runProber(ctx, p, obs, Scope{ConceptID: conceptID}); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for _, id := range ids {
 		c, ok := s.graph.Get(id)

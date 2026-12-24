@@ -41,6 +41,9 @@ const (
 	RelDoneBy        = "done-by"        // From (a program to start, a property to set) is done by running the command To (Meta cmd)
 	RelCovers        = "covers"         // From lies over To, so To cannot be seen (a window over the desktop)
 	RelExpects       = "expects"        // From needs To to be so for its purpose (an observer expects what it looks at to be visible)
+	RelProbedBy      = "probed-by"      // From is recognized on screen by the prober To
+	RelValidatedBy   = "validated-by"   // From's reading is confirmed by the validator To (Meta: granularity, args)
+	RelMeasures      = "measures"       // From measures To
 )
 
 // identificationRelations are the edges evaluated as a concept's requirement
@@ -154,17 +157,21 @@ func (r Rect) Aspect() float64 {
 
 // Concept kinds.
 const (
-	KindRoot     = "root"     // most fundamental notions
-	KindMeta     = "meta"     // meta-concepts (something, anything)
-	KindAbstract = "abstract" // notions built from other concepts
-	KindGeo      = "geometry" // geometric forms
-	KindRelation = "relation" // spatial relations
-	KindTime     = "time"     // time spans
-	KindAction   = "action"   // actions the engine can perform
-	KindDesktop  = "desktop"  // desktop environment concepts
-	KindEnv      = "env"      // environment beliefs (fluid)
-	KindSoftware = "software" // programs and processes
-	KindColor    = "color"    // colors (with an rgb attribute)
+	KindRoot      = "root"      // most fundamental notions
+	KindMeta      = "meta"      // meta-concepts (something, anything)
+	KindAbstract  = "abstract"  // notions built from other concepts
+	KindGeo       = "geometry"  // geometric forms
+	KindRelation  = "relation"  // spatial relations
+	KindTime      = "time"      // time spans
+	KindAction    = "action"    // actions the engine can perform
+	KindDesktop   = "desktop"   // desktop environment concepts
+	KindEnv       = "env"       // environment beliefs (fluid)
+	KindSoftware  = "software"  // programs and processes
+	KindColor     = "color"     // colors (with an rgb attribute)
+	KindSymbol    = "symbol"    // glyphs: the written form of a letter, digit or symbol
+	KindProber    = "prober"    // the probers that recognize concepts on screen
+	KindValidator = "validator" // the validators that confirm a prober's reading
+	KindMeasure   = "measure"   // what a validator measures
 )
 
 // Concept is a node of the concept space. Its meaning is defined by its
@@ -184,6 +191,10 @@ type Concept struct {
 	Passive       bool           `json:"passive,omitempty"`    // recognized on screen, never the object of a request
 	Hidden        bool           `json:"hidden,omitempty"`     // not listed in "on screen" summaries
 	Attributes    map[string]any `json:"attributes,omitempty"` // intrinsic properties (e.g. the rgb of a color)
+	// What an instance of a visual concept approximates: its entropy (bits)
+	// and its size on screen. The entropy is a key into the concept space.
+	Entropy  *EntropyProfile  `json:"entropy,omitempty"`
+	Geometry *GeometryProfile `json:"geometry,omitempty"`
 }
 
 // Edge is a directed, probabilistic relation between two concepts.
@@ -571,7 +582,7 @@ func (g *Graph) HasPartTo(id, part string) bool {
 // (as opposed to an action, a relation, a state or a time span).
 func (c *Concept) IsObject() bool {
 	switch c.Kind {
-	case KindAction, KindRelation, KindTime, KindEnv, KindColor:
+	case KindAction, KindRelation, KindTime, KindEnv, KindColor, KindProber, KindValidator, KindMeasure:
 		return false
 	}
 	// A passive concept is recognized on screen but is not what a request

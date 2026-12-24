@@ -665,6 +665,10 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
                 { label: 'requires', dir: 'out', rel: 'requires', hint: 'hard prerequisites' },
                 { label: 'can receive', dir: 'out', rel: 'affords', hint: 'actions this thing accepts' },
                 { label: 'done by', dir: 'in', rel: 'means', hint: 'ways this goal is reached' },
+                { label: 'shows', dir: 'out', rel: 'shows', hint: 'what it displays (a label, a glyph)' },
+                { label: 'recognized by', dir: 'out', rel: 'probed-by', hint: 'the prober that reads it on screen' },
+                { label: 'confirmed by', dir: 'out', rel: 'validated-by', hint: 'the validator that confirms the reading (granularity, raw arguments)' },
+                { label: 'measures', dir: 'out', rel: 'measures', hint: 'what it measures' },
               ];
               return (
                 <div className="cs-hier">
@@ -706,6 +710,8 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
                 <div className="cs-chain-nums">
                   <span>prior {fmtP(detail.concept.prior)}</span>
                   <span>false-positive rate {fmtP(detail.concept.falsePositive)}</span>
+                  {detail.concept.entropy && <span title="what an instance of it measures: color entropy in bits, ± tolerance, sampled every N px">≈ entropy {detail.concept.entropy.typical.toFixed(2)} bits ±{detail.concept.entropy.tolerance.toFixed(2)} · granularity {detail.concept.entropy.granularity}px</span>}
+                  {detail.concept.geometry && <span title="approximate size on screen">≈ size {detail.concept.geometry.wMin}–{detail.concept.geometry.wMax} × {detail.concept.geometry.hMin}–{detail.concept.geometry.hMax} px</span>}
                   {detail.concept.probers && detail.concept.probers.length > 0 && <span>probers {detail.concept.probers.join(', ')}</span>}
                   {detail.anchors.length > 0 && <span>instances proposed by {detail.anchors.map(shortConcept).join(', ')}</span>}
                   {detail.concept.aliases && detail.concept.aliases.length > 0 && <span>aliases: {detail.concept.aliases.join(', ')}</span>}
