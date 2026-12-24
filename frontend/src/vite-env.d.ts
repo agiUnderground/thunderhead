@@ -8,3 +8,8 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv
 }
+
+declare module 'virtual:build-info' {
+  const info: { version: string; buildTime: string }
+  export default info
+}

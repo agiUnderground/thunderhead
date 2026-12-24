@@ -2,11 +2,15 @@
 
 ### Unreleased
 
+#### Features
+* Build versions in the UI: the backend reports `v<release>.<UTC build time>` over `GET /api/version` (stamped by the linker in `Dockerfile` and `dev-build.sh`, so every dev rebuild shows a new time); the chat header shows the frontend's version and the backend's below it. Under the dev server the frontend's build time is the newest source file's mtime, refreshed on hot update.
+
 #### Changes
 * **Thunderhead**: the project is renamed from "useless-agent" (UI title, brand, login and package names; Docker image names are unchanged for now).
 * Removed the **Default engine** (the LLM-per-move engine); the **Concept space** engine is the only engine and the default selection.
 
 #### Fixes
+* Tasks list stays scrolled to the bottom while a task card grows (the engine adds its result text after the status changed); it only follows when the list was at the bottom.
 * `go.sum` is committed, so a fresh clone builds with `./build.sh`.
 
 #### Features

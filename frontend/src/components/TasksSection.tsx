@@ -8,6 +8,11 @@ let taskSequenceNumber = 1;
 // Task list scroll positions survive WorkspaceApp remounts (workspace switches)
 const tasksScrollPositions = new Map<string, number>();
 
+// The list sits at (or within a few pixels of) its bottom.
+function atBottom(container: HTMLElement): boolean {
+  return container.scrollHeight - container.scrollTop - container.clientHeight <= 24;
+}
+
 // Function for smart scrolling based on task position
 export function smartScrollToTask(
   taskCardElement: HTMLElement,
@@ -103,6 +108,9 @@ const TasksSection: React.FC<TasksSectionProps> = ({
   workspaceId
 }) => {
   const tasksContainerRef = useRef<HTMLDivElement>(null);
+  // True while the list is scrolled to its bottom: a growing card then keeps
+  // the list pinned there instead of pushing the newest text out of view.
+  const pinnedToBottomRef = useRef(true);
   // Start with the initial length so a fresh workspace mount is not treated as
   // "new tasks added" (that would override the restored scroll position).
   const prevTasksLengthRef = useRef<number>(tasks.length);
@@ -140,8 +148,10 @@ const TasksSection: React.FC<TasksSectionProps> = ({
       rafId = requestAnimationFrame(toBottom);
     }
 
+    pinnedToBottomRef.current = savedScroll === undefined || atBottom(container);
     const saveScroll = () => {
       if (restoring) return;
+      pinnedToBottomRef.current = atBottom(container);
       tasksScrollPositions.set(workspaceId, container.scrollTop);
     };
     container.addEventListener('scroll', saveScroll);
@@ -154,6 +164,26 @@ const TasksSection: React.FC<TasksSectionProps> = ({
     };
   }, [workspaceId]);
   
+  // A card grows after its status changed (the engine adds its result text
+  // once the task is completed): when the list was at the bottom, it stays
+  // at the bottom, so the newest task's text is not cut off. "Pinned" is
+  // remembered from the last scroll position, not measured at growth time
+  // (by then the list is already longer than the view).
+  useEffect(() => {
+    const container = tasksContainerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const keepBottom = () => {
+      if (pinnedToBottomRef.current && tasksContainerRef.current) {
+        tasksContainerRef.current.scrollTop = tasksContainerRef.current.scrollHeight;
+      }
+    };
+    const observer = new ResizeObserver(keepBottom);
+    observer.observe(container);
+    const cards = container.querySelectorAll('.task-card');
+    cards.forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [tasks]);
+
   // Auto-scroll to bottom when a new task is added and not in user-assist mode
   useEffect(() => {
     // Check if a new task was added

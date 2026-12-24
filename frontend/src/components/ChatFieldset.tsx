@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ExecutionEngineOption } from '../api';
+import BuildVersions, { useBackendVersion } from './BuildVersions';
 import './ChatFieldset.css';
 
 interface ModelOption {
@@ -82,6 +83,8 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelSelectorRef = useRef<HTMLDivElement>(null);
   const engineSelectorRef = useRef<HTMLDivElement>(null);
+  // Backend build version, polled (it changes on every rebuild).
+  const backendVersion = useBackendVersion();
 
   // Close model/engine dropdowns when clicking outside or pressing Escape
   useEffect(() => {
@@ -370,6 +373,9 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
         >
           Session: <span id="selectedIpText">{selectedSessionIp}</span>
         </div>
+
+        {/* Build versions: this frontend, and below it the backend's */}
+        <BuildVersions backend={backendVersion} />
       </div>
 
       {/* Execution engine + model selectors positioned below Settings and Session */}

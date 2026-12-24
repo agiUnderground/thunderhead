@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"useless-agent/internal/buildinfo"
 	"useless-agent/internal/config"
 	executionengine "useless-agent/internal/execution-engine"
 	"useless-agent/internal/image"
@@ -394,6 +395,21 @@ func UserAssistHandler(w http.ResponseWriter, r *http.Request) {
 // PingHandler handles ping requests
 func PingHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
+}
+
+// VersionHandler handles GET /api/version: the backend's version (release
+// number plus build time), so the UI can show which build it talks to.
+func VersionHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"name":      "thunderhead-backend",
+		"version":   buildinfo.Version,
+		"buildTime": buildinfo.BuildTime,
+		"full":      buildinfo.String(),
+	})
 }
 
 // CORSMiddleware adds CORS headers to responses

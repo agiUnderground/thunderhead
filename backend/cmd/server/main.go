@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"useless-agent/internal/buildinfo"
 	"useless-agent/internal/config"
 	"useless-agent/internal/db"
 	httpHandlers "useless-agent/internal/http"
@@ -23,6 +24,7 @@ import (
 
 func main() {
 	flag.Parse()
+	log.Printf("Thunderhead backend %s", buildinfo.String())
 
 	// Load optional config file and merge CLI flags
 	if err := config.LoadConfig(); err != nil {
@@ -95,6 +97,7 @@ func main() {
 	mux.HandleFunc("/concept-space/debug/verdict", httpHandlers.ConceptSpaceDebugVerdictHandler)
 	mux.HandleFunc("/concept-space/debug/not-agi", httpHandlers.ConceptSpaceDebugNotAGIHandler)
 	mux.HandleFunc("/ping", httpHandlers.PingHandler)
+	mux.HandleFunc("/api/version", httpHandlers.VersionHandler)
 
 	// Persistence & Auth API routes
 	mux.HandleFunc("/api/auth/register", httpHandlers.AuthRegisterHandler)

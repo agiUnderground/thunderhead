@@ -15,7 +15,8 @@ touch "$STAMP"
 
 build() {
     echo "[dev] building ($(date +%T))"
-    if go build -o "$OUT.tmp" ./cmd/server 2>&1; then
+    # The build time goes into the binary's version (GET /api/version).
+    if go build -ldflags "-X useless-agent/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)" -o "$OUT.tmp" ./cmd/server 2>&1; then
         mv -f "$OUT.tmp" "$OUT"
         echo "[dev] build ok"
     else
