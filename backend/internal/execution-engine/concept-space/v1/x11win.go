@@ -20,22 +20,23 @@ func x11WindowsOf(obs *Observation) []x11Window {
 	}
 	var snap struct {
 		Windows []struct {
-			ID         uint32   `json:"id"`
-			Title      string   `json:"title"`
-			Class      string   `json:"class"`
-			Instance   string   `json:"instance"`
-			Name       string   `json:"name"`
-			Type       string   `json:"type"`
-			WindowType string   `json:"windowType"`
-			Visible    *bool    `json:"visible"`
-			Active     bool     `json:"active"`
-			State      []string `json:"state"`
-			Shaded     bool     `json:"shaded"`
-			X          int      `json:"x"`
-			Y          int      `json:"y"`
-			Width      int      `json:"width"`
-			Height     int      `json:"height"`
-			Position   struct {
+			ID               uint32   `json:"id"`
+			Title            string   `json:"title"`
+			Class            string   `json:"class"`
+			Instance         string   `json:"instance"`
+			Name             string   `json:"name"`
+			Type             string   `json:"type"`
+			WindowType       string   `json:"windowType"`
+			Visible          *bool    `json:"visible"`
+			Active           bool     `json:"active"`
+			State            []string `json:"state"`
+			Shaded           bool     `json:"shaded"`
+			OverrideRedirect bool     `json:"overrideRedirect"`
+			X                int      `json:"x"`
+			Y                int      `json:"y"`
+			Width            int      `json:"width"`
+			Height           int      `json:"height"`
+			Position         struct {
 				X int `json:"x"`
 				Y int `json:"y"`
 			} `json:"position"`
@@ -50,7 +51,7 @@ func x11WindowsOf(obs *Observation) []x11Window {
 	}
 	out := make([]x11Window, 0, len(snap.Windows))
 	for _, w := range snap.Windows {
-		xw := x11Window{ID: w.ID, Title: w.Title, Class: w.Class, Instance: w.Instance, Type: w.Type, X: w.X, Y: w.Y, Width: w.Width, Height: w.Height, Active: w.Active, State: w.State, Shaded: w.Shaded}
+		xw := x11Window{ID: w.ID, Title: w.Title, Class: w.Class, Instance: w.Instance, Type: w.Type, X: w.X, Y: w.Y, Width: w.Width, Height: w.Height, Active: w.Active, State: w.State, Shaded: w.Shaded, OverrideRedirect: w.OverrideRedirect}
 		if xw.Instance == "" {
 			xw.Instance = w.Name
 		}

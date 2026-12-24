@@ -573,7 +573,7 @@ func ConceptSpaceEvidenceHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	gated := []string{}
-	for _, cid := range []string{"desktop.window", "desktop.window-header", "desktop.label", "desktop.panel"} {
+	for _, cid := range []string{"desktop.window", "desktop.window-header", "desktop.label", "desktop.panel", "desktop.menu"} {
 		for _, e := range obs.Evidence(cid) {
 			gated = append(gated, e.ID)
 		}
