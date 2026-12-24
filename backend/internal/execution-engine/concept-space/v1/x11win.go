@@ -179,3 +179,20 @@ func programNamedBy(g *Graph, w x11Window) string {
 	}
 	return best
 }
+
+// terminalForCommand is the terminal window a command should be typed in: a
+// visible window the window manager names a terminal (nil when there is none).
+func (r *Runner) terminalForCommand(ctx context.Context) *x11Window {
+	obs := r.recogRef
+	if obs == nil {
+		if obs = r.observe(ctx, true); obs == nil {
+			return nil
+		}
+	}
+	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
+		if !w.Minimized && w.Width > 80 && w.Height > 60 {
+			return &w
+		}
+	}
+	return nil
+}

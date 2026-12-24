@@ -72,6 +72,9 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		cdeps.Reporter = chain
 		var results []string
 		var last *Resolution
+		// "open terminal and update packages": the terminal the request opened
+		// is where its commands are run, visibly, not on the host in the back.
+		inTerminal := false
 		for i, clause := range clauses {
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about.
@@ -79,7 +82,10 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				clause = replacePronoun(clause, last.ConceptName)
 			}
 			chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
-			res, err := runOne(ctx, task, &cdeps, s, clause, i+1, len(clauses))
+			res, err := runOne(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal)
+			if res != nil && (res.ConceptID == "desktop.terminal" || r_namesTerminal(s, res)) {
+				inTerminal = true
+			}
 			if res != nil {
 				last = res
 			}
@@ -96,8 +102,24 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 		return nil
 	}
-	_, err = runOne(ctx, task, deps, s, request, 1, 1)
+	_, err = runOne(ctx, task, deps, s, request, 1, 1, requestNamesTerminal(s, request))
 	return err
+}
+
+// r_namesTerminal reports whether the resolution is about a terminal.
+func r_namesTerminal(s *Space, res *Resolution) bool {
+	return s.graph.IsA(res.ConceptID, "desktop.terminal") || s.graph.IsA(res.ActOn, "desktop.terminal")
+}
+
+// requestNamesTerminal reports whether the request itself names a terminal
+// ("update the packages in the terminal").
+func requestNamesTerminal(s *Space, request string) bool {
+	for _, w := range wordSplit.FindAllString(strings.ToLower(request), -1) {
+		if w == "terminal" || w == "console" || w == "shell" {
+			return true
+		}
+	}
+	return false
 }
 
 // chainReporter forwards progress but holds back the task status: a chain
@@ -131,20 +153,21 @@ func replacePronoun(clause, name string) string {
 }
 
 // runOne executes one task (one clause of a request) on the concept space.
-func runOne(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int) (*Resolution, error) {
+func runOne(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool) (*Resolution, error) {
 	r := NewRunner(RunnerDeps{
-		Space:    s,
-		TaskID:   task.ID,
-		Request:  request,
-		Reporter: deps.Reporter,
-		LLM:      deps.LLM,
-		Provider: task.Provider,
-		Model:    task.Model,
-		Thinking: task.ThinkingLevel,
-		Capture:  deps.Session.CaptureScreenshot,
-		Cursor:   func() (image.Point, bool) { x, y := deps.Session.CursorPosition(); return image.Pt(x, y), true },
-		Windows:  deps.Session.WindowsJSON,
-		Actuator: HostActuator{},
+		Space:          s,
+		TaskID:         task.ID,
+		Request:        request,
+		PreferTerminal: inTerminal,
+		Reporter:       deps.Reporter,
+		LLM:            deps.LLM,
+		Provider:       task.Provider,
+		Model:          task.Model,
+		Thinking:       task.ThinkingLevel,
+		Capture:        deps.Session.CaptureScreenshot,
+		Cursor:         func() (image.Point, bool) { x, y := deps.Session.CursorPosition(); return image.Pt(x, y), true },
+		Windows:        deps.Session.WindowsJSON,
+		Actuator:       HostActuator{},
 		LLMRequests: func(n int) {
 			if n > 0 {
 				deps.Reporter.AddTokens(n)
@@ -370,12 +393,13 @@ type RunnerDeps struct {
 	Model    string
 	Thinking string
 
-	Capture    func(ctx context.Context) (image.Image, error)
-	Cursor     func() (image.Point, bool)
-	Windows    func(ctx context.Context) (string, error)
-	Actuator   Actuator
-	MaxTime    time.Duration // the time budget of a task: rounds of trying stop here
-	NoSentinel bool          // do not start background entropy probing (tests)
+	Capture        func(ctx context.Context) (image.Image, error)
+	Cursor         func() (image.Point, bool)
+	Windows        func(ctx context.Context) (string, error)
+	Actuator       Actuator
+	MaxTime        time.Duration // the time budget of a task: rounds of trying stop here
+	NoSentinel     bool          // do not start background entropy probing (tests)
+	PreferTerminal bool          // run commands inside a terminal window when one is there (the request opened one for it)
 
 	PollBase          time.Duration        // first poll interval while verifying
 	PollMax           time.Duration        // largest poll interval
@@ -409,6 +433,8 @@ type Runner struct {
 	produced        map[string]bool // things already brought on screen by reaching for them
 	reached         map[string]bool // ways whose missing piece was already reached for once
 	plan            Plan            // the way of the current attempt
+	typedRef        *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
+	typedRect       Rect            // the terminal the command was typed in
 }
 
 // NewRunner creates a runner for one task.
@@ -1655,6 +1681,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	var payload map[string]interface{}
 	dragDesc := ""
 
+	typedInTerminal := false // the command went into a terminal window, not the host
 	switch plan.Primitive {
 	case "act.move":
 		actErr = r.deps.Actuator.MoveTo(ctx, cx, cy)
@@ -1699,6 +1726,23 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 			actErr = ferr
 		} else if cmd == "" {
 			actErr = fmt.Errorf("no command to run")
+		} else if host, _ := params["host"].(bool); host && r.deps.PreferTerminal && r.terminalForCommand(ctx) != nil {
+			// The request opened a terminal for this (or names one): the command
+			// is typed there, where the user sees it run — not on the host in
+			// the back. Confirmation is the terminal's output changing.
+			term := r.terminalForCommand(ctx).rect()
+			tx, ty := term.X0+term.W()/2, term.Y1-max(24, term.H()/10)
+			r.event("act", "desktop.terminal", "x11.windows", fmt.Sprintf("command typed in the terminal at (%d,%d): %s", tx, ty, cmd))
+			_ = r.deps.Actuator.Click(ctx, tx, ty)
+			sleepCtx(ctx, 150*time.Millisecond)
+			if actErr = r.deps.Actuator.TypeText(ctx, cmd); actErr == nil {
+				if actErr = r.deps.Actuator.TapKey(ctx, "enter", nil); actErr == nil {
+					// What the command prints comes after the echo of the command itself.
+					sleepCtx(ctx, 300*time.Millisecond)
+					r.typedRef, r.typedRect = r.observe(ctx, false), term
+				}
+			}
+			typedInTerminal = true
 		} else if host, _ := params["host"].(bool); host {
 			if params["verify"] == "exit" {
 				actErr = r.deps.Actuator.RunSync(ctx, cmd)
@@ -1852,7 +1896,14 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	actStart = time.Now()
 
 	exps := r.expectations(res, plan, inst)
-	exitVerified := plan.Primitive == "act.run" && plan.Params["verify"] == "exit"
+	if typedInTerminal {
+		// A command typed in a terminal is confirmed by the terminal showing
+		// the command's output, not by any change (typing already changed it).
+		if c, ok := r.s.graph.Get("desktop.output"); ok {
+			exps = []*ExpectationState{{ConceptID: "desktop.output", ConceptName: c.Name + " after the command", Relation: "in-terminal", MinMs: 300, MaxMs: 8000, Rect: r.typedRect}}
+		}
+	}
+	exitVerified := plan.Primitive == "act.run" && plan.Params["verify"] == "exit" && !typedInTerminal
 	if exitVerified {
 		// The command's exit status is the confirmation: nothing to wait for.
 		name := "command exited 0"
@@ -2139,6 +2190,15 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				r.event("explore", "", "", "not seen where it was expected: looking over the whole screen")
 			}
 			for _, e := range pending {
+				if e.Relation == "in-terminal" {
+					if r.typedRef != nil && regionChanged(obs, r.typedRef, e.Rect) {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.event("met", e.ConceptID, "", "the terminal shows the command's output", e.MinMs, e.MaxMs, e.ActualMs)
+					}
+					continue
+				}
 				if e.ConceptID == "change" {
 					if frameChanged(obs) || rectChanged(obs, inst.Rect) {
 						e.Status = "met"
