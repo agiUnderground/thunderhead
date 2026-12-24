@@ -1011,7 +1011,14 @@ func (r *Runner) Run(ctx context.Context) error {
 				if att.Outcome == "error" {
 					break // nothing was done: the way itself is not usable, the instance is not at fault
 				}
-				r.failed = append(r.failed, inst.Rect)
+				// A key changes nothing about where the instance is: it stays a
+				// valid target for the other ways. A pointer action that did not
+				// work there makes the place suspect.
+				if plan.Primitive != "act.key" && plan.Primitive != "act.type" {
+					r.failed = append(r.failed, inst.Rect)
+				} else {
+					r.event("explore", inst.ConceptID, "", "the key did not do it; the place is still the thing's — the other ways are tried there")
+				}
 				// A menu or dialog the way opened is closed before the next way.
 				r.closeAfter(ctx, plan)
 				if plan.Primitive == "act.run" && n+1 < len(cmds) {
@@ -3604,7 +3611,12 @@ func x11WindowAt(obs *Observation, r Rect) bool {
 		return false
 	}
 	for _, w := range x11WindowsOf(obs) {
-		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 {
+		if w.Minimized || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		// Any window the window manager lists there — a popup menu as much
+		// as an application window — means the thing is not gone.
+		if !w.app() && !w.OverrideRedirect {
 			continue
 		}
 		if w.rect().Intersection(r).Area()*10 >= r.Area()*5 {
