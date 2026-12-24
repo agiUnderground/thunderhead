@@ -1,0 +1,53 @@
+// x11test prints the window-manager snapshot the engine reads (debugging).
+//
+//	go run ./cmd/x11test -xdisplay :2
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"useless-agent/internal/config"
+	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
+	"useless-agent/internal/xconn"
+
+	"github.com/BurntSushi/xgb/xproto"
+)
+
+func main() {
+	xd := flag.String("xdisplay", ":2", "X display")
+	flag.Parse()
+	_ = os.Setenv("DISPLAY", *xd)
+	*config.Display = *xd
+	// Detail: why a window is skipped.
+	conn, _ := xconn.Shared(*xd)
+	setup := xproto.Setup(conn)
+	screen := setup.DefaultScreen(conn)
+	tree, _ := xproto.QueryTree(conn, screen.Root).Reply()
+	for _, win := range tree.Children {
+		attrs, err := xproto.GetWindowAttributes(conn, win).Reply()
+		if err != nil {
+			fmt.Printf("  0x%x: attributes: %v\n", win, err)
+			continue
+		}
+		geom, gerr := xproto.GetGeometry(conn, xproto.Drawable(win)).Reply()
+		tr, terr := xproto.TranslateCoordinates(conn, win, screen.Root, 0, 0).Reply()
+		name, nerr := xproto.GetAtomName(conn, xproto.Atom(0)).Reply()
+		_ = name
+		_ = nerr
+		fmt.Printf("  0x%x: map=%d iconic=%v geom=%v/%v translate=%v/%v\n", win, attrs.MapState, false, geom, gerr, tr, terr)
+	}
+	for i := 0; i < 1; i++ {
+		snap, err := conceptspace.X11Snapshot(*xd)
+		if err != nil {
+			fmt.Println("snapshot:", err)
+			return
+		}
+		n := strings.Count(snap, `"id"`)
+		fmt.Printf("snapshot %d: %d windows, terminal listed: %v\n", i, n, strings.Contains(snap, "Terminal"))
+		time.Sleep(300 * time.Millisecond)
+	}
+}

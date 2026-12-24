@@ -798,7 +798,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.unlockIfLocked(ctx)
 		}
 		attempt := 0
-		for pi, plan := range r.usablePlans(plans, res, actOn) {
+		dropped := 0
+		usable := r.usablePlans(plans, res, actOn)
+		for pi, plan := range usable {
 			if ctx.Err() != nil {
 				return r.cancel(ctx)
 			}
@@ -806,6 +808,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			// time — nothing new would come of it.
 			if wayFails[plan.EdgeID+"|"+r.describePlan(plan)] >= 2 {
 				r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s dropped: it failed twice", r.describePlan(plan)))
+				dropped++
 				continue
 			}
 			// A message from the user while the task runs steers it.
@@ -980,6 +983,12 @@ func (r *Runner) Run(ctx context.Context) error {
 					notes = append(notes, fmt.Sprintf("%s did not start anything", cmds[n]))
 				}
 			}
+		}
+		if dropped > 0 && dropped == len(usable) {
+			// The supervisor: every way has failed twice — another round would
+			// only repeat what is known not to work.
+			r.event("judge", res.ConceptID, "", "every way has failed twice: stop here rather than repeat them")
+			break
 		}
 		// Fast-fail if we tried to open a known program that has no installed
 		// binary or .desktop entry on this machine (no point retrying 4 rounds).
@@ -1604,6 +1613,9 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			if !inst.Identified || r.wasFailed(inst.Rect) {
 				continue
 			}
+			if conceptID == CWindow && r.bogusWindow(obs, inst) {
+				continue
+			}
 			if conceptID == "background" {
 				if best == nil || inst.Rect.Area() > best.Rect.Area() {
 					best = inst
@@ -1641,6 +1653,8 @@ func anchorTrust(a *Evidence) int {
 		return 0
 	}
 	switch a.ProberID {
+	case "x11.windows":
+		return 5 // the window manager's account outranks any pixel guess
 	case "pixel.letters", "pixel.prototype":
 		return 3
 	case "pixel.cover":
@@ -1731,7 +1745,7 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 		where, _ = r.ep.Target.Params["where"].(string)
 	}
 	for _, inst := range cands {
-		if !inst.Identified || r.wasFailed(inst.Rect) {
+		if !inst.Identified || r.wasFailed(inst.Rect) || (conceptID == CWindow && r.bogusWindow(r.recogRef, inst)) {
 			continue
 		}
 		within := r.s.ExtentOn(ctx, r.recogRef, inst)
@@ -1746,6 +1760,30 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 		}
 	}
 	return best
+}
+
+// bogusWindow reports a "window" the pixels describe but that is not one:
+// the panel with its task list read as a header over a window, or the whole
+// screen read as a window. The window manager's own windows are never bogus.
+func (r *Runner) bogusWindow(obs *Observation, inst *Instance) bool {
+	if obs == nil || inst == nil {
+		return false
+	}
+	if inst.Anchor != nil && inst.Anchor.ProberID == "x11.windows" {
+		return false
+	}
+	if r.coveredByPanel(obs, inst.Rect) {
+		return true
+	}
+	if inst.Rect.W() >= obs.W*95/100 && inst.Rect.H() >= obs.H*95/100 {
+		return true
+	}
+	// A strip as wide as the screen and only a header high is a panel or a
+	// header read as a window, not a window.
+	if inst.Rect.H() < 110 && inst.Rect.W() >= obs.W*60/100 {
+		return true
+	}
+	return false
 }
 
 func (r *Runner) wasFailed(rect Rect) bool {
@@ -2250,7 +2288,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	// Maximizing is confirmed by the window filling the screen — not by any
 	// change (clicking the wrong button changes the screen too); minimizing
 	// by the window no longer being shown.
-	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.maximize" {
+	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.maximize" && res.ActionID == "act.maximize" {
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " filling the screen", Relation: "fills-screen", MinMs: 200, MaxMs: 3000})
 	}
 	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.minimize" {
@@ -2259,6 +2297,12 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.shade" {
 		// Rolled up: the window is still there, only as high as its header.
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " rolled up to its header", Relation: "header-only", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
+	}
+	if res.ActionID == "act.restore" {
+		// Restored: the window is no longer maximized (the window manager's own
+		// state says so) — clicking the maximize button again toggles nothing
+		// when the window was not maximized, and that is not a restore.
+		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " no longer maximized", Relation: "unmaximized", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
 	}
 	if plan.Goal == "act.resize" || res.ActionID == "act.resize" {
 		// Resizing is confirmed by the window's size actually changing: to the
@@ -2380,12 +2424,25 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				r.event("explore", "", "", "not seen where it was expected: looking over the whole screen")
 			}
 			for _, e := range pending {
+				if e.Relation == "unmaximized" {
+					for _, w := range x11WindowsOf(obs) {
+						wr := w.rect()
+						if w.app() && !w.Minimized && wr.Intersection(e.Rect).Area()*10 >= e.Rect.Area()*3 && !w.Maximized && !w.Shaded {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the window is restored (%dx%d, not maximized)", wr.W(), wr.H()), e.MinMs, e.MaxMs, e.ActualMs)
+							break
+						}
+					}
+					continue
+				}
 				if e.Relation == "header-only" {
 					// The window (or what the window manager lists there) is now
 					// only as high as a header, and its top is where it was.
 					for _, w := range x11WindowsOf(obs) {
 						wr := w.rect()
-						if w.app() && !w.Minimized && wr.H() <= 90 && abs64(wr.X0-e.Rect.X0) <= 40 && abs64(wr.Y0-e.Rect.Y0) <= 40 && wr.W() >= e.Rect.W()/2 {
+						if w.app() && !w.Minimized && (w.Shaded || wr.H() <= 90) && abs64(wr.X0-e.Rect.X0) <= 40 && abs64(wr.Y0-e.Rect.Y0) <= 40 && wr.W() >= e.Rect.W()/2 {
 							e.Status = "met"
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							e.Posterior = 1

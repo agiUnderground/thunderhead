@@ -512,6 +512,13 @@ func (s *Space) runProber(ctx context.Context, p Prober, obs *Observation, scope
 		if e.Conf <= 0 {
 			continue
 		}
+		// A window header or window button never lies inside a panel: what
+		// the probers see there are the panel's own buttons and the task
+		// list (a header prober run on the panel's lower edge is a false
+		// positive that would be clicked as a window's control).
+		if (e.ConceptID == "desktop.window-header" || e.ConceptID == "desktop.window-button" || strings.HasPrefix(e.ConceptID, "desktop.window-button.")) && inPanel(obs, e.Rect) {
+			continue
+		}
 		e.LatencyMs = float64(latency.Microseconds()) / 1000
 		obs.Add(e)
 	}
@@ -539,6 +546,19 @@ func (s *Space) frameWidth() int {
 func scoreKey(prober, concept, source string) string { return prober + "|" + concept + "|" + source }
 
 // recordRun accumulates runtime statistics of a prober.
+// inPanel reports whether a rect lies mostly inside one of the panels.
+func inPanel(obs *Observation, r Rect) bool {
+	for _, pn := range obs.evidenceAll(CPanel) {
+		if pn.DetailBool("partial") || pn.Rect.W() < obs.W/3 {
+			continue
+		}
+		if pn.Rect.Intersection(r).Area()*10 >= r.Area()*6 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Space) recordRun(prober, concept string, latency time.Duration, hits int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

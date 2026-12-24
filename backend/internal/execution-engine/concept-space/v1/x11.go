@@ -30,6 +30,7 @@ type x11Window struct {
 	State            []string `json:"state,omitempty"`
 	Minimized        bool     `json:"minimized,omitempty"`
 	Maximized        bool     `json:"maximized,omitempty"`
+	Shaded           bool     `json:"shaded,omitempty"` // rolled up into its header: the client is unmapped, the frame stays
 }
 
 // X11Snapshot returns a JSON list of the mapped top-level windows of a
@@ -57,7 +58,29 @@ func X11Snapshot(display string) (string, error) {
 		activeID = xgb.Get32(v)
 	}
 	var windows []x11Window
+	// The window manager's own list of managed clients (_NET_CLIENT_LIST —
+	// what wmctrl reads) comes first: a reparenting window manager may keep a
+	// client's frame off the root's child list, and a root-only walk would
+	// then miss a window that is plainly on screen. Root children are walked
+	// too, for override-redirect popups (menus, the session's dialog).
+	ids := []xproto.Window{}
+	seen := map[xproto.Window]bool{}
+	if v := x11Property(conn, screen.Root, "_NET_CLIENT_LIST"); len(v) >= 4 {
+		for i := 0; i+4 <= len(v); i += 4 {
+			id := xproto.Window(xgb.Get32(v[i:]))
+			if id != 0 && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
 	for _, win := range tree.Children {
+		if !seen[win] {
+			seen[win] = true
+			ids = append(ids, win)
+		}
+	}
+	for _, win := range ids {
 		attrs, err := xproto.GetWindowAttributes(conn, win).Reply()
 		if err != nil {
 			continue
@@ -65,7 +88,10 @@ func X11Snapshot(display string) (string, error) {
 		// A minimized (iconic) window is unmapped but still exists: it is
 		// listed as minimized, so a running program is never "not open".
 		minimized := attrs.MapState != xproto.MapStateViewable && x11WMStateIconic(conn, win)
-		if attrs.MapState != xproto.MapStateViewable && !minimized {
+		// A shaded (rolled up) window: the window manager unmaps the client and
+		// keeps the frame with the title — it is on screen, as a header.
+		shaded := attrs.MapState != xproto.MapStateViewable && !minimized && x11ShadedState(x11WindowStates(conn, win))
+		if attrs.MapState != xproto.MapStateViewable && !minimized && !shaded {
 			continue
 		}
 		geom, err := xproto.GetGeometry(conn, xproto.Drawable(win)).Reply()
@@ -82,10 +108,22 @@ func X11Snapshot(display string) (string, error) {
 		}
 		w.Instance, w.Class = x11WMClass(conn, win)
 		w.Title = x11WMName(conn, win)
+		w.Shaded = shaded
 		w.Type = x11WindowType(conn, win)
 		w.State = x11WindowStates(conn, win)
 		w.Minimized = minimized || x11HiddenState(w.State)
 		w.Maximized = x11MaximizedState(w.State)
+		// The frame (title bar and borders) around the client: what a person
+		// sees as the window.
+		if fe := x11Property(conn, win, "_NET_FRAME_EXTENTS"); len(fe) >= 16 {
+			l, r, t, b := int(xgb.Get32(fe[0:])), int(xgb.Get32(fe[4:])), int(xgb.Get32(fe[8:])), int(xgb.Get32(fe[12:]))
+			if l+r+t+b > 0 && l < 200 && r < 200 && t < 200 && b < 200 {
+				w.X, w.Y, w.Width, w.Height = w.X-l, w.Y-t, w.Width+l+r, w.Height+t+b
+				if shaded {
+					w.Height = t // only the title bar is on screen
+				}
+			}
+		}
 		windows = append(windows, w)
 	}
 	raw, err := json.Marshal(map[string]interface{}{"windows": windows})
@@ -105,6 +143,16 @@ func x11WindowStates(conn *xgb.Conn, win xproto.Window) []string {
 		}
 	}
 	return out
+}
+
+// x11ShadedState reports whether the states mark the window shaded (rolled up).
+func x11ShadedState(states []string) bool {
+	for _, st := range states {
+		if strings.Contains(st, "SHADED") {
+			return true
+		}
+	}
+	return false
 }
 
 // x11MaximizedState reports whether the states mark the window maximized

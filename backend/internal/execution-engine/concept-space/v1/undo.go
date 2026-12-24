@@ -88,7 +88,10 @@ func inverseOf(ep Episode, att *Attempt) (inverseStep, bool) {
 	case "act.resize":
 		return inverseStep{request: fmt.Sprintf("resize %s back to %d by %d", name, att.Rect.W(), att.Rect.H()), why: fmt.Sprintf("%s was resized from %dx%d; size it back", name, att.Rect.W(), att.Rect.H())}, true
 	case "act.maximize", "act.shade":
-		return inverseStep{request: fmt.Sprintf("restore %s", name), why: fmt.Sprintf("%s was %sed; restore it", name, strings.TrimPrefix(att.Goal, "act."))}, true
+		if name == "window" {
+			return inverseStep{request: "restore the window", why: fmt.Sprintf("the window was %sed; restore it", strings.TrimPrefix(att.Goal, "act."))}, true
+		}
+		return inverseStep{request: fmt.Sprintf("restore the %s", name), why: fmt.Sprintf("%s was %sed; restore it", name, strings.TrimPrefix(att.Goal, "act."))}, true
 	case "act.minimize":
 		return inverseStep{request: fmt.Sprintf("open %s", name), why: fmt.Sprintf("%s was minimized; show it again", name)}, true
 	case "act.type":

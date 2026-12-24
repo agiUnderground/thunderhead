@@ -30,6 +30,7 @@ func x11WindowsOf(obs *Observation) []x11Window {
 			Visible    *bool    `json:"visible"`
 			Active     bool     `json:"active"`
 			State      []string `json:"state"`
+			Shaded     bool     `json:"shaded"`
 			X          int      `json:"x"`
 			Y          int      `json:"y"`
 			Width      int      `json:"width"`
@@ -49,7 +50,7 @@ func x11WindowsOf(obs *Observation) []x11Window {
 	}
 	out := make([]x11Window, 0, len(snap.Windows))
 	for _, w := range snap.Windows {
-		xw := x11Window{ID: w.ID, Title: w.Title, Class: w.Class, Instance: w.Instance, Type: w.Type, X: w.X, Y: w.Y, Width: w.Width, Height: w.Height, Active: w.Active, State: w.State}
+		xw := x11Window{ID: w.ID, Title: w.Title, Class: w.Class, Instance: w.Instance, Type: w.Type, X: w.X, Y: w.Y, Width: w.Width, Height: w.Height, Active: w.Active, State: w.State, Shaded: w.Shaded}
 		if xw.Instance == "" {
 			xw.Instance = w.Name
 		}
@@ -63,6 +64,7 @@ func x11WindowsOf(obs *Observation) []x11Window {
 			xw.Minimized = true
 		}
 		xw.Maximized = xw.Maximized || x11MaximizedState(w.State)
+		xw.Shaded = w.Shaded || x11ShadedState(w.State)
 		out = append(out, xw)
 	}
 	return out
@@ -189,7 +191,13 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 		// frame (covered, black on black, mid-move); a dialog-type or
 		// transient window is a dialog. The pixels confirm and describe.
 		if !w.Minimized && w.Width >= 100 && w.Height >= 60 && w.Title != "" && w.Class != "" {
-			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.9, Rect: rect, At: time.Now(), Details: copyDetails(det, "from", "window-manager")})
+			out = append(out, &Evidence{ConceptID: CWindow, ProberID: p.ID(), Conf: 0.95, Rect: rect, At: time.Now(), Details: copyDetails(det, "from", "window-manager")})
+			// The header is the top of the window as the window manager
+			// bounds it: the window buttons are looked for there (on a black
+			// window over a black desktop the pixels cannot find the top).
+			hdr := Rect{X0: rect.X0, Y0: rect.Y0, X1: rect.X1, Y1: min(rect.Y1, rect.Y0+34)}
+			out = append(out, &Evidence{ConceptID: "desktop.window-header", ProberID: p.ID(), Conf: 0.85, Rect: hdr, At: time.Now(), Details: copyDetails(det, "from", "window-manager")})
+			out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: p.ID(), Conf: 0.85, Rect: rect, At: time.Now(), Details: copyDetails(det, "from", "window-manager")})
 			t := strings.ToLower(w.Type)
 			if strings.Contains(t, "dialog") || strings.Contains(t, "utility") || strings.Contains(strings.ToLower(w.Title), "log out") {
 				_, modal := sessionDialogIn([]x11Window{w})
