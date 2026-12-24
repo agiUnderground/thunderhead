@@ -156,6 +156,10 @@ func SeedGraph() *Graph {
 	add("act.key", "key", "press a key", KindAction, prior(0.5), fpr(0.5), aliases("key", "hotkey", "shortcut"))
 	add("act.wait", "wait", "do nothing for a while", KindAction, prior(0.5), fpr(0.5), aliases("wait"))
 	add("act.resize", "resize", "make a window larger or smaller (by its edge or corner)", KindAction, prior(0.5), fpr(0.3), aliases("resize", "rescale", "enlarge", "make bigger", "make larger", "bigger", "larger", "shrink", "make smaller", "smaller"))
+	add("act.shade", "shade", "roll a window up into its header: only the title bar stays on screen", KindAction, prior(0.5), fpr(0.2), aliases("shade", "roll up", "rollup", "window shade"))
+	e("act.shade", "act.click", RelMeans, 0.85, map[string]any{"scope": "desktop.window", "target": "desktop.window-button.shade", "note": "the shade button, left of minimize"})
+	e("desktop.window", "act.shade", RelAffords, 0.9, nil)
+	e("desktop.window", "desktop.window-header", RelExpect, 0.85, map[string]any{"after": []string{"act.shade"}, "minMs": 100, "maxMs": 2500, "note": "rolled up: the header stays on screen, the content is gone (verified as a header-high window)"})
 	for _, id := range []string{CAbstractActClick, "act.move", "act.type", "act.key", "act.wait", "act.resize"} {
 		e(id, "action", RelIsA, 1.0, nil)
 	}
@@ -187,6 +191,7 @@ func SeedGraph() *Graph {
 	add("desktop.window-button.close", "close button", "closes the window", KindDesktop, prior(0.8), fpr(0.1))
 	add("desktop.window-button.maximize", "maximize button", "makes the window fill the screen", KindDesktop, prior(0.7), fpr(0.1))
 	add("desktop.window-button.minimize", "minimize button", "hides the window", KindDesktop, prior(0.7), fpr(0.1))
+	add("desktop.window-button.shade", "shade button", "rolls the window up into its header: only the title bar stays visible (the fourth button left of minimize, maximize, close)", KindDesktop, prior(0.5), fpr(0.1), aliases("shade button", "roll up button"))
 	add(CApplicationsButton, "applications button", "the button that opens the applications menu", KindDesktop, prior(0.35), fpr(0.03), probes("pixel.prototype", "pixel.panel-end"),
 		aliases("applications button", "applications", "apps button", "whisker menu", "start menu", "menu button", "launcher button"),
 		salient(), taskable())
@@ -265,10 +270,12 @@ func SeedGraph() *Graph {
 	e("desktop.window-button", "desktop.button", RelIsA, 0.95, nil)
 	e("desktop.window-button", "rel.inside", RelLocated, 1.0, map[string]any{"of": "desktop.window-header"})
 	e("desktop.window-button", "rel.right", RelLocated, 0.9, map[string]any{"of": "desktop.window-header"})
-	for _, id := range []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize"} {
+	for _, id := range []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"} {
 		e(id, "desktop.window-button", RelIsA, 0.95, nil)
 		e(id, CAbstractActClick, RelAffords, 1.0, nil)
 	}
+	e("desktop.window-button.shade", "rel.right", RelLocated, 0.6, map[string]any{"of": "desktop.window-header"})
+	e("desktop.window-button.minimize", "desktop.window-button.shade", RelLocated, 0.6, map[string]any{"spatial": "rel.right"}) // minimize is right of shade
 	e("desktop.window-button.close", "rel.right-end", RelLocated, 0.9, map[string]any{"of": "desktop.window-header"})
 	e("desktop.window-button.maximize", "rel.right", RelLocated, 0.8, map[string]any{"of": "desktop.window-header"})
 	e("desktop.window-button.minimize", "rel.right", RelLocated, 0.7, map[string]any{"of": "desktop.window-header"})

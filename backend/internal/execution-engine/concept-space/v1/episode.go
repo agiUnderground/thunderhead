@@ -62,6 +62,14 @@ type Attempt struct {
 	Chain      []*ChainItem `json:"chain,omitempty"`
 	PlanEdge   string       `json:"planEdge,omitempty"` // the way (means edge) this attempt used; what a verdict teaches
 	LatencyMs  int64        `json:"latencyMs"`          // action to verification
+	// What undo needs to know about an action: what it was for, what it
+	// typed, and which windows were there before and after.
+	Goal          string   `json:"goal,omitempty"`
+	Text          string   `json:"text,omitempty"`
+	ConceptID     string   `json:"conceptId,omitempty"`
+	WindowID      uint32   `json:"windowId,omitempty"`      // the window acted on (window manager id)
+	WindowsBefore []uint32 `json:"windowsBefore,omitempty"` // application windows before the action
+	WindowsAfter  []uint32 `json:"windowsAfter,omitempty"`  // application windows after it
 }
 
 // ExpectationState tracks one expected consequence of an action over time.

@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"context"
+
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	executionengine "useless-agent/internal/execution-engine"
 
 	"useless-agent/internal/llm"
 )
@@ -1172,4 +1174,107 @@ func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
 		}
 	}
 	return false
+}
+
+// ---- Installing and multiplying -------------------------------------------------
+
+// installProgram puts a program on the computer with the package manager
+// when it is not there, and confirms that its command exists afterwards.
+func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn string) error {
+	if r.anyCommandInstalled(actOn) {
+		cmd := launchPackage(r, actOn)
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is installed already (%s)", res.ConceptName, cmd))
+	}
+	cmds := r.commandsFor(&Resolution{ConceptID: actOn, ActOn: actOn, ActionID: "act.install", ConceptName: res.ConceptName}, Plan{Command: true})
+	var notes []string
+	for _, raw := range cmds {
+		if !strings.Contains(raw, "{installer}") {
+			continue // ways to start it, not to install it
+		}
+		cmd, err := r.fillCommand(res, raw)
+		if err != nil {
+			notes = append(notes, err.Error())
+			continue
+		}
+		if ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+		r.event("act", actOn, "", fmt.Sprintf("install with: %s", cmd))
+		r.s.Memory().RecordAction(actOn, res.ConceptName, "install: "+cmd)
+		if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
+			notes = append(notes, fmt.Sprintf("%s: %v", cmd, err))
+			continue
+		}
+		sleepCtx(ctx, 500*time.Millisecond)
+		if r.anyCommandInstalled(actOn) {
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s installed (%s)", res.ConceptName, cmd))
+		}
+		notes = append(notes, fmt.Sprintf("%s ran but %s is still not installed", cmd, res.ConceptName))
+	}
+	if len(notes) == 0 {
+		notes = append(notes, "no way to install it is known for this computer")
+	}
+	return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", res.ConceptName, strings.Join(notes, "; ")))
+}
+
+// openMany opens N instances of a program one after the other, confirming
+// each by the window manager listing one more window of it, and moving an
+// instance that lands exactly on another so each is visible.
+func (r *Runner) openMany(ctx context.Context, res *Resolution, actOn string, n int) error {
+	cmds := r.commandsFor(&Resolution{ConceptID: actOn, ActOn: actOn, ActionID: "act.open", ConceptName: res.ConceptName}, Plan{Command: true})
+	var launch []string
+	for _, c := range cmds {
+		if !strings.Contains(c, "{") {
+			launch = append(launch, c)
+		}
+	}
+	if len(launch) == 0 {
+		return r.fail(ctx, fmt.Sprintf("%s is not installed on this computer, so no instance can be opened", res.ConceptName))
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil && ctx.Err() != nil {
+		return r.cancel(ctx)
+	}
+	before := len(r.x11ProgramWindows(obs, actOn))
+	opened := 0
+	for i := 0; i < n; i++ {
+		if ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+		r.subtask(2, fmt.Sprintf("Open %s %d of %d", res.ConceptName, i+1, n), true, nil)
+		have := len(r.x11ProgramWindows(r.observe(ctx, true), actOn))
+		cmd := launch[i%len(launch)]
+		r.event("act", actOn, "", fmt.Sprintf("open instance %d of %d with: %s", i+1, n, cmd))
+		if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
+			return r.fail(ctx, fmt.Sprintf("could not start %s (%s): %v", res.ConceptName, cmd, err))
+		}
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) && len(r.x11ProgramWindows(r.observe(ctx, false), actOn)) <= have {
+			sleepCtx(ctx, 250*time.Millisecond)
+		}
+		if got := len(r.x11ProgramWindows(r.observe(ctx, false), actOn)); got > have {
+			opened++
+		} else {
+			r.event("explore", actOn, "", fmt.Sprintf("instance %d did not appear", i+1))
+			break
+		}
+	}
+	// Each instance visible: one that landed exactly on another is moved aside.
+	obs = r.observe(ctx, true)
+	seen := map[[2]int]bool{}
+	for _, w := range r.x11ProgramWindows(obs, actOn) {
+		key := [2]int{w.X, w.Y}
+		if seen[key] && r.deps.Actuator != nil {
+			hx, hy := w.X+w.Width/2, w.Y+12
+			_ = r.deps.Actuator.DragTo(ctx, hx, hy, hx+60, hy+60)
+			sleepCtx(ctx, 300*time.Millisecond)
+			r.event("act", actOn, "", fmt.Sprintf("instance at (%d,%d) moved aside so each is visible", w.X, w.Y))
+		}
+		seen[key] = true
+	}
+	total := len(r.x11ProgramWindows(r.observe(ctx, true), actOn))
+	if opened < n {
+		return r.fail(ctx, fmt.Sprintf("opened %d of %d %s instance(s) (%d window(s) of it now)", opened, n, res.ConceptName, total))
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("opened %d %s instance(s) (%d window(s) of it were open before)", opened, res.ConceptName, before))
 }

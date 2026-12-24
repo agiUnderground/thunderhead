@@ -205,7 +205,19 @@ var debugResolve = false
 // (important for filenames, paths, and text to type); conjunctions inside a
 // name ("drag and drop") are not separations, so a clause must carry a goal
 // of its own to count.
+var keyJoinRe = regexp.MustCompile(`(?i)\b(ctrl|control|alt|shift|super|win|cmd|meta|escape|esc|enter|return|tab|space|delete|del|backspace|up|down|left|right|home|end|[a-z0-9]|f\d{1,2})\s+\+?\s*(and|plus)\s+\+?\s*(ctrl|control|alt|shift|super|win|cmd|meta|escape|esc|enter|return|tab|space|delete|del|backspace|up|down|left|right|home|end|[a-z0-9]|f\d{1,2})\b`)
+
+// protectKeyJoins keeps a spoken key combination ("ctrl and shift and n",
+// "control plus c") in one piece: the joiner becomes "+", so the clause
+// splitter does not cut the combination into steps.
+func protectKeyJoins(text string) string {
+	return keyJoinRe.ReplaceAllStringFunc(text, func(m string) string {
+		return keyJoinRe.ReplaceAllString(m, "$1+$3")
+	})
+}
+
 func Clauses(text string) []string {
+	text = protectKeyJoins(text)
 	protected := []string{"drag and drop", "copy and paste", "cut and paste", "back and forth", "give and take", "find and replace"}
 	// Replace protected phrases case-insensitively while preserving original text.
 	work := text
@@ -270,6 +282,16 @@ func Clauses(text string) []string {
 		expanded = append(expanded, c)
 	}
 	return expanded
+}
+
+var sizeRe = regexp.MustCompile(`\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b`)
+
+func atoi(s string) int {
+	n := 0
+	for _, c := range s {
+		n = n*10 + int(c-'0')
+	}
+	return n
 }
 
 var keySequenceRe = regexp.MustCompile(`^(?i)(press|click|hit|push|enter)\s+([0-9+\-*/=().,\s]+?)\s*(on (the )?(calculator|calc|keypad|number pad))?$`)
@@ -440,7 +462,7 @@ func destination(tokens []string) map[string]any {
 			return out
 		}
 		if n, ok := pixelCount(w); ok && i+1 < len(tokens) {
-			if n2, ok2 := pixelCount(tokens[i+1]); ok2 {
+			if n2, ok2 := pixelCount(tokens[i+1]); ok2 && !(i+2 < len(tokens) && (tokens[i+2] == "by" || tokens[i+2] == "x")) {
 				out["toX"], out["toY"] = n, n2
 				return out
 			}
@@ -450,7 +472,8 @@ func destination(tokens []string) map[string]any {
 	// followed by a direction.
 	// "wider"/"taller" and their opposites size a window along the same axes.
 	dirs := map[string][2]int{"left": {-1, 0}, "right": {1, 0}, "up": {0, -1}, "down": {0, 1},
-		"wider": {1, 0}, "broader": {1, 0}, "narrower": {-1, 0}, "thinner": {-1, 0}, "taller": {0, 1}, "higher": {0, 1}, "shorter": {0, -1}, "lower": {0, -1}}
+		"wider": {1, 0}, "broader": {1, 0}, "narrower": {-1, 0}, "thinner": {-1, 0}, "taller": {0, 1}, "higher": {0, 1}, "shorter": {0, -1}, "lower": {0, -1},
+		"smaller": {-1, -1}, "shrink": {-1, -1}, "bigger": {1, 1}, "larger": {1, 1}, "grow": {1, 1}}
 	amount, frac, hasFrac := 0, 0.0, false
 	for _, w := range tokens {
 		if n, ok := pixelCount(w); ok {
@@ -692,6 +715,28 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	namedPart, namedAt := "", -1 // a generic part named next to its program ("terminal window")
 	var objectPhrase []string
 	objectAt := -1
+	// A key combination names its keys, not objects: in "press Control plus c"
+	// the "c" is a key (it is also the alias of a concept — source code).
+	if actionID == "act.key" || (len(actionPhrase) > 0 && (actionPhrase[0] == "press" || actionPhrase[0] == "hit" || actionPhrase[0] == "push")) || containsAnyToken(tokens, "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta") {
+		keyish := func(c *match) bool {
+			if len(c.phrase) != 1 {
+				return false
+			}
+			if _, _, ok := normalizeKey(c.phrase[0]); ok {
+				return true
+			}
+			// "plus" joins a spoken combination ("control plus c"): the plus
+			// button is not what is meant.
+			return c.phrase[0] == "plus" && containsAnyToken(tokens, "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta")
+		}
+		kept := matches[:0]
+		for _, m := range matches {
+			if !keyish(&m) {
+				kept = append(kept, m)
+			}
+		}
+		matches = kept
+	}
 	if len(matches) > 0 {
 		isBackdrop := func(id string) bool { return id == "display" || id == "desktop" || id == "screen" }
 		// Aliases shared by several concepts ("calc" is the calculator and
@@ -768,11 +813,15 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	var key string
 	var mods []string
 	keyAt := -1
-	keyWanted := actionID == "act.key" || actionID == ""
+	keyWanted := actionID == "act.key" || actionID == "" || containsAnyToken(tokens, "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta")
 	if !keyWanted && target == nil && actionPhrase != nil && (actionPhrase[0] == "press" || actionPhrase[0] == "hit" || actionPhrase[0] == "push") {
 		keyWanted = true
 	}
 	if keyWanted {
+		// Spoken combinations: "control plus c", "ctrl and shift and n", "alt + f4":
+		// a modifier word is collected, "plus"/"and"/"+" only joins, the next
+		// key token completes the combination.
+		var spoken []string
 		for i, tok := range tokens {
 			if target != nil && i >= objectAt && i < objectAt+len(objectPhrase) {
 				continue
@@ -780,13 +829,30 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			if actionID == "act.key" && inAction(i) {
 				continue
 			}
+			if tok == "plus" || tok == "and" {
+				if len(spoken) > 0 {
+					continue
+				}
+				continue
+			}
+			if m, isMod := keyNames[tok]; isMod && modifierKeys[m] {
+				spoken = append(spoken, m)
+				continue
+			}
 			if k, m, ok := normalizeKey(tok); ok {
-				key, mods, keyAt = k, m, i
+				key, mods, keyAt = k, append(append([]string{}, spoken...), m...), i
 				break
 			}
 		}
+		if key == "" && len(spoken) > 0 {
+			// "press the win key": the modifier itself is the key.
+			key, mods, keyAt = spoken[len(spoken)-1], spoken[:len(spoken)-1], -1
+		}
+		mods = uniq(mods)
 	}
-	if key != "" && actionID == "" {
+	if key != "" && (actionID == "" || (actionID == "act.move" && len(actionPhrase) > 0 && actionPhrase[0] == "shift")) {
+		// A combination is a key action even where a joiner word doubles as
+		// an action word ("ctrl and shift and n": "shift" moves nothing here).
 		if c, ok := g.Get("act.key"); ok {
 			actionID, actionName = c.ID, c.Name
 		}
@@ -861,14 +927,33 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 
 	// A destination for moving ("to the top-left corner", "to 500 300",
 	// "right by 200", "up"): the window's corner goes there.
-	if actionID == "act.drag" || actionID == "act.move" {
+	if actionID == "act.drag" || actionID == "act.move" || actionID == "act.resize" {
 		for k, v := range destination(tokens) {
+			if _, size := params["width"]; size && (k == "toX" || k == "toY") {
+				continue // "to 717 by 407" is a size, not a point
+			}
 			params[k] = v
 		}
 		if side, ok := towardsSide(text); ok {
 			params["corner"] = side + "-center"
 			delete(params, "dx")
 			delete(params, "dy")
+		}
+	}
+	// "to 717 by 407", "to 717 407", "717x407": two numbers are a size for
+	// resizing and a point for moving.
+	if actionID == "act.resize" {
+		if x, ok := params["toX"].(int); ok {
+			if y, ok2 := params["toY"].(int); ok2 && x > 100 && y > 80 {
+				params["width"], params["height"] = x, y
+				delete(params, "toX")
+				delete(params, "toY")
+			}
+		}
+		if m := sizeRe.FindStringSubmatch(text); m != nil {
+			params["width"], params["height"] = atoi(m[1]), atoi(m[2])
+			delete(params, "toX")
+			delete(params, "toY")
 		}
 	}
 
@@ -911,10 +996,24 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 	}
 	// Count for actions that can apply to N instances ("close 3 windows",
-	// "close two tabs", "minimize 2 windows").
-	if actionID == "act.close" || actionID == "act.minimize" {
+	// "close two tabs", "minimize 2 windows", "open 3 calculators").
+	if actionID == "act.close" || actionID == "act.minimize" || actionID == "act.open" {
 		if n := extractCount(tokens); n > 0 {
 			params["count"] = n
+		}
+	}
+	// "print hello world" is typing when there is text to print; "print" alone
+	// is the program's print command (Ctrl+P).
+	if actionID == "act.print" {
+		if q := QuotedText(text); q != "" {
+			leftovers = []string{q}
+		}
+		if len(leftovers) > 0 {
+			if c, ok := g.Get("act.type"); ok {
+				actionID, actionName = c.ID, c.Name
+				params["text"] = strings.Join(leftovers, " ")
+				params["typed"] = true
+			}
 		}
 	}
 	// Search / find requests ("find config.json in file system", "locate *.go in /tmp").
@@ -948,8 +1047,10 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			return nil
 		}
 		if actionID == "act.type" {
-			if _, quoted := params["text"]; !quoted || QuotedText(text) == "" {
-				return nil
+			if _, typed := params["typed"]; !typed {
+				if _, quoted := params["text"]; !quoted || QuotedText(text) == "" {
+					return nil
+				}
 			}
 		}
 		if c, ok := g.Get("display"); ok {
@@ -1468,7 +1569,29 @@ func resizeAdjective(g *Graph, res *Resolution, text string) *Resolution {
 	}
 	if a, ok := g.Get("act.resize"); ok {
 		res.ActionID, res.ActionName = "act.resize", a.Name
-		res.Params = destination(Tokenize(text))
+		for k, v := range destination(Tokenize(text)) {
+			if _, have := res.Params[k]; !have || k == "dx" || k == "dy" {
+				res.Params[k] = v
+			}
+		}
+		if x, ok := res.Params["toX"].(int); ok {
+			if y, ok2 := res.Params["toY"].(int); ok2 && x > 100 && y > 80 {
+				res.Params["width"], res.Params["height"] = x, y
+				delete(res.Params, "toX")
+				delete(res.Params, "toY")
+			}
+		}
+		lower := strings.ToLower(text)
+		for _, w := range []string{"smaller", "shrink", "narrower", "shorter", "lower"} {
+			if strings.Contains(" "+lower+" ", " "+w+" ") {
+				res.Params["direction"] = "smaller"
+			}
+		}
+		for _, w := range []string{"bigger", "larger", "wider", "taller", "grow"} {
+			if strings.Contains(" "+lower+" ", " "+w+" ") {
+				res.Params["direction"] = "larger"
+			}
+		}
 		res.Reason = "sized by a resize: " + res.Reason
 		return res
 	}
@@ -1581,4 +1704,16 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 		score += min(2, rc.History(c.ID))
 	}
 	return round(score, 3)
+}
+
+func uniq(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range in {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }

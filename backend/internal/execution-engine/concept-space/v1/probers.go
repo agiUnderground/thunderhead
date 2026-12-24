@@ -1727,8 +1727,10 @@ func (p headerButtonsProber) Probe(ctx context.Context, obs *Observation, px *Pi
 	// minimize button next (minimize, maximize, close from left to right).
 	buttons := out
 	sort.SliceStable(buttons, func(i, j int) bool { return buttons[i].Rect.X0 > buttons[j].Rect.X0 })
-	names := []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize"}
-	confs := []float64{0.9, 0.8, 0.7}
+	// A fourth button left of the three is the shade button (the window rolls
+	// up into its header): Xfce's default theme has it.
+	names := []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"}
+	confs := []float64{0.9, 0.8, 0.7, 0.6}
 	for i, b := range buttons {
 		if i >= len(names) {
 			break

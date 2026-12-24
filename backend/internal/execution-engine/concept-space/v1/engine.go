@@ -50,9 +50,19 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	if err != nil {
 		return fmt.Errorf("open concept space: %w", err)
 	}
+	request := strings.TrimSpace(task.Message)
+	// "undo" takes the previous task back: its actions are inverted.
+	if isUndo(request) && task.PreviousTaskID != "" {
+		chain := &chainReporter{Reporter: deps.Reporter}
+		chain.Reporter.UpdateSubtask(task.ID, 1, "Undo the previous task", true, nil)
+		if err := undoPrevious(ctx, task, deps, s); err != nil {
+			chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, err.Error())
+			return err
+		}
+		return nil
+	}
 	// A follow-up ("close it", "maximize", "make it bigger", "again") names
 	// no subject: it is what the previous request was about.
-	request := strings.TrimSpace(task.Message)
 	if task.PreviousMessage != "" && task.PreviousMessage != request {
 		if effective, ok := CompleteFollowup(s.graph, request, task.PreviousMessage); ok {
 			logf("follow-up %q read as %q (subject from the previous request)", request, effective)
@@ -623,6 +633,16 @@ func (r *Runner) Run(ctx context.Context) error {
 	if res.Question != nil {
 		return r.answer(ctx, res)
 	}
+	// Installing a program ("install firefox", "install a browser"): the
+	// package manager puts it on the computer; it is then there to be opened.
+	if res.ActionID == "act.install" && r.s.graph.IsA(actOn, "program") {
+		return r.installProgram(ctx, res, actOn)
+	}
+	// Opening several instances ("open 3 calculators"): one after the other,
+	// each placed where it can be seen.
+	if n, _ := res.Params["count"].(int); res.ActionID == "act.open" && n > 1 && r.s.graph.IsA(actOn, "program") {
+		return r.openMany(ctx, res, actOn, n)
+	}
 	// Unknown/unlisted program launch ("launch spotify", "open nonexistentapp"):
 	// probe PATH and .desktop entries locally before wasting time on screen retries.
 	if unk, _ := res.Params["unknownProgram"].(bool); unk && (res.ActionID == "act.open" || res.ActionID == "act.run") {
@@ -760,6 +780,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	timedOut := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
 	var notes []string
+	wayFails := map[string]int{}
 	for round := 0; round < 4 && !timedOut(); round++ {
 		if round > 0 {
 			if ctx.Err() != nil {
@@ -780,6 +801,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		for pi, plan := range r.usablePlans(plans, res, actOn) {
 			if ctx.Err() != nil {
 				return r.cancel(ctx)
+			}
+			// The supervisor: a way that failed twice is not tried a third
+			// time — nothing new would come of it.
+			if wayFails[plan.EdgeID+"|"+r.describePlan(plan)] >= 2 {
+				r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s dropped: it failed twice", r.describePlan(plan)))
+				continue
 			}
 			// A message from the user while the task runs steers it.
 			if done, err := r.steerByAssist(ctx); done {
@@ -921,6 +948,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.rep = nil
 				ep.Attempts = append(ep.Attempts, att)
 
+				if f := r.s.LatestFrame(); f != nil {
+					att.WindowsAfter = appWindowIDs(x11WindowsOf(f))
+				}
 				r.setPhase(PhaseLearn)
 				r.subtask(5, "Learn from the outcome", true, nil)
 				r.learn(inst, att)
@@ -938,6 +968,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				if att.Note != "" {
 					notes = append(notes, att.Note)
 				}
+				wayFails[plan.EdgeID+"|"+r.describePlan(plan)]++
 				logf("way %d attempt %d on %s failed: %s", pi+1, attempt, res.ConceptName, att.Note)
 				if att.Outcome == "error" {
 					break // nothing was done: the way itself is not usable, the instance is not at fault
@@ -1730,7 +1761,17 @@ func (r *Runner) wasFailed(rect Rect) bool {
 // consequence within its time window.
 func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, inst *Instance, attempt int) (bool, Attempt) {
 	r.setPhase(PhaseAct)
-	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain, PlanEdge: plan.EdgeID}
+	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain, PlanEdge: plan.EdgeID,
+		Goal: plan.Goal, ConceptID: inst.ConceptID}
+	if t, _ := plan.Params["text"].(string); t != "" {
+		att.Text = t
+	} else if t, _ := res.Params["text"].(string); t != "" {
+		att.Text = t
+	}
+	att.WindowsBefore = appWindowIDs(r.x11Before)
+	if f := r.s.LatestFrame(); f != nil {
+		att.WindowID = windowActedOn(f, inst.Rect)
+	}
 	cx, cy := inst.Rect.Center()
 	sub := (*Instance)(nil)
 	r.plan = plan
@@ -2215,6 +2256,23 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.minimize" {
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName, Gone: true, MinMs: 100, MaxMs: 2500})
 	}
+	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.shade" {
+		// Rolled up: the window is still there, only as high as its header.
+		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " rolled up to its header", Relation: "header-only", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
+	}
+	if plan.Goal == "act.resize" || res.ActionID == "act.resize" {
+		// Resizing is confirmed by the window's size actually changing: to the
+		// requested size when one was named, otherwise smaller (or larger)
+		// than before — never by "something changed".
+		w, hw := intParam(res.Params, "width"), intParam(res.Params, "height")
+		target := inst.Rect
+		if w > 100 || hw > 80 {
+			target = Rect{X0: inst.Rect.X0, Y0: inst.Rect.Y0, X1: inst.Rect.X0 + max(w, inst.Rect.W()), Y1: inst.Rect.Y0 + max(hw, inst.Rect.H())}
+		}
+		lower := strings.ToLower(r.deps.Context + " " + r.deps.Request)
+		shrink := res.Params["direction"] == "smaller" || (w == 0 && hw == 0 && strings.Contains(lower, "smaller"))
+		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " resized", Relation: "resized", Rect: target, MinMs: 200, MaxMs: 3000, Posterior: boolF(shrink)})
+	}
 	if plan.Primitive == "act.move" && len(out) == 0 {
 		aboutCursor := r.s.graph.IsA(res.ActOn, "desktop.cursor")
 		for _, w := range res.Tokens {
@@ -2322,6 +2380,46 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				r.event("explore", "", "", "not seen where it was expected: looking over the whole screen")
 			}
 			for _, e := range pending {
+				if e.Relation == "header-only" {
+					// The window (or what the window manager lists there) is now
+					// only as high as a header, and its top is where it was.
+					for _, w := range x11WindowsOf(obs) {
+						wr := w.rect()
+						if w.app() && !w.Minimized && wr.H() <= 90 && abs64(wr.X0-e.Rect.X0) <= 40 && abs64(wr.Y0-e.Rect.Y0) <= 40 && wr.W() >= e.Rect.W()/2 {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the window is rolled up to its header (%dx%d)", wr.W(), wr.H()), e.MinMs, e.MaxMs, e.ActualMs)
+							break
+						}
+					}
+					continue
+				}
+				if e.Relation == "resized" {
+					// The window under the acted rect now has the target size
+					// (±40 px), or — with no size named — is smaller (Posterior 1)
+					// or larger than it was.
+					for _, w := range x11WindowsOf(obs) {
+						wr := w.rect()
+						if !w.app() || w.Minimized || wr.Intersection(e.Rect).Area()*10 < e.Rect.Area()*3 {
+							continue
+						}
+						okSize := abs64(wr.W()-e.Rect.W()) <= 40 && abs64(wr.H()-e.Rect.H()) <= 40
+						if e.Posterior > 0.5 && (wr.W() <= e.Rect.W()-40 && wr.H() <= e.Rect.H()-40) {
+							okSize = true // smaller than before
+						}
+						if e.Posterior < 0.5 && (wr.W() >= e.Rect.W()+40 || wr.H() >= e.Rect.H()+40) && !okSize {
+							okSize = true // larger than before
+						}
+						if okSize {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the window is %dx%d now (was %dx%d)", wr.W(), wr.H(), inst.Rect.W(), inst.Rect.H()), e.MinMs, e.MaxMs, e.ActualMs)
+							break
+						}
+					}
+					continue
+				}
 				if e.Gone && inst != nil && inst.Anchor != nil && inst.Anchor.ProberID == "x11.windows" {
 					// A window the window manager listed is gone when the window
 					// manager no longer shows a window there.
@@ -3422,4 +3520,37 @@ func x11WindowAt(obs *Observation, r Rect) bool {
 		}
 	}
 	return false
+}
+
+// appWindowIDs lists the window manager's ids of the visible application
+// windows (what undo compares before and after an action).
+func appWindowIDs(ws []x11Window) []uint32 {
+	var out []uint32
+	for _, w := range ws {
+		if w.app() && !w.Minimized && w.ID != 0 {
+			out = append(out, w.ID)
+		}
+	}
+	return out
+}
+
+// windowActedOn is the window manager's window that lies over an acted rect.
+func windowActedOn(obs *Observation, r Rect) uint32 {
+	best, bestArea := uint32(0), 0
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() {
+			continue
+		}
+		if a := w.rect().Intersection(r).Area(); a > bestArea {
+			best, bestArea = w.ID, a
+		}
+	}
+	return best
+}
+
+func boolF(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }

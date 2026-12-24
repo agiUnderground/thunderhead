@@ -35,6 +35,8 @@ type Task struct {
 	// PreviousMessage is the request before this one (as the engine read
 	// it): the subject of a follow-up that names none.
 	PreviousMessage string
+	// PreviousTaskID is the task before this one in its session: what "undo" takes back.
+	PreviousTaskID string
 	// Subject is this request as the engine read it (a follow-up completed
 	// with its subject); the host keeps it for the next request.
 	Subject       string

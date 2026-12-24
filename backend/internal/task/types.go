@@ -12,6 +12,7 @@ type Task struct {
 	Message                string             `json:"message"`           // the user's prompt; never replaced by a status reason
 	Subject                string             `json:"subject,omitempty"` // the request as the engine read it (a follow-up completed with its subject)
 	PreviousMessage        string             `json:"-"`                 // the previous request: the subject of a follow-up that names none
+	PreviousTaskID         string             `json:"-"`                 // the task before this one: what "undo" takes back
 	Detail                 string             `json:"detail,omitempty"`  // terminal status reason/summary (why it broke, what happened)
 	Provider               string             `json:"provider,omitempty"`
 	Model                  string             `json:"model,omitempty"`

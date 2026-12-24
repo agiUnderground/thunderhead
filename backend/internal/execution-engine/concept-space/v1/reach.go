@@ -415,6 +415,14 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 				}
 			}
 		}
+		if strings.Contains(cmd, "{installer}") {
+			// Installing: the package is named after the program's command
+			// (firefox, thunar, galculator), not after its description
+			// ("web browser" is not a package).
+			if pkg := launchPackage(r, target); pkg != "" {
+				name = pkg
+			}
+		}
 		if strings.ContainsAny(name, "\"'`$;&|<>") {
 			return "", fmt.Errorf("not a usable name: %q", name)
 		}
@@ -741,4 +749,18 @@ func explicitlyOffscreen(res *Resolution) bool {
 		}
 	}
 	return false
+}
+
+// launchPackage is the name a program's package is installed under: the
+// binary of the first way to start it (firefox, thunar, mousepad).
+func launchPackage(r *Runner, target string) string {
+	for _, c := range r.commandsFor(&Resolution{ConceptID: target, ActOn: target, ActionID: "act.open", ConceptName: target}, Plan{Command: true}) {
+		if strings.Contains(c, "{") {
+			continue
+		}
+		if b := commandBinary(c); b != "" && !strings.ContainsAny(b, "{}") {
+			return b
+		}
+	}
+	return ""
 }
