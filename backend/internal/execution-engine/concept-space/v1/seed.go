@@ -317,6 +317,12 @@ func SeedGraph() *Graph {
 			c.Probers = append(c.Probers, "x11.windows")
 		}
 	}
+	// After every world is seeded (a group re-creates its concepts): the
+	// workspace switcher is read on every full look — it is always there.
+	if c, ok := g.Get("de.workspace-switcher"); ok {
+		c.Probers = []string{"pixel.pager"}
+		c.Salient = true
+	}
 	return g
 }
 
@@ -749,6 +755,12 @@ func seedMoreOfTheWorld(g *Graph) {
 	// What one does with a workspace: go to another one. Its number (1-based)
 	// names it; "another"/"next" is the one after the current.
 	e("workspace", "act.switch-workspace", RelAffords, 0.95, nil)
+	// The switcher in the panel: a row of cells, one per workspace; the cell
+	// of a workspace is clicked to go there (pixel.pager reads the cells).
+	e("desktop.panel", "de.workspace-switcher", RelHasPart, 0.6, map[string]any{"optional": true})
+	e("de.workspace-switcher", "workspace", RelHasPart, 0.9, map[string]any{"count": -1, "note": "one cell per workspace, the current one shaded"})
+	e("de.workspace-switcher", "act.switch-workspace", RelAffords, 0.9, nil)
+	e("act.switch-workspace", "act.click", RelMeans, 0.9, map[string]any{"scope": "workspace", "target": "workspace", "note": "click the cell of the workspace to go to"})
 	e("act.switch-workspace", "command", RelDoneBy, 0.9, map[string]any{"cmd": "wmctrl -s {n} 2>/dev/null || xdotool set_desktop {n}", "note": "the window manager is told which desktop to show (0-based)"})
 	e("act.switch-workspace", "act.key", RelMeans, 0.6, map[string]any{"key": "ctrl+alt+right", "note": "Xfce's shortcut for the next workspace; left for the previous one"})
 	e("workspace", "state.current", RelExpect, 0.8, map[string]any{"after": []string{"act.switch-workspace"}, "minMs": 100, "maxMs": 2000, "spatial": "desktop-current", "note": "the window manager's current desktop is another one"})

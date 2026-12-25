@@ -17,6 +17,7 @@ func registerProbers(s *Space) {
 	r := s.registry
 	r.Register(&panelProber{})
 	r.Register(&panelItemsProber{})
+	r.Register(&pagerProber{})
 	r.Register(&iconProber{})
 	r.Register(&textProber{})
 	r.Register(&regionsProber{})

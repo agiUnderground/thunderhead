@@ -1082,6 +1082,10 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 		return r.cancel(ctx)
 	}
 	cur, n := x11Desktops(obs)
+	cells, currentCell := PagerCells(obs)
+	if cur < 0 && len(cells) > 0 {
+		cur, n = currentCell, len(cells) // no word from the window manager: the switcher's own cells
+	}
 	text := strings.ToLower(r.deps.Request)
 	prev := strings.Contains(text, "prev") || strings.Contains(text, "back") || strings.Contains(text, "last workspace")
 	target := cur + 1
@@ -1113,6 +1117,19 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 		if target == cur {
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("workspace %d of %d is already the current one", cur+1, n))
 		}
+		// The switcher on the panel is the way a person goes about it: the
+		// cell of the workspace is clicked. The window manager is told directly
+		// when there is no switcher or the click did not take.
+		if target < len(cells) && r.deps.Actuator != nil {
+			cell := cells[target]
+			cx, cy := cell.Center()
+			r.event("act", "workspace", "pixel.pager", fmt.Sprintf("go from workspace %d to workspace %d of %d: click cell %d of the workspace switcher at (%d,%d)", cur+1, target+1, n, target+1, cx, cy))
+			_ = r.deps.Actuator.Click(ctx, cx, cy)
+			if r.workspaceNow(ctx, target, len(cells)) {
+				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to workspace %d of %d (clicked it in the workspace switcher)", target+1, n))
+			}
+			r.event("judge", "workspace", "pixel.pager", "the click on the switcher did not change the workspace: telling the window manager instead")
+		}
 		r.event("act", "workspace", "x11.windows", fmt.Sprintf("go from workspace %d to workspace %d of %d: tell the window manager", cur+1, target+1, n))
 		if act := r.raw; act != nil {
 			// wmctrl switches with -s (its -n is not an option in 1.07); xdotool
@@ -1121,15 +1138,8 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 				r.event("judge", "workspace", "", "the window manager could not be told: "+err.Error())
 			}
 		}
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if o := r.observe(ctx, false); o != nil {
-				if now, _ := x11Desktops(o); now == target {
-					r.event("met", "workspace", "x11.windows", fmt.Sprintf("the window manager's current desktop is %d now", target+1), 100, 2000, 0)
-					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to workspace %d of %d", target+1, n))
-				}
-			}
-			sleepCtx(ctx, 150*time.Millisecond)
+		if r.workspaceNow(ctx, target, n) {
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to workspace %d of %d", target+1, n))
 		}
 		return r.fail(ctx, fmt.Sprintf("did not succeed: the current workspace is still %d of %d", cur+1, n))
 	}
@@ -1158,6 +1168,27 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 		sleepCtx(ctx, 150*time.Millisecond)
 	}
 	return r.fail(ctx, "did not succeed: the screen did not change to another workspace")
+}
+
+// workspaceNow waits for the workspace to be the given one: the window
+// manager's current desktop, else the switcher's shaded cell.
+func (r *Runner) workspaceNow(ctx context.Context, target, n int) bool {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if o := r.observe(ctx, false); o != nil {
+			if now, _ := x11Desktops(o); now >= 0 {
+				if now == target {
+					r.event("met", "workspace", "x11.windows", fmt.Sprintf("the window manager's current desktop is %d now", target+1), 100, 2000, 0)
+					return true
+				}
+			} else if _, cur := PagerCells(o); cur == target {
+				r.event("met", "workspace", "pixel.pager", fmt.Sprintf("the switcher shades cell %d as the current workspace now", target+1), 100, 2000, 0)
+				return true
+			}
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+	}
+	return false
 }
 
 func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
