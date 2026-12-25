@@ -1740,6 +1740,13 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			if !inst.Identified || r.wasFailed(inst.Rect) {
 				continue
 			}
+			// An icon on the desktop is never inside a panel: what the
+			// pixels took for the icon there is a launcher (the panel's own
+			// thing), not the thing to drag.
+			if r.s.graph.IsA(inst.ConceptID, "desktop.icon") && !r.s.graph.IsA(inst.ConceptID, "desktop.launcher") && r.coveredByPanel(obs, inst.Rect) {
+				r.event("recognize", inst.ConceptID, "", fmt.Sprintf("%s at %s lies in a panel: a launcher, not the desktop's icon", inst.ConceptName, fmtRect(inst.Rect)))
+				continue
+			}
 			if conceptID == CWindow && r.bogusWindow(obs, inst) {
 				continue
 			}
@@ -2280,6 +2287,20 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
 	met := exitVerified || r.verify(ctx, res, exps, inst, actStart)
 	mistake := ""
+	if !met && (plan.Primitive == "act.click" || plan.Primitive == "act.double-click" || plan.Primitive == "act.right-click" || plan.Primitive == "act.drag") && pointerGrabbed() {
+		// Nothing on screen reacts while another client holds the pointer:
+		// the click went to the holder. The stale grab is ended (a stuck
+		// window manager is replaced — every window stays).
+		r.event("judge", "", "", "the pointer is grabbed by another client: clicks go nowhere; ending the stale grab")
+		if !releasePointerGrab(ctx, r.raw) {
+			de := r.activeDE()
+			r.event("recover", "", "", "the grab holds after Escape: restarting the window manager ("+de+")")
+			restartWindowManager(de)
+			sleepCtx(ctx, 2500*time.Millisecond)
+			r.failed = nil
+		}
+		return false, att
+	}
 	if !met {
 		// A miss is the expected state not being observed; a mistake is an
 		// unwanted state being caused instead (the window the action was for

@@ -96,6 +96,19 @@ func (ev *Evaluator) Evaluate(ctx context.Context, conceptID string, maxAnchors 
 			anchors = append(anchors, ev.obs.Evidence(aid)...)
 		}
 	}
+	// An icon is never smaller than a glyph: what the probers propose for
+	// "icon" at the size of a letter (each glyph of a menu bar is a compact
+	// cluster) would otherwise crowd the real icons out of the candidates
+	// and be dragged in their place.
+	if g.IsA(conceptID, "desktop.icon") || g.HasPartTo(conceptID, "desktop.icon") && conceptID == "desktop.icon" {
+		big := anchors[:0]
+		for _, a := range anchors {
+			if a.Rect.W() >= 24 && a.Rect.H() >= 24 {
+				big = append(big, a)
+			}
+		}
+		anchors = big
+	}
 	anchors = topEvidence(anchors, maxAnchors, 0.2)
 	anchors = dedupeAnchors(anchors)
 

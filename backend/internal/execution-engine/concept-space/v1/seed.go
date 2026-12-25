@@ -1102,6 +1102,9 @@ func seedDesktopWorld(g *Graph) {
 	e("act.open", "act.click", RelMeans, 0.85, nil)
 	e("act.select", "act.click", RelMeans, 0.9, map[string]any{"note": "clicking an item selects it"})
 	e("desktop.icon", "act.select", RelAffords, 0.95, nil)
+	// An icon is carried by its picture or its label: press, move, release.
+	e("desktop.icon", "act.move", RelAffords, 0.9, nil)
+	e("act.move", "act.drag", RelMeans, 0.85, map[string]any{"scope": "desktop.icon", "note": "an icon (its picture or its label) is dragged to where it should be"})
 	e("folder", "act.select", RelAffords, 0.9, nil)
 	e("file", "act.select", RelAffords, 0.9, nil)
 	e("desktop.window", "act.select", RelAffords, 0.85, nil)

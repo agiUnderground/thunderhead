@@ -391,18 +391,20 @@ func containsPhrase(tokens, phrase []string) (int, bool) {
 	return -1, false
 }
 
+// cornerForms are how a corner of the screen is said.
+var cornerForms = map[string][]string{
+	"top-left":     {"top left", "top-left", "upper left", "upper-left", "left top"},
+	"top-right":    {"top right", "top-right", "upper right", "upper-right"},
+	"bottom-left":  {"bottom left", "bottom-left", "lower left", "lower-left"},
+	"bottom-right": {"bottom right", "bottom-right", "lower right", "lower-right"},
+}
+
 // locationOf names the screen region an object is said to be in: a
 // corner, a side, or the middle — only when the request is not a move to
 // it (that is a destination, parsed elsewhere).
 func locationOf(tokens []string) string {
-	corners := map[string][]string{
-		"top-left":     {"top left", "top-left", "upper left", "upper-left", "left top"},
-		"top-right":    {"top right", "top-right", "upper right", "upper-right"},
-		"bottom-left":  {"bottom left", "bottom-left", "lower left", "lower-left"},
-		"bottom-right": {"bottom right", "bottom-right", "lower right", "lower-right"},
-	}
 	joined := strings.Join(tokens, " ")
-	for corner, forms := range corners {
+	for corner, forms := range cornerForms {
 		for _, f := range forms {
 			if strings.Contains(joined, f) {
 				return corner
@@ -429,7 +431,18 @@ func locationOf(tokens []string) string {
 // shift along a direction ("right by 200", "up 50 pixels", "down").
 func destination(tokens []string) map[string]any {
 	out := map[string]any{}
-	if side, ok := towardsSide(strings.Join(tokens, " ")); ok {
+	joined := strings.Join(tokens, " ")
+	// A corner said in two words ("to the bottom right of the screen") is a
+	// corner, not the bare side its first word names.
+	for corner, forms := range cornerForms {
+		for _, f := range forms {
+			if strings.Contains(joined, f) {
+				out["corner"] = corner
+				return out
+			}
+		}
+	}
+	if side, ok := towardsSide(joined); ok {
 		out["corner"] = side + "-center"
 		return out
 	}

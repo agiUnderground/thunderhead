@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"useless-agent/internal/config"
 	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
@@ -34,7 +35,7 @@ func main() {
 		}
 		rn := conceptspace.NewRunner(conceptspace.RunnerDeps{Space: s, Capture: conceptspace.HostCapture, Cursor: conceptspace.HostCursor, Windows: conceptspace.HostWindows, NoSentinel: true})
 		_ = rn.ObserveOnce(context.Background(), "workspace")
-		for _, cid := range []string{"workspace", "de.workspace-switcher"} {
+		for _, cid := range strings.Split(flag.Arg(1), ",") {
 			fmt.Println("==", cid)
 			for _, inst := range rn.InstancesForDebug(cid) {
 				fmt.Println(inst.Rect, "posterior", inst.Posterior, "identified", inst.Identified, "rejected", inst.Rejected, inst.RejectReason)

@@ -1,6 +1,7 @@
 package conceptspace
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -82,4 +83,62 @@ func movePointer(x, y int) error {
 		time.Sleep(30 * time.Millisecond)
 	}
 	return fmt.Errorf("could not move the mouse to (%d,%d): %v", x, y, last)
+}
+
+// pointerGrabbed reports whether another client holds the pointer (an active
+// grab): while one does, every click goes to that client and nothing on
+// screen reacts, though the pointer still moves and keys still work — a
+// window manager left mid-move by an interrupted drag is the usual holder.
+func pointerGrabbed() bool {
+	conn, err := xconn.Shared(*config.Display)
+	if err != nil {
+		return false
+	}
+	screen := xproto.Setup(conn).DefaultScreen(conn)
+	// A momentary grab of our own: success means nobody else holds it.
+	st, err := xproto.GrabPointer(conn, false, screen.Root, 0, xproto.GrabModeAsync, xproto.GrabModeAsync, xproto.Window(0), xproto.CursorNone, xproto.TimeCurrentTime).Reply()
+	if err != nil {
+		return false
+	}
+	if st.Status == xproto.GrabStatusSuccess {
+		_ = xproto.UngrabPointerChecked(conn, xproto.TimeCurrentTime).Check()
+		return false
+	}
+	return true
+}
+
+// releasePointerGrabbed tries what ends a stale grab: Escape and Alt (a
+// window manager's move or resize ends on Escape), then a button release.
+// It reports whether the pointer is free afterwards.
+func releasePointerGrab(ctx context.Context, act Actuator) bool {
+	if act == nil {
+		return !pointerGrabbed()
+	}
+	_ = act.TapKey(ctx, "escape", nil)
+	sleepCtx(ctx, 250*time.Millisecond)
+	if !pointerGrabbed() {
+		return true
+	}
+	_ = act.TapKey(ctx, "alt", nil)
+	sleepCtx(ctx, 150*time.Millisecond)
+	return !pointerGrabbed()
+}
+
+// restartWindowManager replaces the window manager with a fresh instance of
+// itself: a grab held by a stuck one dies with its connection, and every
+// window stays (the new manager adopts them). Only where the desktop's
+// manager is known.
+func restartWindowManager(de string) {
+	cmd := ""
+	switch de {
+	case "xfce":
+		cmd = "xfwm4 --replace"
+	case "kde":
+		cmd = "kwin_x11 --replace"
+	case "gnome", "mate", "cinnamon":
+		return // their shells are the manager: replacing them is not a recovery
+	default:
+		return
+	}
+	_ = HostActuator{}.Run(context.Background(), cmd)
 }

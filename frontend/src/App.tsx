@@ -252,6 +252,19 @@ const App: React.FC = () => {
                 }
               }
 
+              // A task the server no longer lists was running when the engine
+              // went away (the backend restarts on every build): it is
+              // interrupted, not still in progress.
+              const answeredSessions = new Set(wsUpdates.map((u) => u.sessionId));
+              const serverTaskIds = new Set(wsUpdates.flatMap((u) => (Array.isArray(u.serverTasks) ? u.serverTasks : []).map((t: { id?: string }) => t?.id).filter(Boolean)));
+              for (let i = 0; i < mergedTasks.length; i++) {
+                const t = mergedTasks[i];
+                if ((t.status === 'in-progress' || t.status === 'in-the-queue' || t.status === 'paused') && answeredSessions.has(t.sessionId) && !serverTaskIds.has(t.id)) {
+                  mergedTasks[i] = { ...t, status: 'broken', completedAt: Date.now() };
+                  changed = true;
+                }
+              }
+
               return changed ? { ...ws, tasks: mergedTasks } : ws;
             })
           );

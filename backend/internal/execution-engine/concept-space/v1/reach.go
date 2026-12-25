@@ -814,10 +814,16 @@ func (r *Runner) dragExpectation(res *Resolution, plan Plan, inst *Instance) *Ex
 		expected.X1 += tx - gx
 		expected.Y1 += ty - gy
 	}
-	if c, ok := r.s.graph.Get(CWindow); ok {
-		return &ExpectationState{ConceptID: CWindow, ConceptName: c.Name, Relation: "at-rect", Rect: expected, MinMs: 200, MaxMs: 3500}
+	// What must be at the expected place is the thing that was dragged: a
+	// window, or the icon itself ("drag the home icon to the bottom right":
+	// a tooltip appearing under the pointer is not the icon moving).
+	if r.s.graph.IsA(inst.ConceptID, CWindow) || inst.ConceptID == CWindow {
+		if c, ok := r.s.graph.Get(CWindow); ok {
+			return &ExpectationState{ConceptID: CWindow, ConceptName: c.Name, Relation: "at-rect", Rect: expected, MinMs: 200, MaxMs: 3500}
+		}
+		return &ExpectationState{ConceptID: CWindow, ConceptName: "window", Relation: "at-rect", Rect: expected, MinMs: 200, MaxMs: 3500}
 	}
-	return &ExpectationState{ConceptID: CWindow, ConceptName: "window", Relation: "at-rect", Rect: expected, MinMs: 200, MaxMs: 3500}
+	return &ExpectationState{ConceptID: inst.ConceptID, ConceptName: inst.ConceptName, Relation: "at-rect", Rect: expected, MinMs: 300, MaxMs: 3500}
 }
 
 // namesCmd reports whether the request names this command's program.
