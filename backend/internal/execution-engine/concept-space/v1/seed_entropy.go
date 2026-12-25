@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"strconv"
+	"strings"
 )
 
 // ---- What visual concepts approximate: entropy and size --------------------------
@@ -124,8 +125,12 @@ func seedEntropyAndStructure(g *Graph) {
 		if _, ok := g.concepts[id]; ok {
 			return id
 		}
-		name := "glyph " + string(r)
-		desc := "the written form of " + string(r)
+		name, desc := "glyph "+string(r), "the written form of "+string(r)
+		if r >= '0' && r <= '9' {
+			name, desc = "digit "+string(r), "the written digit "+string(r)
+		} else if strings.ContainsRune("+-*/=.(),%×÷−", r) {
+			name, desc = "sign "+string(r), "the written sign "+string(r)
+		}
 		var opts []conceptOpt
 		if rg, ok := byRune[r]; ok {
 			opts = append(opts, entropyOf(rg.Spatial, 0.25), geometryOf(max(2, rg.W-2), rg.W+6, max(4, rg.H-3), scaleRef(rg.H, 48)+6, aspectOf(rg.W, rg.H)),
@@ -134,6 +139,15 @@ func seedEntropyAndStructure(g *Graph) {
 			opts = append(opts, entropyOf(0.9, 0.2), geometryOf(3, 48, 5, 52, 0.6))
 		}
 		add(id, name, desc, KindSymbol, append(opts, aliases(string(r)), assumed(0.5), hidden(), attr("glyph", string(r)))...)
+		if r >= '0' && r <= '9' || strings.ContainsRune("+-*/=.(),%×÷−", r) {
+			// A digit or an operator read on screen is a thing to show: the
+			// written 7 is labelled as the written 7 (the key it sits in is
+			// another thing, the digit button).
+			if c, ok := g.concepts[id]; ok {
+				c.Hidden, c.Salient = false, true
+				c.Probers = append(c.Probers, "pixel.letters")
+			}
+		}
 		if r >= '0' && r <= '9' {
 			e(id, "digit", RelIsA, 0.95, nil)
 		}

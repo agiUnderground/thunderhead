@@ -1610,13 +1610,14 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// they never push windows and buttons out of it.
 	// The dock's launchers are "launcher" and "icon" at once: one label per
 	// thing (the launcher names it; the icon under it is the same thing).
-	onScreen = dropSameRect(onScreen, "desktop.icon", "de.launcher")
+	onScreen = dedupeKinds(onScreen)
+	onScreen = dropSameRect(onScreen, "desktop.icon", "desktop.launcher")
 	onScreen = dropSameRect(onScreen, CPanelButton, CApplicationsButton)
-	onScreen = dropSameRect(onScreen, CPanelButton, "de.launcher")
+	onScreen = dropSameRect(onScreen, CPanelButton, "desktop.launcher")
 	onScreen = capKind(onScreen, "desktop.label", 4)
 	onScreen = capKind(onScreen, "desktop.icon", 6)
 	onScreen = capKind(onScreen, CPanelButton, 4)
-	onScreen = capKind(onScreen, "de.launcher", 6)
+	onScreen = capKind(onScreen, "desktop.launcher", 6)
 	onScreen = capKind(onScreen, "desktop.panel", 3)
 	onScreen = capKind(onScreen, "desktop.cursor", 1)
 	onScreen = capKind(onScreen, "background", 1)
@@ -1644,8 +1645,10 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	}
 	r.ep.OnScreen = onScreen
 	r.s.SetSeenOnScreen(onScreen)
-	// The digit buttons the letter reader did not read are placed by the
+	// Keys are the buttons around their digits (all probers have run now);
+	// the digit buttons the letter reader did not read are placed by the
 	// pad's layout from the ones it did.
+	r.s.padKeysFromDigits(obs)
 	r.s.inferPadDigits(obs)
 	r.s.Memory().SyncObservation(obs.At, r.seen, r.s.graph)
 	if spike {
@@ -1654,6 +1657,27 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	if r.ep.Target != nil {
 		r.evaluateTarget(obs, r.ep.Target.ConceptID)
 	}
+}
+
+// dedupeKinds keeps one instance per concept per place (the same key seen
+// on consecutive frames is one key, not three): the most posterior one.
+func dedupeKinds(list []*Instance) []*Instance {
+	out := make([]*Instance, 0, len(list))
+	for _, inst := range list {
+		dup := -1
+		for i, o := range out {
+			if o.ConceptID == inst.ConceptID && o.Rect.IoU(inst.Rect) >= 0.6 {
+				dup = i
+				break
+			}
+		}
+		if dup < 0 {
+			out = append(out, inst)
+		} else if inst.Posterior > out[dup].Posterior || inst.Confirmations > out[dup].Confirmations {
+			out[dup] = inst
+		}
+	}
+	return out
 }
 
 // dropSameRect drops the instances of a concept that lie on the same thing

@@ -190,7 +190,7 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 	// name is evidence for (a program named in a menu entry is the entry).
 	holders := func(label Rect) *Evidence {
 		var best *Evidence
-		for _, cid := range []string{"desktop.panel-button", CApplicationsButton, "desktop.launcher", CIcon, "desktop.window-header", "desktop.button"} {
+		for _, cid := range []string{"desktop.panel-button", CApplicationsButton, "desktop.launcher", CIcon, "desktop.press-button", "desktop.window-header", "desktop.button"} {
 			for _, h := range obs.Evidence(cid) {
 				if h.Rect.ContainsRect(label) && h.Rect.Area() >= label.Area() && h.Rect.Area() <= label.Area()*40 && (best == nil || h.Rect.Area() < best.Rect.Area()) {
 					best = h
@@ -221,6 +221,29 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		// rate is low), so a good reading of the word is strong confidence.
 		conf := round(clamp(0.55+0.5*m.Score, 0, 0.98), 2)
 		rect, details := r, map[string]any{"static": true, "text": rd.Text, "alias": m.Alias, "match": m.Score, "named": true, "contentRect": rectDetails(r)}
+		isKey := strings.HasPrefix(c.ID, "desktop.button-digit-") || strings.HasPrefix(c.ID, "desktop.button-op-")
+		if isKey {
+			// A digit is a digit and a key is a key: the glyph read here is the
+			// symbol (the written 7) at its own box; the key — the button the
+			// digit sits in — is a rectangle the pad's layout gives (a cell of
+			// the grid, the button the pixels found around the digit), and is
+			// named when that rectangle is known.
+			if sym := symbolConceptFor(scope.Space.graph, rd.Text); sym != "" {
+				out = append(out, &Evidence{ConceptID: sym, ProberID: p.ID(), Conf: round(clamp(0.55+0.5*m.Score, 0, 0.98), 2), Rect: r, At: time.Now(),
+					Details: map[string]any{"static": true, "text": rd.Text, "glyph": rd.Text, "named": true, "contentRect": rectDetails(r)}})
+			}
+			var key Rect
+			if h := holders(r); h != nil && h.Rect.W() >= r.W()+6 && h.Rect.H() >= r.H()+4 && h.Rect.W() <= max(60, r.H()*5) {
+				key = h.Rect
+			} else if cell, ok := scope.Space.padCellAround(obs, r); ok && cell.W() >= 24 && cell.H() >= 18 {
+				key = cell
+			}
+			if !key.Empty() {
+				out = append(out, &Evidence{ConceptID: c.ID, ProberID: p.ID(), Conf: conf, Rect: key, At: time.Now(),
+					Details: map[string]any{"static": true, "text": rd.Text, "alias": m.Alias, "match": m.Score, "named": true, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(r)}})
+			}
+			continue
+		}
 		if h := holders(r); h != nil {
 			// The thing named is the holder: it keeps the holder's form
 			// (its shape is a rectangle, as the holder's prober saw it).
@@ -3113,7 +3136,6 @@ func growToInk(px *Pixels, r Rect, ground rgb) Rect {
 	return r
 }
 
-
 // allDigits tells whether a reading is a number (digits, a sign, a point).
 func allDigits(text string) bool {
 	n := 0
@@ -3165,21 +3187,23 @@ func growBox(px *Pixels, r Rect, bg rgb) (Rect, bool) {
 // glyph is a digit or an operator, and is read by its masks.
 func labelWhereDigitsAreExpected(obs *Observation, r Rect) bool {
 	cx, cy := r.Center()
-	for _, cid := range []string{"desktop.number-pad", "desktop.calculator", "app.calculator"} {
+	for _, cid := range []string{"desktop.number-pad"} {
 		for _, e := range obs.Evidence(cid) {
 			if e.Conf >= 0.5 && e.Rect.ContainsPoint(cx, cy) {
 				return true
 			}
 		}
 	}
+	// Else a calculator's lower part: below the display (the share the
+	// concept space gives it) the keys show digits and operators; above it
+	// are the menu and the toolbar, which show letters.
 	for _, w := range x11WindowsOf(obs) {
 		if w.app() && strings.Contains(strings.ToLower(w.Title+" "+w.Class+" "+w.Instance), "calc") && w.rect().ContainsPoint(cx, cy) {
-			return true
+			return cy > w.Y+34+int(float64(w.Height)*0.5)
 		}
 	}
 	return false
 }
-
 
 // glyphConfidence is the mean confidence of a reading's glyphs.
 func glyphConfidence(words [][]glyphItem) float64 {
@@ -3196,4 +3220,20 @@ func glyphConfidence(words [][]glyphItem) float64 {
 		return 0
 	}
 	return clamp(sum/float64(n), 0, 1)
+}
+
+// symbolConceptFor is the glyph concept of a read text (the written "7",
+// "+"): a symbol concept whose alias is the text.
+func symbolConceptFor(g *Graph, text string) string {
+	for _, c := range g.Concepts() {
+		if !strings.HasPrefix(c.ID, "symbol.") {
+			continue
+		}
+		for _, a := range c.Aliases {
+			if a == text {
+				return c.ID
+			}
+		}
+	}
+	return ""
 }

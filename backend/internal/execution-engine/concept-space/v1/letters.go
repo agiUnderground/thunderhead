@@ -927,7 +927,7 @@ type lineReader struct {
 	px     *Pixels
 	m      lineMetrics
 	bg     rgb
-	digits bool // where digits are expected (a number pad): small glyphs are read by their masks
+	digits bool               // where digits are expected (a number pad): small glyphs are read by their masks
 	cache  map[Rect]glyphItem // by raw box
 }
 

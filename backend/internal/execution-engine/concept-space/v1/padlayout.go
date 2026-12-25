@@ -15,6 +15,103 @@ import (
 // padCell is a digit's place in the pad: row, column.
 var padCell = map[int][2]int{7: {0, 0}, 8: {0, 1}, 9: {0, 2}, 4: {1, 0}, 5: {1, 1}, 6: {1, 2}, 1: {2, 0}, 2: {2, 1}, 3: {2, 2}, 0: {3, 0}}
 
+// padKeysFromDigits names the keys of a calculator's pad once every prober
+// ran: the glyphs were read as symbols (the written 7 at its own box); a key
+// is the button around its digit — the button the pixels found around it, else
+// a cell of the pad's grid (its pitch from the digits read) — and it gets the
+// digit's button concept at that rectangle. The digit and the key are two
+// things, two labels.
+func (s *Space) padKeysFromDigits(obs *Observation) {
+	var buttons []*Evidence
+	for _, cid := range []string{"desktop.press-button", "desktop.button"} {
+		buttons = append(buttons, obs.evidenceAll(cid)...)
+	}
+	// The pitch of the pad's grid from the digit glyphs' centres.
+	var xs, ys []int
+	for d := 0; d <= 9; d++ {
+		for _, sym := range obs.evidenceAll(symbolDigitID(d)) {
+			x, y := sym.Rect.Center()
+			xs, ys = append(xs, x), append(ys, y)
+		}
+	}
+	pitch := func(v []int) int {
+		best, bestN := 0, 0
+		count := map[int]int{}
+		for i := 1; i < len(v); i++ {
+			for j := 0; j < i; j++ {
+				d := v[i] - v[j]
+				if d >= 20 && d <= 120 {
+					count[d]++
+					if count[d] > bestN {
+						best, bestN = d, count[d]
+					}
+				}
+			}
+		}
+		return best
+	}
+	px, py := pitch(xs), pitch(ys)
+	now := time.Now()
+	for d := 0; d <= 9; d++ {
+		btn := "desktop.button-digit-" + itoa(d)
+		for _, sym := range obs.evidenceAll(symbolDigitID(d)) {
+			cx, cy := sym.Rect.Center()
+			// Already named as a key around there.
+			named := false
+			for _, e := range obs.evidenceAll(btn) {
+				if e.Rect.ContainsPoint(cx, cy) && e.Rect.W() >= 24 {
+					named = true
+					break
+				}
+			}
+			if named {
+				continue
+			}
+			var key Rect
+			for _, b := range buttons {
+				if b.Rect.ContainsRect(sym.Rect) && b.Rect.W() >= 24 && b.Rect.W() <= 120 && b.Rect.H() >= 18 && b.Rect.H() <= 90 {
+					key = b.Rect
+					break
+				}
+			}
+			note := "the key: the button the pixels found around the digit"
+			if key.Empty() && px > 0 && py > 0 {
+				bw, bh := px*85/100, py*85/100
+				key = Rect{X0: cx - bw/2, Y0: cy - bh/2, X1: cx - bw/2 + bw, Y1: cy - bh/2 + bh}
+				note = "the key: a cell of the number pad's grid around the digit"
+			}
+			if key.Empty() {
+				continue
+			}
+			text := itoa(d)
+			if t := sym.DetailString("text"); t != "" {
+				text = t
+			}
+			obs.Add(&Evidence{ConceptID: btn, ProberID: "pixel.pad-layout", Conf: round(0.6+0.3*sym.Conf, 2), Rect: key, At: now,
+				Details: map[string]any{"static": true, "text": text, "alias": text, "match": sym.Conf, "named": true, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(sym.Rect), "note": note}})
+		}
+	}
+	// Keys already named with a glyph-sized rectangle get the key's rectangle.
+	for d := 0; d <= 9; d++ {
+		for _, e := range obs.evidenceAll("desktop.button-digit-" + itoa(d)) {
+			if e.Rect.W() >= 24 && e.Rect.H() >= 18 {
+				continue
+			}
+			cx, cy := e.Rect.Center()
+			for _, b := range buttons {
+				if b.Rect.ContainsRect(e.Rect) && b.Rect.W() >= 24 && b.Rect.W() <= 120 && b.Rect.H() >= 18 && b.Rect.H() <= 90 {
+					e.Rect = b.Rect
+					e.Details["contentRect"] = rectDetails(Rect{X0: cx - 3, Y0: cy - 5, X1: cx + 4, Y1: cy + 5})
+					break
+				}
+			}
+		}
+	}
+}
+
+// symbolDigitID is the glyph concept of a digit.
+func symbolDigitID(d int) string { return "symbol.digit-" + itoa(d) }
+
 // inferPadDigits completes the digit buttons of every calculator on screen
 // from the ones the letter reader read, through the pad's layout.
 func (s *Space) inferPadDigits(obs *Observation) {
@@ -154,3 +251,39 @@ func itoa(v int) string {
 
 func centerX(r Rect) int { return (r.X0 + r.X1) / 2 }
 func centerY(r Rect) int { return (r.Y0 + r.Y1) / 2 }
+
+// padCellAround is the key around a digit glyph: from the pad's layout as it
+// was read around it (the keys' size, else the grid's pitch), a rectangle of
+// a key's size centred on the glyph.
+func (s *Space) padCellAround(obs *Observation, glyph Rect) (Rect, bool) {
+	cx, cy := glyph.Center()
+	var xs, ys []int
+	for d := 0; d <= 9; d++ {
+		for _, e := range obs.evidenceAll("desktop.button-digit-" + itoa(d)) {
+			x, y := e.Rect.Center()
+			xs, ys = append(xs, x), append(ys, y)
+		}
+	}
+	pitch := func(v []int) int {
+		best, bestN := 0, 0
+		count := map[int]int{}
+		for i := 1; i < len(v); i++ {
+			for j := 0; j < i; j++ {
+				d := v[i] - v[j]
+				if d >= 20 && d <= 120 {
+					count[d]++
+					if count[d] > bestN {
+						best, bestN = d, count[d]
+					}
+				}
+			}
+		}
+		return best
+	}
+	px, py := pitch(xs), pitch(ys)
+	if px == 0 || py == 0 {
+		return Rect{}, false
+	}
+	bw, bh := px*80/100, py*80/100
+	return Rect{X0: cx - bw/2, Y0: cy - bh/2, X1: cx - bw/2 + bw, Y1: cy - bh/2 + bh}, true
+}

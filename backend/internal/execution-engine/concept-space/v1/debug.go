@@ -762,7 +762,10 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	// cellsFree: the stack's own cells must be free (bare and untaken); the
 	// ring around it must be bare too — or hold the cluster's own objects
 	// (a stack right above the dock touches the dock, which is what it labels).
-	var ringTolerated Rect
+	// A ring cell that is not bare may still hold one of the cluster's own
+	// small things (a stack right above the dock touches the dock): never a
+	// big thing (a window), so a stack never sits on a window.
+	var ringTolerated []Rect
 	cellsFree := func(x0, y0, x1, y1 int) bool {
 		if x0 < 0 || y0 < 0 || x1 > gw || y1 > gh {
 			return false
@@ -772,9 +775,18 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 				if free[gy*gw+gx] {
 					continue
 				}
-				cell := Rect{X0: gx * cs, Y0: gy * cs, X1: gx*cs + cs, Y1: gy*cs + cs}
-				if !bareCell[gy*gw+gx] && cell.Overlaps(ringTolerated) {
-					continue
+				if !bareCell[gy*gw+gx] {
+					cell := Rect{X0: gx * cs, Y0: gy * cs, X1: gx*cs + cs, Y1: gy*cs + cs}
+					tolerated := false
+					for _, t := range ringTolerated {
+						if t.Area() <= w*h/100 && cell.Overlaps(t) {
+							tolerated = true
+							break
+						}
+					}
+					if tolerated {
+						continue
+					}
 				}
 				return false
 			}
@@ -832,7 +844,10 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	bestBlock := func(c *cluster, n int) (block, bool) {
 		best, bestD := block{}, 0.0
 		found := false
-		ringTolerated = Rect{X0: c.x0, Y0: c.y0, X1: c.x1, Y1: c.y1}
+		ringTolerated = ringTolerated[:0]
+		for _, it := range c.items {
+			ringTolerated = append(ringTolerated, scaledRect(it.inst.Rect, w, h))
+		}
 		for sx := 0; sx+cw <= gw; sx++ {
 			for sy := 1; sy+n <= gh-1; sy++ {
 				if !cellsFree(sx-1, sy-1, sx+cw+1, sy+n+1) {

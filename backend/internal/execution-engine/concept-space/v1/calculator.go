@@ -13,8 +13,8 @@ import (
 // on every calculator the window manager names.
 type calculatorPartsProber struct{}
 
-func (calculatorPartsProber) ID() string     { return "pixel.calculator-parts" }
-func (calculatorPartsProber) Kind() string   { return "pixel" }
+func (calculatorPartsProber) ID() string      { return "pixel.calculator-parts" }
+func (calculatorPartsProber) Kind() string    { return "pixel" }
 func (calculatorPartsProber) Needs() []string { return []string{"desktop.calculator"} }
 func (calculatorPartsProber) Desc() string {
 	return "Proposes the calculator's display where the concept space puts it: the upper part of a calculator's window, above its number pad."
@@ -97,6 +97,14 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 			box = inner
 		}
 		now := time.Now()
+		// The number pad is the rest of the window below the display: where
+		// digits are what the keys show (above it, the menu and the toolbar
+		// show letters).
+		padBox := Rect{X0: win.X0 + 6, Y0: min(win.Y1-20, box.Y1+4), X1: win.X1 - 6, Y1: win.Y1 - 6}.Clamp(obs.W, obs.H)
+		if padBox.H() >= 24 {
+			out = append(out, &Evidence{ConceptID: "desktop.number-pad", ProberID: p.ID(), Conf: 0.8, Rect: padBox, At: now,
+				Details: map[string]any{"static": true, "shape": "rectangle", "shapeConf": 0.7, "contentRect": rectDetails(padBox), "note": "the calculator's part below its display: the keys"}})
+		}
 		out = append(out, &Evidence{ConceptID: "calc.display", ProberID: p.ID(), Conf: conf, Rect: box, At: now,
 			Details: map[string]any{"static": true, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(box), "note": note, "via": "desktop.calculator"}})
 	}
