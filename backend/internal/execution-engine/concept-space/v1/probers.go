@@ -1827,8 +1827,44 @@ func (p headerButtonsProber) Probe(ctx context.Context, obs *Observation, px *Pi
 func slotButtons(px *Pixels, hr Rect) []*Evidence {
 	h := hr.H()
 	w := max(14, h)
+	// The button width is the spacing of the glyphs at the right end (themes
+	// differ: 23 px on Xfce's Greybird, the header height on others), and the
+	// close button is where the rightmost glyph is.
+	{
+		sp := px.stripProfileTol(hr, 24)
+		segs := px.segments(sp, 2)
+		var xs []int
+		for _, sg := range segs {
+			if sg.X1-sg.X0+1 >= 5 && sg.X1-sg.X0+1 <= w+8 && sg.X0 >= hr.X0+hr.W()*55/100 {
+				xs = append(xs, (sg.X0+sg.X1)/2)
+			}
+		}
+		if len(xs) >= 2 {
+			sort.Ints(xs)
+			deltas := map[int]int{}
+			for i := 1; i < len(xs); i++ {
+				d := xs[i] - xs[i-1]
+				if d >= 12 && d <= h+12 {
+					deltas[d]++
+				}
+			}
+			bestD, bestN := 0, 0
+			for d, n := range deltas {
+				if n > bestN || (n == bestN && d < bestD) {
+					bestD, bestN = d, n
+				}
+			}
+			if bestD > 0 {
+				w = bestD
+			}
+		}
+	}
 	if hr.W() < 3*w {
 		return nil
+	}
+	right := hr.X1
+	if right -= 0; right > hr.X1 {
+		right = hr.X1
 	}
 	ground := px.RectEstimate(Rect{X0: hr.X0 + 8, Y0: hr.Y0 + 2, X1: hr.X0 + hr.W()/2, Y1: hr.Y1 - 2}, 24, 24).Color
 	names := []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"}
