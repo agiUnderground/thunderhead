@@ -3,11 +3,14 @@ package conceptspace
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"useless-agent/internal/config"
 	executionengine "useless-agent/internal/execution-engine"
 )
 
@@ -22,12 +25,31 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind  string `json:"kind"`  // time | count | exists | where | what
+	Kind  string `json:"kind"`  // time | count | exists | where | what | fact
 	About string `json:"about"` // concept the question is about ("" = the desktop)
 }
 
+// factQuestions names the fact a question asks for by its words: a concept of
+// the concept space whose value the engine knows how to read (its done-by
+// command). The words are matched longest first.
+var factQuestions = []struct {
+	words *regexp.Regexp
+	id    string
+}{
+	{regexp.MustCompile(`\b(kernel|linux)\b.*\b(version|release)\b|\bversion\b.*\b(kernel|linux)\b`), "os.kernel-version"},
+	{regexp.MustCompile(`\b(operating system|os|distribution|distro|linux)\b.*\b(version|name|is (this|it))\b|\b(what|which)\s+(os|operating system|distribution|distro|linux)\b|\b(name of the|which) (distribution|distro)\b`), "os.name"},
+	{regexp.MustCompile(`\b(kernel|linux)\b`), "os.name"},
+	{regexp.MustCompile(`\b(uptime|how long .*(running|up)|running since|since when)\b`), "os.uptime"},
+	{regexp.MustCompile(`\b(ip|network)\b.*\b(address|addr)\b|\b(my|lan|local) ip\b|\bip\b`), "os.ip"},
+	{regexp.MustCompile(`\b(memory|ram)\b`), "os.memory"},
+	{regexp.MustCompile(`\b(disk|storage|free space|hard drive|ssd)\b`), "os.disk"},
+	{regexp.MustCompile(`\b(cpu|processor|cores?)\b`), "os.cpu"},
+	{regexp.MustCompile(`\b(host|computer|machine) ?name\b|\bhostname\b`), "os.hostname"},
+	{regexp.MustCompile(`\b(who am i|which user|user ?name|logged in|current user|what user)\b`), "os.user"},
+}
+
 var (
-	questionStart   = regexp.MustCompile(`^(what|which|how many|how much|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
+	questionStart   = regexp.MustCompile(`^(what|which|how many|how much|how long|how big|how old|how fast|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
 	timeWords       = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
 	countWords      = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
 	existsWords     = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
@@ -51,6 +73,14 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 		return nil
 	}
 	q := &Question{About: conceptID}
+	// A fact about the computer ("which version of kernel this system is
+	// using?"): the concept asked for is the fact, wherever the tokenizer
+	// put the other words.
+	for _, f := range factQuestions {
+		if f.words.MatchString(t) && !strings.Contains(t, "window") {
+			return &Question{Kind: "fact", About: f.id}
+		}
+	}
 	switch {
 	case timeWords.MatchString(t) && (countWords.MatchString(t) == false || strings.Contains(t, "time")):
 		q.Kind = "time"
@@ -165,6 +195,8 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.existsAnswer(ctx, res, q)
 	case "where":
 		text = r.whereAnswer(ctx, res, q)
+	case "fact":
+		text = r.factAnswer(ctx, q)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}
@@ -175,6 +207,45 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text += " (" + shown + ")"
 	}
 	return r.finish(executionengine.StatusCompleted, text)
+}
+
+// factAnswer reads a fact about the computer: the concept's own edge says
+// which command prints the value; it is run and its output reported.
+func (r *Runner) factAnswer(ctx context.Context, q *Question) string {
+	c, ok := r.s.graph.Get(q.About)
+	if !ok {
+		return ""
+	}
+	for _, e := range r.s.graph.Out(q.About, RelDoneBy) {
+		cmd := e.MetaString("cmd")
+		if cmd == "" {
+			continue
+		}
+		r.event("act", q.About, "", "read the value: run `"+cmd+"` on this computer")
+		r.subtask(3, "Read the "+c.Name, true, nil)
+		act := r.deps.Actuator
+		if r.raw != nil {
+			act = r.raw // not the stepping wrapper: reading a value is not a step on the screen
+		}
+		rd, can := act.(interface {
+			Read(ctx context.Context, command string) (string, error)
+		})
+		if !can {
+			return ""
+		}
+		out, err := rd.Read(ctx, cmd)
+		if err != nil {
+			r.event("judge", q.About, "", "the command failed: "+err.Error())
+			continue
+		}
+		value := strings.Join(strings.Fields(strings.TrimSpace(out)), " ")
+		if value == "" {
+			continue
+		}
+		r.event("met", q.About, "", "the "+c.Name+" is "+value)
+		return fmt.Sprintf("The %s is %s.", c.Name, value)
+	}
+	return ""
 }
 
 func aboutSuffix(r *Runner, id string) string {
@@ -462,4 +533,21 @@ func (r *Runner) whatAnswer(ctx context.Context, res *Resolution) string {
 		parts = append(parts, fmt.Sprintf("%s ×%d", n, counts[n]))
 	}
 	return "On screen: " + strings.Join(parts, ", ") + "."
+}
+
+// Read runs a command to completion and returns its output (how a fact about
+// the computer is read: `uname -r`, `hostname`, `free -h`).
+func (HostActuator) Read(ctx context.Context, command string) (string, error) {
+	sessionEnvOnce.Do(func() {
+		if addr := sessionBusAddress(); addr != "" {
+			_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
+		}
+	})
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Env = append(os.Environ(), "DISPLAY="+*config.Display)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s: %v: %s", command, err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
 }

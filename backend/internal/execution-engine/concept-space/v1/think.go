@@ -1161,7 +1161,7 @@ func uncoveredPoint(r Rect, all []x11Window, self uint32) (int, int, bool) {
 	// A dense grid, right to left (a window partly under another usually
 	// shows on its right and lower side), the title band first — but not the
 	// band's right end (the window buttons: a click there shades or closes
-		// the window instead of focusing it) nor its left end (the icon).
+	// the window instead of focusing it) nor its left end (the icon).
 	for fy := 0; fy <= 12; fy++ {
 		for fx := 12; fx >= 1; fx-- {
 			x := r.X0 + r.W()*fx/13

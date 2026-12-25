@@ -63,7 +63,10 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	} else {
 		effective = strings.TrimSpace(request + " " + subject)
 	}
-	_, hasWhere := own.Params["where"].(string)
+	hasWhere := own != nil
+	if own != nil {
+		_, hasWhere = own.Params["where"].(string)
+	}
 	if where != "" && !hasWhere {
 		effective = strings.TrimSpace(effective + " on the " + where)
 	}

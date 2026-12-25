@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"log"
+	"runtime"
 	"sync"
 	"time"
 
@@ -667,6 +668,10 @@ func runTask(t *Task) {
 func runEngineSafely(engine executionengine.Engine, ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			// The stack goes to the log: where it broke is the first thing needed.
+			buf := make([]byte, 16<<10)
+			n := runtime.Stack(buf, false)
+			log.Printf("execution engine panicked: %v\n%s", r, buf[:n])
 			err = fmt.Errorf("execution engine panicked: %v", r)
 		}
 	}()

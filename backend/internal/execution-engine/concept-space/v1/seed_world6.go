@@ -80,6 +80,38 @@ func seedTheWorld6(g *Graph) {
 	g.AddEdge("act.lock", "command", RelDoneBy, 0.85, map[string]any{"cmd": "loginctl lock-session", "action": "act.lock"})
 	g.AddEdge("act.lock", "command", RelDoneBy, 0.7, map[string]any{"cmd": "xdg-screensaver lock", "action": "act.lock"})
 
+	// 2b. Facts about this computer a question may ask for: each is a value the
+	// concept space knows how to read (the command that prints it), so the
+	// engine does not need to be told what "kernel version" means or how to
+	// get it — the concept's own edge says so.
+	facts := []struct {
+		id, name, desc, cmd string
+		aliases             []string
+	}{
+		{"os.kernel-version", "kernel version", "the version of the kernel this system is running", "uname -r", []string{"kernel version", "version of kernel", "version of the kernel", "kernel release"}},
+		{"os.name", "operating system", "the operating system this computer runs (its distribution and version)", ". /etc/os-release 2>/dev/null && printf '%s' \"$PRETTY_NAME\" || uname -s", []string{"operating system", "os name", "distribution", "distro", "which os", "what os", "linux version", "system version"}},
+		{"os.hostname", "hostname", "this computer's name on the network", "hostname", []string{"hostname", "computer name", "machine name"}},
+		{"os.uptime", "uptime", "how long the system has been running since its last start", "uptime -p 2>/dev/null || uptime", []string{"uptime", "how long the system has been running", "running since", "since when is the system running"}},
+		{"os.ip", "IP address", "the network address of this computer", "hostname -I 2>/dev/null || ip -4 -o addr show scope global | awk '{print $4}'", []string{"ip address", "ip", "network address", "my ip", "lan address"}},
+		{"os.memory", "memory", "the RAM of this computer and how much of it is in use", "free -g | awk 'NR==2 {printf \"%d GiB in total, %d GiB in use, %d GiB available\", $2, $3, $7}'", []string{"memory", "ram", "how much memory", "how much ram", "memory usage"}},
+		{"os.disk", "disk space", "the storage of this computer and how much of it is free", "df -h / | awk 'NR==2 {printf \"%s in total, %s used, %s free\", $2, $3, $4}'", []string{"disk space", "disk", "storage", "free space", "how much disk", "disk usage"}},
+		{"os.cpu", "processor", "the CPU of this computer and its number of cores", "printf '%s cores; ' \"$(nproc)\"; grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'", []string{"cpu", "processor", "cores", "how many cores", "number of cores"}},
+		{"os.user", "user", "the user account logged in", "whoami", []string{"user", "username", "who am i", "which user", "current user"}},
+	}
+	for _, f := range facts {
+		add(f.id, f.name, f.desc, KindAbstract, "value", f.aliases...)
+		g.AddEdge(f.id, "command", RelDoneBy, 0.9, map[string]any{"cmd": f.cmd, "action": "fact", "note": "the value is read by running this command and taking its output"})
+	}
+	if _, ok := g.Get("os.kernel"); ok {
+		g.AddEdge("os.kernel", "os.kernel-version", RelHasPart, 0.8, map[string]any{"note": "a kernel has a version"})
+	}
+	if _, ok := g.Get("computer"); ok {
+		for _, id := range []string{"os.name", "os.hostname", "os.uptime", "os.ip", "os.memory", "os.disk", "os.cpu", "os.user"} {
+			g.AddEdge("computer", id, RelHasPart, 0.7, nil)
+		}
+	}
+	g.AddEdge("os.name", "os.kernel-version", RelHasPart, 0.6, map[string]any{"optional": true, "note": "an operating system ships a kernel version"})
+
 	// 3. Popular Linux desktop & CLI programs with real executable commands so
 	// backward planning and local pre-flight installation probing work cleanly.
 	programs := []struct {

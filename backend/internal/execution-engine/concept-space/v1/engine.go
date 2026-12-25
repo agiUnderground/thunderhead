@@ -63,7 +63,9 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	}
 	// A follow-up ("close it", "maximize", "make it bigger", "again") names
 	// no subject: it is what the previous request was about.
-	if task.PreviousMessage != "" && task.PreviousMessage != request {
+	// A question is never completed with the previous subject: it asks about
+	// what it names ("which user is logged in?" is not about the last window).
+	if task.PreviousMessage != "" && task.PreviousMessage != request && parseQuestion(request, "", "") == nil {
 		if effective, ok := CompleteFollowup(s.graph, request, task.PreviousMessage); ok {
 			logf("follow-up %q read as %q (subject from the previous request)", request, effective)
 			request = effective
@@ -597,6 +599,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.setPhase(PhaseResolve)
 	r.subtask(1, "Resolve request → target concept", true, nil)
 	res := r.resolve(ctx)
+	// A question about a fact of the computer ("which version of kernel…?")
+	// is read, not resolved as an action on the words ("logged in" is not
+	// "unlock"): the fact concept is the target and its question the way.
+	if q := parseQuestion(r.deps.Request, "", ""); q != nil && q.Kind == "fact" {
+		name := q.About
+		if c, ok := r.s.graph.Get(q.About); ok {
+			name = c.Name
+		}
+		res = &Resolution{ConceptID: q.About, ConceptName: name, ActionID: "act.ask", ActionName: "ask", Confidence: 0.9, Params: map[string]any{}, Question: q, By: "local"}
+		r.event("resolve", q.About, "local", "a question about the "+strings.ToLower(name)+": a fact the concept space knows how to read")
+	}
 	if res == nil {
 		// A question about nothing in particular ("what is on the screen?").
 		if q := parseQuestion(r.deps.Request, "", ""); q != nil {
