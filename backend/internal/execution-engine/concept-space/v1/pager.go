@@ -282,3 +282,6 @@ func (r *Runner) LabelsForDebug() []*Evidence {
 	}
 	return obs.Evidence("desktop.label")
 }
+
+// ChainForDebug is an instance's chain (for the debugging tools).
+func (i *Instance) ChainForDebug() []*ChainItem { return i.Chain }

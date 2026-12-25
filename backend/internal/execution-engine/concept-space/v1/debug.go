@@ -640,7 +640,7 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		ccx, ccy := r.Center()
 		anns = append(anns, ann{label: label, toX: ccx, toY: ccy, color: color.RGBA{R: 0xff, G: 0x80, B: 0x00, A: 0xff}})
 	}
-	// Recognized objects: a bold frame and a name tag at each one's bounds.
+	// Recognized objects: a bold frame and a name tag beside each one.
 	// What the last full look saw is shown on every frame (a current
 	// episode's own list while one runs, else the remembered one), so the
 	// labels are not there only on the frames that follow a full look.
@@ -649,178 +649,240 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	} else {
 		recognized = s.SeenOnScreen()
 	}
-	{
-		for _, inst := range recognized {
-			if inst == nil || !inst.Identified || inst.Rect.Empty() {
-				continue
+	// One label per thing, and none for the whole screen or a whole strip
+	// (the desktop environment, the panel, the background): there is
+	// nothing to point at. Of two concepts on the same thing (the dock's
+	// icon is a launcher and a panel button) the deeper kind names it.
+	type labelled struct {
+		inst  *Instance
+		depth int
+	}
+	var things []labelled
+	// Every identified thing gets its outline and its label; the whole
+	// screen and its strips (the desktop environment, the panel, the
+	// background) get no line — there is nothing to point at.
+	for _, inst := range recognized {
+		if inst == nil || !inst.Identified || inst.Rect.Empty() {
+			continue
+		}
+		depth := len(s.graph.Ancestors(inst.ConceptID))
+		dup := -1
+		for i, t := range things {
+			if t.inst.Rect.IoU(inst.Rect) >= 0.7 {
+				dup = i
+				break
 			}
-			r := scaledRect(inst.Rect, w, h)
-			c := proberColor("concept:" + inst.ConceptID)
-			for i := 0; i < 2; i++ {
-				drawOutline(dst, Rect{X0: r.X0 - i, Y0: r.Y0 - i, X1: r.X1 + i, Y1: r.Y1 + i}, c)
-			}
-			label := inst.ConceptName
-			if inst.Posterior > 0 {
-				label += fmt.Sprintf(" %.2f", inst.Posterior)
-			}
-			// Where a person would put a label: in the empty part of the
-			// screen, with a line to the thing it names — never over the
-			// object itself, where it would hide what is being named.
-			ccx, ccy := r.Center()
-			if r.X1 > w/2 {
-				ccx = r.X0
-			}
-			anns = append(anns, ann{label: label, toX: ccx, toY: ccy, color: c})
+		}
+		if dup < 0 {
+			things = append(things, labelled{inst, depth})
+		} else if depth > things[dup].depth || depth == things[dup].depth && inst.Posterior > things[dup].inst.Posterior {
+			things[dup] = labelled{inst, depth}
 		}
 	}
-	// The labels go where the desktop is still bare — a low-entropy area,
-	// checked against the remembered desktop cell by cell — tied to their
-	// objects with a line. When nothing is bare, they stack on the quietest
-	// side as before.
-	if len(anns) > 0 {
-		px := &Pixels{obs: obs, prober: "overlay"}
-		desktop := desktopColor(px, Scope{Space: s})
-		lw, lh := 220, 24
-		// The bareness map: cells of the frame (24 px) that are bare desktop
-		// and not in a panel. A label may lie only on bare cells — never on
-		// what is on screen (a window, the panel, the workspaces in it).
-		const cs = 24
-		gw, gh := (w+cs-1)/cs, (h+cs-1)/cs
-		bareCell := make([]bool, gw*gh)
-		var panels []Rect
-		for _, pn := range obs.Evidence("desktop.panel") {
-			if pn.Conf >= 0.5 {
-				panels = append(panels, pn.Rect)
-			}
+	face := basicfont.Face7x13
+	measure := func(text string) (int, int) {
+		d := font.Drawer{Face: face}
+		return d.MeasureString(text).Ceil() + 4, face.Metrics().Height.Ceil() + 4
+	}
+	// The labels: one per thing, big things (a window) before the small ones
+	// in it (its header buttons).
+	type item struct {
+		inst  *Instance
+		label string
+		lw    int
+		color color.RGBA
+	}
+	var items []item
+	for _, t := range things {
+		inst := t.inst
+		label := inst.ConceptName
+		if inst.Posterior > 0 {
+			label += fmt.Sprintf(" %.2f", inst.Posterior)
 		}
-		for gy := 0; gy < gh; gy++ {
-			for gx := 0; gx < gw; gx++ {
-				x0, y0 := gx*cs, gy*cs
-				lr := Rect{X0: x0, Y0: y0, X1: x0 + cs, Y1: y0 + cs}
-				inPanel := false
-				for _, pr := range panels {
-					if pr.Intersection(lr).Area()*2 >= lr.Area() {
-						inPanel = true
-						break
-					}
-				}
-				if inPanel {
-					continue
-				}
-				misses := 0
-				for _, off := range [][2]int{{4, 4}, {cs - 4, 4}, {4, cs - 4}, {cs - 4, cs - 4}, {cs / 2, cs / 2}} {
-					xx, yy := min(w-1, x0+off[0]), min(h-1, y0+off[1])
-					if dist(px.At(xx, yy), desktop) > 36 {
-						misses++
-					}
-				}
-				bareCell[gy*gw+gx] = misses == 0
-			}
+		lw, _ := measure(label)
+		items = append(items, item{inst: inst, label: label, lw: lw, color: proberColor("concept:" + inst.ConceptID)})
+	}
+	for _, it := range items {
+		r := scaledRect(it.inst.Rect, w, h)
+		for i := 0; i < 2; i++ {
+			drawOutline(dst, Rect{X0: r.X0 - i, Y0: r.Y0 - i, X1: r.X1 + i, Y1: r.Y1 + i}, it.color)
 		}
-		// A label of lw×lh covers cw×ch cells. A spot is free when its cells
-		// are bare and so is a ring of cells around it: labels keep a cell's
-		// distance from whatever is on screen (a window's edge is not a
-		// label's edge).
-		cw := (lw + cs - 1) / cs // a label is one cell row high (lh ≤ cs)
-		free := make([]bool, gw*gh)
-		copy(free, bareCell)
-		cellsFree := func(x0, y0, x1, y1 int) bool { // [x0,x1) × [y0,y1)
-			if x0 < 0 || y0 < 0 || x1 > gw || y1 > gh {
-				return false
-			}
-			for gy := y0; gy < y1; gy++ {
-				for gx := x0; gx < x1; gx++ {
-					if !free[gy*gw+gx] {
-						return false
-					}
-				}
-			}
-			return true
+	}
+	if len(items) == 0 {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 70}); err != nil {
+			return nil, err
 		}
-		take := func(x0, y0, x1, y1 int) {
-			for gy := y0; gy < y1; gy++ {
-				for gx := x0; gx < x1; gx++ {
-					free[gy*gw+gx] = false
-				}
-			}
+		return buf.Bytes(), nil
+	}
+	// The bareness map: cells of the frame (24 px) that are bare desktop and
+	// not in a panel. A stack of labels lies only on bare cells — never on
+	// what is on screen.
+	px := &Pixels{obs: obs, prober: "overlay"}
+	desktop := desktopColor(px, Scope{Space: s})
+	const cs = 24
+	lh := 24
+	gw, gh := (w+cs-1)/cs, (h+cs-1)/cs
+	bareCell := make([]bool, gw*gh)
+	var panels []Rect
+	for _, pn := range obs.Evidence("desktop.panel") {
+		if pn.Conf >= 0.5 {
+			panels = append(panels, pn.Rect)
 		}
-		// Labels of things that lie together go together: one stack per
-		// cluster of objects, set down as a column of labels on bare cells
-		// nearest the cluster — along the sides of the screen where the
-		// desktop is quiet. The stack's cells and a ring around them must be
-		// bare, so a stack never touches a window, the panel or an icon.
-		type cluster struct {
-			anns   []ann
-			cx, cy float64
-		}
-		var clusters []*cluster
-		order := append([]ann(nil), anns...)
-		sort.SliceStable(order, func(i, j int) bool {
-			if order[i].toY != order[j].toY {
-				return order[i].toY < order[j].toY
-			}
-			return order[i].toX < order[j].toX
-		})
-		for _, a := range order {
-			placedIn := false
-			for _, c := range clusters {
-				if math.Hypot(float64(a.toX)-c.cx, float64(a.toY)-c.cy) <= 260 {
-					c.anns = append(c.anns, a)
-					c.cx = (c.cx*float64(len(c.anns)-1) + float64(a.toX)) / float64(len(c.anns))
-					c.cy = (c.cy*float64(len(c.anns)-1) + float64(a.toY)) / float64(len(c.anns))
-					placedIn = true
+	}
+	for gy := 0; gy < gh; gy++ {
+		for gx := 0; gx < gw; gx++ {
+			lr := Rect{X0: gx * cs, Y0: gy * cs, X1: gx*cs + cs, Y1: gy*cs + cs}
+			inPanel := false
+			for _, pr := range panels {
+				if pr.Intersection(lr).Area()*2 >= lr.Area() {
+					inPanel = true
 					break
 				}
 			}
-			if !placedIn {
-				clusters = append(clusters, &cluster{anns: []ann{a}, cx: float64(a.toX), cy: float64(a.toY)})
+			if inPanel {
+				continue
 			}
-		}
-		var placedRects []Rect
-		for _, c := range clusters {
-			n := len(c.anns)
-			// Candidate columns: the left edge, the right edge, and every
-			// column step between; rows start below the top panel.
-			type block struct{ x, y int }
-			best, bestD := block{-1, -1}, 0.0
-			for sx := 0; sx+cw <= gw; sx++ {
-				for sy := 1; sy+n <= gh-1; sy++ {
-					if !cellsFree(sx-1, sy-1, sx+cw+1, sy+n+1) {
-						continue
-					}
-					bx, by := sx*cs+lw/2, sy*cs+(n*lh)/2
-					d := math.Hypot(float64(bx)-c.cx, float64(by)-c.cy)
-					d += float64(min(bx, w-bx)) * 4 // along a side is a little better
-					if best.x < 0 || d < bestD {
-						best, bestD = block{sx, sy}, d
-					}
+			misses := 0
+			for _, off := range [][2]int{{4, 4}, {cs - 4, 4}, {4, cs - 4}, {cs - 4, cs - 4}, {cs / 2, cs / 2}} {
+				if dist(px.At(min(w-1, lr.X0+off[0]), min(h-1, lr.Y0+off[1])), desktop) > 36 {
+					misses++
 				}
 			}
-			if best.x < 0 {
-				// Nothing bare for the whole stack: its labels one by one
-				// where a single one fits; else along the left edge.
-				for i, a := range c.anns {
-					lr := Rect{X0: 12, Y0: 30 + lh + 4 + i*22, X1: 12 + lw}
+			bareCell[gy*gw+gx] = misses == 0
+		}
+	}
+	maxLW := 0
+	for _, it := range items {
+		maxLW = max(maxLW, it.lw)
+	}
+	cw := (maxLW + cs - 1) / cs
+	free := make([]bool, gw*gh)
+	copy(free, bareCell)
+	cellsFree := func(x0, y0, x1, y1 int) bool {
+		if x0 < 0 || y0 < 0 || x1 > gw || y1 > gh {
+			return false
+		}
+		for gy := y0; gy < y1; gy++ {
+			for gx := x0; gx < x1; gx++ {
+				if !free[gy*gw+gx] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	take := func(x0, y0, x1, y1 int) {
+		for gy := max(0, y0); gy < min(gh, y1); gy++ {
+			for gx := max(0, x0); gx < min(gw, x1); gx++ {
+				free[gy*gw+gx] = false
+			}
+		}
+	}
+	// Things that lie together are labelled together: one stack per cluster
+	// of objects. A stack is a column of labels on bare cells nearest the
+	// cluster (a ring of bare cells around it keeps it off everything). When
+	// no quiet area fits the whole stack, it is split: as many labels as the
+	// largest quiet area near the cluster holds go there, the rest form the
+	// next stack in the next quiet area.
+	type cluster struct {
+		items          []item
+		cx, cy         float64
+		x0, y0, x1, y1 int
+	}
+	var clusters []*cluster
+	order := append([]item(nil), items...)
+	sort.SliceStable(order, func(i, j int) bool {
+		ri, rj := order[i].inst.Rect, order[j].inst.Rect
+		if ri.Y0 != rj.Y0 {
+			return ri.Y0 < rj.Y0
+		}
+		return ri.X0 < rj.X0
+	})
+	for _, it := range order {
+		r := it.inst.Rect
+		cxp, cyp := float64((r.X0+r.X1)/2), float64((r.Y0+r.Y1)/2)
+		placedIn := false
+		for _, c := range clusters {
+			if math.Hypot(cxp-c.cx, cyp-c.cy) <= 260 {
+				c.items = append(c.items, it)
+				c.x0, c.y0 = min(c.x0, r.X0), min(c.y0, r.Y0)
+				c.x1, c.y1 = max(c.x1, r.X1), max(c.y1, r.Y1)
+				c.cx = (c.cx*float64(len(c.items)-1) + cxp) / float64(len(c.items))
+				c.cy = (c.cy*float64(len(c.items)-1) + cyp) / float64(len(c.items))
+				placedIn = true
+				break
+			}
+		}
+		if !placedIn {
+			clusters = append(clusters, &cluster{items: []item{it}, cx: cxp, cy: cyp, x0: r.X0, y0: r.Y0, x1: r.X1, y1: r.Y1})
+		}
+	}
+	type block struct{ x, y, n int }
+	// bestBlock finds the free column of n label rows nearest the cluster.
+	bestBlock := func(c *cluster, n int) (block, bool) {
+		best, bestD := block{}, 0.0
+		found := false
+		for sx := 0; sx+cw <= gw; sx++ {
+			for sy := 1; sy+n <= gh-1; sy++ {
+				if !cellsFree(sx-1, sy-1, sx+cw+1, sy+n+1) {
+					continue
+				}
+				bx, by := sx*cs+maxLW/2, sy*cs+(n*lh)/2
+				dx := float64(max(0, max(c.x0-(sx*cs+maxLW), sx*cs-c.x1)))
+				dy := float64(max(0, max(c.y0-(sy*cs+n*lh), sy*cs-c.y1)))
+				d := math.Hypot(dx, dy) + math.Hypot(float64(bx)-c.cx, float64(by)-c.cy)*0.25
+				d += float64(min(bx, w-bx)) * 2 // along a side is a little better
+				if !found || d < bestD {
+					best, bestD, found = block{sx, sy, n}, d, true
+				}
+			}
+		}
+		return best, found
+	}
+	var placed int
+	for _, c := range clusters {
+		remaining := c.items
+		for len(remaining) > 0 {
+			// The whole stack if a quiet area fits it; else as many as the
+			// largest quiet area near the cluster holds.
+			chosen, ok := block{}, false
+			for k := len(remaining); k >= 1; k-- {
+				if b, fits := bestBlock(c, k); fits {
+					chosen, ok = b, true
+					break
+				}
+			}
+			if !ok {
+				// Nothing bare at all: along the left edge, over whatever is there.
+				for _, it := range remaining {
+					lr := Rect{X0: 12, Y0: 30 + lh + 4 + placed*22, X1: 12 + it.lw}
 					lr.Y1 = lr.Y0 + lh
 					for lr.Y1 > h-4 {
 						lr.Y0 -= 22
 						lr.Y1 -= 22
 					}
-					placedRects = append(placedRects, lr)
-					drawLabel(dst, a.label, lr.X0, lr.Y0+lh+4, w, h, a.color)
-					drawLeader(dst, a, lr)
+					box := drawLabel(dst, it.label, lr, it.color)
+					if it.inst.Rect.Area() < w*h/4 {
+						drawLeader(dst, box, scaledRect(it.inst.Rect, w, h), it.color)
+					}
+					placed++
 				}
-				continue
+				break
 			}
-			take(best.x-1, best.y-1, best.x+cw+1, best.y+n+1)
-			for i, a := range c.anns {
-				lr := Rect{X0: best.x * cs, Y0: best.y*cs + i*lh, X1: best.x*cs + lw, Y1: best.y*cs + i*lh + lh}
-				placedRects = append(placedRects, lr)
-				drawLabel(dst, a.label, lr.X0, lr.Y0+lh+4, w, h, a.color)
-				drawLeader(dst, a, lr)
+			take(chosen.x-1, chosen.y-1, chosen.x+cw+1, chosen.y+chosen.n+1)
+			for i, it := range remaining[:chosen.n] {
+				lr := Rect{X0: chosen.x * cs, Y0: chosen.y*cs + i*lh, X1: chosen.x*cs + it.lw, Y1: chosen.y*cs + i*lh + lh}
+				box := drawLabel(dst, it.label, lr, it.color)
+				// A dotted leader when the label is not touching its thing;
+				// never to the whole screen or a strip of it.
+				if it.inst.Rect.Area() < w*h/4 && !box.Pad(1).Overlaps(scaledRect(it.inst.Rect, w, h).Pad(1)) {
+					drawLeader(dst, box, scaledRect(it.inst.Rect, w, h), it.color)
+				}
+				placed++
 			}
+			remaining = remaining[chosen.n:]
 		}
-		_ = placedRects
 	}
 	if withPixels {
 		obs.readMu.Lock()
@@ -849,46 +911,74 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// drawLeader draws the line from the edge of a label nearest its object.
-func drawLeader(dst *image.RGBA, a ann, lr Rect) {
-	lx2, ly2 := lr.X0+lr.W()/2, lr.Y0+lr.H()/2
-	var sx, sy float64
-	switch {
-	case a.toX < lr.X0:
-		sx, sy = float64(lr.X0), float64(ly2)
-	case a.toX > lr.X1:
-		sx, sy = float64(lr.X1), float64(ly2)
-	case a.toY < lr.Y0:
-		sx, sy = float64(lx2), float64(lr.Y0)
-	default:
-		sx, sy = float64(lx2), float64(lr.Y1)
-	}
-	steps := max(1, int(max(abs64(a.toX-int(sx)), abs64(a.toY-int(sy))))/2)
-	for t := 0.0; t <= 1.0; t += 1.0 / float64(steps) {
-		dst.Set(int(sx+(float64(a.toX)-sx)*t), int(sy+(float64(a.toY)-sy)*t), a.color)
-	}
-}
-
-// drawLabel writes a tagged label just above a rectangle (inside it when the
-// rectangle touches the top edge), with a dark backing so it reads on anything.
-func drawLabel(img *image.RGBA, text string, x, y, w, h int, c color.RGBA) {
+// drawLabel writes a tagged label in the given rectangle (as large as its
+// text) on a dark backing so it reads on anything, and returns the rectangle
+// it drew — the leader line attaches to exactly that.
+func drawLabel(img *image.RGBA, text string, r Rect, c color.RGBA) Rect {
 	face := basicfont.Face7x13
 	d := font.Drawer{Dst: img, Face: face}
 	width := d.MeasureString(text).Ceil()
 	lh := face.Metrics().Height.Ceil()
 	pad := 2
-	lx := max(0, min(w-width-2*pad, x))
-	ly := y - lh - 2*pad
-	if ly < 0 {
-		ly = min(h-lh-2*pad, y)
-	}
-	bg := image.NewUniform(color.RGBA{0, 0, 0, 0xb0})
-	draw.Draw(img, image.Rect(lx, ly, lx+width+2*pad, ly+lh+2*pad), bg, image.Point{}, draw.Over)
-	drawOutline(img, Rect{X0: lx, Y0: ly, X1: lx + width + 2*pad, Y1: ly + lh + 2*pad}, c)
+	box := Rect{X0: r.X0, Y0: r.Y0, X1: min(img.Bounds().Dx(), r.X0+width+2*pad), Y1: min(img.Bounds().Dy(), r.Y0+lh+2*pad)}
+	draw.Draw(img, image.Rect(box.X0, box.Y0, box.X1, box.Y1), image.NewUniform(color.RGBA{0, 0, 0, 0xb0}), image.Point{}, draw.Over)
+	drawOutline(img, box, c)
 	d.Src = image.NewUniform(color.RGBA{0xff, 0xff, 0xff, 0xff})
-	d.Dot = fixed.P(lx+pad, ly+pad+face.Metrics().Ascent.Ceil())
+	d.Dot = fixed.P(box.X0+pad, box.Y0+pad+face.Metrics().Ascent.Ceil())
 	d.DrawString(text)
+	return box
 }
+
+// drawLeader draws a dotted line between a label's box and the thing's
+// rectangle: from the point of the box nearest the rectangle to the point
+// of the rectangle nearest the box, so it crosses neither. The dots are
+// dense at both ends and sparse in the middle — the eye follows it from
+// the label to the thing, and the middle covers little.
+func drawLeader(img *image.RGBA, box, thing Rect, c color.RGBA) {
+	near := func(r Rect, x, y int) (int, int) { return clampI(x, r.X0, r.X1), clampI(y, r.Y0, r.Y1) }
+	sx, sy := box.Center()
+	tx, ty := thing.Center()
+	x0, y0 := near(box, tx, ty)
+	x1, y1 := near(thing, sx, sy)
+	dx, dy := abs64(x1-x0), -abs64(y1-y0)
+	xstep, ystep := 1, 1
+	if x0 > x1 {
+		xstep = -1
+	}
+	if y0 > y1 {
+		ystep = -1
+	}
+	err := dx + dy
+	x, y := x0, y0
+	W, H := img.Bounds().Dx(), img.Bounds().Dy()
+	total := float64(max(1, max(abs64(x1-x0), abs64(y1-y0))))
+	travelled, nextDot := 0.0, 0.0
+	for {
+		if travelled >= nextDot {
+			if x >= 0 && y >= 0 && x < W && y < H {
+				img.Set(x, y, c)
+			}
+			t := travelled / total
+			nextDot += 2 + 7*math.Sin(math.Pi*t) // 2 px apart at the ends, 9 in the middle
+		}
+		if x == x1 && y == y1 {
+			break
+		}
+		e2 := 2 * err
+		if e2 >= dy {
+			err += dy
+			x += xstep
+			travelled++
+		}
+		if e2 <= dx {
+			err += dx
+			y += ystep
+			travelled++
+		}
+	}
+}
+
+func clampI(v, lo, hi int) int { return max(lo, min(hi, v)) }
 
 func scaledRect(r Rect, w, h int) Rect {
 	out := Rect{X0: max(0, r.X0), Y0: max(0, r.Y0), X1: min(w, max(r.X0+1, r.X1)), Y1: min(h, max(r.Y0+1, r.Y1))}

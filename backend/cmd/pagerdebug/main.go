@@ -80,7 +80,12 @@ func main() {
 		}
 		fmt.Println("digit-4 instances:", len(rn.InstancesForDebug("desktop.button-digit-4")))
 		for _, inst := range rn.InstancesForDebug("desktop.button-digit-4") {
-			fmt.Println(" ", inst.Rect, inst.Posterior, inst.Identified, inst.RejectReason)
+			fmt.Println(" ", inst.Rect, inst.Posterior, inst.Identified, inst.Rejected, inst.RejectReason)
+			for _, c := range inst.ChainForDebug() {
+				if c.Status != "assumed" {
+					fmt.Println("     ", c.ConceptID, c.Relation, c.Status, c.P, c.Contribution, c.Note)
+				}
+			}
 		}
 		return
 	}
