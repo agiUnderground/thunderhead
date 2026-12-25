@@ -79,7 +79,7 @@ func seedTheWorld2(g *Graph) {
 		{"settings.removable-media", "Removable Media settings", "removable media settings,removable devices,auto mount settings,usb settings", "removable disks", "de.settings"},
 		{"settings.default-apps", "Default Applications settings", "default applications settings,default apps,preferred applications,file associations,mime types", "which program opens what", "de.settings"},
 		{"settings.accessibility", "Accessibility settings", "accessibility settings,accessibility,a11y,zoom settings,high contrast,screen reader,large text", "making the desktop easier to use", "de.settings"},
-		{"settings.color-profiles", "Color Profiles settings", "color profiles settings,color management,display calibration,icc profile", "color accuracy", "de.settings"},
+		{"settings.color-profiles", "Color Profiles settings", "color profiles settings,color profiles,color management,display calibration,icc profile", "color accuracy", "de.settings"},
 		{"settings.about", "About the system", "about settings,about the system,system info,system information,about this computer,details", "what the system is", "de.settings"},
 		{"settings.datetime", "Date and Time settings", "date and time settings,date time,time settings,time zone settings,clock settings,network time", "the clock", "de.settings"},
 		{"settings.users", "Users settings", "users settings,user accounts,accounts settings,login settings", "user accounts", "de.settings"},
@@ -100,6 +100,36 @@ func seedTheWorld2(g *Graph) {
 	for _, p := range pages {
 		if _, ok := g.Get("app.settings"); ok {
 			e("app.settings", p.id, RelShows, 0.7, nil)
+		}
+	}
+	// Each page is its own dialog on Xfce (and a panel of the control centre
+	// elsewhere): the command opens the page directly, without going through
+	// the settings window first.
+	xfcePages := map[string]string{
+		"settings.appearance": "xfce4-appearance-settings", "settings.background": "xfdesktop-settings",
+		"settings.display": "xfce4-display-settings", "settings.window-manager": "xfwm4-settings",
+		"settings.workspaces": "xfwm4-workspace-settings", "settings.panel": "xfce4-panel --preferences",
+		"settings.keyboard": "xfce4-keyboard-settings", "settings.mouse": "xfce4-mouse-settings",
+		"settings.session": "xfce4-session-settings", "settings.default-apps": "xfce4-mime-settings",
+		"settings.accessibility": "xfce4-accessibility-settings", "settings.color-profiles": "xfce4-color-settings",
+		"settings.notifications": "xfce4-notifyd-config", "settings.power": "xfce4-power-manager-settings",
+		"settings.removable-media": "xfce4-removable-media-settings", "settings.menu": "xfce4-settings-editor",
+		"settings.desktop-icons": "xfdesktop-settings",
+	}
+	for page, cmd := range xfcePages {
+		if _, ok := g.Get(page); ok {
+			g.AddEdge(page, "command", RelDoneBy, 0.85, map[string]any{"cmd": cmd, "requires": "xfce", "action": "act.open", "note": "the page's own dialog"})
+			g.AddEdge(page, "program", RelIsA, 0.9, nil) // its dialog is a program: run like any other
+			g.AddEdge(page, "act.open", RelAffords, 0.95, nil)
+			g.AddEdge(page, "desktop.dialog", RelExpect, 0.85, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000, "note": "the page's dialog is on screen"})
+		}
+	}
+	if _, ok := g.Get("app.settings"); ok {
+		for _, page := range []string{"settings.users", "settings.online-accounts", "settings.privacy", "settings.sharing", "settings.sound", "settings.bluetooth", "settings.printers", "settings.region", "settings.screensaver", "settings.search", "settings.multitasking", "settings.datetime", "settings.about"} {
+			if _, ok := g.Get(page); ok {
+				g.AddEdge("app.settings", page, RelShows, 0.7, nil)
+				g.AddEdge(page, "act.open", RelAffords, 0.9, nil)
+			}
 		}
 	}
 	e("settings.background", "act.set-wallpaper", RelAffords, 0.9, nil)
