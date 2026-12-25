@@ -209,10 +209,12 @@ func (p pagerProber) splitRun(col []rgb, a, b, xBase, y0, y1 int, bg rgb) []*Evi
 		Details: map[string]any{"shape": "rectangle", "shapeConf": 0.7, "count": len(cells), "current": current, "static": true}})
 	for k, c := range cells {
 		r := Rect{X0: xBase + c[0], Y0: y0 - 4, X1: xBase + c[1], Y1: y1 + 4}
-		conf := 0.7
-		det := map[string]any{"shape": "rectangle", "shapeConf": 0.7, "index": k, "count": len(cells), "static": true}
+		// A cell of a row of equal cells in a panel is a workspace with little
+		// doubt; the shaded one (the current workspace) with less.
+		conf := 0.84
+		det := map[string]any{"shape": "rectangle", "shapeConf": 0.8, "index": k, "count": len(cells), "static": true}
 		if k == current {
-			conf = 0.85
+			conf = 0.92
 			det["current"] = true
 		}
 		out = append(out, &Evidence{ConceptID: "workspace", ProberID: p.ID(), Conf: conf, Rect: r, At: now, Details: det})
@@ -261,4 +263,13 @@ func PagerCells(obs *Observation) (cells []Rect, current int) {
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].X0 < cells[j].X0 })
 	return cells, current
+}
+
+// InstancesForDebug evaluates a concept on the latest frame (for the debugging tools).
+func (r *Runner) InstancesForDebug(conceptID string) []*Instance {
+	obs := r.s.LatestFrame()
+	if obs == nil {
+		return nil
+	}
+	return r.s.NewEvaluator(obs).Evaluate(context.Background(), conceptID, 24)
 }

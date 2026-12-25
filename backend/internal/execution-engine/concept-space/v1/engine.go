@@ -1596,6 +1596,14 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// they never push windows and buttons out of it.
 	onScreen = capKind(onScreen, "desktop.label", 4)
 	onScreen = capKind(onScreen, "desktop.icon", 6)
+	onScreen = capKind(onScreen, CPanelButton, 4)
+	onScreen = capKind(onScreen, "de.launcher", 4)
+	onScreen = capKind(onScreen, "desktop.panel", 3)
+	onScreen = capKind(onScreen, "desktop.cursor", 1)
+	onScreen = capKind(onScreen, "background", 1)
+	// Every kind of thing gets a slot before any kind gets a second one: a
+	// row of launchers must not push the workspace switcher out of the list.
+	onScreen = oneOfEachKindFirst(onScreen)
 	if len(onScreen) > 24 {
 		onScreen = onScreen[:24]
 	}
@@ -1622,6 +1630,24 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	if r.ep.Target != nil {
 		r.evaluateTarget(obs, r.ep.Target.ConceptID)
 	}
+}
+
+// oneOfEachKindFirst orders instances by posterior but lets the best
+// instance of every concept come before the second of any.
+func oneOfEachKindFirst(list []*Instance) []*Instance {
+	sorted := append([]*Instance(nil), list...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Posterior > sorted[j].Posterior })
+	seenKind := map[string]int{}
+	var first, rest []*Instance
+	for _, inst := range sorted {
+		seenKind[inst.ConceptID]++
+		if seenKind[inst.ConceptID] == 1 {
+			first = append(first, inst)
+		} else {
+			rest = append(rest, inst)
+		}
+	}
+	return append(first, rest...)
 }
 
 // envProbed reports whether a concept is recognized by probing the

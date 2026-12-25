@@ -26,6 +26,27 @@ func main() {
 		return
 	}
 	obs := conceptspace.NewObsForDebug(img)
+	if flag.Arg(0) == "space" {
+		s, err := conceptspace.Open("", "1920x1080")
+		if err != nil {
+			fmt.Println("open:", err)
+			return
+		}
+		rn := conceptspace.NewRunner(conceptspace.RunnerDeps{Space: s, Capture: conceptspace.HostCapture, Cursor: conceptspace.HostCursor, Windows: conceptspace.HostWindows, NoSentinel: true})
+		_ = rn.ObserveOnce(context.Background(), "workspace")
+		for _, cid := range []string{"workspace", "de.workspace-switcher"} {
+			fmt.Println("==", cid)
+			for _, inst := range rn.InstancesForDebug(cid) {
+				fmt.Println(inst.Rect, "posterior", inst.Posterior, "identified", inst.Identified, "rejected", inst.Rejected, inst.RejectReason)
+				for _, c := range inst.Chain {
+					if c.Status != "assumed" {
+						fmt.Println("   ", c.ConceptID, c.Relation, c.Status, c.P, c.Contribution, c.Note)
+					}
+				}
+			}
+		}
+		return
+	}
 	if flag.Arg(0) == "probe" {
 		conceptspace.PagerDebug = func(s string) { fmt.Println(s) }
 		obs.AddEvidenceForDebug(&conceptspace.Evidence{ConceptID: "desktop.panel", ProberID: "pixel.panel", Conf: 0.9, Rect: conceptspace.Rect{X0: 0, Y0: 0, X1: img.Bounds().Dx(), Y1: 27}})

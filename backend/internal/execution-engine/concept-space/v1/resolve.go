@@ -1188,6 +1188,37 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if fixed := resizeAdjective(g, res, text); fixed != nil {
 		return fixed
 	}
+	if fixed := workspaceAction(g, res, text); fixed != nil {
+		return fixed
+	}
+	return res
+}
+
+// workspaceAction reads "switch/go/change/select … workspace" as switching
+// workspaces whatever action word won the alias vote ("switch" alone is
+// also "switch on"): the object names the action here.
+func workspaceAction(g *Graph, res *Resolution, text string) *Resolution {
+	if res.ConceptID != "workspace" && res.ActOn != "workspace" {
+		return nil
+	}
+	if res.ActionID == "act.switch-workspace" {
+		return nil
+	}
+	t := strings.ToLower(text)
+	verb := false
+	for _, w := range []string{"switch", "change", "go", "select", "next", "previous", "another", "first", "second", "third", "fourth", "workspace"} {
+		if strings.Contains(t, w) {
+			verb = true
+			break
+		}
+	}
+	if !verb || !strings.Contains(t, "workspace") && !strings.Contains(t, "desktop") {
+		return nil
+	}
+	if a, ok := g.Get("act.switch-workspace"); ok {
+		res.ActionID, res.ActionName = a.ID, a.Name
+		res.Reason += "; switching workspaces is what one does to a workspace"
+	}
 	return res
 }
 

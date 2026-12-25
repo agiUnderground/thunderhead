@@ -1087,14 +1087,26 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 		cur, n = currentCell, len(cells) // no word from the window manager: the switcher's own cells
 	}
 	text := strings.ToLower(r.deps.Request)
-	prev := strings.Contains(text, "prev") || strings.Contains(text, "back") || strings.Contains(text, "last workspace")
+	prev := strings.Contains(text, "prev") || strings.Contains(text, "back")
 	target := cur + 1
 	if prev {
 		target = cur - 1
 	}
-	if m := regexp.MustCompile(`\b(\d+)\b`).FindStringSubmatch(text); m != nil {
+	if m := regexp.MustCompile(`\b(\d+)(?:st|nd|rd|th)?\b`).FindStringSubmatch(text); m != nil {
 		if v, err := strconv.Atoi(m[1]); err == nil && v >= 1 {
 			target = v - 1
+		}
+	}
+	// "the first workspace", "the third one": ordinal words are numbers.
+	for i, w := range []string{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"} {
+		if strings.Contains(text, w) {
+			target = i
+			break
+		}
+	}
+	if strings.Contains(text, "last workspace") || strings.Contains(text, "final workspace") {
+		if n > 0 {
+			target = n - 1
 		}
 	}
 	if cur >= 0 && n > 0 && n == 1 && r.raw != nil {

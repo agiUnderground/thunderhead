@@ -317,6 +317,19 @@ func (o *Observation) onBackground(conceptID string, e *Evidence) bool {
 	if conceptID == CPanel && !e.DetailBool("partial") && e.Rect.W() >= o.W/2 {
 		return false // the panel is where the desktop ends, not on it
 	}
+	// What lies in a panel is part of the panel (a button, a clock, a
+	// workspace cell), never the desktop's own texture — even where the
+	// desktop memory holds the panel's pixels (learned while it was there).
+	if conceptID != "background" {
+		for _, pn := range o.evidenceAll(CPanel) {
+			if pn.DetailBool("partial") {
+				continue
+			}
+			if pn.Rect.Intersection(e.Rect).Area()*10 >= e.Rect.Area()*6 {
+				return false
+			}
+		}
+	}
 	known, hits := 0, 0
 	for gy := 0; gy < 3; gy++ {
 		for gx := 0; gx < 4; gx++ {

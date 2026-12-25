@@ -361,6 +361,37 @@ func (g *Graph) AddEdge(from, to, relation string, p float64, meta map[string]an
 }
 
 // Get returns a concept by id.
+// RemoveEdge drops the edges from→to of a relation (a seed correcting a
+// structure an earlier group gave its concepts).
+func (g *Graph) RemoveEdge(from, to, relation string) {
+	keep := func(e *Edge) bool { return !(e.From == from && e.To == to && e.Relation == relation) }
+	filtered := g.edges[:0]
+	for _, e := range g.edges {
+		if keep(e) {
+			filtered = append(filtered, e)
+		}
+	}
+	g.edges = filtered
+	if list, ok := g.out[from]; ok {
+		out := list[:0]
+		for _, e := range list {
+			if keep(e) {
+				out = append(out, e)
+			}
+		}
+		g.out[from] = out
+	}
+	if list, ok := g.in[to]; ok {
+		in := list[:0]
+		for _, e := range list {
+			if keep(e) {
+				in = append(in, e)
+			}
+		}
+		g.in[to] = in
+	}
+}
+
 func (g *Graph) Get(id string) (*Concept, bool) {
 	c, ok := g.concepts[id]
 	return c, ok

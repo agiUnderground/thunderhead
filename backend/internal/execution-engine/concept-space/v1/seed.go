@@ -322,6 +322,18 @@ func SeedGraph() *Graph {
 	if c, ok := g.Get("de.workspace-switcher"); ok {
 		c.Probers = []string{"pixel.pager"}
 		c.Salient = true
+		// A control in the panel, not a desktop environment (the group's
+		// default parent gave it the whole desktop's parts to require).
+		g.RemoveEdge("de.workspace-switcher", "desktop-environment", RelIsA)
+		if _, ok := g.Get(CPanelButton); ok {
+			g.AddEdge("de.workspace-switcher", CPanelButton, RelIsA, 0.9, nil)
+		}
+	}
+	// Each cell of the switcher is a workspace on screen (the same prober
+	// names them), so the cells are among the things the view labels.
+	if c, ok := g.Get("workspace"); ok {
+		c.Probers = []string{"pixel.pager"}
+		c.Salient = true
 	}
 	return g
 }
