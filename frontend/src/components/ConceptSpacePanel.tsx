@@ -327,6 +327,55 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
   // The overlay is drawn in frame coordinates (viewBox = frame size), so no
   // measured scaling is needed either.
   const overlayRects = useMemo(() => onScreen.map(inst => ({ inst, rect: inst.rect })), [onScreen]);
+  // Labels name their boxes from beside them, never on top of them: a label
+  // written over a panel item hid the item and its neighbours (the workspace
+  // cells, the clock). Below a box at the top edge, above one elsewhere;
+  // where that spot is taken (another label, another thing), the next free
+  // spot down or up; a short line ties the label to its box.
+  const labels = useMemo(() => {
+    if (!frame) return [] as Array<{ key: string; x: number; y: number; w: number; h: number; ax: number; ay: number; text: string; color: string }>;
+    const W = frame.width, H = frame.height, lh = 17;
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    const hits = (l: { x: number; y: number; w: number; h: number }, r: { x0: number; y0: number; x1: number; y1: number }) =>
+      l.x < r.x1 && l.x + l.w > r.x0 && l.y < r.y1 && l.y + l.h > r.y0;
+    const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
+    const boxes = overlayRects.map(o => o.rect);
+    const out: Array<{ key: string; x: number; y: number; w: number; h: number; ax: number; ay: number; text: string; color: string }> = [];
+    const sorted = [...overlayRects].sort((a, b) => a.rect.y0 - b.rect.y0 || a.rect.x0 - b.rect.x0);
+    for (const { inst, rect } of sorted) {
+      const text = `${inst.conceptName} ${fmtP(inst.posterior)}`;
+      const w = Math.min(W, Math.round(text.length * 7.9 + 10));
+      let pos: { x: number; y: number; w: number; h: number } | null = null;
+      const tryPos = (x: number, y: number, avoidBoxes: boolean) => {
+        const l = { x: clamp(x, 0, W - w), y: clamp(y, 0, H - lh), w, h: lh };
+        if (placed.some(p => hits(l, { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h }))) return false;
+        if (avoidBoxes && boxes.some(b => b !== rect && hits(l, b))) return false;
+        placed.push(l);
+        pos = l;
+        return true;
+      };
+      const x0 = clamp(rect.x0, 0, W - w);
+      const top = rect.y0 < lh + 6; // a box on the top edge (a panel item): its label goes below
+      const first = top ? rect.y1 + 2 : rect.y0 - lh - 2;
+      const second = top ? rect.y1 + 2 + lh : rect.y1 + 2;
+      for (const avoid of [true, false]) {
+        if (pos) break;
+        tryPos(x0, first, avoid) || tryPos(x0, second, avoid);
+        for (let dy = lh; !pos && dy < H; dy += lh) {
+          tryPos(x0, first + dy, avoid) || tryPos(x0, first - dy, avoid);
+        }
+        for (let dx = 24; !pos && dx < W; dx += 24) {
+          tryPos(x0 + dx, first, avoid) || tryPos(x0 - dx, first, avoid);
+        }
+      }
+      if (!pos) pos = { x: x0, y: clamp(rect.y0, 0, H - lh), w, h: lh };
+      const midY = pos.y + lh / 2;
+      const ay = midY < rect.y0 ? rect.y0 : midY > rect.y1 ? rect.y1 : midY;
+      const ax = clamp(pos.x + (pos.x + pos.w < rect.x0 ? pos.w : 4), rect.x0, rect.x1);
+      out.push({ key: `${inst.id}:${inst.concept}`, x: pos.x, y: pos.y, w: pos.w, h: lh, ax, ay, text, color: conceptColor(conceptKind.get(inst.concept)) });
+    }
+    return out;
+  }, [overlayRects, frame, conceptKind]);
   const entropyCells = useMemo(() => (entropy ? entropy.cells.map(c => ({ cell: c, rect: c.rect })) : []), [entropy]);
 
   // Reset per-session state when the session changes.
@@ -552,7 +601,13 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
                   {overlayRects.map(({ inst, rect }) => (
                     <g key={`${inst.id}:${inst.concept}`} className={`cs-box ${inst.identified ? 'is-identified' : ''}`} onClick={() => setSelectedConcept(inst.concept)}>
                       <rect x={rect.x0} y={rect.y0} width={Math.max(1, rect.x1 - rect.x0)} height={Math.max(1, rect.y1 - rect.y0)} style={{ stroke: conceptColor(conceptKind.get(inst.concept)) }} />
-                      <text x={rect.x0 + 3} y={Math.max(10, rect.y0 - 3)} style={{ fill: conceptColor(conceptKind.get(inst.concept)) }}>{inst.conceptName} {fmtP(inst.posterior)}</text>
+                    </g>
+                  ))}
+                  {labels.map(l => (
+                    <g key={`label:${l.key}`} className="cs-label-tag" onClick={() => setSelectedConcept(l.key.slice(l.key.indexOf(':') + 1))}>
+                      <line x1={l.ax} y1={l.ay} x2={Math.max(l.x, Math.min(l.ax, l.x + l.w))} y2={Math.max(l.y, Math.min(l.ay, l.y + l.h))} style={{ stroke: l.color }} strokeWidth={1} />
+                      <rect x={l.x} y={l.y} width={l.w} height={l.h} style={{ fill: 'rgba(0, 0, 0, 0.72)', stroke: l.color, strokeWidth: 1 }} />
+                      <text x={l.x + 5} y={l.y + 12.5} style={{ fill: l.color }}>{l.text}</text>
                     </g>
                   ))}
                 </svg>

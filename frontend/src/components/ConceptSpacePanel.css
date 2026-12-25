@@ -249,6 +249,10 @@
 .cs-box rect { fill: rgba(255, 255, 255, 0.02); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .cs-box.is-identified rect { stroke-width: 2.5; }
 .cs-box text { font-family: 'JetBrains Mono', monospace; font-size: 13px; paint-order: stroke; stroke: rgba(0, 0, 0, 0.85); stroke-width: 3px; }
+/* A label sits beside its box on a dark tag, never over the thing it names. */
+.cs-label-tag { cursor: pointer; }
+.cs-label-tag text { font-family: 'JetBrains Mono', monospace; font-size: 12px; paint-order: stroke; stroke: rgba(0, 0, 0, 0.85); stroke-width: 3px; }
+.cs-label-tag:hover rect { fill: rgba(40, 40, 40, 0.9); }
 .cs-entropy-cell { fill: #ffd166; }
 .cs-entropy-cell.is-spike { fill: #e5786e; }
 .cs-entropy { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; color: rgba(255, 255, 255, 0.5); font-size: 10px !important; }
