@@ -13,6 +13,8 @@ For full documentation, see [docs/README-FULL.md](docs/README-FULL.md).
 > * The video is not compressed. If you are connected to a virtual machine in the cloud, be aware of high internet traffic.  
 > * The video stream and everything else, except the API queries, are not encrypted. If connecting to a remote machine, use an SSH tunnel with port forwarding.  
 
+**Run:** `docker compose up -d --build` (backend on `:8080`, frontend on `:3001`).
+
 # Donations
 
 Without your support, I will be unable to continue developing this project, as the sole bottleneck is token pricing.

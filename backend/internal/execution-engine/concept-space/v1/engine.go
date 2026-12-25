@@ -810,8 +810,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	// executable is planned from both ends and walked step by step — "open
 	// firefox" on a computer without it becomes "install firefox, open
 	// firefox"; typing into a terminal with none open opens one first.
-	if len(r.usablePlans(plans, res, actOn)) == 0 {
-		if path := r.planPath(res, r.planFacts(r.s.LatestFrame())); len(path) > 0 {
+	facts := r.planFacts(r.s.LatestFrame())
+	if _, missing := r.goalExecutable(res, facts); missing != "" || len(r.usablePlans(plans, res, actOn)) == 0 {
+		if path := r.planPath(res, facts); len(path) > 0 {
 			var reqs []string
 			for _, st := range path {
 				reqs = append(reqs, st.request)
