@@ -2405,6 +2405,9 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 				}
 			}
 			gone := e.MetaBool("gone") || e.To == "not-exist"
+			if plan.Primitive == "act.drag" && e.To == "desktop.tooltip" {
+				continue // a hover shows a tooltip; a drag is judged by where the thing lands
+			}
 			key := e.To + "|" + fmt.Sprint(gone) + "|" + e.MetaString("spatial")
 			if !after || seen[key] {
 				continue
@@ -2434,6 +2437,22 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 				}
 				if state.MaxMs < dmax {
 					state.MaxMs = dmax
+				}
+			}
+			// A thing with an inner state takes time to do what it is for: the
+			// result of a computation shows a moment after the keys, a page
+			// loads in seconds — the window is at least as long as the purpose
+			// it is made for takes (the designed-for edge carries the time).
+			for _, cid := range append([]string{res.ConceptID, res.ActOn, plan.Scope}, r.s.graph.Lineage(res.ActOn)...) {
+				for _, f := range r.s.graph.Out(cid, RelDesignedFor) {
+					if fmin, fmax := f.MetaFloat("minMs"), f.MetaFloat("maxMs"); fmax > 0 {
+						if state.MinMs < int64(fmin) {
+							state.MinMs = int64(fmin)
+						}
+						if state.MaxMs < int64(fmax) {
+							state.MaxMs = int64(fmax)
+						}
+					}
 				}
 			}
 			out = append(out, state)
@@ -2705,6 +2724,34 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					}
 					continue
 				}
+				if e.Relation == "content-changed" {
+					// The thing's inner state shows: the ink inside its box
+					// differs from the frame taken right before the action. A
+					// part's change (a digit button pressed) shows in the
+					// window that holds it.
+					ref := r.actRef
+					if ref == nil {
+						ref = r.recogRef
+					}
+					box := inst.Rect
+					if inst.Rect.Area() < obs.W*obs.H/8 {
+						for _, w := range x11WindowsOf(obs) {
+							if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(inst.Rect) {
+								box = w.rect()
+								break
+							}
+						}
+					}
+					before, after := textInk(ref, box), textInk(obs, box)
+					changed := regionChanged(obs, ref, box)
+					if changed || abs64(int(after*1000)-int(before*1000)) >= 15 && (after > 0.002 || before > 0.002) {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.event("met", e.ConceptID, "", fmt.Sprintf("inside the box: %.2f%% ink before, %.2f%% after", before*100, after*100), e.MinMs, e.MaxMs, e.ActualMs)
+					}
+					continue
+				}
 				if e.Relation == "content-cleared" {
 					// Cleared: the text the thing showed is gone except a prompt line —
 					// fewer text lines than before the action, two at most.
@@ -2889,6 +2936,30 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				// it popped up. Structures that were there before (a tray that
 				// happens to look like a menu) do not confirm anything.
 				fresh := (r.s.graph.IsA(e.ConceptID, CWindow) || r.s.graph.IsA(e.ConceptID, CMenu)) && !e.Gone
+				// N instances of a program may lie exactly on one another: the
+				// pixels show one window whether one or three are open. The
+				// window manager counts them (and the taskbar button carries
+				// the count): one more window of the program than before the
+				// action is the window the action opened, stacked or not.
+				if fresh && r.x11Before != nil && r.s.graph.HasPartTo(res.ActOn, CWindow) && !r.s.graph.IsA(res.ActOn, CWindow) {
+					count := func(ws []x11Window) int {
+						n := 0
+						for _, w := range ws {
+							if w.app() && !w.Minimized && w.Width > 0 && r.windowNamesProgram(w, res.ActOn) {
+								n++
+							}
+						}
+						return n
+					}
+					before, now := count(r.x11Before), count(x11WindowsOf(obs))
+					if now > before {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 0.9
+						r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the window manager lists %d window(s) of the program now, %d before (%d lie exactly on another)", now, before, now-min(before, 1)), e.MinMs, e.MaxMs, e.ActualMs)
+						continue
+					}
+				}
 				if fresh && e.Polls < 2 {
 					var desc []string
 					for _, c := range candidates {

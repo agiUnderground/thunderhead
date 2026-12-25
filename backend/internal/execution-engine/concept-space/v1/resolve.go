@@ -952,10 +952,14 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			}
 			params[k] = v
 		}
-		if side, ok := towardsSide(text); ok {
-			params["corner"] = side + "-center"
-			delete(params, "dx")
-			delete(params, "dy")
+		// A bare side ("to the right") is the middle of that side — unless the
+		// destination already named a corner ("to the bottom right").
+		if _, named := params["corner"]; !named {
+			if side, ok := towardsSide(text); ok {
+				params["corner"] = side + "-center"
+				delete(params, "dx")
+				delete(params, "dy")
+			}
 		}
 	}
 	// "to 717 by 407", "to 717 407", "717x407": two numbers are a size for
@@ -1745,11 +1749,16 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 		}
 	}
 	score := 2.0 * float64(hits) / float64(max(1, len(ctx)))
-	if rc.OnScreen != nil && rc.OnScreen(c.ID) {
+	// Being on screen and having been chosen before count for a thing, never
+	// for a kind that everything is ("program" is on screen whenever any
+	// window is; a request that once resolved to it must not make every
+	// later request resolve to it too).
+	generic := len(g.In(c.ID, RelIsA)) > 8 || c.ID == "program" || c.ID == "window" || c.ID == "desktop.window" || c.ID == "icon"
+	if rc.OnScreen != nil && !generic && rc.OnScreen(c.ID) {
 		score += 3
 	}
 	score += c.Prior * 0.5
-	if rc.History != nil {
+	if rc.History != nil && !generic {
 		score += min(2, rc.History(c.ID))
 	}
 	return round(score, 3)

@@ -309,12 +309,30 @@ func SeedGraph() *Graph {
 	seedTheWorld5(g)
 	seedTheWorld6(g)
 	seedTheWorld7(g)
+	seedFunctionsAndStates(g)
 	seedEntropyAndStructure(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.
 	for _, c := range g.Concepts() {
 		if c.ID == "program" || g.IsA(c.ID, "program") {
 			c.Probers = append(c.Probers, "x11.windows")
+		}
+	}
+	// Every program of the world ("app.calculator", "app.vlc"…) is something
+	// one asks for by name, like the desktop's own programs: a duplicate of a
+	// desktop program under another id (app.calculator / desktop.calculator)
+	// must not be the one that is not taskable, or "open calculator" is
+	// dissolved into "open program" by way of the non-taskable twin.
+	for _, c := range g.Concepts() {
+		if strings.HasPrefix(c.ID, "app.") {
+			c.Taskable = true
+		}
+	}
+	for _, pair := range [][2]string{{"app.calculator", "desktop.calculator"}} {
+		if a, ok := g.Get(pair[0]); ok {
+			if b, ok2 := g.Get(pair[1]); ok2 && a != b {
+				g.AddEdge(pair[0], pair[1], RelIsA, 0.95, nil)
+			}
 		}
 	}
 	// After every world is seeded (a group re-creates its concepts): the
@@ -692,6 +710,10 @@ func seedMoreOfTheWorld(g *Graph) {
 		e(id, "desktop.press-button", RelIsA, 0.95, nil)
 		e(id, "act.click", RelAffords, 0.95, nil)
 		e(id, "desktop.label", RelShows, 0.85, map[string]any{"text": strconv.Itoa(d)})
+		// Pressing a digit shows in the calculator's display: what changes is
+		// the window the button is in, not merely "the screen" (clicking a
+		// digit look-alike in the panel changes the screen too).
+		e(id, "desktop.display-area", RelExpect, 0.8, map[string]any{"after": []string{"act.click", "act.key"}, "spatial": "content-changed", "minMs": 80, "maxMs": 900, "note": "the display of the calculator the button is in shows the digit"})
 	}
 	// The pad's layout: right-of inside a row, below between rows.
 	rows := [][]int{{7, 8, 9}, {4, 5, 6}, {1, 2, 3}, {0}}

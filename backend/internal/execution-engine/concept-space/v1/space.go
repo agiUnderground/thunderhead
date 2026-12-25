@@ -540,6 +540,12 @@ func (s *Space) runProber(ctx context.Context, p Prober, obs *Observation, scope
 		if (e.ConceptID == "desktop.window-header" || e.ConceptID == "desktop.window-button" || strings.HasPrefix(e.ConceptID, "desktop.window-button.")) && inPanel(obs, e.Rect) {
 			continue
 		}
+		// A calculator's digit or operation button is inside a window, never
+		// in a panel: a digit the letter reader sees on the panel's clock is
+		// not a digit button to press.
+		if (strings.HasPrefix(e.ConceptID, "desktop.button-digit-") || e.ConceptID == "desktop.number-pad" || e.ConceptID == "desktop.display-area") && inPanel(obs, e.Rect) {
+			continue
+		}
 		e.LatencyMs = float64(latency.Microseconds()) / 1000
 		obs.Add(e)
 	}
