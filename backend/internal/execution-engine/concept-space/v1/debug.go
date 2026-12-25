@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -716,20 +717,19 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 				bareCell[gy*gw+gx] = misses == 0
 			}
 		}
-		// A label of lw×lh covers cw×ch cells; its spot is free when all of
-		// them are bare and no label placed before covers them.
-		cw, ch := (lw+cs-1)/cs, (lh+cs-1)/cs
+		// A label of lw×lh covers cw×ch cells. A spot is free when its cells
+		// are bare and so is a ring of cells around it: labels keep a cell's
+		// distance from whatever is on screen (a window's edge is not a
+		// label's edge).
+		cw := (lw + cs - 1) / cs // a label is one cell row high (lh ≤ cs)
 		free := make([]bool, gw*gh)
-		for i := range free {
-			free[i] = bareCell[i]
-		}
-		type spot struct{ x, y int }
-		spotFree := func(sx, sy int) bool {
-			if sx+cw > gw || sy+ch > gh {
+		copy(free, bareCell)
+		cellsFree := func(x0, y0, x1, y1 int) bool { // [x0,x1) × [y0,y1)
+			if x0 < 0 || y0 < 0 || x1 > gw || y1 > gh {
 				return false
 			}
-			for gy := sy; gy < sy+ch; gy++ {
-				for gx := sx; gx < sx+cw; gx++ {
+			for gy := y0; gy < y1; gy++ {
+				for gx := x0; gx < x1; gx++ {
 					if !free[gy*gw+gx] {
 						return false
 					}
@@ -737,68 +737,90 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 			}
 			return true
 		}
-		take := func(sx, sy int) {
-			for gy := sy; gy < sy+ch; gy++ {
-				for gx := sx; gx < sx+cw; gx++ {
+		take := func(x0, y0, x1, y1 int) {
+			for gy := y0; gy < y1; gy++ {
+				for gx := x0; gx < x1; gx++ {
 					free[gy*gw+gx] = false
 				}
 			}
 		}
-		// Every label goes to the free spot nearest its object (stacks form
-		// by themselves where the bare desktop is); the edges are preferred
-		// a little, so labels line up along the sides of the screen.
-		var placedRects []Rect
-		for _, a := range anns {
-			best, bestD := spot{-1, -1}, 0.0
-			for sy := 0; sy+ch <= gh; sy++ {
-				for sx := 0; sx+cw <= gw; sx++ {
-					if !spotFree(sx, sy) {
-						continue
-					}
-					cx, cy := sx*cs+lw/2, sy*cs+lh/2
-					d := float64((cx-a.toX)*(cx-a.toX) + (cy-a.toY)*(cy-a.toY))
-					edge := min(cx, w-cx) // nearer a side is a little better
-					d += float64(edge) * 8
-					if best.x < 0 || d < bestD {
-						best, bestD = spot{sx, sy}, d
-					}
+		// Labels of things that lie together go together: one stack per
+		// cluster of objects, set down as a column of labels on bare cells
+		// nearest the cluster — along the sides of the screen where the
+		// desktop is quiet. The stack's cells and a ring around them must be
+		// bare, so a stack never touches a window, the panel or an icon.
+		type cluster struct {
+			anns   []ann
+			cx, cy float64
+		}
+		var clusters []*cluster
+		order := append([]ann(nil), anns...)
+		sort.SliceStable(order, func(i, j int) bool {
+			if order[i].toY != order[j].toY {
+				return order[i].toY < order[j].toY
+			}
+			return order[i].toX < order[j].toX
+		})
+		for _, a := range order {
+			placedIn := false
+			for _, c := range clusters {
+				if math.Hypot(float64(a.toX)-c.cx, float64(a.toY)-c.cy) <= 260 {
+					c.anns = append(c.anns, a)
+					c.cx = (c.cx*float64(len(c.anns)-1) + float64(a.toX)) / float64(len(c.anns))
+					c.cy = (c.cy*float64(len(c.anns)-1) + float64(a.toY)) / float64(len(c.anns))
+					placedIn = true
+					break
 				}
 			}
-			var lr Rect
-			if best.x >= 0 {
-				take(best.x, best.y)
-				lr = Rect{X0: best.x * cs, Y0: best.y * cs, X1: best.x*cs + lw, Y1: best.y*cs + lh}
-			} else {
-				// Nothing bare left: the last resort is the stack along the
-				// left edge, over whatever is there (never in a panel).
-				lr = Rect{X0: 12, Y0: 30 + lh + 4 + (len(placedRects)%(max(1, (h-60)/22)))*22, X1: 12 + lw}
-				lr.Y1 = lr.Y0 + lh
-				for lr.Y1 > h-4 {
-					lr.Y0 -= 22
-					lr.Y1 -= 22
-				}
-			}
-			placedRects = append(placedRects, lr)
-			drawLabel(dst, a.label, lr.X0, lr.Y0+lh+4, w, h, a.color)
-			// The leader: from the edge of the label nearest the object.
-			lx2, ly2 := lr.X0+lr.W()/2, lr.Y0+lr.H()/2
-			var sx, sy float64
-			switch {
-			case a.toX < lr.X0:
-				sx, sy = float64(lr.X0), float64(ly2)
-			case a.toX > lr.X1:
-				sx, sy = float64(lr.X1), float64(ly2)
-			case a.toY < lr.Y0:
-				sx, sy = float64(lx2), float64(lr.Y0)
-			default:
-				sx, sy = float64(lx2), float64(lr.Y1)
-			}
-			steps := int(max(abs64(a.toX-int(sx)), abs64(a.toY-int(sy))))
-			steps = max(1, steps/2)
-			for t := 0.0; t <= 1.0; t += 1.0 / float64(steps) {
-				dst.Set(int(sx+(float64(a.toX)-sx)*t), int(sy+(float64(a.toY)-sy)*t), a.color)
+			if !placedIn {
+				clusters = append(clusters, &cluster{anns: []ann{a}, cx: float64(a.toX), cy: float64(a.toY)})
 			}
 		}
+		var placedRects []Rect
+		for _, c := range clusters {
+			n := len(c.anns)
+			// Candidate columns: the left edge, the right edge, and every
+			// column step between; rows start below the top panel.
+			type block struct{ x, y int }
+			best, bestD := block{-1, -1}, 0.0
+			for sx := 0; sx+cw <= gw; sx++ {
+				for sy := 1; sy+n <= gh-1; sy++ {
+					if !cellsFree(sx-1, sy-1, sx+cw+1, sy+n+1) {
+						continue
+					}
+					bx, by := sx*cs+lw/2, sy*cs+(n*lh)/2
+					d := math.Hypot(float64(bx)-c.cx, float64(by)-c.cy)
+					d += float64(min(bx, w-bx)) * 4 // along a side is a little better
+					if best.x < 0 || d < bestD {
+						best, bestD = block{sx, sy}, d
+					}
+				}
+			}
+			if best.x < 0 {
+				// Nothing bare for the whole stack: its labels one by one
+				// where a single one fits; else along the left edge.
+				for i, a := range c.anns {
+					lr := Rect{X0: 12, Y0: 30 + lh + 4 + i*22, X1: 12 + lw}
+					lr.Y1 = lr.Y0 + lh
+					for lr.Y1 > h-4 {
+						lr.Y0 -= 22
+						lr.Y1 -= 22
+					}
+					placedRects = append(placedRects, lr)
+					drawLabel(dst, a.label, lr.X0, lr.Y0+lh+4, w, h, a.color)
+					drawLeader(dst, a, lr)
+				}
+				continue
+			}
+			take(best.x-1, best.y-1, best.x+cw+1, best.y+n+1)
+			for i, a := range c.anns {
+				lr := Rect{X0: best.x * cs, Y0: best.y*cs + i*lh, X1: best.x*cs + lw, Y1: best.y*cs + i*lh + lh}
+				placedRects = append(placedRects, lr)
+				drawLabel(dst, a.label, lr.X0, lr.Y0+lh+4, w, h, a.color)
+				drawLeader(dst, a, lr)
+			}
+		}
+		_ = placedRects
 	}
 	if withPixels {
 		obs.readMu.Lock()
@@ -825,6 +847,26 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// drawLeader draws the line from the edge of a label nearest its object.
+func drawLeader(dst *image.RGBA, a ann, lr Rect) {
+	lx2, ly2 := lr.X0+lr.W()/2, lr.Y0+lr.H()/2
+	var sx, sy float64
+	switch {
+	case a.toX < lr.X0:
+		sx, sy = float64(lr.X0), float64(ly2)
+	case a.toX > lr.X1:
+		sx, sy = float64(lr.X1), float64(ly2)
+	case a.toY < lr.Y0:
+		sx, sy = float64(lx2), float64(lr.Y0)
+	default:
+		sx, sy = float64(lx2), float64(lr.Y1)
+	}
+	steps := max(1, int(max(abs64(a.toX-int(sx)), abs64(a.toY-int(sy))))/2)
+	for t := 0.0; t <= 1.0; t += 1.0 / float64(steps) {
+		dst.Set(int(sx+(float64(a.toX)-sx)*t), int(sy+(float64(a.toY)-sy)*t), a.color)
+	}
 }
 
 // drawLabel writes a tagged label just above a rectangle (inside it when the
