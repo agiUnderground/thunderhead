@@ -1758,6 +1758,14 @@ func (p headerButtonsProber) Probe(ctx context.Context, obs *Observation, px *Pi
 		segs = px.segments(sp, 2)
 	}
 	var out []*Evidence
+	// Slots first: the window manager's themes draw the buttons as squares
+	// the height of the header, flush against its right end — close, maximize,
+	// minimize, shade from the right. A slot with ink in its middle is a
+	// button; this does not depend on reading glyphs on a gradient.
+	if out = slotButtons(px, hr); len(out) >= 2 {
+		return out, nil
+	}
+	out = nil
 	for _, seg := range segs {
 		w := seg.X1 - seg.X0 + 1
 		if w < 6 || w > 90 || seg.YMax-seg.YMin+1 < 5 {
@@ -1811,6 +1819,33 @@ func (p headerButtonsProber) Probe(ctx context.Context, obs *Observation, px *Pi
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "contentRect": b.Details["contentRect"], "order": i, "static": true}})
 	}
 	return out, nil
+}
+
+// slotButtons finds the window buttons as square slots at the header's right
+// end (a slot with a glyph in its middle is a button), named from the right:
+// close, maximize, minimize, shade. At least two are needed to count.
+func slotButtons(px *Pixels, hr Rect) []*Evidence {
+	h := hr.H()
+	w := max(14, h)
+	if hr.W() < 3*w {
+		return nil
+	}
+	ground := px.RectEstimate(Rect{X0: hr.X0 + 8, Y0: hr.Y0 + 2, X1: hr.X0 + hr.W()/2, Y1: hr.Y1 - 2}, 24, 24).Color
+	names := []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"}
+	confs := []float64{0.9, 0.8, 0.75, 0.65}
+	var out []*Evidence
+	for i := 0; i < 4; i++ {
+		slot := Rect{X0: hr.X1 - (i+1)*w, Y0: hr.Y0, X1: hr.X1 - i*w, Y1: hr.Y1}
+		mid := Rect{X0: slot.X0 + w/4, Y0: slot.Y0 + h/4, X1: slot.X1 - w/4, Y1: slot.Y1 - h/4}
+		if inkDensity(px, mid, ground) < 0.015 {
+			break
+		}
+		out = append(out, &Evidence{ConceptID: "desktop.window-button", ProberID: (headerButtonsProber{}).ID(), Conf: confs[i], Rect: slot, At: time.Now(),
+			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "contentRect": rectDetails(mid), "static": true}})
+		out = append(out, &Evidence{ConceptID: names[i], ProberID: (headerButtonsProber{}).ID(), Conf: confs[i], Rect: slot, At: time.Now(),
+			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "order": i, "contentRect": rectDetails(mid), "static": true}})
+	}
+	return out
 }
 
 // desktopIconProber finds icons lying on the desktop: compact clusters of
