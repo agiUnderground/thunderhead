@@ -536,6 +536,7 @@ type Runner struct {
 	reached         map[string]bool // ways whose missing piece was already reached for once
 	plan            Plan            // the way of the current attempt
 	typedRef        *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
+	actRef          *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
 	typedRect       Rect            // the terminal the command was typed in
 	x11Before       []x11Window     // the window manager's windows before the action of the current attempt
 }
@@ -1941,6 +1942,15 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		cx, cy = outsidePoint(inst.Rect, obsRectSize(r))
 	}
 	r.subtask(3, fmt.Sprintf("%s: %s at (%d,%d)", plan.Goal, plan.Primitive, cx, cy), true, nil)
+	// The acted thing as it is right before the action (a plain capture: no
+	// probing) — the reference for what the action changed inside its box.
+	r.actRef = nil
+	if r.deps.Capture != nil {
+		if img, err := r.deps.Capture(ctx); err == nil {
+			r.actRef = NewObservation(0, img, nil) // not a frame of the ring: a plain reference image
+			r.actRef.space = r.s
+		}
+	}
 	actStart := time.Now()
 	params := plan.Params
 	if params == nil {
@@ -2061,7 +2071,11 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 				}
 			}
 		} else if err := r.deps.Actuator.Click(ctx, cx, cy); err == nil {
-			actErr = r.deps.Actuator.TypeText(ctx, text)
+			if actErr = r.deps.Actuator.TypeText(ctx, text); actErr == nil {
+				if enter, _ := params["enter"].(bool); enter {
+					actErr = r.deps.Actuator.TapKey(ctx, "enter", nil) // a command: run it
+				}
+			}
 		} else {
 			actErr = err
 		}
@@ -2609,6 +2623,24 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						e.ActualMs = time.Since(actStart).Milliseconds()
 						e.Posterior = 1
 						r.event("met", e.ConceptID, "x11.windows", "the window manager no longer lists the window", e.MinMs, e.MaxMs, e.ActualMs)
+					}
+					continue
+				}
+				if e.Relation == "content-cleared" {
+					// Cleared: the text the thing showed is gone except a prompt line —
+					// fewer text lines than before the action, two at most.
+					// Before: probed inside the thing's box on the frame taken right
+					// before the action; after: the same box now.
+					ref := r.actRef
+					if ref == nil {
+						ref = r.recogRef
+					}
+					before, after := textInk(ref, inst.Rect), textInk(obs, inst.Rect)
+					if after <= 0.003 || after*4 <= before {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.event("met", e.ConceptID, "", fmt.Sprintf("entropy inside the box: %.1f%% ink before the action, %.2f%% after", before*100, after*100), e.MinMs, e.MaxMs, e.ActualMs)
 					}
 					continue
 				}
@@ -3684,6 +3716,36 @@ func capKind(list []*Instance, conceptID string, n int) []*Instance {
 // actOnRunDialog reports whether a way types into the desktop's run dialog.
 func (r *Runner) actOnRunDialog(plan Plan, inst *Instance) bool {
 	return plan.Target == "desktop.run-dialog" || (inst != nil && r.s.graph.IsA(inst.ConceptID, "desktop.run-dialog"))
+}
+
+// textInk is the share of a thing's body that is ink (pixels other than the
+// body's own color): text, output. The border and the top rows (a prompt
+// line) are left out, so a cleared terminal is near zero and one with output
+// is not.
+func textInk(obs *Observation, r Rect) float64 {
+	if obs == nil || r.W() < 60 || r.H() < 90 {
+		return 0
+	}
+	// The border (14 px) and a scrollbar at the right (28 px) are not content.
+	body := Rect{X0: r.X0 + 14, Y0: r.Y0 + 60, X1: r.X1 - 28, Y1: r.Y1 - 14}.Clamp(obs.W, obs.H)
+	if body.W() < 40 || body.H() < 40 {
+		return 0
+	}
+	px := &Pixels{obs: obs, prober: "verify"}
+	ground := dominantColor(obs, body, 8)
+	ink, n := 0, 0
+	for y := body.Y0; y < body.Y1; y += 2 {
+		for x := body.X0; x < body.X1; x += 2 {
+			n++
+			if dist(px.At(x, y), ground) > 60 {
+				ink++
+			}
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return float64(ink) / float64(n)
 }
 
 // x11WindowAt reports whether a visible application window of the window
