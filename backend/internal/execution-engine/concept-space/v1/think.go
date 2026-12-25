@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1069,6 +1070,96 @@ func (r *Runner) findInFilesystem(ctx context.Context, res *Resolution) error {
 // showTime handles requests to show the current time or open the panel clock:
 // clicks the recognized panel clock applet if present on screen (opening the
 // desktop's clock/calendar popup) and always reports the current local time.
+// switchWorkspace goes to another virtual desktop: "another"/"next" is the
+// one after the current (round the end), "previous" the one before, a
+// number names it (1-based). The window manager is told which desktop to
+// show (EWMH's _NET_CURRENT_DESKTOP through wmctrl or xdotool); the
+// desktop's own shortcut is the fallback. Verified by the window manager's
+// current desktop being another one.
+func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return r.cancel(ctx)
+	}
+	cur, n := x11Desktops(obs)
+	text := strings.ToLower(r.deps.Request)
+	prev := strings.Contains(text, "prev") || strings.Contains(text, "back") || strings.Contains(text, "last workspace")
+	target := cur + 1
+	if prev {
+		target = cur - 1
+	}
+	if m := regexp.MustCompile(`\b(\d+)\b`).FindStringSubmatch(text); m != nil {
+		if v, err := strconv.Atoi(m[1]); err == nil && v >= 1 {
+			target = v - 1
+		}
+	}
+	if cur >= 0 && n > 0 && n == 1 && r.raw != nil {
+		// Only one workspace exists: "another" one is added (the window
+		// manager's desktop count is the number of them), then gone to.
+		r.event("plan", "workspace", "", "only one workspace exists: add a second one, then go to it")
+		if err := r.raw.RunSync(ctx, "xdotool set_num_desktops 2"); err != nil {
+			r.event("judge", "workspace", "", "the window manager would not add a workspace: "+err.Error())
+		} else {
+			sleepCtx(ctx, 400*time.Millisecond)
+			if o := r.observe(ctx, true); o != nil {
+				if _, k := x11Desktops(o); k > 1 {
+					n = k
+				}
+			}
+		}
+	}
+	if cur >= 0 && n > 0 {
+		target = ((target % n) + n) % n
+		if target == cur {
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("workspace %d of %d is already the current one", cur+1, n))
+		}
+		r.event("act", "workspace", "x11.windows", fmt.Sprintf("go from workspace %d to workspace %d of %d: tell the window manager", cur+1, target+1, n))
+		if act := r.raw; act != nil {
+			// wmctrl switches with -s (its -n is not an option in 1.07); xdotool
+			// sends the same _NET_CURRENT_DESKTOP message.
+			if err := act.RunSync(ctx, fmt.Sprintf("wmctrl -s %d 2>/dev/null || xdotool set_desktop %d", target, target)); err != nil {
+				r.event("judge", "workspace", "", "the window manager could not be told: "+err.Error())
+			}
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if o := r.observe(ctx, false); o != nil {
+				if now, _ := x11Desktops(o); now == target {
+					r.event("met", "workspace", "x11.windows", fmt.Sprintf("the window manager's current desktop is %d now", target+1), 100, 2000, 0)
+					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to workspace %d of %d", target+1, n))
+				}
+			}
+			sleepCtx(ctx, 150*time.Millisecond)
+		}
+		return r.fail(ctx, fmt.Sprintf("did not succeed: the current workspace is still %d of %d", cur+1, n))
+	}
+	// No word from the window manager about the desktops: the desktop's own
+	// shortcut for the next (or previous) workspace, then a look at the screen.
+	key := "right"
+	if prev {
+		key = "left"
+	}
+	r.event("act", "workspace", "", "no desktop count from the window manager: the desktop's shortcut ctrl+alt+"+key)
+	ref := r.actRef
+	if r.deps.Actuator != nil {
+		if img, err := r.deps.Capture(ctx); err == nil {
+			ref = NewObservation(0, img, nil)
+		}
+		_ = r.deps.Actuator.TapKey(ctx, key, []string{"ctrl", "alt"})
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if o := r.observe(ctx, false); o != nil {
+			if ref != nil && sentinelDiff(o, ref) >= 12 {
+				r.event("met", "workspace", "", fmt.Sprintf("the screen changed to another workspace (%d samples)", sentinelDiff(o, ref)), 100, 3000, 0)
+				return r.finish(executionengine.StatusCompleted, "switched workspace (ctrl+alt+"+key+")")
+			}
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+	}
+	return r.fail(ctx, "did not succeed: the screen did not change to another workspace")
+}
+
 func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 	now := time.Now()
 	formatted := now.Format("15:04:05 MST (Mon, 02 Jan 2006)")

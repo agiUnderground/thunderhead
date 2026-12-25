@@ -126,11 +126,36 @@ func X11Snapshot(display string) (string, error) {
 		}
 		windows = append(windows, w)
 	}
-	raw, err := json.Marshal(map[string]interface{}{"windows": windows})
+	// The virtual desktops: which one is current and how many there are (what
+	// switching workspaces goes by).
+	desktop, desktops := -1, 0
+	if v := x11Property(conn, screen.Root, "_NET_CURRENT_DESKTOP"); len(v) >= 4 {
+		desktop = int(xgb.Get32(v))
+	}
+	if v := x11Property(conn, screen.Root, "_NET_NUMBER_OF_DESKTOPS"); len(v) >= 4 {
+		desktops = int(xgb.Get32(v))
+	}
+	raw, err := json.Marshal(map[string]interface{}{"windows": windows, "desktop": desktop, "desktops": desktops})
 	if err != nil {
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// x11Desktops tells which virtual desktop is current (0-based) and how many
+// there are, as the window manager reports them on a frame.
+func x11Desktops(obs *Observation) (int, int) {
+	if obs == nil || obs.Windows == "" {
+		return -1, 0
+	}
+	var snap struct {
+		Desktop  int `json:"desktop"`
+		Desktops int `json:"desktops"`
+	}
+	if err := json.Unmarshal([]byte(obs.Windows), &snap); err != nil {
+		return -1, 0
+	}
+	return snap.Desktop, snap.Desktops
 }
 
 // x11WindowStates reads _NET_WM_STATE of a window (empty when absent).

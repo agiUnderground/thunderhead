@@ -718,6 +718,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		if actOn == "display" || actOn == "desktop" {
 			return r.closeAll(ctx, res, false, false)
 		}
+	case "act.switch-workspace":
+		return r.switchWorkspace(ctx, res)
 	case "act.minimize":
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, true, false)
@@ -3126,6 +3128,25 @@ func regionChanged(obs, ref *Observation, r Rect) bool {
 
 // frameChanged reports whether anything notable changed between the frame
 // and its reference, from a sparse sample.
+// sentinelDiff counts the sentinel samples (the coarse frame) that differ
+// between two frames.
+func sentinelDiff(a, b *Observation) int {
+	if a == nil || b == nil || a.W != b.W || a.H != b.H {
+		return 0
+	}
+	x, y := a.Sentinel(), b.Sentinel()
+	if len(x) != len(y) {
+		return 0
+	}
+	changed := 0
+	for i := range x {
+		if dist(x[i], y[i]) > 40 {
+			changed++
+		}
+	}
+	return changed
+}
+
 func frameChanged(obs *Observation) bool {
 	ref := obs.Prev()
 	if ref == nil || ref.W != obs.W || ref.H != obs.H {

@@ -692,7 +692,7 @@ func seedTheWorld(g *Graph) {
 		{"act.tile", "tile", "tile,snap,place side by side,half left,half right,split screen", "place windows beside each other", ""},
 		{"act.resize", "resize", "resize,make bigger,make smaller,change size,enlarge,shrink", "change the size of a window", ""},
 		{"act.rotate", "rotate", "rotate,turn,flip", "turn an image or a screen", ""},
-		{"act.switch-workspace", "switch workspace", "switch workspace,change workspace,next workspace,previous workspace,go to workspace", "go to another virtual desktop", ""},
+		{"act.switch-workspace", "switch workspace", "switch workspace,change workspace,next workspace,previous workspace,go to workspace,select workspace,another workspace,select another workspace,switch to another workspace,switch desktop,change desktop,next desktop,previous desktop,switch to the next workspace,go to the next workspace,change virtual desktop,next virtual desktop,switch virtual desktop,select a different workspace", "go to another virtual desktop", ""},
 		{"act.move-to-workspace", "move to workspace", "move to workspace,send to workspace,move window to desktop", "move a window to another virtual desktop", ""},
 		{"act.set-volume", "set volume", "set volume,change volume,turn up,turn down,volume up,volume down,mute,unmute", "set how loud the sound is", ""},
 		{"act.set-brightness", "set brightness", "set brightness,change brightness,brightness up,brightness down", "set how light the screen is", ""},

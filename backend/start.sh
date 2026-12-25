@@ -21,6 +21,22 @@ xsetroot -cursor_name left_ptr 2>/dev/null
 ( sleep 6; DISPLAY=:2 xfconf-query -c xsettings -p /Gtk/CursorThemeName -n -t string -s DMZ-White 2>/dev/null
   DISPLAY=:2 xfconf-query -c xsettings -p /Gtk/CursorThemeSize -n -t int -s 24 2>/dev/null ) &
 
+# Four workspaces (virtual desktops) rather than Xfce's one: switching them
+# is part of what the engine does. The count lives in xfwm4's channel file,
+# read when the window manager starts.
+XFWM4_DIR="$HOME/.config/xfce4/xfconf/xfce-perchannel-xml"
+XFWM4_CH="$XFWM4_DIR/xfwm4.xml"
+mkdir -p "$XFWM4_DIR"
+# The file is written before xfconfd starts: a running xfconfd keeps the
+# channel in memory and writes it back over any edit made under it.
+if [ ! -f "$XFWM4_CH" ]; then
+  printf '<?xml version="1.1" encoding="UTF-8"?>\n<channel name="xfwm4" version="1.0">\n  <property name="general" type="empty">\n    <property name="workspace_count" type="int" value="4"/>\n  </property>\n</channel>\n' > "$XFWM4_CH"
+elif grep -q 'name="workspace_count"' "$XFWM4_CH"; then
+  sed -i 's/name="workspace_count" type="int" value="[0-9]*"/name="workspace_count" type="int" value="4"/' "$XFWM4_CH"
+else
+  sed -i 's|<property name="general" type="empty">|<property name="general" type="empty">\n    <property name="workspace_count" type="int" value="4"/>|' "$XFWM4_CH"
+fi
+
 # Start the desktop in background (Xfce by default, KDE Plasma when DESKTOP=kde)
 if [ "${DESKTOP:-xfce}" = "kde" ]; then
   DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startplasma-x11 &

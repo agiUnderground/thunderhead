@@ -746,6 +746,12 @@ func seedMoreOfTheWorld(g *Graph) {
 	}
 	e("desktop", "act.logout", RelAffords, 0.6, nil)
 	add("workspace", "workspace", "one of several virtual desktops, each with its own windows", KindDesktop, aliases("workspace", "virtual desktop", "desktop space"), taskable())
+	// What one does with a workspace: go to another one. Its number (1-based)
+	// names it; "another"/"next" is the one after the current.
+	e("workspace", "act.switch-workspace", RelAffords, 0.95, nil)
+	e("act.switch-workspace", "command", RelDoneBy, 0.9, map[string]any{"cmd": "wmctrl -s {n} 2>/dev/null || xdotool set_desktop {n}", "note": "the window manager is told which desktop to show (0-based)"})
+	e("act.switch-workspace", "act.key", RelMeans, 0.6, map[string]any{"key": "ctrl+alt+right", "note": "Xfce's shortcut for the next workspace; left for the previous one"})
+	e("workspace", "state.current", RelExpect, 0.8, map[string]any{"after": []string{"act.switch-workspace"}, "minMs": 100, "maxMs": 2000, "spatial": "desktop-current", "note": "the window manager's current desktop is another one"})
 	e("workspace", "not-physical", RelIsA, 1.0, nil)
 	e("desktop-environment", "workspace", RelHasPart, 0.7, map[string]any{"optional": true, "count": -1})
 	e("desktop.window", "rel.inside", RelLocated, 0.8, map[string]any{"of": "workspace", "optional": true})
