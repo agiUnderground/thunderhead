@@ -218,7 +218,13 @@ func (ev *Evaluator) contribution(e *Edge, conf float64, evids []*Evidence) floa
 	for range e.MetaWhere() {
 		f *= 0.1
 	}
-	return ev.s.Reliability(e, evids) * logLR(conf, p, clamp(f, 0.005, 0.99))
+	c := ev.s.Reliability(e, evids) * logLR(conf, p, clamp(f, 0.005, 0.99))
+	if e.Optional && conf == 0 && c < -0.25 {
+		// An optional part that is merely absent is common (a button without a
+		// label, a window without a menu bar): it costs little, not half the belief.
+		c = -0.25
+	}
+	return c
 }
 
 // check evaluates one requirement edge for an instance and returns the

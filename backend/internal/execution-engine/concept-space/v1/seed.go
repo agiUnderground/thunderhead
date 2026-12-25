@@ -279,7 +279,6 @@ func SeedGraph() *Graph {
 		e(id, CAbstractActClick, RelAffords, 1.0, nil)
 	}
 	e("desktop.window-button.shade", "rel.right", RelLocated, 0.6, map[string]any{"of": "desktop.window-header"})
-	e("desktop.window-button.minimize", "desktop.window-button.shade", RelLocated, 0.6, map[string]any{"spatial": "rel.right"}) // minimize is right of shade
 	e("desktop.window-button.close", "rel.right-end", RelLocated, 0.9, map[string]any{"of": "desktop.window-header"})
 	e("desktop.window-button.maximize", "rel.right", RelLocated, 0.8, map[string]any{"of": "desktop.window-header"})
 	e("desktop.window-button.minimize", "rel.right", RelLocated, 0.7, map[string]any{"of": "desktop.window-header"})

@@ -1844,6 +1844,13 @@ func slotButtons(px *Pixels, hr Rect) []*Evidence {
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "contentRect": rectDetails(mid), "static": true}})
 		out = append(out, &Evidence{ConceptID: names[i], ProberID: (headerButtonsProber{}).ID(), Conf: confs[i], Rect: slot, At: time.Now(),
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "order": i, "contentRect": rectDetails(mid), "static": true}})
+		// The glyph in the slot is the button's icon, and the slot is a rectangle
+		// by construction: what the chain requires of a button is thus met by
+		// the window manager's own header rather than by reading the glyph.
+		out = append(out, &Evidence{ConceptID: CIcon, ProberID: (headerButtonsProber{}).ID(), Conf: 0.8, Rect: mid, At: time.Now(),
+			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.7, "glyph": true, "static": true}})
+		out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: (headerButtonsProber{}).ID(), Conf: 0.85, Rect: slot, At: time.Now(),
+			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.9, "static": true}})
 	}
 	return out
 }
