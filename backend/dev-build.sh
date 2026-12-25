@@ -17,14 +17,29 @@ touch "$STAMP"
 build() {
     echo "[dev] building ($(date +%T))"
     # The build time goes into the binary's version (GET /api/version).
-    if go build -ldflags "-X useless-agent/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)" -o "$OUT.tmp" ./cmd/server 2>&1; then
-        mv -f "$OUT.tmp" "$OUT"
-        echo "[dev] build ok"
-    else
-        rm -f "$OUT.tmp"
-        echo "[dev] build failed (errors above); keeping the previous binary"
-    fi
+    # A crashed compiler (an internal error, usually memory pressure) is
+    # retried once: it is not the source's fault, and a dead build would
+    # otherwise stay dead until the next edit.
+    # The stamp is taken before the build: a file written while it runs is
+    # newer still and starts another one.
     touch "$STAMP"
+    attempt=0
+    while true; do
+        if go build -ldflags "-X useless-agent/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)" -o "$OUT.tmp" ./cmd/server 2>&1; then
+            mv -f "$OUT.tmp" "$OUT"
+            echo "[dev] build ok"
+            break
+        fi
+        rm -f "$OUT.tmp"
+        attempt=$((attempt+1))
+        if [ "$attempt" -lt 3 ]; then
+            echo "[dev] build failed; retrying in 3s ($attempt)"
+            sleep 3
+            continue
+        fi
+        echo "[dev] build failed (errors above); keeping the previous binary"
+        break
+    done
 }
 
 build

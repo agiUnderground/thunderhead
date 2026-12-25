@@ -403,7 +403,8 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				// windows above; a point of it that no other listed window
 				// covers focuses it, and Alt+F4 closes the focused window.
 				selfID, _ := t.Anchor.Details["id"].(uint32)
-				if px, py, ok := uncoveredPoint(t.Rect, x11WindowsOf(obs), selfID); ok && count == 1 && where != "" {
+				px, py, uncovered := uncoveredPoint(t.Rect, x11WindowsOf(obs), selfID)
+				if uncovered && count == 1 && where != "" {
 					r.event("act", t.ConceptID, "x11.windows", fmt.Sprintf("focus the window at (%d,%d) — a point no other window covers — and close it with Alt+F4", px, py))
 					_ = r.deps.Actuator.Click(ctx, px, py)
 					sleepCtx(ctx, 150*time.Millisecond)
@@ -417,12 +418,14 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						report = append(report, fmt.Sprintf("%s at (%d,%d) closed (focused where uncovered, Alt+F4)", t.ConceptName, t.Rect.X0, t.Rect.Y0))
 						done = true
 					}
-				} else {
+				} else if !uncovered {
 					// The named window is wholly under another: nothing else is
-					// closed in its place.
+					// closed in its place (its own buttons are under there too).
 					report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
 					break
 				}
+				// Otherwise (a window not named by its place): its own controls —
+				// the ways below.
 			}
 			for _, way := range ways {
 				if done {
