@@ -36,7 +36,8 @@ var maskSizes = []int{3, 4, 5, 6}
 // box, row by row from the top.
 type GlyphMask struct {
 	K    int
-	Vals []float64
+	Vals []float64 // ink share of each square in the glyph's box
+	Rel  []float64 // the same as shares of the glyph's ink (shape only)
 }
 
 // glyphFeatures is a glyph as the mask classifier sees it.
@@ -57,7 +58,7 @@ type maskRef struct {
 
 // digitAlphabet is what the mask classifier may read: digits and the
 // operators a calculator shows.
-const digitAlphabet = "0123456789+-*/=.(),%"
+const digitAlphabet = "0123456789+-*/=.(),%×÷−"
 
 var (
 	maskOnce sync.Once
@@ -102,6 +103,18 @@ func glyphFeaturesOf(bmp []bool, w, h int) glyphFeatures {
 			vals[i] = round(vals[i]/float64(w*h), 4)
 		}
 		f.masks = append(f.masks, GlyphMask{K: k, Vals: vals})
+	}
+	// The same masks as shares of the glyph's ink: the shape of the glyph
+	// whatever the thickness of its strokes (a grey unfocused label and a
+	// black one have the same shape).
+	if f.ink > 0 {
+		for i := range f.masks {
+			rel := make([]float64, len(f.masks[i].Vals))
+			for j, v := range f.masks[i].Vals {
+				rel[j] = round(v/f.ink, 4)
+			}
+			f.masks[i].Rel = rel
+		}
 	}
 	return f
 }
@@ -204,6 +217,13 @@ func maskDistance(a, b glyphFeatures) float64 {
 				break
 			}
 			d += w * (va[j] - vb[j]) * (va[j] - vb[j])
+		}
+		ra, rb := a.masks[i].Rel, b.masks[i].Rel
+		for j := range ra {
+			if j >= len(rb) {
+				break
+			}
+			d += 2 * w * (ra[j] - rb[j]) * (ra[j] - rb[j]) // the shape, whatever the stroke thickness
 		}
 	}
 	d += 0.5 * (a.aspect - b.aspect) * (a.aspect - b.aspect)
@@ -400,7 +420,7 @@ func recutInk(g *glyph) ([]bool, int, int) {
 			tone = max(tone, dist(g.px.At(x, y), g.bg))
 		}
 	}
-	thr := max(40, tone*45/100)
+	thr := max(40, tone*62/100) // well past the anti-aliased edge: a grey unfocused label has the same strokes as a black one
 	ink := func(x, y int) bool { return inkAt(g.px, x, y, g.bg, thr) }
 	box := Rect{X0: r.X1, Y0: r.Y1}
 	for y := r.Y0; y < r.Y1; y++ {
@@ -447,4 +467,108 @@ func DebugGlyphBitmap(obs *Observation, r Rect) []string {
 		out = append(out, string(row))
 	}
 	return out
+}
+
+// ReadDigitsIn reads the digits written in a rect (a calculator's display):
+// ink columns against the rect's own background, cut into glyphs by the
+// gaps between them, each read by its masks against the rendered references
+// of every size — the same reading the buttons get, for glyphs of any size.
+func ReadDigitsIn(obs *Observation, r Rect) string {
+	maskOnce.Do(buildMaskRefs)
+	if maskErr != nil || obs == nil {
+		return ""
+	}
+	r = r.Clamp(obs.W, obs.H)
+	if r.W() < 8 || r.H() < 8 {
+		return ""
+	}
+	px := &Pixels{obs: obs, prober: "verify"}
+	bg := px.RectEstimate(r, 24, 24).Color
+	tone := 0
+	for y := r.Y0; y < r.Y1; y += 2 {
+		for x := r.X0; x < r.X1; x += 2 {
+			tone = max(tone, dist(px.At(x, y), bg))
+		}
+	}
+	if tone < 60 {
+		return ""
+	}
+	thr := max(40, tone*62/100)
+	ink := func(x, y int) bool { return inkAt(px, x, y, bg, thr) }
+	// The band of rows carrying ink: the tallest run of ink rows (a menu
+	// bar's small text above the display is another, shorter run), then the
+	// columns within it.
+	type band struct{ y0, y1 int }
+	var bands []band
+	run := band{-1, -1}
+	for y := r.Y0; y <= r.Y1; y++ {
+		n := 0
+		if y < r.Y1 {
+			for x := r.X0; x < r.X1; x++ {
+				if ink(x, y) {
+					n++
+				}
+			}
+		}
+		if n >= 2 {
+			if run.y0 < 0 {
+				run.y0 = y
+			}
+			run.y1 = y + 1
+		} else if run.y0 >= 0 {
+			bands = append(bands, run)
+			run = band{-1, -1}
+		}
+	}
+	y0, y1 := -1, -1
+	for _, b := range bands {
+		if b.y1-b.y0 >= 6 && b.y1-b.y0 <= 40 && b.y1-b.y0 > y1-y0 {
+			y0, y1 = b.y0, b.y1
+		}
+	}
+	if y0 < 0 {
+		return ""
+	}
+	var cols []int
+	for x := r.X0; x < r.X1; x++ {
+		for y := y0; y < y1; y++ {
+			if ink(x, y) {
+				cols = append(cols, x)
+				break
+			}
+		}
+	}
+	if len(cols) == 0 {
+		return ""
+	}
+	// Glyphs: runs of columns with gaps of at most a glyph's quarter.
+	var out []rune
+	start, prev := cols[0], cols[0]
+	gapMax := max(2, (y1-y0)/4)
+	flush := func(a, b int) {
+		w := b - a + 1
+		h := y1 - y0
+		if w < 2 || w > h*2 {
+			return
+		}
+		bmp := make([]bool, w*h)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				bmp[y*w+x] = ink(a+x, y0+y)
+			}
+		}
+		g := &glyph{Rect: Rect{X0: a, Y0: y0, X1: b + 1, Y1: y1}, px: px, bg: bg, bmp: bmp, bw: w, bh: h}
+		if r, conf, _ := classifyByMask(g); r != 0 && conf >= 0 {
+			out = append(out, r)
+		}
+	}
+	for _, x := range cols[1:] {
+		if x-prev > gapMax {
+			flush(start, prev)
+			start = x
+		}
+		prev = x
+	}
+	flush(start, prev)
+	return string(out)
 }

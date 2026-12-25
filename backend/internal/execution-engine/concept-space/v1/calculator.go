@@ -1,0 +1,150 @@
+package conceptspace
+
+import (
+	"context"
+	"sort"
+	"time"
+)
+
+// The calculator's own parts: its display — the upper part of its window,
+// above the number pad — is where its state shows. The concept space says
+// where it is (desktop.calculator has-part calc.display, rel.top, the upper
+// share of the window, above the number pad); this prober proposes it there
+// on every calculator the window manager names.
+type calculatorPartsProber struct{}
+
+func (calculatorPartsProber) ID() string     { return "pixel.calculator-parts" }
+func (calculatorPartsProber) Kind() string   { return "pixel" }
+func (calculatorPartsProber) Needs() []string { return []string{"desktop.calculator"} }
+func (calculatorPartsProber) Desc() string {
+	return "Proposes the calculator's display where the concept space puts it: the upper part of a calculator's window, above its number pad."
+}
+
+func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
+	if scope.Space == nil {
+		return nil, nil
+	}
+	// What the concept space says of the display: which share of the
+	// calculator it is (when the pad is not made out yet).
+	share := 0.45
+	for _, e := range scope.Space.Graph().Out("desktop.calculator", RelHasPart) {
+		if e.To == "calc.display" {
+			if v := e.MetaFloat("share"); v > 0.1 && v < 0.9 {
+				share = v
+			}
+		}
+	}
+	var out []*Evidence
+	seen := map[Rect]bool{}
+	for _, c := range obs.Evidence("desktop.calculator") {
+		if c.Conf < 0.5 || c.Rect.Area() < 200*150 || seen[c.Rect] {
+			continue
+		}
+		win := c.Rect
+		// The window as the window manager bounds it, when it lists one here.
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && w.rect().IoU(win) > 0.6 {
+				win = w.rect()
+				break
+			}
+		}
+		header := 34
+		pad, n := Rect{}, 0
+		for d := 0; d <= 9; d++ {
+			for _, b := range obs.Evidence("desktop.button-digit-" + itoa(d)) {
+				if win.ContainsRect(b.Rect) {
+					if n == 0 {
+						pad = b.Rect
+					} else {
+						pad = Rect{X0: min(pad.X0, b.Rect.X0), Y0: min(pad.Y0, b.Rect.Y0), X1: max(pad.X1, b.Rect.X1), Y1: max(pad.Y1, b.Rect.Y1)}
+					}
+					n++
+				}
+			}
+		}
+		// The menu bar (File, Edit, View…) is a line of small labels near the
+		// top of the window: the display is below it, not it.
+		top := win.Y0 + header
+		for _, l := range obs.Evidence("desktop.label") {
+			lr := l.Rect
+			if win.ContainsRect(lr) && lr.H() <= 13 && lr.W() >= 24 && lr.Y1 <= win.Y0+win.H()/4 {
+				top = max(top, lr.Y1+4)
+			}
+		}
+		bottom := win.Y0 + header + int(float64(win.H())*share)
+		if bottom <= top+20 {
+			bottom = min(win.Y1, top+int(float64(win.H())*share))
+		}
+		conf := 0.7
+		note := "the calculator's upper part (the share the concept space gives it)"
+		if n >= 3 && pad.Y0-6 > top+20 {
+			bottom = pad.Y0 - 6
+			conf = 0.9
+			note = "above the number pad, as the concept space places it"
+		}
+		// The rows just below the menu bar may be the toolbar (C, AC, ⌫):
+		// the display is the taller light box among the part's rows.
+		box := Rect{X0: win.X0 + 6, Y0: top, X1: win.X1 - 6, Y1: min(win.Y1, bottom)}.Clamp(obs.W, obs.H)
+		if inner := lightBoxWithin(px, box); inner.W() >= 60 && inner.H() >= 20 {
+			box = inner
+		}
+		if box.W() < 60 || box.H() < 24 || seen[box] {
+			continue
+		}
+		seen[box], seen[c.Rect] = true, true
+		// The display is the light box the digits sit in, inside that part.
+		if inner := lightBoxWithin(px, box); inner.W() >= 60 && inner.H() >= 20 {
+			box = inner
+		}
+		now := time.Now()
+		out = append(out, &Evidence{ConceptID: "calc.display", ProberID: p.ID(), Conf: conf, Rect: box, At: now,
+			Details: map[string]any{"static": true, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(box), "note": note, "via": "desktop.calculator"}})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Conf > out[j].Conf })
+	return out, nil
+}
+
+// lightBoxWithin is the largest light rectangle inside r: a display is a
+// light box; the rows and columns of r that are mostly its own color.
+func lightBoxWithin(px *Pixels, r Rect) Rect {
+	bg := px.RectEstimate(r, 32, 32).Color
+	if int(bg.R)+int(bg.G)+int(bg.B) < 450 {
+		return Rect{} // not a light area: leave the part as it is
+	}
+	same := func(x, y int) bool { return dist(px.At(x, y), bg) <= 18 }
+	rowOK := func(y int) bool {
+		n, ok := 0, 0
+		for x := r.X0; x < r.X1; x += 4 {
+			n++
+			if same(x, y) {
+				ok++
+			}
+		}
+		return ok*10 >= n*8
+	}
+	colOK := func(x int) bool {
+		n, ok := 0, 0
+		for y := r.Y0; y < r.Y1; y += 4 {
+			n++
+			if same(x, y) {
+				ok++
+			}
+		}
+		return ok*10 >= n*6
+	}
+	y0, y1 := r.Y0, r.Y1
+	for y0 < y1 && !rowOK(y0) {
+		y0++
+	}
+	for y1 > y0 && !rowOK(y1-1) {
+		y1--
+	}
+	x0, x1 := r.X0, r.X1
+	for x0 < x1 && !colOK(x0) {
+		x0++
+	}
+	for x1 > x0 && !colOK(x1-1) {
+		x1--
+	}
+	return Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}
+}

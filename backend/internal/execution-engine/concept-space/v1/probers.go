@@ -18,6 +18,7 @@ func registerProbers(s *Space) {
 	r.Register(&panelProber{})
 	r.Register(&panelItemsProber{})
 	r.Register(&pagerProber{})
+	r.Register(&calculatorPartsProber{})
 	r.Register(&iconProber{})
 	r.Register(&textProber{})
 	r.Register(&regionsProber{})
@@ -77,9 +78,28 @@ func matchNames(words [][]glyphItem, g *Graph) []NameMatch {
 			continue
 		}
 		best, bestAlias := 0.0, ""
+		text := ""
+		for _, w := range words {
+			for _, it := range w {
+				if it.s.best != 0 {
+					text += string(it.s.best)
+				}
+			}
+			text += " "
+		}
 		for _, alias := range c.Aliases {
 			tokens := Tokenize(alias)
-			if len(tokens) == 0 || len(tokens) > len(words) {
+			if len(tokens) == 0 {
+				// A symbol alias ("+", "=", "×") has no word tokens: it is
+				// the whole reading of a one-symbol label.
+				if len(alias) <= 2 && strings.TrimSpace(text) == alias {
+					if sc := glyphConfidence(words); sc > best {
+						best, bestAlias = sc, alias
+					}
+				}
+				continue
+			}
+			if len(tokens) > len(words) {
 				continue
 			}
 			total, ok := 0.0, true
@@ -182,6 +202,15 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 	matches := matchNames(rd.Words, scope.Space.graph)
 	if len(matches) > 0 {
 		scope.Anchor.Details["named"] = true // the reading names something: it is a confirmed text
+	}
+	// A calculator's display is read as what it is: a line of large digits
+	// (taller than a button's label) inside a calculator's window is the
+	// display area — the box of its own background around the digits.
+	if px.digits && len(rd.Words) == 1 && r.H() >= 13 && allDigits(rd.Text) {
+		if box, ok := growBox(px, r, lineBackground(px, r.Pad(6))); ok {
+			out = append(out, &Evidence{ConceptID: "desktop.display-area", ProberID: p.ID(), Conf: round(0.6+0.3*rd.Score, 2), Rect: box, At: time.Now(),
+				Details: map[string]any{"static": true, "text": rd.Text, "contentRect": rectDetails(r), "note": "a line of large digits above a number pad"}})
+		}
 	}
 	for _, m := range matches {
 		c, ok := scope.Space.graph.Get(m.ConceptID)
@@ -2320,7 +2349,16 @@ func (p buttonProber) Probe(ctx context.Context, obs *Observation, px *Pixels, s
 		if float64(c.Area)*step*step < float64(max(1, (c.Rect.W())*(c.Rect.H())))*0.45 {
 			continue
 		}
-		out = append(out, &Evidence{ConceptID: "desktop.window-button", ProberID: p.ID(), Conf: 0.5, Rect: b, At: time.Now(),
+		// A button in a window's body is a button (a calculator's key, a
+		// dialog's OK), not a window button: those sit in the header.
+		concept := "desktop.press-button"
+		for _, h := range obs.Evidence("desktop.window-header") {
+			if h.Rect.Pad(4).ContainsRect(b) {
+				concept = "desktop.window-button"
+				break
+			}
+		}
+		out = append(out, &Evidence{ConceptID: concept, ProberID: p.ID(), Conf: 0.5, Rect: b, At: time.Now(),
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(b), "bodyColor": hexColor(bg), "panelColor": hexColor(bg)}})
 	}
 	return out, nil
@@ -3076,6 +3114,51 @@ func growToInk(px *Pixels, r Rect, ground rgb) Rect {
 }
 
 
+// allDigits tells whether a reading is a number (digits, a sign, a point).
+func allDigits(text string) bool {
+	n := 0
+	for _, c := range text {
+		if c >= '0' && c <= '9' {
+			n++
+			continue
+		}
+		if c != '.' && c != '-' && c != ',' && c != ' ' {
+			return false
+		}
+	}
+	return n > 0
+}
+
+// growBox grows a rect over the pixels of its own background color (the box
+// the thing is drawn in), up to a window's bounds: a display is the light box
+// around its digits.
+func growBox(px *Pixels, r Rect, bg rgb) (Rect, bool) {
+	obs := px.obs
+	same := func(x, y int) bool {
+		if x < 0 || y < 0 || x >= obs.W || y >= obs.H {
+			return false
+		}
+		return dist(px.At(x, y), bg) <= 14
+	}
+	box := r
+	for i := 0; i < 300 && same(box.X0-1, r.Y0) && same(box.X0-1, r.Y1-1); i++ {
+		box.X0--
+	}
+	for i := 0; i < 300 && same(box.X1, r.Y0) && same(box.X1, r.Y1-1); i++ {
+		box.X1++
+	}
+	for i := 0; i < 200 && same(r.X0, box.Y0-1) && same(r.X1-1, box.Y0-1); i++ {
+		box.Y0--
+	}
+	for i := 0; i < 200 && same(r.X0, box.Y1) && same(r.X1-1, box.Y1); i++ {
+		box.Y1++
+	}
+	if box.W() < 60 || box.H() < 24 || box.W() > obs.W/2 || box.H() > obs.H/3 {
+		return Rect{}, false
+	}
+	return box, true
+}
+
 // labelWhereDigitsAreExpected reports whether a label lies where digits are
 // what a button shows: inside a calculator's window (the window manager
 // names it, or the pixels identified one) or a number pad. There a small
@@ -3095,4 +3178,22 @@ func labelWhereDigitsAreExpected(obs *Observation, r Rect) bool {
 		}
 	}
 	return false
+}
+
+
+// glyphConfidence is the mean confidence of a reading's glyphs.
+func glyphConfidence(words [][]glyphItem) float64 {
+	sum, n := 0.0, 0
+	for _, w := range words {
+		for _, it := range w {
+			if it.s.best != 0 {
+				sum += it.s.conf
+				n++
+			}
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return clamp(sum/float64(n), 0, 1)
 }

@@ -232,9 +232,11 @@ func (ev *Evaluator) contribution(e *Edge, conf float64, evids []*Evidence) floa
 		f *= 0.1
 	}
 	c := ev.s.Reliability(e, evids) * logLR(conf, p, clamp(f, 0.005, 0.99))
-	if e.Optional && conf == 0 && c < -0.25 {
-		// An optional part that is merely absent is common (a button without a
-		// label, a window without a menu bar): it costs little, not half the belief.
+	if e.Optional && conf < ev.s.config.HardThreshold && c < -0.25 {
+		// An optional part or relation that is absent (or not made out) is
+		// common — a button without a label, a window without a menu bar, a
+		// digit whose neighbour was not read: it costs little, not half the
+		// belief.
 		c = -0.25
 	}
 	return c

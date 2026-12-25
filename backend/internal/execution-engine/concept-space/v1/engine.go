@@ -537,7 +537,9 @@ type Runner struct {
 	produced        map[string]bool // things already brought on screen by reaching for them
 	reached         map[string]bool // ways whose missing piece was already reached for once
 	plan            Plan            // the way of the current attempt
-	categoryTried   map[Rect]bool // menu categories already opened for a representative (one try each)
+	categoryTried   map[Rect]bool   // menu categories already opened for a representative (one try each)
+	parkedAt        image.Point     // where the pointer waits between actions (a quiet spot)
+	lastActed       Rect            // the thing last acted on: the pointer waits near it
 	typedRef        *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
 	actRef          *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
 	typedRect       Rect            // the terminal the command was typed in
@@ -1040,6 +1042,11 @@ func (r *Runner) Run(ctx context.Context) error {
 				ok, att := r.actAndVerify(ctx, res, plan, inst, attempt)
 				r.rep = nil
 				ep.Attempts = append(ep.Attempts, att)
+				// Between actions the pointer waits on a quiet spot: over a button
+				// or a workspace cell its pixels were in what the probers read.
+				if !cursorExpectation(ep.Expectations) {
+					r.parkCursor(ctx)
+				}
 
 				if f := r.s.LatestFrame(); f != nil {
 					att.WindowsAfter = appWindowIDs(x11WindowsOf(f))
@@ -1601,18 +1608,24 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	r.seen = onScreen
 	// The summary shows the main things on screen; text lines are capped so
 	// they never push windows and buttons out of it.
+	// The dock's launchers are "launcher" and "icon" at once: one label per
+	// thing (the launcher names it; the icon under it is the same thing).
+	onScreen = dropSameRect(onScreen, "desktop.icon", "de.launcher")
+	onScreen = dropSameRect(onScreen, CPanelButton, CApplicationsButton)
+	onScreen = dropSameRect(onScreen, CPanelButton, "de.launcher")
 	onScreen = capKind(onScreen, "desktop.label", 4)
 	onScreen = capKind(onScreen, "desktop.icon", 6)
 	onScreen = capKind(onScreen, CPanelButton, 4)
-	onScreen = capKind(onScreen, "de.launcher", 4)
+	onScreen = capKind(onScreen, "de.launcher", 6)
 	onScreen = capKind(onScreen, "desktop.panel", 3)
 	onScreen = capKind(onScreen, "desktop.cursor", 1)
 	onScreen = capKind(onScreen, "background", 1)
 	// Every kind of thing gets a slot before any kind gets a second one: a
-	// row of launchers must not push the workspace switcher out of the list.
+	// row of launchers must not push the workspace switcher or a calculator's
+	// digit buttons out of the list.
 	onScreen = oneOfEachKindFirst(onScreen)
-	if len(onScreen) > 24 {
-		onScreen = onScreen[:24]
+	if len(onScreen) > 48 {
+		onScreen = onScreen[:48]
 	}
 	// Environment statistics come from frames whose probers actually ran.
 	r.s.ObserveEnv(obs)
@@ -1631,6 +1644,9 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	}
 	r.ep.OnScreen = onScreen
 	r.s.SetSeenOnScreen(onScreen)
+	// The digit buttons the letter reader did not read are placed by the
+	// pad's layout from the ones it did.
+	r.s.inferPadDigits(obs)
 	r.s.Memory().SyncObservation(obs.At, r.seen, r.s.graph)
 	if spike {
 		r.event("spike", "", "", fmt.Sprintf("entropy %.3f ≥ %.3f: concepts revalidated", entropy, r.s.config.EntropySpike))
@@ -1638,6 +1654,29 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	if r.ep.Target != nil {
 		r.evaluateTarget(obs, r.ep.Target.ConceptID)
 	}
+}
+
+// dropSameRect drops the instances of a concept that lie on the same thing
+// as an instance of another (the dock's icon under its launcher): the other
+// names the thing.
+func dropSameRect(list []*Instance, drop, keep string) []*Instance {
+	out := make([]*Instance, 0, len(list))
+	for _, inst := range list {
+		if inst.ConceptID == drop {
+			same := false
+			for _, k := range list {
+				if k.ConceptID == keep && k.Rect.IoU(inst.Rect) >= 0.5 {
+					same = true
+					break
+				}
+			}
+			if same {
+				continue
+			}
+		}
+		out = append(out, inst)
+	}
+	return out
 }
 
 // oneOfEachKindFirst orders instances by posterior but lets the best
@@ -1656,6 +1695,18 @@ func oneOfEachKindFirst(list []*Instance) []*Instance {
 		}
 	}
 	return append(first, rest...)
+}
+
+// cursorExpectation reports whether an expectation is about the pointer's
+// own place (a hover, a move, a tooltip under it): then the pointer stays
+// where the action put it.
+func cursorExpectation(exps []*ExpectationState) bool {
+	for _, e := range exps {
+		if e.ConceptID == "desktop.cursor" || e.Relation == "cursor-on-acted" || e.ConceptID == "desktop.tooltip" {
+			return true
+		}
+	}
+	return false
 }
 
 // envProbed reports whether a concept is recognized by probing the
@@ -1998,6 +2049,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		cx, cy = outsidePoint(inst.Rect, obsRectSize(r))
 	}
 	r.subtask(3, fmt.Sprintf("%s: %s at (%d,%d)", plan.Goal, plan.Primitive, cx, cy), true, nil)
+	r.lastActed = inst.Rect
 	// The acted thing as it is right before the action (a plain capture: no
 	// probing) — the reference for what the action changed inside its box.
 	r.actRef = nil
@@ -2420,6 +2472,10 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			if c != nil {
 				state.ConceptName = c.Name
 			}
+			// "want" is the text the expected thing must show after the
+			// action (the digit a calculator's display shows after its key):
+			// the engine reads the thing's text before and after.
+			state.Want = e.MetaString("want")
 			if gone {
 				state.ConceptID = res.ConceptID
 				state.ConceptName = res.ConceptName
@@ -2726,7 +2782,7 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					}
 					continue
 				}
-				if e.Relation == "content-changed" {
+				if e.Relation == "content-changed" && e.Want == "" && !r.s.graph.IsA(e.ConceptID, "desktop.display-area") {
 					// The thing's inner state shows: the ink inside its box
 					// differs from the frame taken right before the action. A
 					// part's change (a digit button pressed) shows in the
@@ -2744,6 +2800,36 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							}
 						}
 					}
+					if e.ConceptID == "desktop.display-area" && box == inst.Rect {
+						for _, w := range x11WindowsOf(obs) {
+							if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(inst.Rect) {
+								box = w.rect()
+								break
+							}
+						}
+					}
+					if e.ConceptID == "desktop.display-area" {
+						// The display is the upper part of the calculator's
+						// window (below its header, above the pad): what
+						// changed there is what the key did. A digit replacing
+						// a digit changes few pixels, so the look is dense.
+						top := Rect{X0: box.X0 + 12, Y0: box.Y0 + 40, X1: box.X1 - 12, Y1: box.Y0 + max(60, box.H()*45/100)}.Clamp(obs.W, obs.H)
+						changedPx := 0
+						for y := top.Y0; y < top.Y1; y += 2 {
+							for x := top.X0; x < top.X1; x += 2 {
+								if dist(obs.Pix[y*obs.W+x], ref.Pix[y*ref.W+x]) > 40 {
+									changedPx++
+								}
+							}
+						}
+						if changedPx >= 12 {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							r.event("met", e.ConceptID, "", fmt.Sprintf("the display changed (%d changed samples in its area)", changedPx), e.MinMs, e.MaxMs, e.ActualMs)
+						}
+						continue
+					}
 					before, after := textInk(ref, box), textInk(obs, box)
 					changed := regionChanged(obs, ref, box)
 					if changed || abs64(int(after*1000)-int(before*1000)) >= 15 && (after > 0.002 || before > 0.002) {
@@ -2751,6 +2837,41 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						e.ActualMs = time.Since(actStart).Milliseconds()
 						e.Posterior = 1
 						r.event("met", e.ConceptID, "", fmt.Sprintf("inside the box: %.2f%% ink before, %.2f%% after", before*100, after*100), e.MinMs, e.MaxMs, e.ActualMs)
+					}
+					continue
+				}
+				if (e.Relation == "content-changed" || e.Want != "") && r.s.graph.IsA(e.ConceptID, "desktop.display-area") {
+					// A thing whose text is the state of what was acted on (a
+					// calculator's display): its text is read before the action
+					// and after; what the concept space says it must show
+					// (Want) has to be in it, and it has to have changed.
+					area, ok := displayAreaOf(obs, inst)
+					if !ok {
+						continue
+					}
+					ref := r.actRef
+					if ref == nil {
+						ref = r.recogRef
+					}
+					beforeText, afterText := readDisplay(ref, area), readDisplay(obs, area)
+					met, why := false, ""
+					switch {
+					case e.Want != "" && afterText != beforeText && strings.Contains(afterText, e.Want):
+						met, why = true, fmt.Sprintf("%s reads %q after the action (%q before)", e.ConceptName, afterText, beforeText)
+					case e.Want != "":
+						why = fmt.Sprintf("%s reads %q, not %q", e.ConceptName, afterText, e.Want)
+					case afterText != beforeText:
+						met, why = true, fmt.Sprintf("%s reads %q after the action (%q before)", e.ConceptName, afterText, beforeText)
+					default:
+						why = fmt.Sprintf("%s still reads %q", e.ConceptName, afterText)
+					}
+					if met {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.event("met", e.ConceptID, "", why, e.MinMs, e.MaxMs, e.ActualMs)
+					} else if e.Polls%4 == 3 {
+						r.event("explore", e.ConceptID, "", why)
 					}
 					continue
 				}
@@ -3892,6 +4013,61 @@ func capKind(list []*Instance, conceptID string, n int) []*Instance {
 // actOnRunDialog reports whether a way types into the desktop's run dialog.
 func (r *Runner) actOnRunDialog(plan Plan, inst *Instance) bool {
 	return plan.Target == "desktop.run-dialog" || (inst != nil && r.s.graph.IsA(inst.ConceptID, "desktop.run-dialog"))
+}
+
+// displayAreaOf is where a calculator's display is on a frame: the display
+// area as the pixels found it, else from the concept space — the display lies
+// above the number pad (rel.above), so it is the window's part above the
+// pad's buttons.
+func displayAreaOf(obs *Observation, inst *Instance) (Rect, bool) {
+	for _, cid := range []string{"calc.display", "desktop.display-area"} {
+		for _, e := range obs.Evidence(cid) {
+			if e.Conf >= 0.4 && (e.Rect.ContainsRect(inst.Rect) || e.Rect.Pad(8).Overlaps(inst.Rect.Pad(8))) {
+				return e.Rect, true
+			}
+		}
+	}
+	for _, e := range obs.Evidence("desktop.display-area") {
+		if e.Conf >= 0.4 && (e.Rect.ContainsRect(inst.Rect) || e.Rect.Pad(8).Overlaps(inst.Rect.Pad(8))) {
+			return e.Rect, true
+		}
+	}
+	var win Rect
+	have := false
+	for _, w := range x11WindowsOf(obs) {
+		if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(inst.Rect) {
+			win, have = w.rect(), true
+			break
+		}
+	}
+	if !have {
+		return Rect{}, false
+	}
+	pad := Rect{}
+	n := 0
+	for d := 0; d <= 9; d++ {
+		for _, e := range obs.Evidence("desktop.button-digit-" + itoa(d)) {
+			if win.ContainsRect(e.Rect) {
+				if n == 0 {
+					pad = e.Rect
+				} else {
+					pad = Rect{X0: min(pad.X0, e.Rect.X0), Y0: min(pad.Y0, e.Rect.Y0), X1: max(pad.X1, e.Rect.X1), Y1: max(pad.Y1, e.Rect.Y1)}
+				}
+				n++
+			}
+		}
+	}
+	top := win.Y0 + 34
+	if n > 0 && pad.Y0-6 > top {
+		return Rect{X0: win.X0 + 8, Y0: top, X1: win.X1 - 8, Y1: pad.Y0 - 6}, true
+	}
+	return Rect{X0: win.X0 + 8, Y0: top, X1: win.X1 - 8, Y1: min(win.Y1, top+max(60, win.H()*45/100))}, true
+}
+
+// readDisplay reads the text of a display: its digits, read by their masks
+// whatever their size (a calculator's display shows them large).
+func readDisplay(obs *Observation, r Rect) string {
+	return ReadDigitsIn(obs, r)
 }
 
 // textInk is the share of a thing's body that is ink (pixels other than the

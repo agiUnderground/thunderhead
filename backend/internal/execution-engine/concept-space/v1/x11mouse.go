@@ -3,6 +3,8 @@ package conceptspace
 import (
 	"context"
 	"fmt"
+	"image"
+	"math"
 	"time"
 
 	"github.com/BurntSushi/xgb/xproto"
@@ -141,4 +143,94 @@ func restartWindowManager(de string) {
 		return
 	}
 	_ = HostActuator{}.Run(context.Background(), cmd)
+}
+
+// parkCursor moves the pointer to a quiet spot of the desktop — bare, away
+// from panels, windows and icons — where its pixels disturb no reading. The
+// pointer goes to a thing only for the action on it, and back here after:
+// over a workspace cell or a window button it changed what the probers saw.
+func (r *Runner) parkCursor(ctx context.Context) {
+	if r.deps.Actuator == nil || ctx.Err() != nil {
+		return
+	}
+	// Near the thing that was acted on, when there is a quiet spot close to
+	// it (a person's hand stays by what it works on); else the quietest spot
+	// of the desktop.
+	var x, y int
+	if t := r.lastActed; !t.Empty() {
+		if px, py, ok := r.quietSpotNear(t, 24, 24); ok {
+			x, y = px, py
+		} else {
+			x, y = r.quietSpot(24, 24)
+		}
+	} else {
+		x, y = r.quietSpot(24, 24)
+	}
+	if cur, ok := r.deps.Cursor(); ok && abs64(cur.X-x) < 6 && abs64(cur.Y-y) < 6 {
+		return // already parked
+	}
+	if !mouseTo(x, y) {
+		return
+	}
+	r.parkedAt = image.Point{X: x, Y: y}
+	r.event("act", "desktop.cursor", "", fmt.Sprintf("pointer parked at (%d,%d): a quiet spot, so it hides nothing", x, y))
+}
+
+// cursorDisturbs reports whether the pointer lies on something identified
+// (a window, a panel item, an icon): then it is in the way of a reading.
+func (r *Runner) cursorDisturbs() bool {
+	cur, ok := r.deps.Cursor()
+	if !ok || len(r.ep.OnScreen) == 0 {
+		return false
+	}
+	pt := Rect{X0: cur.X - 4, Y0: cur.Y - 4, X1: cur.X + 4, Y1: cur.Y + 4}
+	for _, inst := range r.ep.OnScreen {
+		if inst.Identified && inst.ConceptID != "desktop.cursor" && inst.Rect.Area() < r.s.LatestFrame().W*r.s.LatestFrame().H/4 && inst.Rect.Overlaps(pt) {
+			return true
+		}
+	}
+	return false
+}
+
+// quietSpotNear finds a quiet spot (uniform pixels, nothing identified) for a
+// box of w×h as near a thing as possible: rings around the thing's rect,
+// the nearest first.
+func (r *Runner) quietSpotNear(t Rect, w, h int) (int, int, bool) {
+	obs := r.s.LatestFrame()
+	if obs == nil {
+		return 0, 0, false
+	}
+	px := &Pixels{obs: obs, prober: "cursor"}
+	quiet := func(x, y int) bool {
+		if x < 2 || y < 2 || x+w+2 >= obs.W || y+h+2 >= obs.H {
+			return false
+		}
+		c0 := px.At(x+w/2, y+h/2)
+		for yy := y; yy < y+h; yy += 4 {
+			for xx := x; xx < x+w; xx += 4 {
+				if dist(px.At(xx, yy), c0) > 10 {
+					return false
+				}
+			}
+		}
+		// Nothing identified lies there.
+		box := Rect{X0: x, Y0: y, X1: x + w, Y1: y + h}
+		for _, inst := range r.ep.OnScreen {
+			if inst.Identified && inst.Rect.Area() < obs.W*obs.H/16 && inst.Rect.Overlaps(box) {
+				return false
+			}
+		}
+		return true
+	}
+	cx, cy := t.Center()
+	for ring := 24; ring <= 260; ring += 24 {
+		for a := 0; a < 16; a++ {
+			x := cx + int(float64(ring+t.W()/2)*math.Cos(float64(a)*math.Pi/8)) - w/2
+			y := cy + int(float64(ring+t.H()/2)*math.Sin(float64(a)*math.Pi/8)) - h/2
+			if quiet(x, y) {
+				return x + w/2, y + h/2, true
+			}
+		}
+	}
+	return 0, 0, false
 }

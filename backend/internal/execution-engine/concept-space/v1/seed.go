@@ -340,6 +340,14 @@ func SeedGraph() *Graph {
 	if c, ok := g.Get("de.workspace-switcher"); ok {
 		c.Probers = []string{"pixel.pager"}
 		c.Salient = true
+		// A workspace switcher is its cells: without them it is not one (a
+		// panel button with an icon is not a switcher). "count: -1" (many)
+		// made the part optional; here it is what defines the thing.
+		for _, e := range g.Out("de.workspace-switcher", RelHasPart) {
+			if e.To == "workspace" {
+				e.Optional = false
+			}
+		}
 		// A control in the panel, not a desktop environment (the group's
 		// default parent gave it the whole desktop's parts to require).
 		g.RemoveEdge("de.workspace-switcher", "desktop-environment", RelIsA)
@@ -697,6 +705,16 @@ func seedMoreOfTheWorld(g *Graph) {
 	// shows a digit, and the glyph hangs below it down to the prober that
 	// reads it and the entropy validator that confirms it (seed_entropy.go).
 	e("desktop.calculator", CWindow, RelHasPart, 0.9, map[string]any{"note": "the window the calculator is shown in: display above, number pad below", "visual root": true})
+	// The calculator's display is its own part: the upper share of its window,
+	// above the number pad — where its state (the number it holds) shows.
+	add("calc.display", "calculator display", "the calculator's display: the upper part of its window, above the number pad, where the number it holds shows", KindDesktop, aliases("calculator display", "calc display", "display of the calculator", "readout"), salient())
+	e("calc.display", "desktop.display-area", RelIsA, 0.95, nil)
+	e("desktop.calculator", "calc.display", RelHasPart, 0.95, map[string]any{"spatial": "rel.top", "share": 0.42, "note": "the upper share of the calculator's window, down to the number pad"})
+	e("calc.display", "desktop.number-pad", RelLocated, 0.9, map[string]any{"spatial": "rel.above"})
+	e("calc.display", "calc.state", RelShows, 0.9, nil)
+	if c, ok := g.Get("calc.display"); ok {
+		c.Probers = []string{"pixel.calculator-parts", "pixel.letters"}
+	}
 	e("desktop.calculator", "desktop.display-area", RelHasPart, 0.9, map[string]any{"spatial": "rel.above"})
 	e("desktop.calculator", "desktop.number-pad", RelHasPart, 0.9, map[string]any{"spatial": "rel.below"})
 	e("desktop.display-area", "desktop.number-pad", RelLocated, 0.9, map[string]any{"spatial": "rel.above"})
@@ -705,7 +723,7 @@ func seedMoreOfTheWorld(g *Graph) {
 	digits := []int{7, 8, 9, 4, 5, 6, 1, 2, 3, 0}
 	for _, d := range digits {
 		id := "desktop.button-digit-" + strconv.Itoa(d)
-		add(id, "digit "+strconv.Itoa(d)+" button", "the "+strconv.Itoa(d)+" button of a number pad; a simple calculator always has it", KindDesktop, aliases(strconv.Itoa(d), digitWords[d]), salient())
+		add(id, "digit "+strconv.Itoa(d)+" button", "the "+strconv.Itoa(d)+" button of a number pad; a simple calculator always has it", KindDesktop, aliases(strconv.Itoa(d), digitWords[d]), salient(), probes("pixel.letters"))
 		e("desktop.number-pad", id, RelHasPart, 0.9, nil)
 		e(id, "desktop.press-button", RelIsA, 0.95, nil)
 		e(id, "act.click", RelAffords, 0.95, nil)
@@ -713,7 +731,9 @@ func seedMoreOfTheWorld(g *Graph) {
 		// Pressing a digit shows in the calculator's display: what changes is
 		// the window the button is in, not merely "the screen" (clicking a
 		// digit look-alike in the panel changes the screen too).
-		e(id, "desktop.display-area", RelExpect, 0.8, map[string]any{"after": []string{"act.click", "act.key"}, "spatial": "content-changed", "minMs": 80, "maxMs": 900, "note": "the display of the calculator the button is in shows the digit"})
+		// The display is the calculator's state: after the key, its text holds
+		// the key's digit — "want" is what the engine reads the display for.
+		e(id, "calc.display", RelExpect, 0.8, map[string]any{"after": []string{"act.click", "act.key"}, "spatial": "content-changed", "want": strconv.Itoa(d), "minMs": 80, "maxMs": 900, "note": "the calculator's display shows the digit"})
 	}
 	// The pad's layout: right-of inside a row, below between rows.
 	rows := [][]int{{7, 8, 9}, {4, 5, 6}, {1, 2, 3}, {0}}
@@ -721,7 +741,10 @@ func seedMoreOfTheWorld(g *Graph) {
 		for i := 1; i < len(row); i++ {
 			a := "desktop.button-digit-" + strconv.Itoa(row[i-1])
 			b2 := "desktop.button-digit-" + strconv.Itoa(row[i])
-			e(b2, a, RelLocated, 0.85, map[string]any{"spatial": "rel.right"}) // the right one is right of the left one
+			// The pad's layout supports a reading (a 4 has a 7 above it), it
+			// does not make the button: a digit read on its label is that digit
+			// whether or not its neighbours are made out.
+			e(b2, a, RelLocated, 0.85, map[string]any{"spatial": "rel.right", "optional": true}) // the right one is right of the left one
 		}
 	}
 	for r := 1; r < len(rows); r++ {
@@ -729,7 +752,7 @@ func seedMoreOfTheWorld(g *Graph) {
 			if c < len(rows[r-1]) {
 				a := "desktop.button-digit-" + strconv.Itoa(rows[r-1][c])
 				b2 := "desktop.button-digit-" + strconv.Itoa(rows[r][c])
-				e(b2, a, RelLocated, 0.85, map[string]any{"spatial": "rel.below"}) // the lower one is below the upper one
+				e(b2, a, RelLocated, 0.85, map[string]any{"spatial": "rel.below", "optional": true}) // the lower one is below the upper one
 			}
 		}
 	}
@@ -739,13 +762,14 @@ func seedMoreOfTheWorld(g *Graph) {
 	for i, o := range ops {
 		id := "desktop.button-op-" + o
 		name := map[string]string{"plus": "plus", "minus": "minus", "multiply": "multiply", "divide": "divide", "equals": "equals", "clear": "clear"}[o]
-		add(id, name+" button", "a calculator operation button: "+name, KindDesktop, aliases(name), salient())
+		symbols := map[string][]string{"clear": {"C", "AC", "clear"}, "plus": {"+", "plus", "add"}, "minus": {"-", "−", "minus", "subtract"}, "multiply": {"*", "×", "x", "multiply", "times"}, "divide": {"/", "÷", "divide", "over"}, "equals": {"=", "equals", "enter"}}[o]
+		add(id, name+" button", "a calculator operation button: "+name, KindDesktop, aliases(symbols...), salient(), probes("pixel.letters"))
 		e("desktop.number-pad", id, RelHasPart, 0.7, map[string]any{"optional": true})
 		e(id, "desktop.press-button", RelIsA, 0.95, nil)
 		e(id, "act.click", RelAffords, 0.95, nil)
 		e(id, "desktop.label", RelShows, 0.8, map[string]any{"text": []string{"C", "+", "-", "*", "/", "="}[i]})
 		if i == 0 {
-			e(id, "desktop.button-digit-9", RelLocated, 0.8, map[string]any{"spatial": "rel.right"})
+			e(id, "desktop.button-digit-9", RelLocated, 0.8, map[string]any{"spatial": "rel.right", "optional": true})
 		} else {
 			p := "desktop.button-op-" + ops[i-1]
 			e(id, p, RelLocated, 0.85, map[string]any{"spatial": "rel.below"})
