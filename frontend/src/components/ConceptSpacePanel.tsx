@@ -329,19 +329,31 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
   const overlayRects = useMemo(() => onScreen.map(inst => ({ inst, rect: inst.rect })), [onScreen]);
   // Labels name their boxes from beside them, never on top of them: a label
   // written over a panel item hid the item and its neighbours (the workspace
-  // cells, the clock). Below a box at the top edge, above one elsewhere;
-  // where that spot is taken (another label, another thing), the next free
-  // spot down or up; a short line ties the label to its box.
+  // cells, the clock). Below a box on the top edge, above one elsewhere; a
+  // label never enters a panel or the desktop environment itself, and where
+  // its spot is taken (another label, another thing) it moves to the next
+  // free spot; a short line ties it to its box. Whole-screen things (the
+  // desktop environment, the background) get no label: there is nothing to
+  // point at.
   const labels = useMemo(() => {
-    if (!frame) return [] as Array<{ key: string; x: number; y: number; w: number; h: number; ax: number; ay: number; text: string; color: string }>;
+    if (!frame) return [] as Array<{ key: string; concept: string; x: number; y: number; w: number; h: number; ax: number; ay: number; text: string; color: string }>;
     const W = frame.width, H = frame.height, lh = 17;
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    const area = (r: { x0: number; y0: number; x1: number; y1: number }) => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
     const hits = (l: { x: number; y: number; w: number; h: number }, r: { x0: number; y0: number; x1: number; y1: number }) =>
       l.x < r.x1 && l.x + l.w > r.x0 && l.y < r.y1 && l.y + l.h > r.y0;
+    const iou = (a: { x0: number; y0: number; x1: number; y1: number }, b: { x0: number; y0: number; x1: number; y1: number }) => {
+      const ix = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)), iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+      const inter = ix * iy;
+      return inter === 0 ? 0 : inter / (area(a) + area(b) - inter);
+    };
+    const items = overlayRects.filter(o => area(o.rect) < W * H / 2);
+    const boxes = items.map(o => o.rect);
+    // Panels are never covered by a label (whatever is in them stays visible).
+    const forbidden = overlayRects.filter(o => o.inst.concept === 'desktop.panel').map(o => o.rect);
     const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
-    const boxes = overlayRects.map(o => o.rect);
-    const out: Array<{ key: string; x: number; y: number; w: number; h: number; ax: number; ay: number; text: string; color: string }> = [];
-    const sorted = [...overlayRects].sort((a, b) => a.rect.y0 - b.rect.y0 || a.rect.x0 - b.rect.x0);
+    const out: Array<{ key: string; concept: string; x: number; y: number; w: number; h: number; ax: number; ay: number; text: string; color: string }> = [];
+    const sorted = [...items].sort((a, b) => a.rect.y0 - b.rect.y0 || a.rect.x0 - b.rect.x0);
     for (const { inst, rect } of sorted) {
       const text = `${inst.conceptName} ${fmtP(inst.posterior)}`;
       const w = Math.min(W, Math.round(text.length * 7.9 + 10));
@@ -349,7 +361,8 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
       const tryPos = (x: number, y: number, avoidBoxes: boolean) => {
         const l = { x: clamp(x, 0, W - w), y: clamp(y, 0, H - lh), w, h: lh };
         if (placed.some(p => hits(l, { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h }))) return false;
-        if (avoidBoxes && boxes.some(b => b !== rect && hits(l, b))) return false;
+        if (forbidden.some(f => hits(l, f))) return false;
+        if (avoidBoxes && boxes.some(b => b !== rect && iou(b, rect) < 0.5 && hits(l, b))) return false;
         placed.push(l);
         pos = l;
         return true;
@@ -361,18 +374,17 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
       for (const avoid of [true, false]) {
         if (pos) break;
         tryPos(x0, first, avoid) || tryPos(x0, second, avoid);
-        for (let dy = lh; !pos && dy < H; dy += lh) {
-          tryPos(x0, first + dy, avoid) || tryPos(x0, first - dy, avoid);
-        }
+        for (let dy = lh; !pos && dy < H; dy += lh) tryPos(x0, first + dy, avoid); // down the screen first
+        for (let dy = lh; !pos && dy < H; dy += lh) tryPos(x0, first - dy, avoid);
         for (let dx = 24; !pos && dx < W; dx += 24) {
           tryPos(x0 + dx, first, avoid) || tryPos(x0 - dx, first, avoid);
         }
       }
-      if (!pos) pos = { x: x0, y: clamp(rect.y0, 0, H - lh), w, h: lh };
+      if (!pos) pos = { x: x0, y: clamp(rect.y1 + 2, 0, H - lh), w, h: lh };
       const midY = pos.y + lh / 2;
       const ay = midY < rect.y0 ? rect.y0 : midY > rect.y1 ? rect.y1 : midY;
       const ax = clamp(pos.x + (pos.x + pos.w < rect.x0 ? pos.w : 4), rect.x0, rect.x1);
-      out.push({ key: `${inst.id}:${inst.concept}`, x: pos.x, y: pos.y, w: pos.w, h: lh, ax, ay, text, color: conceptColor(conceptKind.get(inst.concept)) });
+      out.push({ key: `${inst.id}:${inst.concept}`, concept: inst.concept, x: pos.x, y: pos.y, w: pos.w, h: lh, ax, ay, text, color: conceptColor(conceptKind.get(inst.concept)) });
     }
     return out;
   }, [overlayRects, frame, conceptKind]);
@@ -604,7 +616,7 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
                     </g>
                   ))}
                   {labels.map(l => (
-                    <g key={`label:${l.key}`} className="cs-label-tag" onClick={() => setSelectedConcept(l.key.slice(l.key.indexOf(':') + 1))}>
+                    <g key={`label:${l.key}`} className="cs-label-tag" onClick={() => setSelectedConcept(l.concept)}>
                       <line x1={l.ax} y1={l.ay} x2={Math.max(l.x, Math.min(l.ax, l.x + l.w))} y2={Math.max(l.y, Math.min(l.ay, l.y + l.h))} style={{ stroke: l.color }} strokeWidth={1} />
                       <rect x={l.x} y={l.y} width={l.w} height={l.h} style={{ fill: 'rgba(0, 0, 0, 0.72)', stroke: l.color, strokeWidth: 1 }} />
                       <text x={l.x + 5} y={l.y + 12.5} style={{ fill: l.color }}>{l.text}</text>
