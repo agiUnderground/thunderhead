@@ -678,125 +678,125 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	// side as before.
 	if len(anns) > 0 {
 		px := &Pixels{obs: obs, prober: "overlay"}
-		scope := Scope{Space: s}
-		desktop := desktopColor(px, scope)
+		desktop := desktopColor(px, Scope{Space: s})
 		lw, lh := 220, 24
-		// A panel is never a label spot: what is in it (the workspace cells,
-		// the clock, the buttons) stays visible.
+		// The bareness map: cells of the frame (24 px) that are bare desktop
+		// and not in a panel. A label may lie only on bare cells — never on
+		// what is on screen (a window, the panel, the workspaces in it).
+		const cs = 24
+		gw, gh := (w+cs-1)/cs, (h+cs-1)/cs
+		bareCell := make([]bool, gw*gh)
 		var panels []Rect
 		for _, pn := range obs.Evidence("desktop.panel") {
 			if pn.Conf >= 0.5 {
 				panels = append(panels, pn.Rect)
 			}
 		}
-		// A label is drawn with its bottom edge at y (drawLabel writes above
-		// y): the spot tested is the rectangle the label will occupy.
-		labelRect := func(x, y int) Rect { return Rect{X0: x, Y0: y - lh - 4, X1: x + lw, Y1: y} }
-		inPanel := func(x, y int) bool {
-			lr := labelRect(x, y)
-			for _, pr := range panels {
-				if pr.Intersection(lr).Area()*4 >= lr.Area() {
-					return true
+		for gy := 0; gy < gh; gy++ {
+			for gx := 0; gx < gw; gx++ {
+				x0, y0 := gx*cs, gy*cs
+				lr := Rect{X0: x0, Y0: y0, X1: x0 + cs, Y1: y0 + cs}
+				inPanel := false
+				for _, pr := range panels {
+					if pr.Intersection(lr).Area()*2 >= lr.Area() {
+						inPanel = true
+						break
+					}
 				}
+				if inPanel {
+					continue
+				}
+				misses := 0
+				for _, off := range [][2]int{{4, 4}, {cs - 4, 4}, {4, cs - 4}, {cs - 4, cs - 4}, {cs / 2, cs / 2}} {
+					xx, yy := min(w-1, x0+off[0]), min(h-1, y0+off[1])
+					if dist(px.At(xx, yy), desktop) > 36 {
+						misses++
+					}
+				}
+				bareCell[gy*gw+gx] = misses == 0
 			}
-			return false
 		}
-		// bare reports whether a label-sized box sits on bare desktop.
-		bare := func(x, y int) bool {
-			if inPanel(x, y) {
+		// A label of lw×lh covers cw×ch cells; its spot is free when all of
+		// them are bare and no label placed before covers them.
+		cw, ch := (lw+cs-1)/cs, (lh+cs-1)/cs
+		free := make([]bool, gw*gh)
+		for i := range free {
+			free[i] = bareCell[i]
+		}
+		type spot struct{ x, y int }
+		spotFree := func(sx, sy int) bool {
+			if sx+cw > gw || sy+ch > gh {
 				return false
 			}
-			lr := labelRect(x, y)
-			n, misses := 0, 0
-			for sx := lr.X0 + 4; sx < min(w-2, lr.X1-4) && n < 10; sx += lw / 10 {
-				n++
-				if dist(px.At(sx, (lr.Y0+lr.Y1)/2), desktop) > 36 {
-					misses++
+			for gy := sy; gy < sy+ch; gy++ {
+				for gx := sx; gx < sx+cw; gx++ {
+					if !free[gy*gw+gx] {
+						return false
+					}
 				}
 			}
-			for sy := lr.Y0 + 4; sy < min(h-2, lr.Y1-4) && n < 20; sy += lh / 6 {
-				n++
-				if dist(px.At(lr.X0+6, sy), desktop) > 36 {
-					misses++
+			return true
+		}
+		take := func(sx, sy int) {
+			for gy := sy; gy < sy+ch; gy++ {
+				for gx := sx; gx < sx+cw; gx++ {
+					free[gy*gw+gx] = false
 				}
 			}
-			return n > 0 && misses == 0
 		}
-		// The side with more bare desktop wins. The first label's bottom edge
-		// sits below the top panel (a panel is 27 px; labels are 24).
-		startY := 30 + lh + 4
-		// The side with more bare desktop wins.
-		sideFree := func(x int) int {
-			n := 0
-			for y := startY; y+lh < h-30; y += lh {
-				if bare(x, y) {
-					n++
-				}
-			}
-			return n
-		}
-		sideX := 12
-		if sideFree(w-lw-12) > sideFree(12) {
-			sideX = w - lw - 12
-		}
-		// One place may not have bare desktop for every label: the stacks
-		// continue on the other side, then in a second column beside the
-		// first (a stack of labels, split where the screen has room).
-		otherX := w - lw - 12
-		if sideX != 12 {
-			otherX = 12
-		}
-		columns := []int{sideX, otherX}
-		if step := lw + 10; sideX+step+lw < w {
-			columns = append(columns, sideX+step)
-		}
-		if step := lw + 10; otherX-step >= 0 {
-			columns = append(columns, otherX-step)
-		}
-		usedCol := make([]map[int]bool, len(columns))
-		for i := range usedCol {
-			usedCol[i] = map[int]bool{}
-		}
-		perCol := max(1, (h-60-startY)/22)
-		for i, a := range anns {
-			placed := false
-			for ci, lx := range columns {
-				for y := startY; y+lh < h-30; y += lh {
-					j := y / lh
-					if usedCol[ci][j] {
+		// Every label goes to the free spot nearest its object (stacks form
+		// by themselves where the bare desktop is); the edges are preferred
+		// a little, so labels line up along the sides of the screen.
+		var placedRects []Rect
+		for _, a := range anns {
+			best, bestD := spot{-1, -1}, 0.0
+			for sy := 0; sy+ch <= gh; sy++ {
+				for sx := 0; sx+cw <= gw; sx++ {
+					if !spotFree(sx, sy) {
 						continue
 					}
-					if !bare(lx, y) {
-						continue
+					cx, cy := sx*cs+lw/2, sy*cs+lh/2
+					d := float64((cx-a.toX)*(cx-a.toX) + (cy-a.toY)*(cy-a.toY))
+					edge := min(cx, w-cx) // nearer a side is a little better
+					d += float64(edge) * 8
+					if best.x < 0 || d < bestD {
+						best, bestD = spot{sx, sy}, d
 					}
-					usedCol[ci][j] = true
-					drawLabel(dst, a.label, lx, y, w, h, a.color)
-					x0, y0 := lx+4, y+lh/2
-					for t := 0.0; t <= 1.0; t += 0.02 { // the line to the object
-						dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
-					}
-					placed = true
-					break
-				}
-				if placed {
-					break
 				}
 			}
-			if !placed { // no bare slot anywhere: stacked columns on the quiet side, below any panel
-				col := i / perCol
-				lx := sideX + col*(lw+10)
-				if lx+lw > w-4 {
-					lx = max(4, w-lw-4)
+			var lr Rect
+			if best.x >= 0 {
+				take(best.x, best.y)
+				lr = Rect{X0: best.x * cs, Y0: best.y * cs, X1: best.x*cs + lw, Y1: best.y*cs + lh}
+			} else {
+				// Nothing bare left: the last resort is the stack along the
+				// left edge, over whatever is there (never in a panel).
+				lr = Rect{X0: 12, Y0: 30 + lh + 4 + (len(placedRects)%(max(1, (h-60)/22)))*22, X1: 12 + lw}
+				lr.Y1 = lr.Y0 + lh
+				for lr.Y1 > h-4 {
+					lr.Y0 -= 22
+					lr.Y1 -= 22
 				}
-				ly := min(h-24, startY+18+(i%perCol)*22)
-				for inPanel(lx, ly) && ly < h-24 {
-					ly += 22
-				}
-				drawLabel(dst, a.label, lx, ly, w, h, a.color)
-				x0, y0 := lx+4, ly+8
-				for t := 0.0; t <= 1.0; t += 0.02 {
-					dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
-				}
+			}
+			placedRects = append(placedRects, lr)
+			drawLabel(dst, a.label, lr.X0, lr.Y0+lh+4, w, h, a.color)
+			// The leader: from the edge of the label nearest the object.
+			lx2, ly2 := lr.X0+lr.W()/2, lr.Y0+lr.H()/2
+			var sx, sy float64
+			switch {
+			case a.toX < lr.X0:
+				sx, sy = float64(lr.X0), float64(ly2)
+			case a.toX > lr.X1:
+				sx, sy = float64(lr.X1), float64(ly2)
+			case a.toY < lr.Y0:
+				sx, sy = float64(lx2), float64(lr.Y0)
+			default:
+				sx, sy = float64(lx2), float64(lr.Y1)
+			}
+			steps := int(max(abs64(a.toX-int(sx)), abs64(a.toY-int(sy))))
+			steps = max(1, steps/2)
+			for t := 0.0; t <= 1.0; t += 1.0 / float64(steps) {
+				dst.Set(int(sx+(float64(a.toX)-sx)*t), int(sy+(float64(a.toY)-sy)*t), a.color)
 			}
 		}
 	}

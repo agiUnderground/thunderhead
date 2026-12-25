@@ -6,6 +6,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -463,7 +464,25 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 				if f, ok := p.(interface{ Fanout() int }); ok {
 					fanout = f.Fanout()
 				}
-				for _, anchor := range topEvidence(obs.Evidence(need), fanout, 0.15) {
+				cands := obs.Evidence(need)
+				if p.ID() == "pixel.letters" {
+					// A window's content is read before the desktop's chrome:
+					// a calculator's buttons are what a task acts on, the
+					// panel's labels are read a hundred times already.
+					wins := x11WindowsOf(obs)
+					inside := func(e *Evidence) bool {
+						cx, cy := e.Rect.Center()
+						for _, w := range wins {
+							if w.app() && !w.OverrideRedirect && w.rect().ContainsPoint(cx, cy) {
+								return true
+							}
+						}
+						return false
+					}
+					cands = append([]*Evidence(nil), cands...)
+					sort.SliceStable(cands, func(i, j int) bool { return inside(cands[i]) && !inside(cands[j]) })
+				}
+				for _, anchor := range topEvidence(cands, fanout, 0.15) {
 					key := p.ID() + "|" + anchor.ID
 					if obs.Ran(key) {
 						continue
