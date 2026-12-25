@@ -56,7 +56,6 @@ type lettersProber struct{}
 
 func (lettersProber) ID() string   { return "pixel.letters" }
 func (lettersProber) Kind() string { return "pixel" }
-func (lettersProber) Fanout() int  { return 48 }
 func (lettersProber) Desc() string {
 	return "Reads labels as geometric letter forms (no templates, no OCR) and names the concepts the text mentions."
 }
@@ -132,6 +131,10 @@ func matchNames(words [][]glyphItem, g *Graph) []NameMatch {
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
 	return out
 }
+
+// Fanout is how many labels one look reads: a calculator's number pad alone
+// has twenty, and the panel's labels must not use up the budget before them.
+func (lettersProber) Fanout() int { return 48 }
 
 func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	if scope.Anchor == nil || !obs.ReadText {

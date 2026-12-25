@@ -64,6 +64,26 @@ func main() {
 		}
 		return
 	}
+	if flag.Arg(0) == "labels" {
+		s, err := conceptspace.Open("", "1920x1080")
+		if err != nil {
+			fmt.Println("open:", err)
+			return
+		}
+		rn := conceptspace.NewRunner(conceptspace.RunnerDeps{Space: s, Capture: conceptspace.HostCapture, Cursor: conceptspace.HostCursor, Windows: conceptspace.HostWindows, NoSentinel: true})
+		_ = rn.ObserveOnce(context.Background(), "desktop.button-digit-4")
+		for _, e := range rn.LabelsForDebug() {
+			r := e.Rect
+			if r.X0 >= 780 && r.X1 <= 1140 && r.Y0 >= 430 && r.Y1 <= 750 {
+				fmt.Printf("%v text=%q named=%v conf=%.2f\n", r, e.DetailString("text"), e.DetailBool("named"), e.Conf)
+			}
+		}
+		fmt.Println("digit-4 instances:", len(rn.InstancesForDebug("desktop.button-digit-4")))
+		for _, inst := range rn.InstancesForDebug("desktop.button-digit-4") {
+			fmt.Println(" ", inst.Rect, inst.Posterior, inst.Identified, inst.RejectReason)
+		}
+		return
+	}
 	if flag.Arg(0) == "space" {
 		s, err := conceptspace.Open("", "1920x1080")
 		if err != nil {

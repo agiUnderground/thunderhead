@@ -621,6 +621,7 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 	// dashed frames (every other pixel) named by their entropy and the
 	// concept it points to. Invisible on the real screen; shown here.
 	anns := []ann{}
+	var recognized []*Instance
 	for _, a := range s.EntropyAreas() {
 		r := scaledRect(a.Rect, w, h)
 		for x := r.X0; x < r.X1; x += 2 {
@@ -639,8 +640,16 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		anns = append(anns, ann{label: label, toX: ccx, toY: ccy, color: color.RGBA{R: 0xff, G: 0x80, B: 0x00, A: 0xff}})
 	}
 	// Recognized objects: a bold frame and a name tag at each one's bounds.
-	if ep := s.CurrentEpisode(); ep != nil {
-		for _, inst := range ep.OnScreen {
+	// What the last full look saw is shown on every frame (a current
+	// episode's own list while one runs, else the remembered one), so the
+	// labels are not there only on the frames that follow a full look.
+	if list := s.CurrentEpisode(); list != nil && len(list.OnScreen) > 0 {
+		recognized = list.OnScreen
+	} else {
+		recognized = s.SeenOnScreen()
+	}
+	{
+		for _, inst := range recognized {
 			if inst == nil || !inst.Identified || inst.Rect.Empty() {
 				continue
 			}
@@ -672,27 +681,54 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		scope := Scope{Space: s}
 		desktop := desktopColor(px, scope)
 		lw, lh := 220, 24
+		// A panel is never a label spot: what is in it (the workspace cells,
+		// the clock, the buttons) stays visible.
+		var panels []Rect
+		for _, pn := range obs.Evidence("desktop.panel") {
+			if pn.Conf >= 0.5 {
+				panels = append(panels, pn.Rect)
+			}
+		}
+		// A label is drawn with its bottom edge at y (drawLabel writes above
+		// y): the spot tested is the rectangle the label will occupy.
+		labelRect := func(x, y int) Rect { return Rect{X0: x, Y0: y - lh - 4, X1: x + lw, Y1: y} }
+		inPanel := func(x, y int) bool {
+			lr := labelRect(x, y)
+			for _, pr := range panels {
+				if pr.Intersection(lr).Area()*4 >= lr.Area() {
+					return true
+				}
+			}
+			return false
+		}
 		// bare reports whether a label-sized box sits on bare desktop.
 		bare := func(x, y int) bool {
+			if inPanel(x, y) {
+				return false
+			}
+			lr := labelRect(x, y)
 			n, misses := 0, 0
-			for sx := x + 4; sx < min(w-2, x+lw-4) && n < 10; sx += lw / 10 {
+			for sx := lr.X0 + 4; sx < min(w-2, lr.X1-4) && n < 10; sx += lw / 10 {
 				n++
-				if dist(px.At(sx, y+lh/2), desktop) > 36 {
+				if dist(px.At(sx, (lr.Y0+lr.Y1)/2), desktop) > 36 {
 					misses++
 				}
 			}
-			for sy := y + 4; sy < min(h-2, y+lh-4) && n < 20; sy += lh / 6 {
+			for sy := lr.Y0 + 4; sy < min(h-2, lr.Y1-4) && n < 20; sy += lh / 6 {
 				n++
-				if dist(px.At(x+6, sy), desktop) > 36 {
+				if dist(px.At(lr.X0+6, sy), desktop) > 36 {
 					misses++
 				}
 			}
 			return n > 0 && misses == 0
 		}
+		// The side with more bare desktop wins. The first label's bottom edge
+		// sits below the top panel (a panel is 27 px; labels are 24).
+		startY := 30 + lh + 4
 		// The side with more bare desktop wins.
 		sideFree := func(x int) int {
 			n := 0
-			for y := 30; y+lh < h-30; y += lh {
+			for y := startY; y+lh < h-30; y += lh {
 				if bare(x, y) {
 					n++
 				}
@@ -703,31 +739,59 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		if sideFree(w-lw-12) > sideFree(12) {
 			sideX = w - lw - 12
 		}
-		usedTop := make([]bool, h)
+		// One place may not have bare desktop for every label: the stacks
+		// continue on the other side, then in a second column beside the
+		// first (a stack of labels, split where the screen has room).
+		otherX := w - lw - 12
+		if sideX != 12 {
+			otherX = 12
+		}
+		columns := []int{sideX, otherX}
+		if step := lw + 10; sideX+step+lw < w {
+			columns = append(columns, sideX+step)
+		}
+		if step := lw + 10; otherX-step >= 0 {
+			columns = append(columns, otherX-step)
+		}
+		usedCol := make([]map[int]bool, len(columns))
+		for i := range usedCol {
+			usedCol[i] = map[int]bool{}
+		}
+		perCol := max(1, (h-60-startY)/22)
 		for i, a := range anns {
-			lx := sideX
 			placed := false
-			for y := 30; y+lh < h-30; y += lh {
-				j := y / lh
-				if j < len(usedTop) && usedTop[j] {
-					continue
+			for ci, lx := range columns {
+				for y := startY; y+lh < h-30; y += lh {
+					j := y / lh
+					if usedCol[ci][j] {
+						continue
+					}
+					if !bare(lx, y) {
+						continue
+					}
+					usedCol[ci][j] = true
+					drawLabel(dst, a.label, lx, y, w, h, a.color)
+					x0, y0 := lx+4, y+lh/2
+					for t := 0.0; t <= 1.0; t += 0.02 { // the line to the object
+						dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
+					}
+					placed = true
+					break
 				}
-				if !bare(lx, y) {
-					continue
+				if placed {
+					break
 				}
-				if j < len(usedTop) {
-					usedTop[j] = true
-				}
-				drawLabel(dst, a.label, lx, y, w, h, a.color)
-				x0, y0 := lx+4, y+lh/2
-				for t := 0.0; t <= 1.0; t += 0.02 { // the line to the object
-					dst.Set(int(float64(x0)+(float64(a.toX)-float64(x0))*t), int(float64(y0)+(float64(a.toY)-float64(y0))*t), a.color)
-				}
-				placed = true
-				break
 			}
-			if !placed { // no bare slot: stack on the same side, as before
-				ly := min(h-24, 36+i*22)
+			if !placed { // no bare slot anywhere: stacked columns on the quiet side, below any panel
+				col := i / perCol
+				lx := sideX + col*(lw+10)
+				if lx+lw > w-4 {
+					lx = max(4, w-lw-4)
+				}
+				ly := min(h-24, startY+18+(i%perCol)*22)
+				for inPanel(lx, ly) && ly < h-24 {
+					ly += 22
+				}
 				drawLabel(dst, a.label, lx, ly, w, h, a.color)
 				x0, y0 := lx+4, ly+8
 				for t := 0.0; t <= 1.0; t += 0.02 {

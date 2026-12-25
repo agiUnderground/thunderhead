@@ -322,7 +322,24 @@ func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
 	}
 	s.best = r
 	s.conf = round(clamp(0.45+conf*0.55, 0, 1), 3)
+	if digitsExpected {
+		s.conf = round(clamp(0.6+conf*0.4, 0, 1), 3) // where digits are expected the glyph is one of them; the masks pick which
+	}
 	s.validated, s.byMask = true, true
+	// The per-rune scores are what names are matched by (a digit's score was
+	// never in the map when the forms scored letters only): the mask's
+	// reading is the glyph's score for that rune, and the others drop.
+	if s.s == nil {
+		s.s = map[rune]float64{}
+	}
+	for k := range s.s {
+		if k != r && s.s[k] > s.conf*0.6 {
+			s.s[k] = s.conf * 0.3
+		}
+	}
+	if s.s[r] < s.conf {
+		s.s[r] = s.conf
+	}
 	return s
 }
 

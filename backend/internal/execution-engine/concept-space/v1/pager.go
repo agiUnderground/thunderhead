@@ -273,3 +273,12 @@ func (r *Runner) InstancesForDebug(conceptID string) []*Instance {
 	}
 	return r.s.NewEvaluator(obs).Evaluate(context.Background(), conceptID, 24)
 }
+
+// LabelsForDebug lists the label evidence of the latest frame (for the debugging tools).
+func (r *Runner) LabelsForDebug() []*Evidence {
+	obs := r.s.LatestFrame()
+	if obs == nil {
+		return nil
+	}
+	return obs.Evidence("desktop.label")
+}
