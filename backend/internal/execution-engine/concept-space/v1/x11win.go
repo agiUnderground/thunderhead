@@ -231,6 +231,11 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 		}
 		if c := programNamedBy(g, w); c != "" {
 			out = append(out, &Evidence{ConceptID: c, ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: det})
+			// A program that is a kind of run dialog (the Application Finder)
+			// is a run dialog on screen: the ways written for one apply to it.
+			if g.IsA(c, "desktop.run-dialog") {
+				out = append(out, &Evidence{ConceptID: "desktop.run-dialog", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: copyDetails(det, "from", "window-manager")})
+			}
 		}
 	}
 	return out, nil

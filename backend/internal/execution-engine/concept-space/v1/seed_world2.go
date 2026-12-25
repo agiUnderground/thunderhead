@@ -120,6 +120,9 @@ func seedTheWorld2(g *Graph) {
 		if _, ok := g.Get(page); ok {
 			g.AddEdge(page, "command", RelDoneBy, 0.85, map[string]any{"cmd": cmd, "requires": "xfce", "action": "act.open", "note": "the page's own dialog"})
 			g.AddEdge(page, "program", RelIsA, 0.9, nil) // its dialog is a program: run like any other
+			if c, ok := g.Get(page); ok {
+				c.Taskable = true // a page is something one asks for by name ("open Color Profiles settings")
+			}
 			g.AddEdge(page, "act.open", RelAffords, 0.95, nil)
 			g.AddEdge(page, "desktop.dialog", RelExpect, 0.85, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 8000, "note": "the page's dialog is on screen"})
 		}

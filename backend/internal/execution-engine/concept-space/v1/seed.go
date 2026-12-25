@@ -842,6 +842,20 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	// The menu opens on the panel's side that faces the screen: under a top
 	// panel (Xfce, GNOME, MATE), above a bottom one (Plasma).
 	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.near"})
+	// Xfce's Application Finder: the panel's applications button may open
+	// this window (a search field listing the installed programs by name)
+	// instead of a menu. A program is started from it by typing its name
+	// and pressing Enter — the way a person who does not know commands does.
+	add("de.appfinder", "Application Finder", "Xfce's window with one search field that lists the installed programs by name as one types; Enter (or a double click) starts the one chosen", KindSoftware, aliases("application finder", "appfinder", "xfce4-appfinder", "app finder"), taskable())
+	e("de.appfinder", "program", RelIsA, 0.95, nil)
+	e("de.appfinder", "desktop.run-dialog", RelIsA, 0.85, map[string]any{"note": "a place where a program is started by typing its name"})
+	e("de.appfinder", "desktop.text-field", RelHasPart, 0.9, nil)
+	e("de.appfinder", "command", RelDoneBy, 0.9, map[string]any{"cmd": "xfce4-appfinder", "requires": "xfce", "action": "act.open"})
+	e(CApplicationsButton, "de.appfinder", RelExpect, 0.7, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 300, "maxMs": 4000, "note": "on Xfce panels the applications button opens the Application Finder rather than a menu"})
+	if _, ok := g.Get("xfce"); ok {
+		g.AddEdge("xfce", "de.appfinder", RelHasPart, 0.8, nil)
+	}
+	e("act.open", "act.type", RelMeans, 0.65, map[string]any{"scope": "program", "target": "de.appfinder", "text": "{name}", "enter": true, "note": "type the program's name into the application finder and press Enter"})
 	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.below", "de": []string{"xfce", "gnome", "mate", "cinnamon"}, "scope": "de"})
 	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.above", "de": []string{"kde"}, "scope": "kde"})
 	e("desktop.applications-button", "act.click", RelAffords, 0.95, nil)

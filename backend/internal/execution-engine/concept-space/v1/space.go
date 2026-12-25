@@ -22,6 +22,7 @@ type Config struct {
 	FrameRing         int     // observations kept for the UI and diff probers
 	EnvLearnRate      float64 // EMA rate of environment statistics (0..1)
 	EntropySpike      float64 // sentinel change fraction that triggers revalidation
+	VisualOnly        bool    // hands only: no host commands, everything through the screen
 	SamplesDir        string  // labeled examples taught when the environment is first seen
 }
 

@@ -93,6 +93,9 @@ func (r *Runner) produce(ctx context.Context, res *Resolution, plan Plan) bool {
 		}
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return r.s.EdgeProb(cands[i].edge) > r.s.EdgeProb(cands[j].edge) })
+	if len(cands) == 0 {
+		r.event("reach", need, "", fmt.Sprintf("%s is not on screen, and nothing on screen is known to produce it", shortName(need)))
+	}
 	for _, c := range cands {
 		if ctx.Err() != nil {
 			return false
@@ -106,6 +109,7 @@ func (r *Runner) produce(ctx context.Context, res *Resolution, plan Plan) bool {
 			break
 		}
 		if way == nil {
+			r.event("reach", need, "", fmt.Sprintf("%s would produce the %s, but no way to %s it is known", shortName(c.from), shortName(need), shortName(c.action)))
 			continue
 		}
 		if key := c.edge.MetaString("key"); key != "" {
@@ -139,6 +143,82 @@ func (r *Runner) produce(ctx context.Context, res *Resolution, plan Plan) bool {
 	return false
 }
 
+// openCategory opens the submenu of the open menu that shows the target: the
+// graph says what shows it (every settings page is shown by "Settings", the
+// category of the applications menu); when that thing's name is an entry of
+// the open menu, the entry is clicked and its submenu appears — the way a
+// person reads a menu: category first, then the page.
+func (r *Runner) openCategory(ctx context.Context, res *Resolution) bool {
+	obs := r.s.LatestFrame()
+	if obs == nil || r.deps.Actuator == nil || !r.onScreen(CMenu) {
+		return false
+	}
+	var menus []Rect
+	for _, m := range obs.Evidence(CMenu) {
+		if m.Conf >= 0.5 {
+			menus = append(menus, m.Rect)
+		}
+	}
+	if len(menus) == 0 {
+		return false
+	}
+	var names []string
+	for _, e := range r.s.graph.In(res.ConceptID, RelShows) {
+		if c, ok := r.s.graph.Get(e.From); ok && c.Name != "" {
+			names = append(names, c.Name)
+		}
+	}
+	for _, alias := range []string{"settings", "preferences", "system", "accessories", "administration"} {
+		names = append(names, alias)
+	}
+	opened := map[string]bool{}
+	if r.ep != nil {
+		_ = opened
+	}
+	for _, l := range obs.Evidence("desktop.label") {
+		t := strings.ToLower(l.DetailString("text"))
+		if t == "" {
+			continue
+		}
+		inMenu := false
+		for _, m := range menus {
+			if m.ContainsPoint((l.Rect.X0+l.Rect.X1)/2, (l.Rect.Y0+l.Rect.Y1)/2) {
+				inMenu = true
+				break
+			}
+		}
+		if !inMenu {
+			continue
+		}
+		for _, n := range names {
+			nn := strings.ToLower(n)
+			if len(nn) < 4 || len(t) < 3 {
+				continue
+			}
+			if t != nn && !(strings.HasPrefix(t, nn) || strings.HasPrefix(nn, t)) && !(len(t) >= 4 && strings.HasPrefix(nn, t[:len(t)-1])) {
+				continue // the letter reader may drop or add a letter; a shared prefix of most of the word is enough
+			}
+			if r.categoryTried[l.Rect] {
+				continue
+			}
+			if r.categoryTried == nil {
+				r.categoryTried = map[Rect]bool{}
+			}
+			r.categoryTried[l.Rect] = true
+			cx, cy := l.Rect.Center()
+			r.event("reach", res.ConceptID, "", fmt.Sprintf("the %s shows it: open that category of the menu (click the entry at %s)", n, fmtRect(l.Rect)))
+			r.subtask(2, fmt.Sprintf("Open the %s category of the menu", n), true, nil)
+			_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
+			sleepCtx(ctx, 200*time.Millisecond)
+			_ = r.deps.Actuator.Click(ctx, cx, cy)
+			sleepCtx(ctx, 500*time.Millisecond)
+			r.observe(ctx, true)
+			return true
+		}
+	}
+	return false
+}
+
 // identifiedNow reports whether any instance of a concept is identified on
 // the latest frame.
 func (r *Runner) identifiedNow(conceptID string) bool {
@@ -164,8 +244,26 @@ func (r *Runner) closeAfter(ctx context.Context, plan Plan) {
 	if !r.s.graph.IsA(t, CMenu) && !r.s.graph.IsA(t, "desktop.dialog") && t != CMenu {
 		return
 	}
-	if !r.onScreen(t) {
+	if !r.onScreen(t) || t != CMenu && !r.s.graph.IsA(t, CMenu) && !r.s.graph.IsA(t, "desktop.dialog") {
 		return
+	}
+	// What the pixels took for a menu may be an application's window (the
+	// Application Finder: a search field over a list): Escape would close
+	// the window, not a menu. A "menu" that is a window the window manager
+	// lists is left alone.
+	if t == CMenu {
+		if obs := r.s.LatestFrame(); obs != nil {
+			for _, inst := range r.ep.OnScreen {
+				if inst.Identified && inst.ConceptID == CMenu {
+					for _, w := range x11WindowsOf(obs) {
+						if w.app() && !w.OverrideRedirect && w.rect().IoU(inst.Rect) >= 0.5 {
+							r.event("reach", CMenu, "", fmt.Sprintf("the menu at %s is the window %q the window manager lists: not closed with Escape", fmtRect(inst.Rect), w.Title))
+							return
+						}
+					}
+				}
+			}
+		}
 	}
 	for _, p := range r.s.Plans("act.close", t) {
 		if p.Primitive != "act.key" {

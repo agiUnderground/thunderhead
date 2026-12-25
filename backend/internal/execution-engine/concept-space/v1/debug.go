@@ -249,10 +249,13 @@ type Tunables struct {
 	MaxAnchors        int     `json:"maxAnchors"`
 	EntropySpike      float64 `json:"entropySpike"`
 	EnvLearnRate      float64 `json:"envLearnRate"`
+	// Hands only: no command is run for the user; everything is done the
+	// way a person without a terminal would — menus, launchers, dialogs.
+	VisualOnly bool `json:"visualOnly"`
 }
 
 func tunablesOf(c Config) Tunables {
-	return Tunables{IdentifyThreshold: c.IdentifyThreshold, HardThreshold: c.HardThreshold, MaxAnchors: c.MaxAnchors, EntropySpike: c.EntropySpike, EnvLearnRate: c.EnvLearnRate}
+	return Tunables{IdentifyThreshold: c.IdentifyThreshold, HardThreshold: c.HardThreshold, MaxAnchors: c.MaxAnchors, EntropySpike: c.EntropySpike, EnvLearnRate: c.EnvLearnRate, VisualOnly: c.VisualOnly}
 }
 
 // Tunables returns the live tunables.
@@ -279,6 +282,7 @@ func (s *Space) SetTunables(t Tunables) error {
 	s.mu.Lock()
 	s.config.IdentifyThreshold, s.config.HardThreshold = t.IdentifyThreshold, t.HardThreshold
 	s.config.MaxAnchors, s.config.EntropySpike, s.config.EnvLearnRate = t.MaxAnchors, t.EntropySpike, t.EnvLearnRate
+	s.config.VisualOnly = t.VisualOnly
 	for k, v := range tunableStats(t) {
 		s.envStats[k] = v
 		s.statDirty[k] = true
@@ -289,10 +293,16 @@ func (s *Space) SetTunables(t Tunables) error {
 
 // tunableStats are the env_stats keys the tunables persist under.
 func tunableStats(t Tunables) map[string]float64 {
-	return map[string]float64{
+	m := map[string]float64{
 		"cfg:identify": t.IdentifyThreshold, "cfg:hard": t.HardThreshold, "cfg:anchors": float64(t.MaxAnchors),
 		"cfg:entropy": t.EntropySpike, "cfg:learnRate": t.EnvLearnRate,
 	}
+	if t.VisualOnly {
+		m["cfg:visual"] = 1
+	} else {
+		m["cfg:visual"] = 0
+	}
+	return m
 }
 
 // applyTunableStats restores persisted tunables (called under the lock).
@@ -308,6 +318,9 @@ func (s *Space) applyTunableStats() {
 	}
 	if v, ok := s.envStats["cfg:entropy"]; ok && v > 0 && v <= 1 {
 		s.config.EntropySpike = v
+	}
+	if v, ok := s.envStats["cfg:visual"]; ok {
+		s.config.VisualOnly = v >= 0.5
 	}
 	if v, ok := s.envStats["cfg:learnRate"]; ok && v > 0 && v <= 1 {
 		s.config.EnvLearnRate = v

@@ -537,6 +537,7 @@ type Runner struct {
 	produced        map[string]bool // things already brought on screen by reaching for them
 	reached         map[string]bool // ways whose missing piece was already reached for once
 	plan            Plan            // the way of the current attempt
+	categoryTried   map[Rect]bool // menu categories already opened for a representative (one try each)
 	typedRef        *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
 	actRef          *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
 	typedRect       Rect            // the terminal the command was typed in
@@ -906,6 +907,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			if timedOut() {
 				break
 			}
+			r.event("plan", res.ConceptID, "", fmt.Sprintf("try way %d/%d: %s", pi+1, len(usable), r.describePlan(plan)))
 			// A menu an earlier way opened is closed before a way that does
 			// not use it: left open, it covers what the next way produces.
 			if pi > 0 && r.onScreen(CMenu) && !r.s.graph.IsA(plan.Target, CMenu) && plan.Target != "desktop.menu-entry" {
@@ -1172,6 +1174,10 @@ func (r *Runner) recognizeRepresentative(ctx context.Context, res *Resolution, p
 			r.ep.Chain = pair.Target.Chain
 			r.subtask(2, fmt.Sprintf("%s found on a %s at %s (way: %s)", res.ConceptName, pair.Representative.ConceptName, fmtRect(pair.Representative.Rect), r.describePlan(plan)), true, nil)
 			return pair.Target, pair.Representative
+		}
+		if (plan.Target == "desktop.menu-entry" || plan.Target == "desktop.applications-menu" || r.s.graph.IsA(plan.Target, CMenu)) && r.openCategory(ctx, res) {
+			i-- // a category of the menu was opened: its entries are read next
+			continue
 		}
 		if i < r.deps.RecognizeAttempts-1 {
 			select {
@@ -2087,6 +2093,17 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	case "act.type":
 		text, _ := res.Params["text"].(string)
 		if t, _ := params["text"].(string); t != "" {
+			// "{name}" is the thing's own name as a person would type it to
+			// find it (the "settings"/"program" suffix of a concept's name
+			// is not part of what the program is called).
+			if strings.Contains(t, "{name}") {
+				n := res.ConceptName
+				for _, suffix := range []string{" settings", " program", " window"} {
+					n = strings.TrimSuffix(n, suffix)
+				}
+				t = strings.ReplaceAll(t, "{name}", n)
+				params["text"] = t
+			}
 			text = t
 		}
 		if name, _ := res.Params["name"].(string); name != "" && text == "" {

@@ -49,8 +49,14 @@ func (s *Space) partOf(whole, part string) bool {
 	}
 	// A subkind named under its kind (the close button under the window
 	// button) is the part; a menu entry is a label, but not thereby a part
-	// of every window that has a label.
-	isKind := func(id string) bool { return id == part || strings.HasPrefix(part, id+".") }
+	// of every window that has a label. A bare namespace ("desktop") claims
+	// nothing: the kind must itself be a thing of two names or more, or the
+	// desktop's applications menu would be "part" of every page of a desktop
+	// environment (which has the desktop as a part), and no menu way would
+	// ever be tried for a settings page.
+	isKind := func(id string) bool {
+		return id == part || strings.Contains(id, ".") && strings.HasPrefix(part, id+".")
+	}
 	frontier := []string{whole}
 	seen := map[string]bool{whole: true}
 	for depth := 0; depth < 4 && len(frontier) > 0; depth++ {
@@ -141,6 +147,9 @@ func (s *Space) plansFor(goal, target string) []Plan {
 	for _, e := range s.graph.Out(goal, RelMeans) {
 		if !primitives[e.To] {
 			continue
+		}
+		if s.config.VisualOnly && e.MetaBool("host") {
+			continue // hands only: the screen is the way
 		}
 		scope := e.MetaString("scope")
 		if !s.scopeMatches(target, scope) {
