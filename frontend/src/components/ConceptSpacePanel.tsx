@@ -523,7 +523,9 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
         <div className="cs-col">
           {/* ---- Frame ----------------------------------------------------- */}
           <Section title="Last observation" meta={frame ? `${frame.width}×${frame.height} · ${fmtCount(frame.pixelsProbed)} of ${fmtCount(frame.pixelsTotal)} px probed (${(frame.probedShare * 100).toFixed(2)}%) · entropy ${frame.entropy.toFixed(3)} · ${frame.evidence} evidence` : 'no frame yet'}>
-            <div className="cs-frame">
+            {/* The box has the frame's own proportions (a pop-out is wide): the
+                image fills it and the overlay lies exactly on the image. */}
+            <div className="cs-frame" style={frame ? { aspectRatio: `${frame.width} / ${frame.height}` } : undefined}>
               {shownFrameUrl ? (
                 <img src={shownFrameUrl} alt="Observed screen" />
               ) : <div className="cs-muted">no frame</div>}
@@ -795,9 +797,9 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
                 )}
                 {snapshot.memory.timeline.length > 0 && (
                   <>
-                    <div className="cs-label">world timeline (latest {Math.min(16, snapshot.memory.timeline.length)})</div>
+                    <div className="cs-label">world timeline (latest {Math.min(TIMELINE_SHOWN, snapshot.memory.timeline.length)} of {snapshot.memory.timeline.length} kept; the engine keeps thousands)</div>
                     <ul className="cs-edges">
-                      {snapshot.memory.timeline.slice(-16).reverse().map(ev => (
+                      {snapshot.memory.timeline.slice(-TIMELINE_SHOWN).reverse().map(ev => (
                         <li key={ev.seq}>
                           <span className="cs-muted">#{ev.seq}</span>{' '}
                           <span className={`cs-tag ${ev.kind === 'goal-met' || ev.kind === 'appeared' ? 'is-ok' : ev.kind === 'goal-missed' ? 'is-bad' : 'is-muted'}`}>{ev.kind}</span>{' '}

@@ -86,7 +86,7 @@ func NewConceptMemory() *ConceptMemory {
 		factDirty:   map[string]bool{},
 		factRemoved: map[string]bool{},
 		maxEntities: 64,
-		maxTimeline: 160,
+		maxTimeline: 4000, // the whole session's world timeline; the UI shows a window of it
 	}
 }
 
@@ -452,8 +452,8 @@ func (m *ConceptMemory) Snapshot() *MemoryView {
 		facts = facts[:32]
 	}
 	tl := m.timeline
-	if len(tl) > 60 {
-		tl = tl[len(tl)-60:]
+	if len(tl) > 600 {
+		tl = tl[len(tl)-600:]
 	}
 	tlCopy := make([]WorldEvent, len(tl))
 	copy(tlCopy, tl)
