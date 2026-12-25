@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+
+// How many of the engine's kept world events the page lists.
+const TIMELINE_SHOWN = 60;
 import { CONFIG } from '../config';
 import {
   CSChainItem,
