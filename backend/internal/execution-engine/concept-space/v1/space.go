@@ -514,10 +514,17 @@ func (s *Space) runProber(ctx context.Context, p Prober, obs *Observation, scope
 		}
 		// The same thing found twice (two scopes over one header, bands that
 		// overlap) is one evidence: a near-identical rect of the same prober
-		// and concept already on record replaces it.
+		// and concept already on record replaces it — or one whose center lies
+		// within a few pixels (a header seen by two scopes with slightly
+		// different bounds).
 		dup := false
+		cx, cy := e.Rect.Center()
 		for _, o := range obs.evidenceAll(e.ConceptID) {
-			if o.ProberID == e.ProberID && o.Rect.IoU(e.Rect) >= 0.8 {
+			if o.ProberID != e.ProberID {
+				continue
+			}
+			ox, oy := o.Rect.Center()
+			if o.Rect.IoU(e.Rect) >= 0.8 || (abs64(ox-cx) <= 8 && abs64(oy-cy) <= 8 && abs64(o.Rect.W()-e.Rect.W()) <= 12) {
 				dup = true
 				break
 			}

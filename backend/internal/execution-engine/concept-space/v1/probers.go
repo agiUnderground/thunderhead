@@ -1827,6 +1827,7 @@ func (p headerButtonsProber) Probe(ctx context.Context, obs *Observation, px *Pi
 func slotButtons(px *Pixels, hr Rect) []*Evidence {
 	h := hr.H()
 	w := max(14, h)
+	anchor := hr.X1 - w // the close button flush with the right end, unless the glyphs say otherwise
 	// The button width is the spacing of the glyphs at the right end (themes
 	// differ: 23 px on Xfce's Greybird, the header height on others), and the
 	// close button is where the rightmost glyph is.
@@ -1857,21 +1858,19 @@ func slotButtons(px *Pixels, hr Rect) []*Evidence {
 			if bestD > 0 {
 				w = bestD
 			}
+			// The rightmost glyph is the close button's: its slot is centered on it.
+			anchor = xs[len(xs)-1] - w/2
 		}
 	}
 	if hr.W() < 3*w {
 		return nil
-	}
-	right := hr.X1
-	if right -= 0; right > hr.X1 {
-		right = hr.X1
 	}
 	ground := px.RectEstimate(Rect{X0: hr.X0 + 8, Y0: hr.Y0 + 2, X1: hr.X0 + hr.W()/2, Y1: hr.Y1 - 2}, 24, 24).Color
 	names := []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"}
 	confs := []float64{0.9, 0.8, 0.75, 0.65}
 	var out []*Evidence
 	for i := 0; i < 4; i++ {
-		slot := Rect{X0: hr.X1 - (i+1)*w, Y0: hr.Y0, X1: hr.X1 - i*w, Y1: hr.Y1}
+		slot := Rect{X0: anchor - (i+1)*w, Y0: hr.Y0, X1: anchor - i*w, Y1: hr.Y1}
 		mid := Rect{X0: slot.X0 + w/4, Y0: slot.Y0 + h/4, X1: slot.X1 - w/4, Y1: slot.Y1 - h/4}
 		if inkDensity(px, mid, ground) < 0.015 {
 			break
