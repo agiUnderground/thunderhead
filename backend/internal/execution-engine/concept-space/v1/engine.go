@@ -2371,7 +2371,27 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " filling the screen", Relation: "fills-screen", MinMs: 200, MaxMs: 3000})
 	}
 	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.minimize" {
-		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName, Gone: true, MinMs: 100, MaxMs: 2500})
+		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName, Gone: true, Hidden: true, MinMs: 100, MaxMs: 2500})
+	}
+	// A window the window manager knows is followed by its id: gone means that
+	// id is no longer listed — a window that was merely minimized or rolled up
+	// is still the same window, and a window that appeared where it was is
+	// another one. The id is the anchor's (x11.windows found it) or the one
+	// listed over the instance on the frame it was recognized on.
+	for _, e := range out {
+		if !e.Gone {
+			continue
+		}
+		e.Hidden = e.Hidden || res.ActionID == "act.minimize"
+		if inst != nil && inst.Anchor != nil {
+			if id, _ := inst.Anchor.Details["id"].(uint32); id != 0 {
+				e.WindowID = id
+				continue
+			}
+		}
+		if inst != nil && r.recogRef != nil {
+			e.WindowID = windowActedOn(r.recogRef, inst.Rect)
+		}
 	}
 	if plan.Primitive == "act.click" && plan.Target == "desktop.window-button.shade" && res.ActionID == "act.shade" {
 		// Rolled up: the window is still there, only as high as its header.
@@ -2552,6 +2572,31 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the window is %dx%d now (was %dx%d)", wr.W(), wr.H(), inst.Rect.W(), inst.Rect.H()), e.MinMs, e.MaxMs, e.ActualMs)
 							break
+						}
+					}
+					continue
+				}
+				if e.Gone && e.WindowID != 0 {
+					// Gone is judged by the window's id when it is known: the window
+					// manager no longer lists it (a minimized or rolled-up window is
+					// still listed — not gone, unless hiding it was the point).
+					ws := x11WindowsOf(obs)
+					if len(ws) > 0 {
+						listed, minimized := false, false
+						for _, w := range ws {
+							if w.ID == e.WindowID {
+								listed, minimized = true, w.Minimized
+							}
+						}
+						if !listed || (e.Hidden && minimized) {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							note := "the window manager no longer lists the window"
+							if listed {
+								note = "the window manager lists the window as hidden (minimized)"
+							}
+							r.event("met", e.ConceptID, "x11.windows", note, e.MinMs, e.MaxMs, e.ActualMs)
 						}
 					}
 					continue

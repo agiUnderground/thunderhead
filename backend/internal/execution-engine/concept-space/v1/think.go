@@ -215,6 +215,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	where, _ := res.Params["where"].(string)
 	var report []string
 	closed := 0
+	verb, verbFail := "closed", "be closed"
+	if minimize {
+		verb, verbFail = "minimized", "be minimized"
+	}
 	maxRounds := 6
 	if count > 0 {
 		maxRounds = max(6, count*2+2)
@@ -317,6 +321,12 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 			if len(inRegion) > 0 || count == 0 {
 				targets = inRegion
+			} else if round > 0 || closed > 0 {
+				// Nothing lies in the named region any more once something was
+				// acted on: "close the left window" is done — the window on
+				// the right is never taken in its place (the end check below
+				// verifies the region).
+				break
 			}
 		}
 		// The window manager knows each window: overlapping terminals read as
@@ -363,6 +373,17 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		}
 		targets = uniq
 		r.recogRef = obs // each thing's controls are looked for on the frame it was found on
+		{
+			var named []string
+			for _, t := range uniq {
+				src := "pixels"
+				if t.Anchor != nil {
+					src = t.Anchor.ProberID
+				}
+				named = append(named, fmt.Sprintf("%s %s via %s", t.ConceptID, fmtRect(t.Rect), src))
+			}
+			r.event("recognize", CWindow, "", fmt.Sprintf("round %d: %d thing(s) to act on (%s)", round, len(uniq), strings.Join(named, "; ")))
+		}
 		for _, t := range targets {
 			if ctx.Err() != nil {
 				return r.cancel(ctx)
@@ -404,6 +425,9 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 			}
 			for _, way := range ways {
+				if done {
+					break // already closed above (Alt+F4 on the focused window): one thing once
+				}
 				// Keys go to whatever has focus: with several things open, a
 				// key meant for one closes another — or, with nothing focused,
 				// reaches the session itself (Alt+F4 on a bare desktop asks to
@@ -445,7 +469,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 			}
 			if !done {
-				report = append(report, fmt.Sprintf("%s at (%d,%d) could not be closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+				report = append(report, fmt.Sprintf("%s at (%d,%d) could not %s", t.ConceptName, t.Rect.X0, t.Rect.Y0, verbFail))
 			} else if count == 0 || closed < count {
 				// Re-observe fresh frame immediately after closing a window so
 				// any stacked window uncovered underneath is detected at its
@@ -457,7 +481,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	}
 	if count > 0 {
 		if closed >= count {
-			return r.finish("completed", fmt.Sprintf("%s: closed %d window(s) (%s)", epRequest(r), closed, strings.Join(report, "; ")))
+			return r.finish("completed", fmt.Sprintf("%s: %s %d window(s) (%s)", epRequest(r), verb, closed, strings.Join(report, "; ")))
 		}
 		// Check if any windows still remain; if none remain, we closed every open window.
 		if obs := r.observe(ctx, true); obs != nil {
@@ -472,9 +496,9 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				if closed == 0 {
 					return r.finish("completed", fmt.Sprintf("%s: no windows were open", epRequest(r)))
 				}
-				return r.finish("completed", fmt.Sprintf("%s: closed %d window(s) (no more windows were open)", epRequest(r), closed))
+				return r.finish("completed", fmt.Sprintf("%s: %s %d window(s) (no more windows were open)", epRequest(r), verb, closed))
 			}
-			return r.fail(ctx, fmt.Sprintf("did not succeed: closed %d of %d requested window(s), %d still open (%s)", closed, count, left, strings.Join(report, "; ")))
+			return r.fail(ctx, fmt.Sprintf("did not succeed: %s %d of %d requested window(s), %d still open (%s)", verb, closed, count, left, strings.Join(report, "; ")))
 		}
 	}
 	// Look once more: nothing identified as a window (in the requested region) should remain.
@@ -1132,14 +1156,19 @@ func uncoveredPoint(r Rect, all []x11Window, self uint32) (int, int, bool) {
 	}
 	candidates := [][2]int{}
 	// A dense grid, right to left (a window partly under another usually
-	// shows on its right and lower side), the title band first.
+	// shows on its right and lower side), the title band first — but not the
+	// band's right end (the window buttons: a click there shades or closes
+		// the window instead of focusing it) nor its left end (the icon).
 	for fy := 0; fy <= 12; fy++ {
 		for fx := 12; fx >= 1; fx-- {
+			x := r.X0 + r.W()*fx/13
 			y := r.Y0 + 8 + fy*10
 			if fy > 2 {
 				y = r.Y0 + r.H()*fy/13
+			} else if x > r.X1-140 || x < r.X0+48 || y > r.Y0+26 {
+				continue
 			}
-			candidates = append(candidates, [2]int{r.X0 + r.W()*fx/13, y})
+			candidates = append(candidates, [2]int{x, y})
 		}
 	}
 	covered := func(x, y int) bool {

@@ -1832,13 +1832,48 @@ func slotButtons(px *Pixels, hr Rect) []*Evidence {
 	// differ: 23 px on Xfce's Greybird, the header height on others), and the
 	// close button is where the rightmost glyph is.
 	{
-		sp := px.stripProfileTol(hr, 24)
-		segs := px.segments(sp, 2)
+		// Ink columns in the right 45% of the header's middle rows: consecutive
+		// ink columns are one glyph, a gap of 3 px separates glyphs. Measured
+		// directly on the pixels — a gradient header defeats the strip profile.
+		ground := dominantColor(px.obs, hr, 2)
 		var xs []int
-		for _, sg := range segs {
-			if sg.X1-sg.X0+1 >= 5 && sg.X1-sg.X0+1 <= w+8 && sg.X0 >= hr.X0+hr.W()*55/100 {
-				xs = append(xs, (sg.X0+sg.X1)/2)
+		start := -1
+		xFrom := hr.X0 + hr.W()*55/100
+		for x := xFrom; x <= hr.X1; x++ {
+			ink := false
+			for y := hr.Y0 + 3; y < hr.Y1-3; y += 2 {
+				if dist(px.At(x, y), ground) > 70 {
+					ink = true
+					break
+				}
 			}
+			if ink {
+				if start < 0 {
+					start = x
+				}
+			} else if start >= 0 {
+				gapOpen := true
+				for g := 1; g <= 3 && x+g <= hr.X1; g++ {
+					for y := hr.Y0 + 3; y < hr.Y1-3; y += 2 {
+						if dist(px.At(x+g, y), ground) > 70 {
+							gapOpen = false
+							break
+						}
+					}
+					if !gapOpen {
+						break
+					}
+				}
+				if gapOpen {
+					if width := x - start; width >= 5 && width <= w+8 {
+						xs = append(xs, (start+x-1)/2)
+					}
+					start = -1
+				}
+			}
+		}
+		if start >= 0 && hr.X1-start >= 5 {
+			xs = append(xs, (start+hr.X1-1)/2)
 		}
 		if len(xs) >= 2 {
 			sort.Ints(xs)
@@ -1858,8 +1893,9 @@ func slotButtons(px *Pixels, hr Rect) []*Evidence {
 			if bestD > 0 {
 				w = bestD
 			}
-			// The rightmost glyph is the close button's: its slot is centered on it.
-			anchor = xs[len(xs)-1] - w/2
+			// The rightmost glyph is the close button's: its slot is centered on it
+			// (the anchor is the slot's right edge; the slots run left from it).
+			anchor = xs[len(xs)-1] + w/2
 		}
 	}
 	if hr.W() < 3*w {
