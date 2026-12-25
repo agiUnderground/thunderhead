@@ -1,0 +1,433 @@
+package conceptspace
+
+import (
+	"image"
+	"image/color"
+	"image/draw"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
+
+	"useless-agent/internal/config"
+)
+
+// Digits are read the way the concept space reads everything: a glyph is cut
+// to its bounding box with a border of its own background around it, and the
+// ink inside is measured in square masks of several sizes — the share of
+// each square, placed from the glyph's bottom-left corner. Those shares are
+// the concept's approximate entropy numbers: every digit and operator holds
+// the masks of its rendered form (in the fonts a desktop uses), and a glyph
+// on screen is the concept whose masks lie closest — the nearest neighbour
+// with a margin over the second, or nothing.
+//
+// The geometric letter reader (strokes, arcs, holes at a letter's size) is
+// unreliable below about 12 px, where a calculator's digits live; there the
+// masks decide.
+
+// maskSizes are the square-grid sizes the masks are taken at.
+var maskSizes = []int{3, 4, 5, 6}
+
+// GlyphMask is the ink share of each square of a k×k grid over a glyph's
+// box, row by row from the top.
+type GlyphMask struct {
+	K    int
+	Vals []float64
+}
+
+// glyphFeatures is a glyph as the mask classifier sees it.
+type glyphFeatures struct {
+	w, h   int
+	ink    float64
+	masks  []GlyphMask
+	aspect float64
+}
+
+// maskRef is one rendered reference glyph with its features.
+type maskRef struct {
+	r    rune
+	font string
+	px   int
+	f    glyphFeatures
+}
+
+// digitAlphabet is what the mask classifier may read: digits and the
+// operators a calculator shows.
+const digitAlphabet = "0123456789+-*/=.(),%"
+
+var (
+	maskOnce sync.Once
+	maskRefs []maskRef
+	maskErr  error
+)
+
+// uiFontPaths are the fonts desktops draw labels with, when installed.
+var uiFontPaths = []string{
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+	"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+	"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+	"/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+}
+
+func glyphFeaturesOf(bmp []bool, w, h int) glyphFeatures {
+	f := glyphFeatures{w: w, h: h, aspect: float64(w) / float64(max(1, h))}
+	if w == 0 || h == 0 || len(bmp) < w*h {
+		return f
+	}
+	ink := 0
+	for _, b := range bmp[:w*h] {
+		if b {
+			ink++
+		}
+	}
+	f.ink = float64(ink) / float64(w*h)
+	for _, k := range maskSizes {
+		vals := make([]float64, k*k)
+		for y := 0; y < h; y++ {
+			cy := min(k-1, y*k/h)
+			for x := 0; x < w; x++ {
+				if bmp[y*w+x] {
+					vals[cy*k+min(k-1, x*k/w)]++
+				}
+			}
+		}
+		for i := range vals {
+			vals[i] = round(vals[i]/float64(w*h), 4)
+		}
+		f.masks = append(f.masks, GlyphMask{K: k, Vals: vals})
+	}
+	return f
+}
+
+// buildMaskRefs renders the alphabet in every available font at the sizes
+// small labels come in, and measures each glyph like a glyph on screen.
+func buildMaskRefs() {
+	fonts := []struct {
+		name string
+		raw  []byte
+	}{{"jetbrains-mono", nil}}
+	if raw, err := config.Fonts.ReadFile("assets/fonts/JetBrainsMono-Regular.ttf"); err == nil {
+		fonts[0].raw = raw
+	} else {
+		fonts = fonts[:0]
+	}
+	for _, p := range uiFontPaths {
+		if raw, err := os.ReadFile(p); err == nil {
+			fonts = append(fonts, struct {
+				name string
+				raw  []byte
+			}{strings.ToLower(strings.TrimSuffix(baseName(p), ".ttf")), raw})
+		}
+	}
+	for _, f := range fonts {
+		parsed, err := opentype.Parse(f.raw)
+		if err != nil {
+			continue
+		}
+		for _, px := range []int{7, 8, 9, 10, 11, 12, 13, 14, 16, 18} {
+			face, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: float64(px), DPI: 72, Hinting: font.HintingNone})
+			if err != nil {
+				continue
+			}
+			for _, r := range digitAlphabet {
+				if feat, ok := renderMaskGlyph(face, r, px); ok {
+					maskRefs = append(maskRefs, maskRef{r: r, font: f.name, px: px, f: feat})
+				}
+			}
+			face.Close()
+		}
+	}
+	if len(maskRefs) == 0 {
+		maskErr = os.ErrNotExist
+	}
+}
+
+func baseName(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+// renderMaskGlyph renders one rune and measures its ink box.
+func renderMaskGlyph(face font.Face, r rune, px int) (glyphFeatures, bool) {
+	size := 64
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src) // white paper
+	d := &font.Drawer{Dst: img, Face: face, Src: image.NewUniform(color.Black)}
+	d.Dot = fixed.P(px, face.Metrics().Ascent.Ceil()+px)
+	d.DrawString(string(r))
+	box := Rect{X0: size, Y0: size}
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			c := img.RGBAAt(x, y)
+			if int(c.R)+int(c.G)+int(c.B) < 600 {
+				box.X0, box.Y0 = min(box.X0, x), min(box.Y0, y)
+				box.X1, box.Y1 = max(box.X1, x+1), max(box.Y1, y+1)
+			}
+		}
+	}
+	if box.Empty() || box.W() > 40 || box.H() > 40 {
+		return glyphFeatures{}, false
+	}
+	w, h := box.W(), box.H()
+	bmp := make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := img.RGBAAt(box.X0+x, box.Y0+y)
+			bmp[y*w+x] = int(c.R)+int(c.G)+int(c.B) < 450
+		}
+	}
+	return glyphFeaturesOf(bmp, w, h), true
+}
+
+// maskDistance is the distance between two glyphs' masks: the squared
+// differences of the squares at every grid size, plus the aspect and the
+// ink share; the finest grid weighs the most (it tells the most apart).
+func maskDistance(a, b glyphFeatures) float64 {
+	d := 0.0
+	for i := range maskSizes {
+		if i >= len(a.masks) || i >= len(b.masks) {
+			break
+		}
+		w := 1.0 + float64(i)
+		va, vb := a.masks[i].Vals, b.masks[i].Vals
+		for j := range va {
+			if j >= len(vb) {
+				break
+			}
+			d += w * (va[j] - vb[j]) * (va[j] - vb[j])
+		}
+	}
+	d += 0.5 * (a.aspect - b.aspect) * (a.aspect - b.aspect)
+	d += 0.5 * (a.ink - b.ink) * (a.ink - b.ink)
+	return d
+}
+
+// classifyByMask reads a glyph as the digit or operator whose rendered masks
+// lie closest; conf is the margin of the best over the second (0…1). The
+// glyph is cut with a border of its background: the box is the ink's extent,
+// as the prober measured it.
+func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
+	maskOnce.Do(buildMaskRefs)
+	if maskErr != nil || g == nil || len(g.bmp) == 0 {
+		return 0, 0, 0
+	}
+	// The glyph is cut again to its ink: the segmentation of a line of one
+	// small glyph may clip a row or a column; the box is the ink's extent
+	// within the box grown by two pixels on every side.
+	bmp, w, h := recutInk(g)
+	if w == 0 || h == 0 {
+		return 0, 0, 0
+	}
+	g.bw, g.bh, g.bmp = w, h, bmp
+	f := glyphFeaturesOf(bmp, w, h)
+	type hit struct {
+		r  rune
+		d  float64
+		px int
+	}
+	var hits []hit
+	for _, ref := range maskRefs {
+		if ref.f.h == 0 {
+			continue
+		}
+		// The reference must be near the glyph's size: a 7 px "8" and a
+		// 16 px "8" have the same masks but a 3 px glyph is not a digit.
+		if h < 4 || h > 20 || ref.f.h < h-1 || ref.f.h > h+1 {
+			continue
+		}
+		hits = append(hits, hit{ref.r, maskDistance(f, ref.f), ref.px})
+	}
+	if len(hits) == 0 {
+		return 0, 0, 0
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].d < hits[j].d })
+	best := hits[0]
+	var sec hit
+	for _, h := range hits[1:] {
+		if h.r != best.r {
+			sec = h
+			break
+		}
+	}
+	if sec.r == 0 {
+		return best.r, 1, 0
+	}
+	margin := (sec.d - best.d) / max(0.02, best.d+0.02)
+	return best.r, round(clamp(margin/(1+margin), 0, 1), 3), sec.r
+}
+
+// DigitMasks returns the approximate mask numbers of a digit or operator as
+// the concept space holds them (the UI font's rendering at 10 px, else the
+// engine's font): what a visual concept's entropy numbers are.
+func DigitMasks(r rune) []GlyphMask {
+	maskOnce.Do(buildMaskRefs)
+	var best *maskRef
+	for i := range maskRefs {
+		ref := &maskRefs[i]
+		if ref.r != r || ref.px != 10 {
+			continue
+		}
+		if best == nil || (strings.HasPrefix(ref.font, "dejavusans") && !strings.HasPrefix(best.font, "dejavusans")) {
+			best = ref
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return best.f.masks
+}
+
+// validateByMask reads a small glyph by its masks. Below about 13 px the
+// forms (strokes, arcs, holes) do not tell a calculator's digits apart; the
+// masks of the rendered digits and operators do. Where digits are expected
+// (a number pad) the masks decide whenever they have a winner; elsewhere
+// they decide only clearly, or when the forms read a letter uncertainly.
+func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
+	if g.bh == 0 || g.bh > 14 || g.bw == 0 {
+		return s
+	}
+	r, conf, second := classifyByMask(g)
+	if r == 0 {
+		return s
+	}
+	formReadsSymbol := strings.ContainsRune(digitAlphabet, s.best)
+	_ = second
+	decide := false
+	switch {
+	case digitsExpected && conf >= 0.08:
+		decide = true
+	case conf >= 0.35 && (!formReadsSymbol || s.conf < 0.5):
+		decide = true
+	case conf >= 0.15 && !formReadsSymbol && s.conf < 0.35:
+		decide = true
+	}
+	if !decide || r == s.best && formReadsSymbol {
+		if decide && formReadsSymbol {
+			s.byMask = true
+			s.validated = true
+		}
+		return s
+	}
+	if r != s.best {
+		s.corrected = true
+	}
+	s.best = r
+	s.conf = round(clamp(0.45+conf*0.55, 0, 1), 3)
+	s.validated, s.byMask = true, true
+	return s
+}
+
+// DebugGlyph is how a glyph of a line was read (the debugging tools).
+type DebugGlyph struct {
+	Rect     Rect    `json:"rect"`
+	W        int     `json:"w"`
+	H        int     `json:"h"`
+	Form     rune    `json:"form"`
+	FormConf float64 `json:"formConf"`
+	Mask     rune    `json:"mask"`
+	MaskConf float64 `json:"maskConf"`
+	MaskNext rune    `json:"maskNext"`
+	MaskRefs int     `json:"maskRefs"`
+	Font     string  `json:"font,omitempty"`
+}
+
+// DebugReadDigits reads a line's glyphs with both readers (forms and masks).
+func DebugReadDigits(obs *Observation, line Rect) []DebugGlyph {
+	px := &Pixels{obs: obs, prober: "debug", digits: true}
+	bg := lineBackground(px, line)
+	m := measureLine(px, line, bg)
+	maskOnce.Do(buildMaskRefs)
+	var out []DebugGlyph
+	for _, b := range segmentGlyphs(px, line, m, bg) {
+		g := glyph{Rect: b, m: m}
+		g.classify(px, bg)
+		fs := g.score()
+		r, conf, second := classifyByMask(&g)
+		font := ""
+		for _, ref := range maskRefs {
+			if ref.r == r && ref.f.h == g.bh {
+				font = ref.font
+				break
+			}
+		}
+		out = append(out, DebugGlyph{Rect: b, W: g.bw, H: g.bh, Form: fs.best, FormConf: fs.conf, Mask: r, MaskConf: conf, MaskNext: second, MaskRefs: len(maskRefs), Font: font})
+	}
+	return out
+}
+
+// recutInk is the ink of the glyph's box grown by two pixels, cut to the
+// ink's own extent (a glyph box with a border of background around it).
+func recutInk(g *glyph) ([]bool, int, int) {
+	if g.px == nil {
+		return g.bmp, g.bw, g.bh
+	}
+	r := Rect{X0: g.Rect.X0 - 3, Y0: g.Rect.Y0 - 4, X1: g.Rect.X1 + 3, Y1: g.Rect.Y1 + 4}.Clamp(g.px.obs.W, g.px.obs.H)
+	if r.Empty() {
+		return g.bmp, g.bw, g.bh
+	}
+	// Ink is the glyph's own tone: half of the darkest pixel's distance from
+	// the background, so faint anti-aliased edges are not strokes (the
+	// rendered references are cut the same way).
+	tone := 0
+	for y := r.Y0; y < r.Y1; y++ {
+		for x := r.X0; x < r.X1; x++ {
+			tone = max(tone, dist(g.px.At(x, y), g.bg))
+		}
+	}
+	thr := max(40, tone*45/100)
+	ink := func(x, y int) bool { return inkAt(g.px, x, y, g.bg, thr) }
+	box := Rect{X0: r.X1, Y0: r.Y1}
+	for y := r.Y0; y < r.Y1; y++ {
+		for x := r.X0; x < r.X1; x++ {
+			if ink(x, y) {
+				box.X0, box.Y0 = min(box.X0, x), min(box.Y0, y)
+				box.X1, box.Y1 = max(box.X1, x+1), max(box.Y1, y+1)
+			}
+		}
+	}
+	if box.Empty() || box.W() > 40 || box.H() > 40 {
+		return g.bmp, g.bw, g.bh
+	}
+	w, h := box.W(), box.H()
+	bmp := make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			bmp[y*w+x] = ink(box.X0+x, box.Y0+y)
+		}
+	}
+	return bmp, w, h
+}
+
+// DebugGlyphBitmap is a glyph's ink as text rows (the debugging tools).
+func DebugGlyphBitmap(obs *Observation, r Rect) []string {
+	px := &Pixels{obs: obs, prober: "debug"}
+	bg := lineBackground(px, r.Pad(6))
+	var out []string
+	for y := r.Y0; y < r.Y1; y++ {
+		row := make([]byte, 0, r.W())
+		for x := r.X0; x < r.X1; x++ {
+			d := dist(px.At(x, y), bg)
+			switch {
+			case d > 90:
+				row = append(row, '#')
+			case d > 45:
+				row = append(row, '+')
+			case d > 20:
+				row = append(row, '.')
+			default:
+				row = append(row, ' ')
+			}
+		}
+		out = append(out, string(row))
+	}
+	return out
+}

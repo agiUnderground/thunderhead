@@ -1574,6 +1574,7 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		sort.SliceStable(seen, func(i, j int) bool { return seen[i].Posterior > seen[j].Posterior })
 		r.ep.OnScreen = kept
 		r.seen = seen
+		r.s.SetSeenOnScreen(kept)
 		// Working memory follows what is on screen even when nothing moved:
 		// last-seen times stay fresh and anything no longer identified is
 		// marked gone, so a later task does not act on a stale "present".
@@ -1629,6 +1630,7 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		}
 	}
 	r.ep.OnScreen = onScreen
+	r.s.SetSeenOnScreen(onScreen)
 	r.s.Memory().SyncObservation(obs.At, r.seen, r.s.graph)
 	if spike {
 		r.event("spike", "", "", fmt.Sprintf("entropy %.3f ≥ %.3f: concepts revalidated", entropy, r.s.config.EntropySpike))
@@ -3649,6 +3651,11 @@ func (s *Space) Snapshot(ep *Episode) *Snapshot {
 		snap.Task = ep
 		snap.Frame = ep.Frame
 		snap.OnScreen = ep.OnScreen
+		// Light polls carry no evaluation: the labels stay what the last
+		// full look saw, until the next full look replaces them.
+		if len(snap.OnScreen) == 0 {
+			snap.OnScreen = s.SeenOnScreen()
+		}
 		if snap.Frame == nil && len(s.frames) > 0 {
 			f := s.frames[len(s.frames)-1].Info()
 			snap.Frame = &f

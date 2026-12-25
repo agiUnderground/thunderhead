@@ -150,7 +150,9 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 	if scope.Space != nil {
 		vocab = scope.Space.words()
 	}
+	px.digits = labelWhereDigitsAreExpected(obs, r)
 	rd := readLine(px, r, vocab)
+	px.digits = false
 	if rd.Text == "" {
 		return nil, nil
 	}
@@ -3068,4 +3070,26 @@ func growToInk(px *Pixels, r Rect, ground rgb) Rect {
 		}
 	}
 	return r
+}
+
+
+// labelWhereDigitsAreExpected reports whether a label lies where digits are
+// what a button shows: inside a calculator's window (the window manager
+// names it, or the pixels identified one) or a number pad. There a small
+// glyph is a digit or an operator, and is read by its masks.
+func labelWhereDigitsAreExpected(obs *Observation, r Rect) bool {
+	cx, cy := r.Center()
+	for _, cid := range []string{"desktop.number-pad", "desktop.calculator", "app.calculator"} {
+		for _, e := range obs.Evidence(cid) {
+			if e.Conf >= 0.5 && e.Rect.ContainsPoint(cx, cy) {
+				return true
+			}
+		}
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if w.app() && strings.Contains(strings.ToLower(w.Title+" "+w.Class+" "+w.Instance), "calc") && w.rect().ContainsPoint(cx, cy) {
+			return true
+		}
+	}
+	return false
 }

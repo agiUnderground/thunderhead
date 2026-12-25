@@ -744,6 +744,7 @@ type glyphScores struct {
 	dist      float64   // distance of the grid from the chosen form's reference grid
 	validated bool      // the entropy validator confirmed the reading
 	corrected bool      // …and changed it
+	byMask    bool      // the masks of the rendered digits decided (a small glyph)
 }
 
 func (g *glyph) score() glyphScores {
@@ -923,10 +924,11 @@ func (lr *lineReader) alternatives(boxes []Rect) [][]Rect {
 
 // lineReader scores the letter boxes of one line, remembering each box.
 type lineReader struct {
-	px    *Pixels
-	m     lineMetrics
-	bg    rgb
-	cache map[Rect]glyphItem // by raw box
+	px     *Pixels
+	m      lineMetrics
+	bg     rgb
+	digits bool // where digits are expected (a number pad): small glyphs are read by their masks
+	cache  map[Rect]glyphItem // by raw box
 }
 
 // items scores the letter boxes, remembering each box; the items keep the
@@ -943,7 +945,7 @@ func (lr *lineReader) items(boxes []Rect) []glyphItem {
 				it = glyphItem{g: g, s: glyphScores{best: ' ', s: map[rune]float64{}}, raw: b}
 				it.g.Rect = Rect{} // skipped
 			} else {
-				it = glyphItem{g: g, s: g.validateByEntropy(g.score()), raw: b}
+				it = glyphItem{g: g, s: g.validateByMask(g.validateByEntropy(g.score()), lr.digits), raw: b}
 			}
 			lr.cache[b] = it
 		}
@@ -1069,7 +1071,7 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 	bg := lineBackground(px, line)
 	line = expandLine(px, line, bg)
 	m := measureLine(px, line, bg)
-	lr := &lineReader{px: px, m: m, bg: bg, cache: map[Rect]glyphItem{}}
+	lr := &lineReader{px: px, m: m, bg: bg, digits: px.digits, cache: map[Rect]glyphItem{}}
 	best := reading{Score: -1}
 	for _, boxes := range lr.alternatives(segmentGlyphs(px, line, m, bg)) {
 		items := lr.items(boxes)

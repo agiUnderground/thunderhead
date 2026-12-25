@@ -75,6 +75,7 @@ type Space struct {
 	taughtRect   map[Rect]bool // windows already taught (keyed by bounds)
 
 	current         *Episode
+	seenOnScreen    []*Instance // what the last full look saw on screen (the engine view labels every frame from it)
 	episodes        []EpisodeRecord
 	memory          *ConceptMemory
 	llmBackoffUntil time.Time
@@ -1034,4 +1035,20 @@ func (s *Space) DesktopColor() (rgb, bool) {
 	}
 	n := int(v)
 	return rgb{uint8(n >> 16), uint8(n >> 8), uint8(n)}, true
+}
+
+// SetSeenOnScreen keeps what the engine's last full look saw on screen: the
+// engine view labels every frame from it, not only from the frames that
+// follow a full observation (most frames are light polls without one).
+func (s *Space) SetSeenOnScreen(list []*Instance) {
+	s.mu.Lock()
+	s.seenOnScreen = list
+	s.mu.Unlock()
+}
+
+// SeenOnScreen is what the last full look saw.
+func (s *Space) SeenOnScreen() []*Instance {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.seenOnScreen
 }

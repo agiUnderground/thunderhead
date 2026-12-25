@@ -27,6 +27,43 @@ func main() {
 		return
 	}
 	obs := conceptspace.NewObsForDebug(img)
+	if flag.Arg(0) == "bitmap" {
+		img, err := conceptspace.HostCapture(context.Background())
+		if err != nil {
+			fmt.Println("capture:", err)
+			return
+		}
+		obs := conceptspace.NewObsForDebug(img)
+		for _, spec := range strings.Split(flag.Arg(1), ";") {
+			var x0, y0, x1, y1 int
+			if _, err := fmt.Sscanf(spec, "%d,%d,%d,%d", &x0, &y0, &x1, &y1); err != nil {
+				continue
+			}
+			fmt.Println("==", spec)
+			for _, row := range conceptspace.DebugGlyphBitmap(obs, conceptspace.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}) {
+				fmt.Println("|" + row + "|")
+			}
+		}
+		return
+	}
+	if flag.Arg(0) == "digits" {
+		img, err := conceptspace.HostCapture(context.Background())
+		if err != nil {
+			fmt.Println("capture:", err)
+			return
+		}
+		obs := conceptspace.NewObsForDebug(img)
+		for _, spec := range strings.Split(flag.Arg(1), ";") {
+			var x0, y0, x1, y1 int
+			if _, err := fmt.Sscanf(spec, "%d,%d,%d,%d", &x0, &y0, &x1, &y1); err != nil {
+				continue
+			}
+			for _, g := range conceptspace.DebugReadDigits(obs, conceptspace.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}) {
+				fmt.Printf("box %v %dx%d form %q %.2f | mask %q %.2f (next %q) refs %d font %s\n", g.Rect, g.W, g.H, g.Form, g.FormConf, g.Mask, g.MaskConf, g.MaskNext, g.MaskRefs, g.Font)
+			}
+		}
+		return
+	}
 	if flag.Arg(0) == "space" {
 		s, err := conceptspace.Open("", "1920x1080")
 		if err != nil {

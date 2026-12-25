@@ -13,6 +13,7 @@ type Pixels struct {
 	obs    *Observation
 	prober string
 	reads  int
+	digits bool // the read happens where digits are expected (a number pad, a calculator): small glyphs are read by their masks
 }
 
 // At returns the color at (x,y); reads outside the frame are black.
