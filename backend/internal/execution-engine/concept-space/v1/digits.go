@@ -250,7 +250,7 @@ func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
 	if w == 0 || h == 0 {
 		return 0, 0, 0
 	}
-	if h > 36 || w > 60 {
+	if h > 48 || w > 80 {
 		return 0, 0, 0
 	}
 	g.bw, g.bh, g.bmp = w, h, bmp
@@ -267,7 +267,7 @@ func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
 		}
 		// The reference must be near the glyph's size: a 7 px "8" and a
 		// 16 px "8" have the same masks but a 3 px glyph is not a digit.
-		if h < 4 || h > 36 || ref.f.h < h-2 || ref.f.h > h+2 {
+		if h < 4 || h > 48 || ref.f.h < h-2 || ref.f.h > h+2 {
 			continue
 		}
 		hits = append(hits, hit{ref.r, maskDistance(f, ref.f), ref.px})

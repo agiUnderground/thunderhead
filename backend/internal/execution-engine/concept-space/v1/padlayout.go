@@ -45,7 +45,7 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 		for i := 1; i < len(v); i++ {
 			for j := 0; j < i; j++ {
 				d := v[i] - v[j]
-				if d >= 20 && d <= 120 {
+				if d >= 20 && d <= 640 {
 					count[d]++
 					if count[d] > bestN {
 						best, bestN = d, count[d]
@@ -56,6 +56,18 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 		return best
 	}
 	px, py := pitch(xs), pitch(ys)
+	// The digits' own glyph height: the measure of a key's glyph here.
+	medH := 0
+	var hs []int
+	for d := 0; d <= 9; d++ {
+		for _, sym := range obs.evidenceAll(symbolDigitID(d)) {
+			hs = append(hs, sym.Rect.H())
+		}
+	}
+	if len(hs) > 0 {
+		sort.Ints(hs)
+		medH = hs[len(hs)/2]
+	}
 	now := time.Now()
 	type keySpec struct{ btn, sym, text string }
 	var specs []keySpec
@@ -72,9 +84,10 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 			if t := sym.DetailString("text"); len([]rune(t)) > 1 {
 				continue // "+/-" is a sign key, not a digit
 			}
-			// A key's glyph is small; a big box read as a sign is a word
-			// ("+/-", "sqrt") the masks squeezed into one sign.
-			if sym.Rect.H() > 16 || sym.Rect.W() > 16 {
+			// A key's glyph is about the pad's glyph size; a box much bigger
+			// than the digits read is a word ("+/-", "sqrt") the masks
+			// squeezed into one sign — whatever the window's size.
+			if medH > 0 && (sym.Rect.H() > medH*2+4 || sym.Rect.W() > medH*2+4) {
 				continue
 			}
 			cx, cy := sym.Rect.Center()
@@ -113,7 +126,7 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 			}
 			var key Rect
 			for _, b := range buttons {
-				if b.Rect.ContainsRect(sym.Rect) && b.Rect.W() >= 24 && b.Rect.W() <= 120 && b.Rect.H() >= 18 && b.Rect.H() <= 90 {
+				if b.Rect.ContainsRect(sym.Rect) && b.Rect.W() >= sym.Rect.W()+10 && b.Rect.W() <= sym.Rect.W()*12 && b.Rect.H() >= sym.Rect.H()+6 && b.Rect.H() <= sym.Rect.H()*10 {
 					key = b.Rect
 					break
 				}
@@ -317,7 +330,7 @@ func (s *Space) padCellAround(obs *Observation, glyph Rect) (Rect, bool) {
 		for i := 1; i < len(v); i++ {
 			for j := i - 1; j >= 0; j-- {
 				d := v[i] - v[j]
-				if d >= 18 && d <= 120 && (best == 0 || d < best) {
+				if d >= 18 && d <= 640 && (best == 0 || d < best) {
 					best = d
 				}
 			}
