@@ -730,6 +730,18 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 			panels = append(panels, pn.Rect)
 		}
 	}
+	// What is on screen is not a label spot whatever its color: a
+	// terminal's black interior looks like the bare desktop.
+	var occupied []Rect
+	for _, inst := range recognized {
+		if inst == nil || !inst.Identified || inst.Rect.Empty() || inst.Rect.Area() >= w*h/4 {
+			continue
+		}
+		if inst.ConceptID == "desktop.cursor" {
+			continue
+		}
+		occupied = append(occupied, inst.Rect.Pad(4))
+	}
 	for gy := 0; gy < gh; gy++ {
 		for gx := 0; gx < gw; gx++ {
 			lr := Rect{X0: gx * cs, Y0: gy * cs, X1: gx*cs + cs, Y1: gy*cs + cs}
@@ -741,6 +753,16 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 				}
 			}
 			if inPanel {
+				continue
+			}
+			onThing := false
+			for _, t := range occupied {
+				if t.Overlaps(lr) {
+					onThing = true
+					break
+				}
+			}
+			if onThing {
 				continue
 			}
 			misses := 0

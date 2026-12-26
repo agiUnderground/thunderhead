@@ -22,6 +22,11 @@ var padCell = map[int][2]int{7: {0, 0}, 8: {0, 1}, 9: {0, 2}, 4: {1, 0}, 5: {1, 
 // digit's button concept at that rectangle. The digit and the key are two
 // things, two labels.
 func (s *Space) padKeysFromDigits(obs *Observation) {
+	key := "pixel.pad-keys|screen"
+	if obs.Ran(key) {
+		return
+	}
+	obs.MarkRan(key, ProberRun{ProberID: "pixel.pad-layout", ConceptID: "desktop.number-pad", Scope: "screen", At: time.Now()})
 	var buttons []*Evidence
 	for _, cid := range []string{"desktop.press-button", "desktop.button"} {
 		buttons = append(buttons, obs.evidenceAll(cid)...)
@@ -52,10 +57,44 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 	}
 	px, py := pitch(xs), pitch(ys)
 	now := time.Now()
+	type keySpec struct{ btn, sym, text string }
+	var specs []keySpec
 	for d := 0; d <= 9; d++ {
-		btn := "desktop.button-digit-" + itoa(d)
-		for _, sym := range obs.evidenceAll(symbolDigitID(d)) {
+		specs = append(specs, keySpec{"desktop.button-digit-" + itoa(d), symbolDigitID(d), itoa(d)})
+	}
+	for _, o := range []struct{ btn, sym, text string }{{"desktop.button-op-plus", "symbol.char-43", "+"}, {"desktop.button-op-minus", "symbol.char-45", "-"}, {"desktop.button-op-multiply", "symbol.char-42", "*"}, {"desktop.button-op-divide", "symbol.char-47", "/"}, {"desktop.button-op-equals", "symbol.char-61", "="}, {"desktop.button-op-clear", "symbol.char-67", "C"}} {
+		specs = append(specs, keySpec{o.btn, o.sym, o.text})
+	}
+	emitted := 0
+	for _, spec := range specs {
+		btn, text := spec.btn, spec.text
+		for _, sym := range obs.evidenceAll(spec.sym) {
+			if t := sym.DetailString("text"); len([]rune(t)) > 1 {
+				continue // "+/-" is a sign key, not a digit
+			}
 			cx, cy := sym.Rect.Center()
+			// Only the pad's digits are keys: a digit on the display (the
+			// number the calculator holds) is a value, not something to press.
+			if pad := obs.Evidence("desktop.number-pad"); len(pad) > 0 {
+				inPad := false
+				for _, p := range pad {
+					if p.Conf >= 0.5 && p.Rect.ContainsPoint(cx, cy) {
+						inPad = true
+					}
+				}
+				if !inPad {
+					continue
+				}
+			}
+			onDisplay := false
+			for _, d := range obs.Evidence("calc.display") {
+				if d.Rect.Pad(4).ContainsPoint(cx, cy) {
+					onDisplay = true
+				}
+			}
+			if onDisplay {
+				continue
+			}
 			// Already named as a key around there.
 			named := false
 			for _, e := range obs.evidenceAll(btn) {
@@ -83,12 +122,12 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 			if key.Empty() {
 				continue
 			}
-			text := itoa(d)
 			if t := sym.DetailString("text"); t != "" {
 				text = t
 			}
 			obs.Add(&Evidence{ConceptID: btn, ProberID: "pixel.pad-layout", Conf: round(0.6+0.3*sym.Conf, 2), Rect: key, At: now,
 				Details: map[string]any{"static": true, "text": text, "alias": text, "match": sym.Conf, "named": true, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(sym.Rect), "note": note}})
+			emitted++
 		}
 	}
 	// Keys already named with a glyph-sized rectangle get the key's rectangle.

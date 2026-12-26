@@ -25,8 +25,32 @@ func (pagerProber) Desc() string {
 
 func (p pagerProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	var out []*Evidence
+	// Whole panel strips: the panel prober also reports partial strips (a
+	// panel's ends, its items' spans); the cells are read along a whole strip.
+	var panels []Rect
 	for _, pn := range obs.Evidence("desktop.panel") {
-		pr := pn.Rect.Clamp(obs.W, obs.H)
+		if pn.Conf < 0.5 {
+			continue
+		}
+		panels = append(panels, pn.Rect.Clamp(obs.W, obs.H))
+	}
+	// Pieces of one strip (the same rows, touching or within a gap of 40 px)
+	// are one strip.
+	var merged []Rect
+	for _, pr := range panels {
+		absorbed := false
+		for i, m := range merged {
+			if abs64(m.Y0-pr.Y0) <= 6 && abs64(m.Y1-pr.Y1) <= 14 { // the same rows: one strip, whatever lies between the pieces
+				merged[i] = Rect{X0: min(m.X0, pr.X0), Y0: min(m.Y0, pr.Y0), X1: max(m.X1, pr.X1), Y1: max(m.Y1, pr.Y1)}
+				absorbed = true
+				break
+			}
+		}
+		if !absorbed {
+			merged = append(merged, pr)
+		}
+	}
+	for _, pr := range merged {
 		if pr.H() < 12 || pr.W() < 60 || pr.W() > obs.W*9/10 && pr.H() < 20 {
 			// the full-width strips of the screen edge are panels too; fine —
 			// only their height must be enough to hold the cells
@@ -101,7 +125,7 @@ func (p pagerProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sc
 				gap = 0
 			} else if start >= 0 {
 				gap++
-				if gap > 3 {
+				if gap > 30 {
 					flush(start, i-gap+1)
 					start = -1
 				}
@@ -187,10 +211,16 @@ func (p pagerProber) splitRun(col []rgb, a, b, xBase, y0, y1 int, bg rgb) []*Evi
 	if len(cells) < 2 {
 		return nil
 	}
-	// Equal widths (a pager draws its cells alike).
-	w := cells[0][1] - cells[0][0]
-	for _, c := range cells {
-		if cw := c[1] - c[0]; cw < w-8 || cw > w+8 || cw > 160 {
+	// Equal widths (a pager draws its cells alike): each within a third of
+	// the median — the current cell may be drawn narrower (a pressed button).
+	widths := make([]int, len(cells))
+	for i, c := range cells {
+		widths[i] = c[1] - c[0]
+	}
+	sort.Ints(widths)
+	med := widths[len(widths)/2]
+	for _, cw := range widths {
+		if cw*2 < med || cw > med*4/3 || cw > 160 {
 			return nil
 		}
 	}
@@ -285,3 +315,33 @@ func (r *Runner) LabelsForDebug() []*Evidence {
 
 // ChainForDebug is an instance's chain (for the debugging tools).
 func (i *Instance) ChainForDebug() []*ChainItem { return i.Chain }
+
+// DisplayRectsForDebug lists the calculator display evidence of the latest frame.
+func (r *Runner) DisplayRectsForDebug() []Rect {
+	obs := r.s.LatestFrame()
+	if obs == nil {
+		return nil
+	}
+	var out []Rect
+	for _, e := range obs.Evidence("calc.display") {
+		out = append(out, e.Rect)
+	}
+	return out
+}
+
+// FrameForDebug is the latest observation.
+func (r *Runner) FrameForDebug() *Observation { return r.s.LatestFrame() }
+
+// LatestProbedFrame is the most recent frame on which the probers ran (the
+// sentinel's light frames carry no evidence; the engine view's evidence and
+// the debugging endpoints show the last full look).
+func (s *Space) LatestProbedFrame() *Observation {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := len(s.frames) - 1; i >= 0; i-- {
+		if f := s.frames[i]; f != nil && f.ReadText && len(f.evidence) > 0 {
+			return f
+		}
+	}
+	return s.LatestFrame()
+}

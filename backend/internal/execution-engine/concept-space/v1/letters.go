@@ -1076,6 +1076,35 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 	for _, boxes := range lr.alternatives(segmentGlyphs(px, line, m, bg)) {
 		items := lr.items(boxes)
 		text, score := readWords(items, m, vocab)
+		if px.digits {
+			// No word correction where digits are expected: a key's label is
+			// its glyphs as read (the vocabulary would turn an "8" into a word).
+			raw := make([]rune, 0, len(items))
+			for _, it := range items {
+				if it.g.Rect.W() > 0 && it.s.best != 0 {
+					raw = append(raw, it.s.best)
+				}
+			}
+			text = string(raw)
+			// Where digits are expected, a label is one glyph or a few: the
+			// reading whose glyphs are read with the most confidence wins, not
+			// the one that spells the likeliest word (a clipped "4" spells a
+			// confident "1").
+			sum, n := 0.0, 0
+			for _, it := range items {
+				if it.g.Rect.W() > 0 {
+					c := it.s.conf
+					if !it.s.byMask {
+						c *= 0.3 // a glyph the masks could not read is a poor cut, whatever the forms say
+					}
+					sum += c
+					n++
+				}
+			}
+			if n > 0 {
+				score = sum / float64(n)
+			}
+		}
 		if score > best.Score {
 			best = reading{Text: text, Score: score, Words: groupWords(items, m)}
 		}

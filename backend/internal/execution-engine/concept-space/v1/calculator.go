@@ -62,13 +62,27 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 				}
 			}
 		}
-		// The menu bar (File, Edit, View…) is a line of small labels near the
-		// top of the window: the display is below it, not it.
+		// The menu bar (File, Edit, View…) is a row of small labels just under
+		// the header: it is the window's menu bar, and the display is below it.
 		top := win.Y0 + header
+		var menuLabels []Rect
 		for _, l := range obs.Evidence("desktop.label") {
 			lr := l.Rect
-			if win.ContainsRect(lr) && lr.H() <= 13 && lr.W() >= 24 && lr.Y1 <= win.Y0+win.H()/4 {
-				top = max(top, lr.Y1+4)
+			if win.ContainsRect(lr) && lr.H() <= 13 && lr.W() >= 10 && lr.Y0 >= win.Y0+header-4 && lr.Y1 <= win.Y0+win.H()/4 {
+				menuLabels = append(menuLabels, lr)
+			}
+		}
+		now := time.Now()
+		if len(menuLabels) >= 3 {
+			mb := menuLabels[0]
+			for _, lr := range menuLabels[1:] {
+				mb = Rect{X0: min(mb.X0, lr.X0), Y0: min(mb.Y0, lr.Y0), X1: max(mb.X1, lr.X1), Y1: max(mb.Y1, lr.Y1)}
+			}
+			if mb.W() >= win.W()*40/100 {
+				bar := Rect{X0: win.X0 + 2, Y0: mb.Y0 - 5, X1: win.X1 - 2, Y1: mb.Y1 + 5}.Clamp(obs.W, obs.H)
+				out = append(out, &Evidence{ConceptID: "ui.menu-bar", ProberID: p.ID(), Conf: 0.85, Rect: bar, At: now,
+					Details: map[string]any{"static": true, "shape": "rectangle", "shapeConf": 0.7, "contentRect": rectDetails(mb), "note": "a row of menu names under the window's header", "via": "desktop.window"}})
+				top = max(top, mb.Y1+4)
 			}
 		}
 		bottom := win.Y0 + header + int(float64(win.H())*share)
@@ -76,17 +90,48 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 			bottom = min(win.Y1, top+int(float64(win.H())*share))
 		}
 		conf := 0.7
-		note := "the calculator's upper part (the share the concept space gives it)"
+		note := "the calculator's upper part under its menu bar (the share the concept space gives it)"
 		if n >= 3 && pad.Y0-6 > top+20 {
 			bottom = pad.Y0 - 6
 			conf = 0.9
-			note = "above the number pad, as the concept space places it"
+			note = "under the menu bar, above the number pad, as the concept space places it"
 		}
-		// The rows just below the menu bar may be the toolbar (C, AC, ⌫):
-		// the display is the taller light box among the part's rows.
+		// The display is the light box under the menu bar: its rows are light
+		// (the digits on it are ink), down to the box's border line or to the
+		// first label of the toolbar below it.
 		box := Rect{X0: win.X0 + 6, Y0: top, X1: win.X1 - 6, Y1: min(win.Y1, bottom)}.Clamp(obs.W, obs.H)
-		if inner := lightBoxWithin(px, box); inner.W() >= 60 && inner.H() >= 20 {
-			box = inner
+		bg := px.RectEstimate(Rect{X0: box.X0 + 8, Y0: box.Y0 + 2, X1: box.X1 - 8, Y1: min(box.Y1, box.Y0+40)}, 32, 32).Color
+		rowLight := func(y int) bool {
+			n, ok := 0, 0
+			for x := box.X0 + 4; x < box.X1-4; x += 2 {
+				n++
+				if dist(px.At(x, y), bg) <= 22 {
+					ok++
+				}
+			}
+			return ok*100 >= n*55
+		}
+		end := box.Y0
+		for y := box.Y0; y < box.Y1; y++ {
+			if rowLight(y) {
+				end = y + 1
+				continue
+			}
+			if end-box.Y0 >= 20 {
+				break // a border line or the toolbar under the display
+			}
+			end = y + 1
+		}
+		for _, l := range obs.Evidence("desktop.label") {
+			if l.Rect.Y0 > box.Y0+20 && l.Rect.Y0 < end && win.ContainsRect(l.Rect) && l.Rect.H() <= 13 {
+				end = min(end, l.Rect.Y0-3) // the toolbar's first label
+			}
+		}
+		if end-box.Y0 >= 24 {
+			box.Y1 = end
+		}
+		if inner := lightBoxWithin(px, Rect{X0: box.X0, Y0: box.Y0, X1: box.X1, Y1: min(box.Y1, box.Y0+16)}); inner.W() >= 60 {
+			box.X0, box.X1 = inner.X0, inner.X1
 		}
 		if box.W() < 60 || box.H() < 24 || seen[box] {
 			continue
@@ -96,7 +141,6 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 		if inner := lightBoxWithin(px, box); inner.W() >= 60 && inner.H() >= 20 {
 			box = inner
 		}
-		now := time.Now()
 		// The number pad is the rest of the window below the display: where
 		// digits are what the keys show (above it, the menu and the toolbar
 		// show letters).

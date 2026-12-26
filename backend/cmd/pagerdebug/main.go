@@ -64,6 +64,27 @@ func main() {
 		}
 		return
 	}
+	if flag.Arg(0) == "display" {
+		s, err := conceptspace.Open("", "1920x1080")
+		if err != nil {
+			fmt.Println("open:", err)
+			return
+		}
+		rn := conceptspace.NewRunner(conceptspace.RunnerDeps{Space: s, Capture: conceptspace.HostCapture, Cursor: conceptspace.HostCursor, Windows: conceptspace.HostWindows, NoSentinel: true})
+		_ = rn.ObserveOnce(context.Background(), "calc.display")
+		for _, e := range rn.LabelsForDebug() {
+			_ = e
+		}
+		for _, r := range rn.DisplayRectsForDebug() {
+			fmt.Printf("display %v reads %q\n", r, conceptspace.ReadDigitsIn(rn.FrameForDebug(), r))
+			for i, row := range conceptspace.DebugGlyphBitmap(rn.FrameForDebug(), r) {
+				if i < 3 || i > len(conceptspace.DebugGlyphBitmap(rn.FrameForDebug(), r))-3 {
+					fmt.Println("|" + row + "|")
+				}
+			}
+		}
+		return
+	}
 	if flag.Arg(0) == "labels" {
 		s, err := conceptspace.Open("", "1920x1080")
 		if err != nil {
@@ -74,7 +95,7 @@ func main() {
 		_ = rn.ObserveOnce(context.Background(), "desktop.button-digit-4")
 		for _, e := range rn.LabelsForDebug() {
 			r := e.Rect
-			if r.X0 >= 780 && r.X1 <= 1140 && r.Y0 >= 430 && r.Y1 <= 750 {
+			if r.X0 >= 780 && r.X1 <= 1140 && r.Y0 >= 360 && r.Y1 <= 750 {
 				fmt.Printf("%v text=%q named=%v conf=%.2f\n", r, e.DetailString("text"), e.DetailBool("named"), e.Conf)
 			}
 		}

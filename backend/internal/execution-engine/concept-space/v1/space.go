@@ -468,7 +468,8 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 				if p.ID() == "pixel.letters" {
 					// A window's content is read before the desktop's chrome:
 					// a calculator's buttons are what a task acts on, the
-					// panel's labels are read a hundred times already.
+					// panel's labels are read a hundred times already. Within
+					// each, the more confident first (the budget is finite).
 					wins := x11WindowsOf(obs)
 					inside := func(e *Evidence) bool {
 						cx, cy := e.Rect.Center()
@@ -480,14 +481,37 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 						return false
 					}
 					cands = append([]*Evidence(nil), cands...)
-					sort.SliceStable(cands, func(i, j int) bool { return inside(cands[i]) && !inside(cands[j]) })
+					sort.SliceStable(cands, func(i, j int) bool {
+						a, b := inside(cands[i]), inside(cands[j])
+						if a != b {
+							return a
+						}
+						return cands[i].Conf > cands[j].Conf
+					})
+					var kept []*Evidence
+					for _, e := range cands {
+						if e.Conf >= 0.15 {
+							kept = append(kept, e)
+						}
+					}
+					cands = kept
 				}
-				for _, anchor := range topEvidence(cands, fanout, 0.15) {
+				anchors := topEvidence(cands, fanout, 0.15)
+				if p.ID() == "pixel.letters" {
+					anchors = cands
+					if len(anchors) > fanout {
+						anchors = anchors[:fanout]
+					}
+				}
+				for _, anchor := range anchors {
 					key := p.ID() + "|" + anchor.ID
 					if obs.Ran(key) {
 						continue
 					}
 					obs.MarkRan(key, ProberRun{ProberID: p.ID(), ConceptID: c.ID, Scope: anchor.ID, At: time.Now()})
+					if p.ID() == "pixel.pager" {
+						logf("pager: run on panel anchor %v (%s)", anchor.Rect, c.ID)
+					}
 					if err := s.runProber(ctx, p, obs, Scope{ConceptID: c.ID, Rect: anchor.Rect, Anchor: anchor}); err != nil {
 						return err
 					}

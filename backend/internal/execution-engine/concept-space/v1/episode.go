@@ -81,6 +81,7 @@ type ExpectationState struct {
 	Hidden      bool      `json:"hidden,omitempty"`   // a minimized window: still listed by the window manager, but not shown
 	WindowID    uint32    `json:"windowId,omitempty"` // the window manager's id of the window the concept is (gone is judged by id then, never by place)
 	Want        string    `json:"want,omitempty"`     // the text the thing should show after the action (the digit a calculator's display shows after its key)
+	MayHold     bool      `json:"mayHold,omitempty"`  // the thing may also show what it showed (an operation key holds the number)
 	MinMs       int64     `json:"minMs"`
 	MaxMs       int64     `json:"maxMs"`
 	Status      string    `json:"status"` // pending | waiting | met | missed

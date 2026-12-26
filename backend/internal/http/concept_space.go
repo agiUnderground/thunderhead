@@ -600,7 +600,7 @@ func ConceptSpaceEvidenceHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	obs := s.LatestFrame()
+	obs := s.LatestProbedFrame()
 	if obs == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "no frame yet")
 		return

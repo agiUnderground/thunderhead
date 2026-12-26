@@ -1532,6 +1532,16 @@ func (r *Runner) observe(ctx context.Context, full bool, notBefore ...time.Time)
 // concepts persist through time and are only revalidated when the sentinel
 // reports an entropy spike (something actually changed).
 func (r *Runner) evaluateSalient(obs *Observation) {
+	// Every label of a full look is read before anything is evaluated: the
+	// reading used to be lazy (a label was read when some concept asked for
+	// it), so a frame's digits were read or not by chance of what asked.
+	if obs.ReadText {
+		debugDigits = os.Getenv("TH_DEBUG_DIGITS") != ""
+		_ = r.s.ensureProber(context.Background(), obs, "pixel.letters", "desktop.label", "desktop.label")
+		// The keys around the digits read, before anything is evaluated: a
+		// key identified only after the on-screen list was built never shows.
+		r.s.padKeysFromDigits(obs)
+	}
 	entropy := obs.Entropy()
 	// Something changed when the samples moved (entropy) or when the colors
 	// of the screen changed their distribution (a recolored background, a
@@ -1625,8 +1635,8 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// row of launchers must not push the workspace switcher or a calculator's
 	// digit buttons out of the list.
 	onScreen = oneOfEachKindFirst(onScreen)
-	if len(onScreen) > 48 {
-		onScreen = onScreen[:48]
+	if len(onScreen) > 160 {
+		onScreen = onScreen[:160]
 	}
 	// Environment statistics come from frames whose probers actually ran.
 	r.s.ObserveEnv(obs)
@@ -1657,6 +1667,11 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	if r.ep.Target != nil {
 		r.evaluateTarget(obs, r.ep.Target.ConceptID)
 	}
+	// Keys are the buttons around their digits (all probers have run now);
+	// the digit buttons the letter reader did not read are placed by the
+	// pad's layout from the ones it did — on every full look, spike or not.
+	r.s.padKeysFromDigits(obs)
+	r.s.inferPadDigits(obs)
 }
 
 // dedupeKinds keeps one instance per concept per place (the same key seen
@@ -2500,6 +2515,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			// action (the digit a calculator's display shows after its key):
 			// the engine reads the thing's text before and after.
 			state.Want = e.MetaString("want")
+			state.MayHold = e.MetaBool("mayHold")
 			if gone {
 				state.ConceptID = res.ConceptID
 				state.ConceptName = res.ConceptName
@@ -2886,6 +2902,8 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						why = fmt.Sprintf("%s reads %q, not %q", e.ConceptName, afterText, e.Want)
 					case afterText != beforeText:
 						met, why = true, fmt.Sprintf("%s reads %q after the action (%q before)", e.ConceptName, afterText, beforeText)
+					case e.MayHold && afterText != "":
+						met, why = true, fmt.Sprintf("%s still reads %q (the key holds the number until the next digit)", e.ConceptName, afterText)
 					default:
 						why = fmt.Sprintf("%s still reads %q", e.ConceptName, afterText)
 					}

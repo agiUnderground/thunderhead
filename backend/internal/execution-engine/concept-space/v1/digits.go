@@ -29,6 +29,9 @@ import (
 // unreliable below about 12 px, where a calculator's digits live; there the
 // masks decide.
 
+// debugDigits logs why a glyph got no mask reading (the debugging tools).
+var debugDigits = false
+
 // maskSizes are the square-grid sizes the masks are taken at.
 var maskSizes = []int{3, 4, 5, 6}
 
@@ -144,7 +147,7 @@ func buildMaskRefs() {
 		if err != nil {
 			continue
 		}
-		for _, px := range []int{7, 8, 9, 10, 11, 12, 13, 14, 16, 18} {
+		for _, px := range []int{7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 44, 48} {
 			face, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: float64(px), DPI: 72, Hinting: font.HintingNone})
 			if err != nil {
 				continue
@@ -247,6 +250,9 @@ func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
 	if w == 0 || h == 0 {
 		return 0, 0, 0
 	}
+	if h > 36 || w > 60 {
+		return 0, 0, 0
+	}
 	g.bw, g.bh, g.bmp = w, h, bmp
 	f := glyphFeaturesOf(bmp, w, h)
 	type hit struct {
@@ -261,7 +267,7 @@ func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
 		}
 		// The reference must be near the glyph's size: a 7 px "8" and a
 		// 16 px "8" have the same masks but a 3 px glyph is not a digit.
-		if h < 4 || h > 20 || ref.f.h < h-1 || ref.f.h > h+1 {
+		if h < 4 || h > 36 || ref.f.h < h-2 || ref.f.h > h+2 {
 			continue
 		}
 		hits = append(hits, hit{ref.r, maskDistance(f, ref.f), ref.px})
@@ -312,21 +318,27 @@ func DigitMasks(r rune) []GlyphMask {
 // (a number pad) the masks decide whenever they have a winner; elsewhere
 // they decide only clearly, or when the forms read a letter uncertainly.
 func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
-	if g.bh == 0 || g.bh > 14 || g.bw == 0 {
+	if g.bw == 0 {
 		return s
 	}
 	r, conf, second := classifyByMask(g)
 	if r == 0 {
+		if debugDigits {
+			bmp, w, h := recutInk(g)
+			logf("mask: no reading for glyph %v bw %d bh %d recut %dx%d bmp %d", g.Rect, g.bw, g.bh, w, h, len(bmp))
+		}
 		return s
 	}
 	formReadsSymbol := strings.ContainsRune(digitAlphabet, s.best)
 	_ = second
 	decide := false
 	switch {
-	case digitsExpected && conf >= 0.08:
-		decide = true
+	case digitsExpected && g.bw <= g.bh+2:
+		decide = true // a key shows a digit or an operator: there is nothing else it could be (a word-shaped box is a word: "sqrt")
 	case conf >= 0.35 && (!formReadsSymbol || s.conf < 0.5):
 		decide = true
+	case conf >= 0.25 && formReadsSymbol && r != s.best:
+		decide = true // for signs and digits at this size the masks read better than the forms
 	case conf >= 0.15 && !formReadsSymbol && s.conf < 0.35:
 		decide = true
 	}
@@ -343,7 +355,7 @@ func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
 	s.best = r
 	s.conf = round(clamp(0.45+conf*0.55, 0, 1), 3)
 	if digitsExpected {
-		s.conf = round(clamp(0.6+conf*0.4, 0, 1), 3) // where digits are expected the glyph is one of them; the masks pick which
+		s.conf = round(clamp(0.55+conf*0.45, 0, 1), 3) // where digits are expected the glyph is one of them; the masks pick which
 	}
 	s.validated, s.byMask = true, true
 	// The per-rune scores are what names are matched by (a digit's score was
@@ -407,7 +419,14 @@ func recutInk(g *glyph) ([]bool, int, int) {
 	if g.px == nil {
 		return g.bmp, g.bw, g.bh
 	}
-	r := Rect{X0: g.Rect.X0 - 3, Y0: g.Rect.Y0 - 4, X1: g.Rect.X1 + 3, Y1: g.Rect.Y1 + 4}.Clamp(g.px.obs.W, g.px.obs.H)
+	// The search grows well past the classified box (a cut may have lost a
+	// row or two of the glyph), but not into the neighbouring glyph: half a
+	// glyph's width sideways, a glyph's height up and down within the line.
+	r := Rect{X0: g.Rect.X0 - 4, Y0: g.Rect.Y0 - 6, X1: g.Rect.X1 + 4, Y1: g.Rect.Y1 + 6}
+	if g.m.XH > 3 {
+		r.Y0, r.Y1 = max(r.Y0, g.m.AscTop-2), min(r.Y1, g.m.DescBot+2)
+	}
+	r = r.Clamp(g.px.obs.W, g.px.obs.H)
 	if r.Empty() {
 		return g.bmp, g.bw, g.bh
 	}
@@ -420,7 +439,12 @@ func recutInk(g *glyph) ([]bool, int, int) {
 			tone = max(tone, dist(g.px.At(x, y), g.bg))
 		}
 	}
-	thr := max(40, tone*62/100) // well past the anti-aliased edge: a grey unfocused label has the same strokes as a black one
+	// Ink well past the anti-aliased edge; a grey unfocused label (a low
+	// tone) spreads its darkness over more pixels, so its edge is nearer.
+	thr := max(40, tone*62/100)
+	if tone < 170 {
+		thr = max(35, tone*48/100)
+	}
 	ink := func(x, y int) bool { return inkAt(g.px, x, y, g.bg, thr) }
 	box := Rect{X0: r.X1, Y0: r.Y1}
 	for y := r.Y0; y < r.Y1; y++ {
@@ -431,7 +455,7 @@ func recutInk(g *glyph) ([]bool, int, int) {
 			}
 		}
 	}
-	if box.Empty() || box.W() > 40 || box.H() > 40 {
+	if box.Empty() || box.W() > 60 || box.H() > 48 {
 		return g.bmp, g.bw, g.bh
 	}
 	w, h := box.W(), box.H()
@@ -498,13 +522,19 @@ func ReadDigitsIn(obs *Observation, r Rect) string {
 	// The band of rows carrying ink: the tallest run of ink rows (a menu
 	// bar's small text above the display is another, shorter run), then the
 	// columns within it.
+	// The box's own border (a frame line at its edges) is not ink: the rows
+	// and columns are read a few pixels inside the rect.
+	inner := Rect{X0: r.X0 + 6, Y0: r.Y0 + 3, X1: r.X1 - 6, Y1: r.Y1 - 3}
+	if inner.W() < 8 || inner.H() < 6 {
+		return ""
+	}
 	type band struct{ y0, y1 int }
 	var bands []band
 	run := band{-1, -1}
-	for y := r.Y0; y <= r.Y1; y++ {
+	for y := inner.Y0; y <= inner.Y1; y++ {
 		n := 0
-		if y < r.Y1 {
-			for x := r.X0; x < r.X1; x++ {
+		if y < inner.Y1 {
+			for x := inner.X0; x < inner.X1; x++ {
 				if ink(x, y) {
 					n++
 				}
@@ -530,7 +560,7 @@ func ReadDigitsIn(obs *Observation, r Rect) string {
 		return ""
 	}
 	var cols []int
-	for x := r.X0; x < r.X1; x++ {
+	for x := inner.X0; x < inner.X1; x++ {
 		for y := y0; y < y1; y++ {
 			if ink(x, y) {
 				cols = append(cols, x)
@@ -544,7 +574,7 @@ func ReadDigitsIn(obs *Observation, r Rect) string {
 	// Glyphs: runs of columns with gaps of at most a glyph's quarter.
 	var out []rune
 	start, prev := cols[0], cols[0]
-	gapMax := max(2, (y1-y0)/4)
+	gapMax := max(2, (y1-y0)/8) // digits stand a couple of pixels apart; a quarter of the height would merge them
 	flush := func(a, b int) {
 		w := b - a + 1
 		h := y1 - y0

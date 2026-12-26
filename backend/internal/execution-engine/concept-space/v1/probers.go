@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"context"
+	"unicode"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -128,6 +129,9 @@ func matchNames(words [][]glyphItem, g *Graph) []NameMatch {
 				if len(runes) > 5 {
 					need = 0.6
 				}
+				if len(runes) == 1 && !unicode.IsLetter(runes[0]) {
+					need = 0.5 // a digit or a sign read by its masks: a reading of one glyph is all there is
+				}
 				if bestLen != len(runes) {
 					need = max(need, 0.68)
 				}
@@ -154,7 +158,7 @@ func matchNames(words [][]glyphItem, g *Graph) []NameMatch {
 
 // Fanout is how many labels one look reads: a calculator's number pad alone
 // has twenty, and the panel's labels must not use up the budget before them.
-func (lettersProber) Fanout() int { return 48 }
+func (lettersProber) Fanout() int { return 64 }
 
 func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	if scope.Anchor == nil || !obs.ReadText {
@@ -173,7 +177,7 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 	if scope.Space != nil {
 		vocab = scope.Space.words()
 	}
-	px.digits = labelWhereDigitsAreExpected(obs, r)
+	px.digits = labelWhereDigitsAreExpectedIn(obs, r, scope.Space.graph)
 	rd := readLine(px, r, vocab)
 	px.digits = false
 	if rd.Text == "" {
@@ -222,6 +226,11 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		conf := round(clamp(0.55+0.5*m.Score, 0, 0.98), 2)
 		rect, details := r, map[string]any{"static": true, "text": rd.Text, "alias": m.Alias, "match": m.Score, "named": true, "contentRect": rectDetails(r)}
 		isKey := strings.HasPrefix(c.ID, "desktop.button-digit-") || strings.HasPrefix(c.ID, "desktop.button-op-")
+		if isKey && !px.digits {
+			// A key is named only where keys are (the number pad): the "C" of
+			// "Calculator" in the menu bar is not the clear key.
+			continue
+		}
 		if isKey {
 			// A digit is a digit and a key is a key: the glyph read here is the
 			// symbol (the written 7) at its own box; the key — the button the
@@ -3186,21 +3195,67 @@ func growBox(px *Pixels, r Rect, bg rgb) (Rect, bool) {
 // names it, or the pixels identified one) or a number pad. There a small
 // glyph is a digit or an operator, and is read by its masks.
 func labelWhereDigitsAreExpected(obs *Observation, r Rect) bool {
+	return labelWhereDigitsAreExpectedIn(obs, r, nil)
+}
+
+// labelWhereDigitsAreExpectedIn reports whether a label lies where digits are
+// what a thing shows: inside a number pad the pixels found, else in the
+// lower part of a calculator's window (below the display's share) — the
+// calculator known by the names the concept space gives it (a window titled
+// "galculator" is one: "calc" is not a substring of it, its aliases are).
+func labelWhereDigitsAreExpectedIn(obs *Observation, r Rect, g *Graph) bool {
 	cx, cy := r.Center()
-	for _, cid := range []string{"desktop.number-pad"} {
-		for _, e := range obs.Evidence(cid) {
-			if e.Conf >= 0.5 && e.Rect.ContainsPoint(cx, cy) {
-				return true
+	for _, e := range obs.Evidence("desktop.number-pad") {
+		if e.Conf >= 0.5 && e.Rect.ContainsPoint(cx, cy) {
+			return true
+		}
+	}
+	var names []string
+	if g != nil {
+		for _, cid := range []string{"desktop.calculator", "app.calculator"} {
+			if c, ok := g.Get(cid); ok {
+				names = append(names, c.Name)
+				names = append(names, c.Aliases...)
 			}
 		}
 	}
-	// Else a calculator's lower part: below the display (the share the
-	// concept space gives it) the keys show digits and operators; above it
-	// are the menu and the toolbar, which show letters.
+	if len(names) == 0 {
+		names = []string{"calculator", "galculator", "kcalc", "xcalc", "gnome-calculator"}
+	}
 	for _, w := range x11WindowsOf(obs) {
-		if w.app() && strings.Contains(strings.ToLower(w.Title+" "+w.Class+" "+w.Instance), "calc") && w.rect().ContainsPoint(cx, cy) {
-			return cy > w.Y+34+int(float64(w.Height)*0.5)
+		if !w.app() || !w.rect().ContainsPoint(cx, cy) {
+			continue
 		}
+		hay := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
+		isCalc := false
+		for _, n := range names {
+			if len(n) >= 4 && strings.Contains(hay, strings.ToLower(n)) {
+				isCalc = true
+				break
+			}
+		}
+		if !isCalc {
+			continue
+		}
+		// Below the display — the toolbar's keys (C, AC, ⌫) are below it too —
+		// when the pixels found the display; else below the share the concept
+		// space gives it.
+		for _, d := range obs.Evidence("calc.display") {
+			if d.Conf >= 0.5 && w.rect().ContainsRect(d.Rect) {
+				return cy > d.Rect.Y1
+			}
+		}
+		share := 0.42
+		if g != nil {
+			for _, e := range g.Out("desktop.calculator", RelHasPart) {
+				if e.To == "calc.display" {
+					if v := e.MetaFloat("share"); v > 0.1 && v < 0.9 {
+						share = v
+					}
+				}
+			}
+		}
+		return cy > w.Y+34+int(float64(w.Height)*(share+0.08))
 	}
 	return false
 }

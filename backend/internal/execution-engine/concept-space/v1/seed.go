@@ -711,6 +711,8 @@ func seedMoreOfTheWorld(g *Graph) {
 	e("calc.display", "desktop.display-area", RelIsA, 0.95, nil)
 	e("desktop.calculator", "calc.display", RelHasPart, 0.95, map[string]any{"spatial": "rel.top", "share": 0.42, "note": "the upper share of the calculator's window, down to the number pad"})
 	e("calc.display", "desktop.number-pad", RelLocated, 0.9, map[string]any{"spatial": "rel.above"})
+	e("desktop.calculator", "ui.menu-bar", RelHasPart, 0.8, map[string]any{"spatial": "rel.top", "optional": true, "note": "File, Edit, View…: the row of menus under the header"})
+	e("ui.menu-bar", "calc.display", RelLocated, 0.8, map[string]any{"spatial": "rel.above"})
 	e("calc.display", "calc.state", RelShows, 0.9, nil)
 	if c, ok := g.Get("calc.display"); ok {
 		c.Probers = []string{"pixel.calculator-parts", "pixel.letters"}
@@ -768,6 +770,14 @@ func seedMoreOfTheWorld(g *Graph) {
 		e(id, "desktop.press-button", RelIsA, 0.95, nil)
 		e(id, "act.click", RelAffords, 0.95, nil)
 		e(id, "desktop.label", RelShows, 0.8, map[string]any{"text": []string{"C", "+", "-", "*", "/", "="}[i]})
+		// An operation key's effect on the display: clearing changes it; the
+		// others hold the number until the next digit — the display must then
+		// still read a number (nothing broke), which is all a look can tell.
+		e(id, "calc.display", RelExpect, 0.75, map[string]any{"after": []string{"act.click", "act.key"}, "spatial": "content-changed", "want": "", "mayHold": true, "minMs": 80, "maxMs": 900, "note": "the display after an operation key: changed (clear) or still the number it held"})
+		// An operation key's effect on the display: clearing changes it; the
+		// others hold the number until the next digit — the display must then
+		// still read a number (nothing broke), which is all a look can tell.
+		e(id, "calc.display", RelExpect, 0.75, map[string]any{"after": []string{"act.click", "act.key"}, "spatial": "content-changed", "want": "", "mayHold": true, "minMs": 80, "maxMs": 900, "note": "the display after an operation key: changed (clear) or still the number it held"})
 		if i == 0 {
 			e(id, "desktop.button-digit-9", RelLocated, 0.8, map[string]any{"spatial": "rel.right", "optional": true})
 		} else {
