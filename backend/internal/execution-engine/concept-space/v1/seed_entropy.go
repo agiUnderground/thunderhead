@@ -138,6 +138,11 @@ func seedEntropyAndStructure(g *Graph) {
 		} else {
 			opts = append(opts, entropyOf(0.9, 0.2), geometryOf(3, 48, 5, 52, 0.6))
 		}
+		// What the sign is made of as geometric primitives (strokes across and
+		// down, diagonals, dots): the sign reader reads it off the concept.
+		if sh, ok := glyphShapes[r]; ok {
+			opts = append(opts, attr("glyphShape", sh))
+		}
 		add(id, name, desc, KindSymbol, append(opts, aliases(string(r)), assumed(0.5), hidden(), attr("glyph", string(r)))...)
 		if r >= '0' && r <= '9' || strings.ContainsRune("+-*/=.(),%×÷−", r) {
 			// A digit or an operator read on screen is a thing to show: the

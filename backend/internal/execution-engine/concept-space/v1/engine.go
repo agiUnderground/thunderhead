@@ -75,6 +75,21 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// A request that names several tasks ("open a menu and click settings")
 	// is executed as the tasks it names, in order.
 	clauses := Clauses(request)
+	// A request that is one calculation ("calculate 5 + 5", "what is 12 / 3",
+	// "press 4 + 4") is done on the calculator as a calculation — its keys,
+	// =, the result read from the display and shown — never as "press 5,
+	// press 5" (the + was dropped and 55 shown as success).
+	if expr, ok := calcExpr(request); ok {
+		rn := NewRunner(RunnerDeps{Space: s, TaskID: task.ID, Request: request, Reporter: deps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
+		res, err := rn.calculate(ctx, expr)
+		if err != nil {
+			deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, err.Error())
+			return err
+		}
+		answerCalc(ctx, s, deps, fmt.Sprintf("%s = %s", expr, res.Display))
+		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
+		return nil
+	}
 	if len(clauses) > 1 {
 		// The chain is one task: its status is reported once, when the last
 		// clause is done (or a clause failed and the rest were abandoned),

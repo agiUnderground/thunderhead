@@ -59,7 +59,7 @@ func main() {
 				continue
 			}
 			for _, g := range conceptspace.DebugReadDigits(obs, conceptspace.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}) {
-				fmt.Printf("box %v %dx%d form %q %.2f | mask %q %.2f (next %q) refs %d font %s\n", g.Rect, g.W, g.H, g.Form, g.FormConf, g.Mask, g.MaskConf, g.MaskNext, g.MaskRefs, g.Font)
+				fmt.Printf("box %v %dx%d form %q %.2f | mask %q %.2f (next %q) font %s | %s\n", g.Rect, g.W, g.H, g.Form, g.FormConf, g.Mask, g.MaskConf, g.MaskNext, g.Font, g.Sign)
 			}
 		}
 		return

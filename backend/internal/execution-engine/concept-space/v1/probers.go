@@ -2,7 +2,6 @@ package conceptspace
 
 import (
 	"context"
-	"unicode"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // registerProbers installs the built-in probers. All of them derive concepts

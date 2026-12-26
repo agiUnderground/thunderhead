@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/xgb/xproto"
@@ -206,17 +207,25 @@ func (r *Runner) quietSpotNear(t Rect, w, h int) (int, int, bool) {
 			return false
 		}
 		c0 := px.At(x+w/2, y+h/2)
-		for yy := y; yy < y+h; yy += 4 {
-			for xx := x; xx < x+w; xx += 4 {
+		// Every pixel, not every fourth: a glyph's stroke is one or two
+		// pixels wide (the pointer parked on a key's 5 hid the 5).
+		for yy := y; yy < y+h; yy++ {
+			for xx := x; xx < x+w; xx++ {
 				if dist(px.At(xx, yy), c0) > 10 {
 					return false
 				}
 			}
 		}
-		// Nothing identified lies there.
+		// Nothing named lies there — a glyph, a key, a button, an icon —
+		// whether or not the on-screen list was built for this runner.
 		box := Rect{X0: x, Y0: y, X1: x + w, Y1: y + h}
 		for _, inst := range r.ep.OnScreen {
 			if inst.Identified && inst.Rect.Area() < obs.W*obs.H/16 && inst.Rect.Overlaps(box) {
+				return false
+			}
+		}
+		for _, e := range obs.AllEvidence() {
+			if e.Conf >= 0.3 && !e.DetailBool("inferred") && e.Rect.W() < obs.W/4 && e.Rect.H() < obs.H/4 && strings.HasPrefix(e.ConceptID, "symbol.") && e.Rect.Overlaps(box) {
 				return false
 			}
 		}

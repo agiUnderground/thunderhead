@@ -257,6 +257,22 @@ func (o *Observation) Add(e *Evidence) *Evidence {
 	return e
 }
 
+// Reclassify moves an evidence to another concept (a glyph read as a 5 that
+// the pad's grid places where the 6 is: the same pixels, another name).
+func (o *Observation) Reclassify(e *Evidence, conceptID string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	old := o.evidence[e.ConceptID]
+	for i, x := range old {
+		if x == e {
+			o.evidence[e.ConceptID] = append(old[:i:i], old[i+1:]...)
+			break
+		}
+	}
+	e.ConceptID = conceptID
+	o.evidence[conceptID] = append(o.evidence[conceptID], e)
+}
+
 // Evidence returns the evidence collected for a concept.
 // Evidence returns the evidence of a concept — without what lies on the
 // remembered desktop: the desktop is the whole screen but the panels and

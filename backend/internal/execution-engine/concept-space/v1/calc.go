@@ -131,53 +131,90 @@ type calcResult struct {
 func (r *Runner) calculate(ctx context.Context, expr string) (calcResult, error) {
 	res := calcResult{Expr: expr}
 	res.Value, _ = calcValue(expr)
-	if _, err := r.findCalculator(ctx); err != nil {
+	win, err := r.findCalculator(ctx)
+	if err != nil {
 		return res, err
 	}
-	// Clear, then the keys (the keys the pixels identified; else typed).
-	if err := r.pressCalcKey(ctx, "clear"); err != nil {
-		return res, err
-	}
-	for _, c := range expr {
-		k := string(c)
-		switch c {
-		case '+':
-			k = "plus"
-		case '-':
-			k = "minus"
-		case '*':
-			k = "multiply"
-		case '/':
-			k = "divide"
-		case '.':
-			k = "decimal"
+	// One look, then the whole expression — a person reads the keys once and
+	// presses them; looking again before every key cost four seconds a key
+	// and, between a click and a typed key, lost keys (a clicked GTK button
+	// keeps the keyboard focus and swallows Return: 5 + 5 came out as
+	// sqrt(5)). So: every key on screen is pressed where it is, or the whole
+	// expression is typed with no click before it — never both.
+	byKeys := false
+	if obs := r.observe(ctx, true); obs != nil {
+		if keys, ok := r.calcKeyRects(obs, expr); ok {
+			byKeys = true
+			// The display is cleared first: by the all-clear key when it is
+			// on screen, else by Escape — before any key is clicked (a
+			// clicked button keeps the keyboard focus).
+			if c := keyRect(obs, "desktop.button-op-all-clear"); !c.Empty() {
+				cx, cy := c.Center()
+				logf("calc: press all-clear at (%d,%d)", cx, cy)
+				_ = r.deps.Actuator.Click(ctx, cx, cy)
+			} else if act := r.deps.Actuator; act != nil {
+				if win.ID != 0 {
+					_ = act.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d", win.ID))
+					sleepCtx(ctx, 120*time.Millisecond)
+				}
+				_ = act.RunSync(ctx, "xdotool key --clearmodifiers Escape")
+				logf("calc: clear by keyboard (Escape)")
+			}
+			sleepCtx(ctx, 180*time.Millisecond)
+			r.event("act", "calc.series", "", fmt.Sprintf("the keys of %s are on screen: pressed where they are", expr))
+			for _, k := range keys {
+				cx, cy := k.rect.Center()
+				logf("calc: press %s at (%d,%d)", k.name, cx, cy)
+				if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+					return res, fmt.Errorf("pressing the %s key: %w", k.name, err)
+				}
+				sleepCtx(ctx, 160*time.Millisecond)
+			}
 		}
-		if err := r.pressCalcKey(ctx, k); err != nil {
-			return res, fmt.Errorf("pressing %q: %w", string(c), err)
-		}
 	}
-	if err := r.pressCalcKey(ctx, "equals"); err != nil {
-		return res, err
+	if !byKeys {
+		if err := r.typeCalc(ctx, win, expr); err != nil {
+			return res, err
+		}
 	}
 	obs := r.observe(ctx, true)
 	if obs == nil {
 		return res, fmt.Errorf("no frame after =")
 	}
 	res.Display, res.Value, res.Verified = r.readResult(obs, res.Value)
-	if !res.Verified && r.raw != nil {
+	logf("calc: %s: the display reads %q (want %s, verified %v)", expr, res.Display, formatCalc(res.Value), res.Verified)
+	if !res.Verified {
 		// The calculator shows something else than the expression means: a
-		// key press landed on the wrong key. Done again by keyboard — the
-		// window has focus — and read once more.
-		r.event("judge", "calc.series", "", fmt.Sprintf("the display reads %q, not %s: a key was missed; entering %s by keyboard", res.Display, formatCalc(res.Value), expr))
-		_ = r.raw.RunSync(ctx, "xdotool key --clearmodifiers Escape")
-		sleepCtx(ctx, 150*time.Millisecond)
-		if err := typeCalcExpr(ctx, r.raw, expr); err == nil {
-			sleepCtx(ctx, 200*time.Millisecond)
-			_ = r.raw.RunSync(ctx, "xdotool key --clearmodifiers Return")
+		// key press landed on the wrong key (or the display was misread).
+		// Done again the other way — by keyboard when the keys were pressed,
+		// by the keys when typed — and read once more.
+		how := "by keyboard"
+		if !byKeys {
+			how = "on the keys"
+		}
+		r.event("judge", "calc.series", "", fmt.Sprintf("the display reads %q, not %s: a key was missed; doing it again %s", res.Display, formatCalc(res.Value), how))
+		if byKeys {
+			err = r.typeCalc(ctx, win, expr)
+		} else if o := r.observe(ctx, true); o != nil {
+			keys, ok := r.calcKeyRects(o, expr)
+			if !ok {
+				err = fmt.Errorf("the keys are not on screen")
+			} else {
+				for _, k := range keys {
+					cx, cy := k.rect.Center()
+					if err = r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+						break
+					}
+					sleepCtx(ctx, 160*time.Millisecond)
+				}
+			}
+		}
+		if err == nil {
 			sleepCtx(ctx, 300*time.Millisecond)
-			if obs = r.observe(ctx, true); obs != nil {
+			if o := r.observe(ctx, true); o != nil {
 				want := res.Value
-				res.Display, res.Value, res.Verified = r.readResult(obs, want)
+				res.Display, res.Value, res.Verified = r.readResult(o, want)
+				logf("calc: %s again: the display reads %q (verified %v)", expr, res.Display, res.Verified)
 			}
 		}
 	}
@@ -258,45 +295,102 @@ func (r *Runner) findCalculator(ctx context.Context) (x11Window, error) {
 	return w, nil
 }
 
-// pressCalcKey presses one calculator key: the key the pixels identified
-// (its concept's instance), else the character on the keyboard (the window
-// has focus). The display is looked at after the key.
-func (r *Runner) pressCalcKey(ctx context.Context, key string) error {
-	concept := map[string]string{
-		"plus": "desktop.button-op-plus", "minus": "desktop.button-op-minus", "multiply": "desktop.button-op-multiply",
-		"divide": "desktop.button-op-divide", "equals": "desktop.button-op-equals", "clear": "desktop.button-op-all-clear",
-		"decimal": "desktop.button-op-decimal", "backspace": "desktop.button-op-backspace", "negate": "desktop.button-op-negate",
-	}[key]
-	if len(key) == 1 && key[0] >= '0' && key[0] <= '9' {
-		concept = "desktop.button-digit-" + key
+// calcKeyConcept is the key concept that presses a character of an
+// expression (the clear key is "clear", = is "equals").
+func calcKeyConcept(k string) string {
+	switch k {
+	case "+":
+		return "desktop.button-op-plus"
+	case "-":
+		return "desktop.button-op-minus"
+	case "*":
+		return "desktop.button-op-multiply"
+	case "/":
+		return "desktop.button-op-divide"
+	case ".":
+		return "desktop.button-op-decimal"
+	case "=":
+		return "desktop.button-op-equals"
+	case "clear":
+		return "desktop.button-op-all-clear"
 	}
-	typed := map[string]string{"plus": "+", "minus": "-", "multiply": "*", "divide": "/", "equals": "Return", "clear": "Escape", "decimal": ".", "backspace": "BackSpace", "negate": ""}[key]
-	if len(key) == 1 && key[0] >= '0' && key[0] <= '9' {
-		typed = key
+	if len(k) == 1 && k[0] >= '0' && k[0] <= '9' {
+		return "desktop.button-digit-" + k
 	}
-	if concept != "" && r.deps.Actuator != nil {
-		if inst := r.recognize(ctx, concept); inst != nil {
-			cx, cy := inst.Rect.Center()
-			r.event("act", concept, "", fmt.Sprintf("press the %s key at (%d,%d)", strings.TrimPrefix(concept, "desktop.button-"), cx, cy))
-			if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
-				return err
-			}
-			sleepCtx(ctx, 180*time.Millisecond)
-			return nil
+	return ""
+}
+
+type calcKey struct {
+	name string
+	rect Rect
+}
+
+// calcKeyRects reads, from one look at the calculator, where the keys of an
+// expression are — clear, each character, = — as the pad's layout named
+// them (the keys the pixels identified or the grid placed); ok when every
+// one of them is on screen.
+func (r *Runner) calcKeyRects(obs *Observation, expr string) ([]calcKey, bool) {
+	var keys []calcKey
+	for _, n := range append([]string{}, strings.Split(expr, "")...) {
+		cid := calcKeyConcept(n)
+		if cid == "" {
+			return nil, false
+		}
+		rect := keyRect(obs, cid)
+		if rect.Empty() {
+			return nil, false
+		}
+		keys = append(keys, calcKey{name: strings.TrimPrefix(cid, "desktop.button-"), rect: rect})
+	}
+	if rect := keyRect(obs, calcKeyConcept("=")); !rect.Empty() {
+		keys = append(keys, calcKey{name: "equals", rect: rect})
+	} else {
+		return nil, false
+	}
+	return keys, true
+}
+
+// keyRect is where a key concept's best evidence on a frame lies: a key-sized
+// rectangle named with confidence, not one misplaced off its cell.
+func keyRect(obs *Observation, cid string) Rect {
+	var best *Evidence
+	for _, e := range obs.evidenceAll(cid) {
+		if e.Conf >= 0.5 && e.Rect.W() >= 24 && e.Rect.H() >= 16 && !e.DetailBool("misplaced") && (best == nil || e.Conf > best.Conf) {
+			best = e
 		}
 	}
-	if typed == "" {
-		return fmt.Errorf("no %s key found on screen and nothing to type for it", key)
+	if best == nil {
+		return Rect{}
 	}
-	r.event("act", "desktop.calculator", "", fmt.Sprintf("the %s key not found on screen: type %q", key, typed))
-	if keys, ok := xdotoolKeys(typed); ok {
-		if err := r.deps.Actuator.RunSync(ctx, "xdotool key --clearmodifiers "+keys); err != nil {
-			return err
-		}
-		sleepCtx(ctx, 150*time.Millisecond)
-		return nil
+	return best.Rect
+}
+
+// typeCalc enters an expression with the keyboard, from a clean display: the
+// calculator's window is activated first (a button that was clicked keeps
+// the keyboard focus and swallows Return), then Escape, the keys one by one,
+// and Return.
+func (r *Runner) typeCalc(ctx context.Context, win x11Window, expr string) error {
+	act := r.deps.Actuator
+	if act == nil {
+		return fmt.Errorf("nothing to type with")
 	}
-	return r.deps.Actuator.TypeText(ctx, typed)
+	r.event("act", "desktop.calculator", "", fmt.Sprintf("the keys of %s not all on screen: typed on the keyboard", expr))
+	logf("calc: type %s by keyboard", expr)
+	if win.ID != 0 {
+		_ = act.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d", win.ID))
+		sleepCtx(ctx, 120*time.Millisecond)
+	}
+	_ = act.RunSync(ctx, "xdotool key --clearmodifiers Escape")
+	sleepCtx(ctx, 150*time.Millisecond)
+	if err := typeCalcExpr(ctx, act, expr); err != nil {
+		return err
+	}
+	sleepCtx(ctx, 150*time.Millisecond)
+	if err := act.RunSync(ctx, "xdotool key --clearmodifiers Return"); err != nil {
+		return err
+	}
+	sleepCtx(ctx, 250*time.Millisecond)
+	return nil
 }
 
 // compareResults answers "which one is bigger" over the results of the
@@ -332,7 +426,10 @@ func formatCalc(v float64) string {
 
 // answerCalc ends a task with an answer shown on the desktop.
 func answerCalc(ctx context.Context, s *Space, deps *executionengine.Dependencies, text string) {
-	rn := NewRunner(RunnerDeps{Space: s, Request: text, Reporter: deps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, NoSentinel: true})
+	// The host actuator speaks: the message box is drawn by it (a runner
+	// without one had nothing to say the answer with — the answer never
+	// reached the screen).
+	rn := NewRunner(RunnerDeps{Space: s, Request: text, Reporter: deps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
 	if shown := rn.say(ctx, text); shown != "" {
 		rn.event("completed", "", "", text+" ("+shown+")")
 	}

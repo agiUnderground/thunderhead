@@ -1,11 +1,14 @@
 package conceptspace
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -239,6 +242,12 @@ func maskDistance(a, b glyphFeatures) float64 {
 // glyph is cut with a border of its background: the box is the ink's extent,
 // as the prober measured it.
 func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
+	return classifyByMaskIn(g, false)
+}
+
+// classifyByMaskIn reads the glyph by its masks; where digits and signs are
+// expected (a calculator's pad) a sign is also read by its strokes.
+func classifyByMaskIn(g *glyph, signsExpected bool) (r rune, conf float64, second rune) {
 	maskOnce.Do(buildMaskRefs)
 	if maskErr != nil || g == nil || len(g.bmp) == 0 {
 		return 0, 0, 0
@@ -273,6 +282,11 @@ func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
 		hits = append(hits, hit{ref.r, maskDistance(f, ref.f), ref.px})
 	}
 	if len(hits) == 0 {
+		// Nothing the masks can say (a − three pixels long, a dot): the
+		// strokes may.
+		if sr, sc := readSignByShape(bmp, w, h); sr != 0 && signsExpected {
+			return sr, sc, 0
+		}
 		return 0, 0, 0
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].d < hits[j].d })
@@ -288,7 +302,21 @@ func classifyByMask(g *glyph) (r rune, conf float64, second rune) {
 		return best.r, 1, 0
 	}
 	margin := (sec.d - best.d) / max(0.02, best.d+0.02)
-	return best.r, round(clamp(margin/(1+margin), 0, 1), 3), sec.r
+	conf = round(clamp(margin/(1+margin), 0, 1), 3)
+	// A sign is read by its strokes too (the concept space's description of
+	// it): a few pixels tall, × and + are one blob apart for the masks, and
+	// a − or a . has no mask reading at all. The strokes' reading stands
+	// when the masks are unsure or read a sign; a digit the masks read
+	// with confidence is never turned into a sign by it.
+	if sr, sc := readSignByShape(bmp, w, h); sr != 0 && signsExpected {
+		digit := strings.ContainsRune("0123456789", best.r)
+		if sr == best.r {
+			conf = max(conf, sc)
+		} else if !digit || conf < 0.15 {
+			best.r, conf = sr, sc
+		}
+	}
+	return best.r, conf, sec.r
 }
 
 // DigitMasks returns the approximate mask numbers of a digit or operator as
@@ -321,7 +349,7 @@ func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
 	if g.bw == 0 {
 		return s
 	}
-	r, conf, second := classifyByMask(g)
+	r, conf, second := classifyByMaskIn(g, digitsExpected)
 	if r == 0 {
 		if debugDigits {
 			bmp, w, h := recutInk(g)
@@ -387,6 +415,7 @@ type DebugGlyph struct {
 	MaskNext rune    `json:"maskNext"`
 	MaskRefs int     `json:"maskRefs"`
 	Font     string  `json:"font,omitempty"`
+	Sign     string  `json:"sign,omitempty"`
 }
 
 // DebugReadDigits reads a line's glyphs with both readers (forms and masks).
@@ -400,7 +429,7 @@ func DebugReadDigits(obs *Observation, line Rect) []DebugGlyph {
 		g := glyph{Rect: b, m: m}
 		g.classify(px, bg)
 		fs := g.score()
-		r, conf, second := classifyByMask(&g)
+		r, conf, second := classifyByMaskIn(&g, true)
 		font := ""
 		for _, ref := range maskRefs {
 			if ref.r == r && ref.f.h == g.bh {
@@ -408,7 +437,10 @@ func DebugReadDigits(obs *Observation, line Rect) []DebugGlyph {
 				break
 			}
 		}
-		out = append(out, DebugGlyph{Rect: b, W: g.bw, H: g.bh, Form: fs.best, FormConf: fs.conf, Mask: r, MaskConf: conf, MaskNext: second, MaskRefs: len(maskRefs), Font: font})
+		bmpS, wS, hS := recutInk(&g)
+		fS := measureSign(bmpS, wS, hS)
+		out = append(out, DebugGlyph{Rect: b, W: g.bw, H: g.bh, Form: fs.best, FormConf: fs.conf, Mask: r, MaskConf: conf, MaskNext: second, MaskRefs: len(maskRefs), Font: font,
+			Sign: fmt.Sprintf("h%d v%d holes%d dots%d bare%d d%.2f/%.2f c%v", fS.hBands, fS.vBands, fS.holes, fS.dots, fS.bare, fS.diag0, fS.diag1, fS.centred)})
 	}
 	return out
 }
@@ -441,9 +473,21 @@ func recutInk(g *glyph) ([]bool, int, int) {
 	}
 	// Ink well past the anti-aliased edge; a grey unfocused label (a low
 	// tone) spreads its darkness over more pixels, so its edge is nearer.
-	thr := max(40, tone*62/100)
+	// (Two fifths of the tone was tried for galculator's grey key labels:
+	// it thickened a 7 px glyph's strokes until 6 and 9 lost their loops
+	// and read as 5 and 1.) TH_INK_PCT overrides the share for experiments.
+	pct := 62
 	if tone < 170 {
-		thr = max(35, tone*48/100)
+		pct = 48
+	}
+	if v := os.Getenv("TH_INK_PCT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 10 && n <= 90 {
+			pct = n
+		}
+	}
+	thr := max(40, tone*pct/100)
+	if tone < 170 {
+		thr = max(35, tone*pct/100)
 	}
 	ink := func(x, y int) bool { return inkAt(g.px, x, y, g.bg, thr) }
 	box := Rect{X0: r.X1, Y0: r.Y1}
@@ -601,4 +645,317 @@ func ReadDigitsIn(obs *Observation, r Rect) string {
 	}
 	flush(start, prev)
 	return string(out)
+}
+
+// glyphShape is what a sign is made of as geometric primitives: strokes
+// across, strokes down, diagonals, dots — the concept space's description of
+// the glyph (an attribute of its glyph concept, seeded in symbolFor), read by
+// readSignByShape. A sign a few pixels tall is better told by its strokes
+// than by font masks (× and + are one blob apart at 5 px; a grey key label's
+// − is three pixels of dash).
+type glyphShape struct {
+	H        int     `json:"hStrokes"`          // strokes across
+	V        int     `json:"vStrokes"`          // strokes down
+	Diag     int     `json:"diagonals"`         // diagonals inked
+	Dots     int     `json:"dots"`              // dots besides the strokes
+	AnyAxes  bool    `json:"anyAxes,omitempty"` // strokes across/down may be there (an asterisk has six arms)
+	Arms     int     `json:"arms"`              // ink expected off the strokes (an asterisk's arms; a + has none)
+	AnyDiag  bool    `json:"anyDiag,omitempty"` // the diagonals need not show (a five-pixel asterisk is a + with arms)
+	AnyDots  bool    `json:"anyDots,omitempty"` // single pixels off the strokes are its arms' tips, not dots
+	Dot      bool    `json:"dot,omitempty"`     // the sign is a dot itself
+	AspectLo float64 `json:"aspectLo"`          // width / height, the least
+	AspectHi float64 `json:"aspectHi"`          // width / height, the most
+}
+
+// glyphShapes: the signs a calculator's keys show, by their strokes.
+var glyphShapes = map[rune]glyphShape{
+	'+': {H: 1, V: 1, AspectLo: 0.6, AspectHi: 1.6},
+	'-': {H: 1, AspectLo: 1.8, AspectHi: 12},
+	'−': {H: 1, AspectLo: 1.8, AspectHi: 12},
+	'=': {H: 2, AspectLo: 1.5, AspectHi: 12},
+	'×': {Diag: 2, AspectLo: 0.6, AspectHi: 1.6},
+	// An asterisk: six arms — across, down and both diagonals; at five
+	// pixels tall the diagonals are single pixels off the strokes.
+	'*': {Diag: 2, AnyAxes: true, AnyDots: true, Arms: 2, AspectLo: 0.5, AspectHi: 1.8},
+	'÷': {H: 1, Dots: 2, AspectLo: 0.6, AspectHi: 1.6},
+	'/': {Diag: 1, AspectLo: 0.2, AspectHi: 0.8},
+	'%': {Diag: 1, Dots: 2, AspectLo: 0.5, AspectHi: 2},
+	'.': {Dot: true},
+}
+
+// signFeatures measures a glyph's ink: bands of rows (columns) that are
+// strokes (six tenths of the width inked), the two diagonals' ink, the
+// connected pieces and the dots among them.
+type signFeatures struct {
+	hBands, vBands, comps, dots int
+	holes                       int // enclosed background (a digit's loops; no sign has one)
+	bare                        int // ink off the strokes (an asterisk's arms)
+	diag0, diag1                float64
+	centred                     bool // the strokes cross the middle of the glyph
+}
+
+func measureSign(bmp []bool, w, h int) signFeatures {
+	var f signFeatures
+	rowBand, colBand := make([]bool, h), make([]bool, w)
+	for y := 0; y < h; y++ {
+		n := 0
+		for x := 0; x < w; x++ {
+			if bmp[y*w+x] {
+				n++
+			}
+		}
+		if w >= 4 && float64(n)/float64(w) >= 0.6 {
+			rowBand[y] = true
+		}
+	}
+	for x := 0; x < w; x++ {
+		n := 0
+		for y := 0; y < h; y++ {
+			if bmp[y*w+x] {
+				n++
+			}
+		}
+		if h >= 4 && float64(n)/float64(h) >= 0.6 {
+			colBand[x] = true
+		}
+	}
+	bands := func(v []bool) (int, float64) {
+		n, first, last, sum := 0, -1, -1, 0
+		for i, b := range v {
+			if b {
+				if i == 0 || !v[i-1] {
+					n++
+				}
+				if first < 0 {
+					first = i
+				}
+				last = i
+				sum += i
+			}
+		}
+		if n == 0 {
+			return 0, 0
+		}
+		return n, float64(sum) / float64(last-first+1)
+	}
+	var hc, vc float64
+	f.hBands, hc = bands(rowBand)
+	f.vBands, vc = bands(colBand)
+	// The ink off the strokes.
+	bare := make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			bare[y*w+x] = bmp[y*w+x] && !rowBand[y] && !colBand[x]
+			if bare[y*w+x] {
+				f.bare++
+			}
+		}
+	}
+	// The strokes cross the middle: a + has its bar at mid-height and its
+	// stem at mid-width; a 4's stem is to the right, a t's bar is high.
+	f.centred = (f.hBands == 0 || math.Abs(hc-(float64(h-1)/2)) <= float64(h)*0.25) && (f.vBands == 0 || math.Abs(vc-(float64(w-1)/2)) <= float64(w)*0.25)
+	// A diagonal's ink is the longest unbroken run along it, measured off
+	// the strokes (the bar and the stem of a + are not its diagonals): a
+	// slash is one stroke from corner to corner; the dots of a % lie on the
+	// other diagonal in two short pieces, which is not a stroke.
+	diag := func(x0, y0, dx int) float64 {
+		n, best, run := 0, 0, 0
+		for i := 0; i < h; i++ {
+			x := x0 + dx*i
+			y := y0 + i
+			if x < 0 || x >= w || y < 0 || y >= h {
+				continue
+			}
+			n++
+			here := false
+			for b := -1; b <= 1; b++ {
+				if x+b >= 0 && x+b < w && bare[y*w+x+b] {
+					here = true
+					break
+				}
+			}
+			if here {
+				run++
+				best = max(best, run)
+			} else {
+				run = 0
+			}
+		}
+		if n == 0 {
+			return 0
+		}
+		return float64(best) / float64(n)
+	}
+	f.diag0 = diag(0, 0, 1)    // top-left to bottom-right
+	f.diag1 = diag(w-1, 0, -1) // top-right to bottom-left
+	// Connected pieces (eight-connected) and the dots among them.
+	seen := make([]bool, w*h)
+	var sizes []int
+	for i := range bmp {
+		if !bmp[i] || seen[i] {
+			continue
+		}
+		stack, n := []int{i}, 0
+		seen[i] = true
+		for len(stack) > 0 {
+			p := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			n++
+			px, py := p%w, p/w
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					x, y := px+dx, py+dy
+					if x < 0 || x >= w || y < 0 || y >= h {
+						continue
+					}
+					q := y*w + x
+					if bmp[q] && !seen[q] {
+						seen[q] = true
+						stack = append(stack, q)
+					}
+				}
+			}
+		}
+		sizes = append(sizes, n)
+	}
+	f.comps = len(sizes)
+	// Holes: background pieces that do not reach the border (8 has two,
+	// 0 6 9 one; no sign has any).
+	bgSeen := make([]bool, w*h)
+	for i := range bmp {
+		if bmp[i] || bgSeen[i] {
+			continue
+		}
+		stack, touches := []int{i}, false
+		bgSeen[i] = true
+		for len(stack) > 0 {
+			p := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			px, py := p%w, p/w
+			if px == 0 || py == 0 || px == w-1 || py == h-1 {
+				touches = true
+			}
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					x, y := px+dx, py+dy
+					if x < 0 || x >= w || y < 0 || y >= h {
+						continue
+					}
+					q := y*w + x
+					if !bmp[q] && !bgSeen[q] {
+						bgSeen[q] = true
+						stack = append(stack, q)
+					}
+				}
+			}
+		}
+		if !touches {
+			f.holes++
+		}
+	}
+	biggest := 0
+	for _, n := range sizes {
+		biggest = max(biggest, n)
+	}
+	for _, n := range sizes {
+		if n <= 3 && n != biggest {
+			f.dots++
+		}
+	}
+	return f
+}
+
+// readSignByShape reads a small glyph as a sign by its strokes against the
+// concept space's description of each sign; the reading and how well it
+// matched (0 when nothing fits well enough or two signs fit alike).
+func readSignByShape(bmp []bool, w, h int) (rune, float64) {
+	if len(bmp) != w*h || w < 1 || h < 1 || h > 16 || w > 20 {
+		return 0, 0
+	}
+	ink := 0
+	for _, b := range bmp {
+		if b {
+			ink++
+		}
+	}
+	if ink == 0 {
+		return 0, 0
+	}
+	// Blobs: a row of pixels is a minus, a few pixels a dot (the masks have
+	// no reading for either at this size).
+	if h == 1 && w >= 3 {
+		return '-', 0.75
+	}
+	if w <= 3 && h <= 3 {
+		if ink <= 6 {
+			return '.', 0.7
+		}
+		return 0, 0
+	}
+	if h <= 2 && w >= 3 && w >= h*2 {
+		return '-', 0.75
+	}
+	if w <= 2 && h >= 3 {
+		return 0, 0 // a bar: no sign here
+	}
+	f := measureSign(bmp, w, h)
+	if f.holes > 0 {
+		return 0, 0 // a loop is a digit's (0 6 8 9), never a sign's
+	}
+	diag := 0
+	if f.diag0 >= 0.5 {
+		diag++
+	}
+	if f.diag1 >= 0.5 {
+		diag++
+	}
+	aspect := float64(w) / float64(h)
+	type fit struct {
+		r rune
+		s float64
+	}
+	var fits []fit
+	for r, sh := range glyphShapes {
+		if sh.Dot {
+			continue
+		}
+		s := 1.0
+		if !sh.AnyAxes {
+			s -= 0.35 * float64(abs64(f.hBands-sh.H))
+			s -= 0.35 * float64(abs64(f.vBands-sh.V))
+		} else if f.hBands == 0 && f.vBands == 0 {
+			s -= 0.2 // an asterisk has an arm across or down; a × has none
+		}
+		// An asterisk so small (eight pixels or less) that its diagonals are
+		// a few single pixels off its strokes: its arms say it; every other
+		// sign is read by its diagonals.
+		if sh.Arms > 0 && f.hBands >= 1 && f.vBands >= 1 && (f.bare >= sh.Arms || f.dots >= 1) && f.bare <= 2*sh.Arms+2 && h <= 8 && w <= 8 {
+			s -= 0.2 * float64(abs64(diag-sh.Diag))
+		} else {
+			s -= 0.4 * float64(abs64(diag-sh.Diag))
+		}
+		if !sh.AnyDots {
+			s -= 0.3 * float64(abs64(f.dots-sh.Dots))
+		}
+		if aspect < sh.AspectLo || aspect > sh.AspectHi {
+			s -= 0.5
+		}
+		if (sh.H > 0 && sh.V > 0) && !f.centred {
+			s -= 0.6 // the strokes of a + cross the middle; a 4's or a t's do not
+		}
+		// A sign made of strokes has no ink off them (a + has none off its
+		// bar and stem; a sign with dots has its dots off them).
+		if sh.Arms == 0 && sh.Dots == 0 && (sh.H > 0 || sh.V > 0) && (f.bare >= 3 || f.dots >= 1) {
+			s -= 0.5
+		}
+		fits = append(fits, fit{r, clamp(s, 0, 1)})
+	}
+	sort.SliceStable(fits, func(i, j int) bool { return fits[i].s > fits[j].s })
+	if len(fits) == 0 || fits[0].s < 0.55 {
+		return 0, 0
+	}
+	if len(fits) > 1 && fits[0].s-fits[1].s < 0.15 {
+		return 0, 0
+	}
+	return fits[0].r, round(fits[0].s, 2)
 }

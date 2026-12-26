@@ -94,7 +94,7 @@ func seedCalculatorFunctions(g *Graph) {
 	add("calc.series", "series of calculations", "several calculations one after another: each entered, evaluated with =, its result remembered, the display cleared for the next; at the end the results are compared or reported", "series of calculations", "several calculations", "step by step calculation", "calculations then compare", "then compare")
 	for _, p := range []struct {
 		step, fn string
-		order int
+		order    int
 	}{
 		{"calc.step.enter", "fn.run-command", 1}, // a calculation is entered with the calculator's keys (the function of entering)
 		{"calc.step.evaluate", "fn.equals", 2},
