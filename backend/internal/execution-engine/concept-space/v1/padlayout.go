@@ -72,6 +72,11 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 			if t := sym.DetailString("text"); len([]rune(t)) > 1 {
 				continue // "+/-" is a sign key, not a digit
 			}
+			// A key's glyph is small; a big box read as a sign is a word
+			// ("+/-", "sqrt") the masks squeezed into one sign.
+			if sym.Rect.H() > 16 || sym.Rect.W() > 16 {
+				continue
+			}
 			cx, cy := sym.Rect.Center()
 			// Only the pad's digits are keys: a digit on the display (the
 			// number the calculator holds) is a value, not something to press.
@@ -303,17 +308,17 @@ func (s *Space) padCellAround(obs *Observation, glyph Rect) (Rect, bool) {
 			xs, ys = append(xs, x), append(ys, y)
 		}
 	}
+	// The pitch is the closest spacing of the glyphs (adjacent keys): the
+	// smallest difference that is at least a key's worth, so a missing row
+	// does not double the pitch.
 	pitch := func(v []int) int {
-		best, bestN := 0, 0
-		count := map[int]int{}
+		sort.Ints(v)
+		best := 0
 		for i := 1; i < len(v); i++ {
-			for j := 0; j < i; j++ {
+			for j := i - 1; j >= 0; j-- {
 				d := v[i] - v[j]
-				if d >= 20 && d <= 120 {
-					count[d]++
-					if count[d] > bestN {
-						best, bestN = d, count[d]
-					}
+				if d >= 18 && d <= 120 && (best == 0 || d < best) {
+					best = d
 				}
 			}
 		}

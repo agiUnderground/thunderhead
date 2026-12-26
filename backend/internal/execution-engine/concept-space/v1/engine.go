@@ -87,7 +87,32 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		// "open terminal and update packages": the terminal the request opened
 		// is where its commands are run, visibly, not on the host in the back.
 		inTerminal := false
+		// A series of calculations ("calculate 5 + 5 then 8 * 45 then compare
+		// which one is bigger"): each calculation is done on the calculator and
+		// its result kept; a comparison of them is answered.
+		var calcResults []calcResult
 		for i, clause := range clauses {
+			if expr, ok := calcExpr(clause); ok {
+				chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: calculate %s", i+1, len(clauses), expr), true, nil)
+				rn := NewRunner(RunnerDeps{Space: s, TaskID: task.ID, Request: "calculate " + expr, Reporter: cdeps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
+				res, err := rn.calculate(ctx, expr)
+				if err != nil {
+					results = append(results, fmt.Sprintf("%d. %s — %v", i+1, clause, err))
+					chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, strings.Join(results, "; "))
+					return fmt.Errorf("%s", strings.Join(results, "; "))
+				}
+				calcResults = append(calcResults, res)
+				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, res.Display))
+				continue
+			}
+			if len(calcResults) > 0 && compareRe.MatchString(clause) {
+				chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
+				answer := compareResults(calcResults, clause)
+				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, answer))
+				answerCalc(ctx, s, &cdeps, answer)
+				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
+				return nil
+			}
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about.
 			if last != nil && hasBarePronoun(clause) {

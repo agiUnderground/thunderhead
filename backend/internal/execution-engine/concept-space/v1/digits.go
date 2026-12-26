@@ -333,7 +333,7 @@ func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
 	_ = second
 	decide := false
 	switch {
-	case digitsExpected && g.bw <= g.bh+2:
+	case digitsExpected && g.bw <= g.bh*3/2+2: // a key-shaped glyph (× and = are wider than tall; a word is much wider)
 		decide = true // a key shows a digit or an operator: there is nothing else it could be (a word-shaped box is a word: "sqrt")
 	case conf >= 0.35 && (!formReadsSymbol || s.conf < 0.5):
 		decide = true

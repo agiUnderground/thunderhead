@@ -99,6 +99,19 @@ func main() {
 				fmt.Printf("%v text=%q named=%v conf=%.2f\n", r, e.DetailString("text"), e.DetailBool("named"), e.Conf)
 			}
 		}
+		for _, e := range rn.LabelsForDebug() {
+			_ = e
+		}
+		for _, cid := range []string{"desktop.button-op-plus", "desktop.button-op-multiply", "desktop.button-op-equals", "symbol.char-43"} {
+			fmt.Println(cid, "evidence:", len(rn.EvidenceForDebug(cid)), "instances:", len(rn.InstancesForDebug(cid)))
+		}
+		fmt.Println("matches for '+':", conceptspace.MatchesForDebug(s.Graph(), "+"))
+		for _, e := range rn.AllEvidenceForDebug() {
+			if e.ProberID == "pixel.letters" && e.Rect.Y0 > 560 {
+				fmt.Printf("  letters evidence %s conf %.2f %v text %q\n", e.ConceptID, e.Conf, e.Rect, e.DetailString("text"))
+			}
+		}
+		fmt.Println("matches for '5':", conceptspace.MatchesForDebug(s.Graph(), "5")[:6])
 		fmt.Println("digit-4 instances:", len(rn.InstancesForDebug("desktop.button-digit-4")))
 		for _, inst := range rn.InstancesForDebug("desktop.button-digit-4") {
 			fmt.Println(" ", inst.Rect, inst.Posterior, inst.Identified, inst.Rejected, inst.RejectReason)

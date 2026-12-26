@@ -170,6 +170,11 @@ func seedEntropyAndStructure(g *Graph) {
 		e(btn, sym, RelHasPart, 0.9, map[string]any{"note": "the digit it shows — the glyph on its label", "via": "desktop.label", "structural": true})
 		e(btn, "geo.rectangle", RelHasShape, 0.95, map[string]any{"hard": true, "attr": "shape", "value": "rectangle", "note": "a button is a rectangle: the primitive form of every control"})
 	}
+	// The signs a calculator's keys show are glyphs too (read by the same
+	// masks as the digits): + − × ÷ = . ( ) , % and the sign-change key.
+	for _, r := range "+-*/=.(),%×÷−" {
+		symbolFor(r)
+	}
 	// The kinds of glyphs a label is made of hang under the generic glyph.
 	for _, r := range "abcde" {
 		symbolFor(r)

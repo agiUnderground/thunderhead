@@ -310,6 +310,7 @@ func SeedGraph() *Graph {
 	seedTheWorld6(g)
 	seedTheWorld7(g)
 	seedFunctionsAndStates(g)
+	seedCalculatorFunctions(g)
 	seedEntropyAndStructure(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.

@@ -345,3 +345,34 @@ func (s *Space) LatestProbedFrame() *Observation {
 	}
 	return s.LatestFrame()
 }
+
+// EvidenceForDebug lists a concept's evidence on the latest frame (for the debugging tools).
+func (r *Runner) EvidenceForDebug(conceptID string) []*Evidence {
+	obs := r.s.LatestFrame()
+	if obs == nil {
+		return nil
+	}
+	return obs.Evidence(conceptID)
+}
+
+// MatchesForDebug names the concepts a text names (for the debugging tools).
+func MatchesForDebug(g *Graph, text string) []string {
+	items := []glyphItem{}
+	for _, c := range text {
+		items = append(items, glyphItem{s: glyphScores{best: c, conf: 0.7, s: map[rune]float64{c: 0.7}}})
+	}
+	var out []string
+	for _, m := range matchNames([][]glyphItem{items}, g) {
+		out = append(out, m.ConceptID+" via "+m.Alias)
+	}
+	return out
+}
+
+// AllEvidenceForDebug lists all evidence of the latest frame (for the debugging tools).
+func (r *Runner) AllEvidenceForDebug() []*Evidence {
+	obs := r.s.LatestFrame()
+	if obs == nil {
+		return nil
+	}
+	return obs.AllEvidence()
+}
