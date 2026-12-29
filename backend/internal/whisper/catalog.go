@@ -33,8 +33,11 @@ var Catalog = []Model{
 	{ID: "medium.en", Name: "Medium (English)", Filename: "ggml-medium.en.bin", SizeBytes: 1533774781, URL: modelBaseURL + "ggml-medium.en.bin"},
 }
 
-// DefaultModelID is the model used until the user picks another one.
-const DefaultModelID = "small.en"
+// DefaultModelID is the model used until the user picks another one. base.en
+// is the fast CPU default (about 5x smaller and several times faster than
+// small.en, so transcription keeps up with live speech); pick small.en or
+// medium.en in Settings → Voice for more accuracy at a slower pace.
+const DefaultModelID = "base.en"
 
 // FindModel returns the catalog entry with the given id.
 func FindModel(id string) (Model, bool) {

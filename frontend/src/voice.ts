@@ -252,6 +252,9 @@ export class VoiceRecorder {
   /** Duration of the last transcription request (ms), for the adaptive cadence. */
   private lastInferenceMs = 0;
   private listening = false;
+  /** Set by stop(): in-flight results are dropped (and their request aborted). */
+  private cancelled = false;
+  private abortCtrl: AbortController | null = null;
   private loopPromise: Promise<void> | null = null;
   private errorReported = false;
   private initialStream: MediaStream | null;
@@ -276,6 +279,7 @@ export class VoiceRecorder {
   /** Acquires the microphone (unless a stream was supplied) and starts listening. */
   async start(): Promise<void> {
     if (this.listening) return;
+    this.cancelled = false;
     let stream = this.initialStream;
     if (!stream) {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -358,9 +362,16 @@ export class VoiceRecorder {
     this.processor = processor;
   }
 
-  /** Stops listening; text already transcribed stays in the chat field (no task). */
+  /** Stops listening at once: abort any running request, drop its result (no task). */
   stop(): void {
+    this.cancelled = true;
     this.listening = false;
+    try {
+      this.abortCtrl?.abort();
+    } catch {
+      /* already aborted */
+    }
+    this.abortCtrl = null;
     this.teardown();
   }
 
@@ -369,6 +380,7 @@ export class VoiceRecorder {
    * utterance (used by the emulated-mic test when the audio file ends).
    */
   async flushAndStop(): Promise<void> {
+    if (this.cancelled) return;
     this.listening = false;
     if (this.loopPromise) {
       try {
@@ -390,6 +402,7 @@ export class VoiceRecorder {
         const fresh = await this.transcribe(pcm);
         if (fresh) text = fresh;
       }
+      if (this.cancelled) return;
       const finalText = text.trim();
       this.resetUtterance();
       if (finalText) this.callbacks.onUtterance(finalText);
@@ -457,14 +470,19 @@ export class VoiceRecorder {
 
   private async transcribe(pcm: Float32Array): Promise<string> {
     const wav = encodeWavPcm16(pcm, TARGET_SAMPLE_RATE);
+    const ctrl = new AbortController();
+    this.abortCtrl = ctrl;
     try {
-      return await transcribeWav({ apiBase: this.apiBase, token: this.token, wav });
+      return await transcribeWav({ apiBase: this.apiBase, token: this.token, wav, signal: ctrl.signal });
     } catch (e) {
-      if (!this.errorReported) {
+      // An aborted request (stop pressed) is not an error.
+      if (!this.cancelled && !ctrl.signal.aborted && !this.errorReported) {
         this.errorReported = true;
         this.callbacks.onError(errMessage(e));
       }
       return '';
+    } finally {
+      if (this.abortCtrl === ctrl) this.abortCtrl = null;
     }
   }
 
@@ -515,7 +533,7 @@ export class VoiceRecorder {
       // arrived, waiting at least twice as long as the previous request took
       // (capped), so a slow model still leaves the CPU to the rest of the app.
       if (this.lastSentSamples > 0) {
-        const intervalMs = Math.min(6000, Math.max(this.stepMs, this.lastInferenceMs * 2));
+        const intervalMs = Math.min(15000, Math.max(this.stepMs, this.lastInferenceMs * 2));
         if (newAudioMs < intervalMs) return false;
       }
     }
@@ -536,6 +554,8 @@ export class VoiceRecorder {
       this.lastInferenceMs = performance.now() - t0;
       this.lastSentSamples = pcm.length;
     }
+    // stopped while the request was running: drop the result silently
+    if (this.cancelled) return false;
 
     if (finalize) {
       const finalText = (text || this.interim).trim();

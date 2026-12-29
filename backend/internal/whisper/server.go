@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,15 +52,11 @@ func (m *Manager) ensureServer(model Model) (*serverProc, error) {
 	sock := filepath.Join(m.modelsDir, "whisper-server.sock")
 	_ = os.Remove(sock)
 
-	// whisper.cpp defaults to 4 threads; give the CPU engine more of the
-	// machine (capped at 8: beyond that, contention hurts more than it helps).
-	threads := runtime.NumCPU()
-	if threads > 8 {
-		threads = 8
-	}
-	if threads < 1 {
-		threads = 1
-	}
+	// 4 threads is whisper.cpp's default and the fastest choice in practice:
+	// its thread pool spins while waiting, so on a busy machine more threads
+	// make it slower (measured on this host: 10 s of audio with small.en took
+	// 7.3 s with 4 threads, 9.6 s with 2 and 19.5 s with 8).
+	const threads = 4
 	args := []string{
 		"-m", m.modelPath(model),
 		"-l", "en", // English only

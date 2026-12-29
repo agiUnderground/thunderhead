@@ -193,6 +193,47 @@ describe('VoiceRecorder', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('stop() drops a result that arrives after the user stopped', async () => {
+    let resolveFetch: ((r: Response) => void) | null = null;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    let ctx: FakeAudioContext | null = null;
+    const transcripts: string[] = [];
+    const utterances: string[] = [];
+    const rec = new VoiceRecorder(
+      {
+        apiBase: 'http://localhost:8080',
+        stream: {} as MediaStream,
+        createAudioContext: () => {
+          ctx = new FakeAudioContext();
+          return ctx as unknown as AudioContext;
+        },
+        stepMs: 20,
+        silenceMs: 5000,
+        maxUtteranceMs: 60000,
+      },
+      {
+        onTranscript: (t) => transcripts.push(t),
+        onUtterance: (t) => utterances.push(t),
+        onError: () => {},
+      },
+    );
+    await rec.start();
+    for (let i = 0; i < 7; i++) feed(ctx!, loudFrame());
+    await wait(60);
+    expect(fetchMock).toHaveBeenCalled();
+    rec.stop();
+    resolveFetch?.(new Response(JSON.stringify({ text: 'late text' }), { status: 200 }));
+    await wait(80);
+    expect(transcripts).toEqual([]);
+    expect(utterances).toEqual([]);
+  });
+
   it('reports transcription errors once', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'model not downloaded' }), { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);

@@ -102,9 +102,9 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
       <div className="voice-section-title">Whisper voice input (CPU · English only)</div>
       <p className="voice-hint">
         The microphone button transcribes locally with <code>whisper.cpp</code>: CPU only, English only.
-        Each request encodes a fixed 30 s window, so speed depends on the model — <strong>tiny.en</strong> and
-        <strong>base.en</strong> feel near real-time, <strong>small.en</strong> takes a few seconds per request,
-        <strong>medium.en</strong> is slower still. Models are several hundred MB — download the one you want first.
+        Speed depends on the model — <strong>tiny.en</strong> is fastest, <strong>base.en</strong> (default) is
+        the best balance for live speech, <strong>small.en</strong> and <strong>medium.en</strong> are more
+        accurate but slower than real time on a CPU. Models are several hundred MB — download the one you want first.
       </p>
 
       {status && !status.engineReady && (
