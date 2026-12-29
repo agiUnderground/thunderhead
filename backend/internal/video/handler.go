@@ -1,13 +1,16 @@
 package video
 
 import (
+	"context"
 	"encoding/json"
+	"image"
 	"log"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/gorilla/websocket"
+	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
 	"useless-agent/internal/screenshot"
 )
 
@@ -42,6 +45,32 @@ func clampFPS(fps int) int {
 	return fps
 }
 
+// engineFrameMaxAge is how old the latest observation may be before the
+// engine-view stream runs a new full observation — the same rule as the
+// polled /concept-space/frame?live=1 endpoint (never more often than 120 ms).
+func engineFrameMaxAge(fps int) time.Duration {
+	age := time.Duration(1000/fps) * time.Millisecond
+	if age < 120*time.Millisecond {
+		age = 120 * time.Millisecond
+	}
+	return age
+}
+
+// engineViewFrame returns the engine's overlay frame (what the engine view
+// shows), running a full observation first when the latest one is stale.
+func engineViewFrame(ctx context.Context, pixels bool, maxAge time.Duration) (image.Image, error) {
+	s, err := conceptspace.Default()
+	if err != nil {
+		return nil, err
+	}
+	if f := s.LatestFrame(); f == nil || time.Since(f.At) >= maxAge {
+		obsCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_ = s.ObserveNow(obsCtx)
+		cancel()
+	}
+	return s.OverlayImage(pixels)
+}
+
 // Handler upgrades GET /ws/video into a delta video stream.
 //
 // The stream captures the screen at ?fps=N (1..30, default 5) and sends only
@@ -49,6 +78,11 @@ func clampFPS(fps int) int {
 // messages (see Differ.Encode for the wire format). When nothing changed no
 // message is sent. Clients can adjust the rate mid-stream by sending
 // {"type":"fps","fps":N} and request a keyframe with {"type":"keyframe"}.
+//
+// With ?engine=1 the frames are the engine view (the concept space's
+// observation with its overlays, refreshed by a full observation when stale)
+// instead of the raw host screenshot; ?pixels=1 adds the pixels the probers
+// read, as in /concept-space/frame.
 func Handler(w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -57,10 +91,13 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	q := r.URL.Query()
 	fps := defaultFPS
-	if v, err := strconv.Atoi(r.URL.Query().Get("fps")); err == nil {
+	if v, err := strconv.Atoi(q.Get("fps")); err == nil {
 		fps = clampFPS(v)
 	}
+	engineView := q.Get("engine") == "1"
+	pixels := q.Get("pixels") == "1"
 
 	// The reader only decodes control messages; it also notices the client
 	// closing the connection.
@@ -107,7 +144,15 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 				differ.Reset()
 			}
 		case <-ticker.C:
-			img, err := screenshot.CaptureX11Screenshot()
+			var (
+				img image.Image
+				err error
+			)
+			if engineView {
+				img, err = engineViewFrame(r.Context(), pixels, engineFrameMaxAge(fps))
+			} else {
+				img, err = screenshot.CaptureX11Screenshot()
+			}
 			if err != nil {
 				// A broken display would otherwise log at the stream rate.
 				if time.Since(lastErrLog) >= 5*time.Second {

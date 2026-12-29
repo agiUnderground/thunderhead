@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CONFIG } from '../config';
-import { isEngineView, sessionFrameEndpoint, sessionFrameIntervalMs, subscribeEngineView } from '../engineView';
+import { isEngineView, isShowProbedPixels, sessionFrameEndpoint, sessionFrameIntervalMs, subscribeEngineView } from '../engineView';
 import { createSessionRecorder, formatRecordingTime } from '../recording';
 import type { RecordingInfo, RecordingUpload } from '../api';
 import type { SessionRecorder } from '../recording';
@@ -78,8 +78,10 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const [showImage, setShowImage] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   // Delta mode (WebSocket, changed tiles only): the session canvas replaces
-  // the screenshot image while the stream is live. Engine view still polls.
+  // the screenshot image while the stream is live. Engine view is a source
+  // of the same stream (the concept space's overlay instead of the screenshot).
   const [engineViewOn, setEngineViewOn] = useState(() => isEngineView());
+  const [showPixelsOn, setShowPixelsOn] = useState(() => isShowProbedPixels());
   const [deltaReady, setDeltaReady] = useState(false);
 
   // Cursor control: while on, the pointer over the session image is the
@@ -207,10 +209,9 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const onNetworkUpdateRef = useRef(onNetworkUpdate);
   onNetworkUpdateRef.current = onNetworkUpdate;
 
-  // The delta stream replaces full-screenshot polling only while the session
-  // is connected and delta mode is on; engine view still uses the polled
-  // concept-space frame.
-  const deltaActive = deltaMode && session.isConnected && !engineViewOn;
+  // The delta stream replaces polling while the session is connected and
+  // delta mode is on (in engine view it streams the engine's overlay frames).
+  const deltaActive = deltaMode && session.isConnected;
   const showCanvas = deltaActive && deltaReady;
   // Element currently showing the session (canvas in delta mode, image else).
   const frameSurface = (): FrameSurface | null => (showCanvas ? canvasRef.current : imgRef.current);
@@ -563,18 +564,19 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   }, [session.isConnected, session.ip, userAssistTaskId, deltaActive]);
 
   // Switching between the host screenshot and the engine view (or toggling the
-  // pixel overlay) restarts the stream with the other source and rate.
+  // pixel overlay) restarts the stream with the other source and rate. In
+  // delta mode the WebSocket below reconnects with the new source instead.
   useEffect(() => {
     setEngineViewOn(isEngineView());
+    setShowPixelsOn(isShowProbedPixels());
     return subscribeEngineView(() => {
-      const on = isEngineView();
-      setEngineViewOn(on);
+      setEngineViewOn(isEngineView());
+      setShowPixelsOn(isShowProbedPixels());
       if (session.videoInterval) {
         clearInterval(session.videoInterval);
         session.videoInterval = undefined;
       }
-      // Delta mode (when engine view is off) keeps using its WebSocket.
-      if (session.isConnected && !(deltaMode && !on)) startSessionVideo('screenshot');
+      if (session.isConnected && !deltaMode) startSessionVideo('screenshot');
     });
   }, [session.isConnected, deltaMode]);
 
@@ -648,7 +650,9 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   }, []);
 
   // Open the delta WebSocket while delta mode is on for this connected
-  // session. Nothing here runs in the default (full screenshot) mode.
+  // session. Nothing here runs in the default (full screenshot) mode. In
+  // engine view the stream sends the concept space's overlay frames instead
+  // of the raw screenshot (?engine=1, plus ?pixels=1 for the probed pixels).
   useEffect(() => {
     deltaReadyRef.current = false;
     setDeltaReady(false);
@@ -666,7 +670,12 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
     const connect = () => {
       if (cancelled) return;
-      const ws = new WebSocket(CONFIG.getWsUrl(session.ip, `/ws/video?fps=${selectedFpsRef.current}`));
+      let path = `/ws/video?fps=${selectedFpsRef.current}`;
+      if (engineViewOn) {
+        path += '&engine=1';
+        if (showPixelsOn) path += '&pixels=1';
+      }
+      const ws = new WebSocket(CONFIG.getWsUrl(session.ip, path));
       ws.binaryType = 'arraybuffer';
       deltaWsRef.current = ws;
 
@@ -708,7 +717,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       deltaWsRef.current = null;
       if (ws) ws.close();
     };
-  }, [deltaActive, session.ip, applyDeltaFrame]);
+  }, [deltaActive, session.ip, engineViewOn, showPixelsOn, applyDeltaFrame]);
 
   // The FPS selector doubles as the delta stream's capture rate.
   useEffect(() => {

@@ -603,8 +603,30 @@ func actionID(recs []EpisodeRecord) string {
 
 // Overlay renders the latest observation with every prober's evidence areas
 // outlined in its own color, the recognized concepts annotated (name and
-// posterior at their bounds), and (optionally) the pixels the probers read.
+// posterior at their bounds), and (optionally) the pixels the probers read,
+// as a JPEG (quality 70).
 func (s *Space) Overlay(withPixels bool) ([]byte, error) {
+	img, err := s.OverlayImage(withPixels)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ObserveNow runs one full observation of the host screen into the space and
+// stores it as the latest frame (the source of the live engine-view stream).
+func (s *Space) ObserveNow(ctx context.Context) error {
+	rn := NewRunner(RunnerDeps{Space: s, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, NoSentinel: true})
+	return rn.ObserveOnce(ctx, "")
+}
+
+// OverlayImage is Overlay without the JPEG encode: the full-resolution RGBA
+// frame (the delta video stream tiles and encodes it itself).
+func (s *Space) OverlayImage(withPixels bool) (*image.RGBA, error) {
 	obs := s.LatestFrame()
 	if obs == nil {
 		return nil, errors.New("no observation yet")
@@ -709,11 +731,7 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 		}
 	}
 	if len(items) == 0 {
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 70}); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		return dst, nil
 	}
 	// The bareness map: cells of the frame (24 px) that are bare desktop and
 	// not in a panel. A stack of labels lies only on bare cells — never on
@@ -951,11 +969,7 @@ func (s *Space) Overlay(withPixels bool) ([]byte, error) {
 
 		}
 	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 70}); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return dst, nil
 }
 
 // drawLabel writes a tagged label in the given rectangle (as large as its

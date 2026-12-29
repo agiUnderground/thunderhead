@@ -213,6 +213,12 @@ fieldset legend {
   margin-bottom: 4px;
 }
 
+.fps-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .delta-toggle {
   background: #15181c;
   border: 1px solid #2c313a;
@@ -237,16 +243,8 @@ fieldset legend {
   color: #ffffff;
 }
 
-.delta-toggle.paused {
-  opacity: 0.55;
-}
-
 /* Debug Button Styles */
 .debug-button {
-  position: absolute;
-  /* Sits on the fieldset's top border, clear of the FPS/Delta row. */
-  top: -6px;
-  right: 10px;
   width: 10px;
   height: 10px;
   background-color: black;
@@ -255,7 +253,7 @@ fieldset legend {
   cursor: pointer;
   padding: 0;
   margin: 0;
-  z-index: 1;
+  flex: none;
 }
 
 .debug-button:hover {

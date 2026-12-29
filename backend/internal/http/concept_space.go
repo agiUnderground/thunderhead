@@ -71,8 +71,7 @@ func ConceptSpaceGoroutinesHandler(w http.ResponseWriter, r *http.Request) {
 func refreshEngineFrame(w http.ResponseWriter, r *http.Request, s *conceptspace.Space) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	rn := conceptspace.NewRunner(conceptspace.RunnerDeps{Space: s, Capture: conceptspace.HostCapture, Cursor: conceptspace.HostCursor, Windows: conceptspace.HostWindows, NoSentinel: true})
-	_ = rn.ObserveOnce(ctx, "")
+	_ = s.ObserveNow(ctx)
 }
 func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

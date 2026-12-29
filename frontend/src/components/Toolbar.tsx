@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import ChatFieldset from './ChatFieldset';
 import TasksSection from './TasksSection';
 import { InventoryServer, ExecutionEngineOption } from '../api';
-import { isEngineView, subscribeEngineView } from '../engineView';
 import './Toolbar.css';
 
 interface ModelOption {
@@ -106,10 +105,6 @@ const Toolbar: React.FC<ToolbarProps> = ({
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [inventoryFilter, setInventoryFilter] = useState('');
   const inventoryDropdownRef = useRef<HTMLDivElement>(null);
-  // Engine view replaces the host screenshot with the concept-space frame,
-  // which is polled, so the delta stream is paused while it is on.
-  const [engineViewOn, setEngineViewOn] = useState(() => isEngineView());
-  useEffect(() => subscribeEngineView(() => setEngineViewOn(isEngineView())), []);
 
   // Close inventory dropdown when clicking outside
   useEffect(() => {
@@ -306,30 +301,26 @@ const Toolbar: React.FC<ToolbarProps> = ({
       <fieldset className="connection-fieldset">
         <legend>Connection</legend>
         
-        {/* Debug Button positioned at top right */}
-        <button className="debug-button" id="toggleButtonsBtn" title="Debug" onClick={handleDebugClick}></button>
-        
         {/* FPS Selection */}
         <div className="fps-selector" style={{marginBottom: '10px'}}>
           <div className="fps-title-row">
             <label style={{fontSize: '12px', color: '#6f6f6f'}}>FPS</label>
-            <button
-              type="button"
-              className={`delta-toggle ${deltaMode ? 'active' : ''} ${engineViewOn && deltaMode ? 'paused' : ''}`}
-              aria-pressed={deltaMode}
-              title={
-                engineViewOn
-                  ? deltaMode
-                    ? 'Delta mode is on but paused: Engine view streams the concept-space frame by polling'
-                    : 'Delta mode off (full screenshots). Engine view polls the concept-space frame while it is on'
-                  : deltaMode
+            <div className="fps-title-actions">
+              <button className="debug-button" id="toggleButtonsBtn" title="Debug" onClick={handleDebugClick}></button>
+              <button
+                type="button"
+                className={`delta-toggle ${deltaMode ? 'active' : ''}`}
+                aria-pressed={deltaMode}
+                title={
+                  deltaMode
                     ? 'Delta mode on: only changed screen tiles are sent (WebSocket) — click for full screenshots'
                     : 'Delta mode off: full screenshots are polled — click to send only changed screen tiles'
-              }
-              onClick={() => onDeltaModeChange?.(!deltaMode)}
-            >
-              Delta
-            </button>
+                }
+                onClick={() => onDeltaModeChange?.(!deltaMode)}
+              >
+                Delta
+              </button>
+            </div>
           </div>
           <div className="fps-buttons" style={{display: 'flex', gap: '4px', height: '20px'}}>
             {[1, 5, 10, 15, 30].map((fps) => (
