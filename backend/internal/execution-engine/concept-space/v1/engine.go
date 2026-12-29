@@ -76,11 +76,15 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// goals, preferences and constraints it states, what it refers to, and the
 	// appearance it describes (a soft prior for the visual probers).
 	frame := ParseSemantics(s.graph, request)
-	// "continue"/"resume"/"what's next": pick up the next goal left undone.
+	// "continue"/"resume": pick up the next goal left undone. The resumed
+	// goal becomes the parent of this task's goal, so finishing the task
+	// finishes it.
+	var resumedGoal *Goal
 	if isResumeRequest(request) {
-		if cmd, ok, msg := resumeRequest(s); ok {
+		if cmd, goal, ok, msg := resumeRequest(s); ok {
 			logf("resume %q read as %q (the next goal left undone)", request, cmd)
 			request = cmd
+			resumedGoal = goal
 			frame = ParseSemantics(s.graph, request)
 		} else {
 			return finishSemanticTask(s, task, deps, request, frame, msg)
@@ -112,6 +116,10 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	s.Memory().ApplySemantics(frame, task.ID, "")
 	hints := frame.Visual
 	taskGoal := taskGoalFor(s, task.ID, request, frame)
+	if resumedGoal != nil && taskGoal != nil {
+		// Finishing the resumed task finishes the goal it was resumed for.
+		s.Memory().UpdateGoal(taskGoal.ID, func(g *Goal) { g.ParentID = resumedGoal.ID })
+	}
 	// A request that is one calculation ("calculate 5 + 5", "what is 12 / 3",
 	// "press 4 + 4") is done on the calculator as a calculation — its keys,
 	// =, the result read from the display and shown — never as "press 5,

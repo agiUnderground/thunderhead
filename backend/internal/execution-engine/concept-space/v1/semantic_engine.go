@@ -109,13 +109,16 @@ func finishSemanticTask(s *Space, task *executionengine.Task, deps *executioneng
 // resumeRequest returns the command a "continue"/"resume" message stands
 // for: the command of the next goal left undone (marked in-progress). When
 // there is none, ok is false and msg says what the remembered goals are.
-func resumeRequest(s *Space) (cmd string, ok bool, msg string) {
+func resumeRequest(s *Space) (cmd string, goal *Goal, ok bool, msg string) {
 	m := s.Memory()
 	if g := m.ResumableGoal(s.graph); g != nil {
-		m.UpdateGoal(g.ID, func(gg *Goal) { gg.Status = GoalInProgress })
-		return g.Command, true, ""
+		updated := m.UpdateGoal(g.ID, func(gg *Goal) { gg.Status = GoalInProgress })
+		if updated == nil {
+			updated = g
+		}
+		return g.Command, updated, true, ""
 	}
-	return "", false, goalSummaryText(m)
+	return "", nil, false, goalSummaryText(m)
 }
 
 // goalSummaryText is the plain-text answer to "what are my goals?".

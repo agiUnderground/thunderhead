@@ -133,6 +133,25 @@ func TestResumableGoal(t *testing.T) {
 	}
 }
 
+func TestResumeRequestPicksGoalAndLinksIt(t *testing.T) {
+	s := newTestSpace(t)
+	s.Memory().ApplySemantics(ParseSemantics(s.Graph(), "remember to update the system later"), "t1", "")
+	// The reminder is a waiting short-term goal with a runnable command.
+	cmd, goal, ok, _ := resumeRequest(s)
+	if !ok || goal == nil || cmd == "" {
+		t.Fatalf("resumeRequest = %q %+v ok=%v", cmd, goal, ok)
+	}
+	if goal.Status != GoalInProgress {
+		t.Errorf("resumed goal status = %s, want in-progress", goal.Status)
+	}
+	// With nothing left to resume the message says what goals there are.
+	s2 := newTestSpace(t)
+	_, _, ok, msg := resumeRequest(s2)
+	if ok || !strings.Contains(msg, "No goals") {
+		t.Errorf("empty resume = ok=%v msg=%q", ok, msg)
+	}
+}
+
 func TestGoalPersistenceAndResumeAcrossRestart(t *testing.T) {
 	g := SeedGraph()
 	path := filepath.Join(t.TempDir(), "space.db")
