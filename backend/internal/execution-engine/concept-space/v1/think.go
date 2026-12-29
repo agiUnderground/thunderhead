@@ -1373,7 +1373,8 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		}
 		r.event("act", actOn, "", fmt.Sprintf("install with: %s", cmd))
 		r.s.Memory().RecordAction(actOn, res.ConceptName, "install: "+cmd)
-		err = r.deps.Actuator.RunSync(ctx, cmd)
+		r.subtask(3, fmt.Sprintf("Installing %s: %s", res.ConceptName, cmd), true, nil)
+		err = r.runSyncWithProgress(ctx, cmd, "installing "+res.ConceptName)
 		// A fresh container ships with an empty package index: the package
 		// manager answers "Unable to locate package" (or "no installation
 		// candidate"), which is not "this program does not exist" — the
@@ -1381,7 +1382,7 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		// install is tried once more.
 		if err != nil && looksLikeMissingIndex(err.Error()) && r.updatePackageIndex(ctx) {
 			r.event("act", actOn, "", "the package index was empty or stale: retrying after updating it")
-			err = r.deps.Actuator.RunSync(ctx, cmd)
+			err = r.runSyncWithProgress(ctx, cmd, "installing "+res.ConceptName)
 		}
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("%s: %v", cmd, err))
@@ -1397,6 +1398,32 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		notes = append(notes, "no way to install it is known for this computer")
 	}
 	return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", res.ConceptName, strings.Join(notes, "; ")))
+}
+
+// runSyncWithProgress runs a command that may take a while (a package
+// install: a fresh container downloads a browser and its dependencies) and
+// reports every few seconds that it is still going — a silent minute looks
+// like a task that is stuck.
+func (r *Runner) runSyncWithProgress(ctx context.Context, cmd, what string) error {
+	type result struct{ err error }
+	done := make(chan result, 1)
+	go func() { done <- result{r.deps.Actuator.RunSync(ctx, cmd)} }()
+	start := time.Now()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case res := <-done:
+			return res.err
+		case <-tick.C:
+			el := int(time.Since(start).Seconds())
+			r.event("act", "act.install", "", fmt.Sprintf("%s: %s still running (%ds)…", what, cmd, el))
+			r.subtask(3, fmt.Sprintf("%s (%ds)…", what, el), true, nil)
+			r.emit(false)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // looksLikeMissingIndex reports whether a package manager's failure is
