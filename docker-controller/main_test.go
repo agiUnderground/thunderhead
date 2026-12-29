@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestTemplateEnvDropsControllerCredentials(t *testing.T) {
 func TestChooseImagePrefersRunningImage(t *testing.T) {
 	src := &containerInspect{
 		Image:  "sha256:old",
-		Config: containerConfig{Image: "useless-agent-backend"},
+		Config: containerConfig{Image: "thunderhead-backend"},
 	}
 
 	got, err := chooseImage(src, func(ref string) bool { return true })
@@ -131,13 +132,13 @@ func TestChooseImagePrefersRunningImage(t *testing.T) {
 func TestChooseImageFallsBackToReference(t *testing.T) {
 	src := &containerInspect{
 		Image:  "sha256:old",
-		Config: containerConfig{Image: "useless-agent-backend"},
+		Config: containerConfig{Image: "thunderhead-backend"},
 	}
 
 	got, err := chooseImage(src, func(ref string) bool {
-		return ref == "useless-agent-backend"
+		return ref == "thunderhead-backend"
 	})
-	if err != nil || got != "useless-agent-backend" {
+	if err != nil || got != "thunderhead-backend" {
 		t.Fatalf("chooseImage = %q, %v; want the rebuilt image reference", got, err)
 	}
 }
@@ -162,5 +163,72 @@ func TestSharedBinds(t *testing.T) {
 	src.Config.Env = nil
 	if got := sharedBinds(src); len(got) != 0 {
 		t.Fatalf("without SHARED_MOUNTS nothing is shared, got %q", got)
+	}
+}
+
+// A copy from another image of the app (the KDE build) must run with that
+// image's own entrypoint and config: the template's entrypoint need not exist
+// in it (the dev backend starts /app/dev-entry.sh; the KDE image /app/start.sh).
+func TestRuntimeConfigUsesTargetImageForAnotherImage(t *testing.T) {
+	src := &containerInspect{
+		Image:  "sha256:dev",
+		Config: containerConfig{Entrypoint: []string{"/app/dev-entry.sh"}, WorkingDir: "/app", User: "root"},
+	}
+	inspect := func(ref string) (imageRuntimeConfig, error) {
+		if ref != "thunderhead-backend-kde:latest" {
+			t.Fatalf("unexpected image %q", ref)
+		}
+		return imageRuntimeConfig{Entrypoint: []string{"/app/start.sh"}, Cmd: []string{"--x"}, WorkingDir: "/app", User: "kde"}, nil
+	}
+	ep, cmd, wd, user := runtimeConfig(src, "thunderhead-backend-kde:latest", inspect)
+	if len(ep) != 1 || ep[0] != "/app/start.sh" || len(cmd) != 1 || cmd[0] != "--x" || wd != "/app" || user != "kde" {
+		t.Fatalf("runtimeConfig = %v %v %q %q; want the target image's config", ep, cmd, wd, user)
+	}
+}
+
+// The same image the template runs on keeps the template's config (compose
+// may override entrypoint, command, user or workdir).
+func TestRuntimeConfigKeepsTemplateConfigForItsOwnImage(t *testing.T) {
+	src := &containerInspect{
+		Image:  "sha256:dev",
+		Config: containerConfig{Entrypoint: []string{"/bin/sh"}, Cmd: []string{"echo", "hi"}, WorkingDir: "/w", User: "1000"},
+	}
+	inspect := func(string) (imageRuntimeConfig, error) {
+		t.Fatal("the image must not be inspected when the copy runs the template's own image")
+		return imageRuntimeConfig{}, nil
+	}
+	ep, cmd, wd, user := runtimeConfig(src, "sha256:dev", inspect)
+	if len(ep) != 1 || ep[0] != "/bin/sh" || len(cmd) != 2 || wd != "/w" || user != "1000" {
+		t.Fatalf("runtimeConfig = %v %v %q %q; want the template's config", ep, cmd, wd, user)
+	}
+}
+
+// An image that cannot be inspected falls back to the template's config.
+func TestRuntimeConfigFallsBackWhenInspectFails(t *testing.T) {
+	src := &containerInspect{
+		Image:  "sha256:old",
+		Config: containerConfig{Entrypoint: []string{"/app/dev-entry.sh"}},
+	}
+	ep, _, _, _ := runtimeConfig(src, "thunderhead-backend:latest", func(string) (imageRuntimeConfig, error) {
+		return imageRuntimeConfig{}, errors.New("not found")
+	})
+	if len(ep) != 1 || ep[0] != "/app/dev-entry.sh" {
+		t.Fatalf("entrypoint = %v; want the template fallback", ep)
+	}
+}
+
+// Images built before the rename still carry the old label keys; their recipe
+// and base must be read as if they had the new names.
+func TestLegacyLabelFallback(t *testing.T) {
+	old := map[string]string{"uagent.kde-recipe": "abc", "uagent.base": "sha256:1"}
+	if imageRecipe(old) != "abc" {
+		t.Fatalf("imageRecipe = %q; want the legacy recipe", imageRecipe(old))
+	}
+	if labelOr(old, baseLabel, legacyBaseLabel) != "sha256:1" {
+		t.Fatalf("labelOr = %q; want the legacy base", labelOr(old, baseLabel, legacyBaseLabel))
+	}
+	cur := map[string]string{recipeLabel: "def", baseLabel: "sha256:2"}
+	if imageRecipe(cur) != "def" || labelOr(cur, baseLabel, legacyBaseLabel) != "sha256:2" {
+		t.Fatalf("current labels must win over legacy ones")
 	}
 }

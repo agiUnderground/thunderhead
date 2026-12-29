@@ -9,7 +9,7 @@ import (
 
 	"github.com/BurntSushi/xgb"
 	"github.com/BurntSushi/xgb/xproto"
-	"useless-agent/internal/xconn"
+	"thunderhead/internal/xconn"
 )
 
 // X11WindowInfo represents comprehensive window information from X11

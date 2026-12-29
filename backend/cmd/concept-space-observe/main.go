@@ -9,8 +9,8 @@ import (
 	"os"
 	"image"
 
-	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
-	"useless-agent/internal/screenshot"
+	conceptspace "thunderhead/internal/execution-engine/concept-space/v1"
+	"thunderhead/internal/screenshot"
 )
 
 func main() {

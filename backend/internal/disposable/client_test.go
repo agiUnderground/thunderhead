@@ -65,7 +65,7 @@ func TestClientCreateSendsConfig(t *testing.T) {
 			t.Error("missing Authorization header")
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"abc","name":"uagent-disp-1","ip":"172.18.0.4"}`))
+		_, _ = w.Write([]byte(`{"id":"abc","name":"thunderhead-disp-1","ip":"172.18.0.4"}`))
 	}))
 	defer server.Close()
 
@@ -76,7 +76,7 @@ func TestClientCreateSendsConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if got.IP != "172.18.0.4" || got.Name != "uagent-disp-1" {
+	if got.IP != "172.18.0.4" || got.Name != "thunderhead-disp-1" {
 		t.Fatalf("unexpected container %+v", got)
 	}
 	if sentOwner != "user-1" {

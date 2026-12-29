@@ -2,7 +2,7 @@ services:
   backend:
     # Built with ./build.sh (plain docker build — compose's bake/provenance
     # step stalls on this host). Rebuild by running ./build.sh.
-    image: useless-agent-backend:latest
+    image: thunderhead-backend:latest
     # No CPU or memory limit is set on purpose: the backend (and the desktop
     # it runs) gets every core and all the RAM of the host. /dev/shm is
     # enlarged for X11/KDE apps (Docker's default 64 MiB starves them).
@@ -28,12 +28,12 @@ services:
       # from the controller-token volume; CONTROLLER_TOKEN overrides it.
       - CONTROLLER_URL=http://docker-controller:8090
       - CONTROLLER_TOKEN=${CONTROLLER_TOKEN:-}
-      - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/uagent-controller/token}
+      - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/thunderhead-controller/token}
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix
       - ./data:/data
       # Shared secret with docker-controller for disposable containers.
-      - controller-token:/run/uagent-controller:ro
+      - controller-token:/run/thunderhead-controller:ro
     ports:
       - "8080:8080"
     depends_on:
@@ -51,15 +51,15 @@ services:
   # dropped. To run it as another user instead, set CONTROLLER_UID, CONTROLLER_GID
   # and DOCKER_GID (the id of the group that owns /var/run/docker.sock).
   docker-controller:
-    image: useless-agent-docker-controller:latest
+    image: thunderhead-docker-controller:latest
     environment:
       - CONTROLLER_TOKEN=${CONTROLLER_TOKEN:-}
-      - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/uagent-controller/token}
+      - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/thunderhead-controller/token}
       - SOURCE_SERVICE=backend
     dns: *dns
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - controller-token:/run/uagent-controller
+      - controller-token:/run/thunderhead-controller
     user: "${CONTROLLER_UID:-0}:${CONTROLLER_GID:-0}"
     group_add:
       - "${DOCKER_GID:-0}"

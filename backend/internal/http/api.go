@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"useless-agent/internal/config"
-	"useless-agent/internal/db"
-	"useless-agent/internal/disposable"
+	"thunderhead/internal/config"
+	"thunderhead/internal/db"
+	"thunderhead/internal/disposable"
 )
 
 const authCookieName = "ua_session"
@@ -539,17 +539,24 @@ func DisposableCreateHandler(w http.ResponseWriter, r *http.Request) {
 	case "kde", "plasma", "kde plasma":
 		image = os.Getenv("KDE_IMAGE_TAG")
 		if image == "" {
-			image = "useless-agent-backend-kde:latest" // built by the controller on demand
+			image = "thunderhead-backend-kde:latest" // built by the controller on demand
 		}
 	}
 
 	c, err := disposables.Create(r.Context(), user.ID, seed, image)
 	if err != nil {
+		// 503 from the controller: the image is still being built — the
+		// message says so and is shown as-is.
+		var se *disposable.StatusError
+		if errors.As(err, &se) && se.Code == http.StatusServiceUnavailable {
+			writeJSONError(w, http.StatusServiceUnavailable, se.Msg)
+			return
+		}
 		writeJSONError(w, http.StatusBadGateway, "Could not create container: "+err.Error())
 		return
 	}
 
-	name := strings.TrimPrefix(c.Name, "uagent-disp-")
+	name := strings.TrimPrefix(c.Name, "thunderhead-disp-")
 	srv, err := db.CreateDisposableInventoryServer(
 		user.ID,
 		"disposable-"+name,

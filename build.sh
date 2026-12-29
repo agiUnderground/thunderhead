@@ -7,10 +7,10 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 export COMPOSE_BAKE=false
 
 # docker-controller: tiny Go image.
-docker build -t useless-agent-docker-controller:latest ./docker-controller
+docker build -t thunderhead-docker-controller:latest ./docker-controller
 
 # backend: the dev stage builds and runs from the mounted source.
-docker build --target dev -t useless-agent-backend:latest ./backend
+docker build --target dev -t thunderhead-backend:latest ./backend
 
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build backend frontend docker-controller
 echo "done — backend on :8080, frontend on :3001"

@@ -54,6 +54,7 @@ code {
   transition: all 0.3s ease;
   min-width: 250px;
   max-width: 500px;
+  cursor: pointer;
 }
 
 .toast.error {

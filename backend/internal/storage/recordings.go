@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"useless-agent/internal/config"
+	"thunderhead/internal/config"
 )
 
 // recordingsDirName is the sub-directory of the artifacts directory where

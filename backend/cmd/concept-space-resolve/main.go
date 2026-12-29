@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
+	conceptspace "thunderhead/internal/execution-engine/concept-space/v1"
 )
 
 var plans = os.Getenv("PLANS") != ""

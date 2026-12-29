@@ -5,7 +5,7 @@ import (
 	"log"
 	"sync"
 
-	"useless-agent/internal/websocket"
+	"thunderhead/internal/websocket"
 )
 
 // Token tracking globals

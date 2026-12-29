@@ -10,7 +10,7 @@ import (
 
 	"github.com/BurntSushi/xgb"
 	"github.com/BurntSushi/xgb/xproto"
-	"useless-agent/internal/xconn"
+	"thunderhead/internal/xconn"
 )
 
 // x11Window is the compact description of a mapped X11 window used by the

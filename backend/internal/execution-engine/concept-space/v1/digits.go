@@ -16,7 +16,7 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 
-	"useless-agent/internal/config"
+	"thunderhead/internal/config"
 )
 
 // Digits are read the way the concept space reads everything: a glyph is cut

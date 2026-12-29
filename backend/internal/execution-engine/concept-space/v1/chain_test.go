@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	executionengine "useless-agent/internal/execution-engine"
+	executionengine "thunderhead/internal/execution-engine"
 )
 
 // The chain of tasks is reported as one task: the per-clause runners' status

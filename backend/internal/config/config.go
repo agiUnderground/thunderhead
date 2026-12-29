@@ -214,9 +214,9 @@ func LoadConfig() error {
 	rt.loggingEnabled = *SessionLogs
 
 	// Auto-bootstrap data directory (logs, artifacts, starter config.json) only if
-	// explicitly configured or running inside a useless-agent directory. Never overwrites existing data.
+	// explicitly configured or running inside the project directory (thunderhead, or useless-agent before the rename). Never overwrites existing data.
 	defaultCfgPath := filepath.Join(dataDir, "config.json")
-	canBootstrap := explicitDataDir || isInsideUselessAgentDir()
+	canBootstrap := explicitDataDir || isInsideProjectDir()
 
 	// Determine config file path
 	cfgPath := *ConfigPath
@@ -499,16 +499,17 @@ func GetArtifactsDir() string {
 	return rt.artifactsDir
 }
 
-// isInsideUselessAgentDir returns true if the current working directory is
-// named "useless-agent" or is a subdirectory inside a "useless-agent" directory.
-func isInsideUselessAgentDir() bool {
+// isInsideProjectDir returns true if the current working directory is the
+// project directory (named "thunderhead", or "useless-agent" before the
+// rename) or a subdirectory inside it.
+func isInsideProjectDir() bool {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return false
 	}
 	parts := strings.Split(filepath.Clean(cwd), string(filepath.Separator))
 	for _, part := range parts {
-		if part == "useless-agent" {
+		if part == "thunderhead" || part == "useless-agent" {
 			return true
 		}
 	}

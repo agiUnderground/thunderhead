@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"useless-agent/internal/config"
+	"thunderhead/internal/config"
 )
 
 // Config holds the engine's tunables.

@@ -9,17 +9,17 @@ import (
 	"sync"
 	"time"
 
-	actionpkg "useless-agent/internal/action"
-	"useless-agent/internal/config"
-	executionengine "useless-agent/internal/execution-engine"
-	_ "useless-agent/internal/execution-engine/concept-space/v1" // register the Concept space engine
-	"useless-agent/internal/llm"
-	"useless-agent/internal/mouse"
-	"useless-agent/internal/screenshot"
-	"useless-agent/internal/storage"
-	"useless-agent/internal/token"
-	"useless-agent/internal/websocket"
-	"useless-agent/pkg/x11"
+	actionpkg "thunderhead/internal/action"
+	"thunderhead/internal/config"
+	executionengine "thunderhead/internal/execution-engine"
+	_ "thunderhead/internal/execution-engine/concept-space/v1" // register the Concept space engine
+	"thunderhead/internal/llm"
+	"thunderhead/internal/mouse"
+	"thunderhead/internal/screenshot"
+	"thunderhead/internal/storage"
+	"thunderhead/internal/token"
+	"thunderhead/internal/websocket"
+	"thunderhead/pkg/x11"
 )
 
 // Task status constants.

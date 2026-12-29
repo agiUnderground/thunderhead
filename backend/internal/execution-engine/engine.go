@@ -13,7 +13,7 @@ import (
 	"context"
 	"image"
 
-	"useless-agent/internal/llm"
+	"thunderhead/internal/llm"
 )
 
 // Task statuses recognized by the host. Every run must end in one of the

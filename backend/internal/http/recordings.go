@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"useless-agent/internal/storage"
+	"thunderhead/internal/storage"
 )
 
 // maxRecordingUploadBytes caps a single recording upload (2 GiB).

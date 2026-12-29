@@ -264,6 +264,13 @@ const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         </header>
 
+        {disposableAvailable && disposableDesktop === 'kde' && (
+          <p className="inventory-disposable-hint">
+            The first KDE container builds the Plasma desktop image in the background — this can take several
+            minutes, once. Later KDE containers start in about a second.
+          </p>
+        )}
+
         {/* Errors from create/destroy happen with the form closed; show them here. */}
         {error && !showForm && (
           <div className="inventory-error inventory-error-banner" role="alert">

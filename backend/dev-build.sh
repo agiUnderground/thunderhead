@@ -25,7 +25,7 @@ build() {
     touch "$STAMP"
     attempt=0
     while true; do
-        if go build -ldflags "-X useless-agent/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)" -o "$OUT.tmp" ./cmd/server 2>&1; then
+        if go build -ldflags "-X thunderhead/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)" -o "$OUT.tmp" ./cmd/server 2>&1; then
             mv -f "$OUT.tmp" "$OUT"
             echo "[dev] build ok"
             break

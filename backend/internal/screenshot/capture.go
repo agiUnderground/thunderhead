@@ -6,11 +6,11 @@ import (
 	"image/color"
 	"image/png"
 	"os"
-	"useless-agent/internal/config"
+	"thunderhead/internal/config"
 
 	"github.com/BurntSushi/xgb"
 	"github.com/BurntSushi/xgb/xproto"
-	"useless-agent/internal/xconn"
+	"thunderhead/internal/xconn"
 )
 
 // SuppressXGBLogs suppresses XGB logs

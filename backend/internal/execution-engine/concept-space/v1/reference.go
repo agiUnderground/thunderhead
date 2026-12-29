@@ -10,7 +10,7 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 
-	"useless-agent/internal/config"
+	"thunderhead/internal/config"
 )
 
 // ---- Reference glyphs ------------------------------------------------------------

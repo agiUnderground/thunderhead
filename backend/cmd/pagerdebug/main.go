@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
-	"useless-agent/internal/config"
-	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
+	"thunderhead/internal/config"
+	conceptspace "thunderhead/internal/execution-engine/concept-space/v1"
 )
 
 func main() {

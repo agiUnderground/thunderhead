@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	executionengine "useless-agent/internal/execution-engine"
+	executionengine "thunderhead/internal/execution-engine"
 
-	"useless-agent/internal/llm"
+	"thunderhead/internal/llm"
 )
 
 // Thinking about a task before acting: is it realistic, is it critical,

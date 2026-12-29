@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"useless-agent/internal/llm"
+	"thunderhead/internal/llm"
 )
 
 // wordSplit keeps key combinations such as "ctrl+c" in one token.

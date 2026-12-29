@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	executionengine "useless-agent/internal/execution-engine"
+	executionengine "thunderhead/internal/execution-engine"
 )
 
 // newTestSpace builds an in-memory space.

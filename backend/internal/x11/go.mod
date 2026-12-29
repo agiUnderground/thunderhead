@@ -1,4 +1,4 @@
-module useless-agent/pkg/x11
+module thunderhead/pkg/x11
 
 go 1.27.4
 

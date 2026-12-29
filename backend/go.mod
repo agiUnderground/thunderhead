@@ -1,4 +1,4 @@
-module useless-agent
+module thunderhead
 
 go 1.27.4
 
@@ -50,9 +50,9 @@ require (
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.49.0
 	modernc.org/sqlite v1.64.0
-	useless-agent/pkg/x11 v1.0.0
+	thunderhead/pkg/x11 v1.0.0
 )
 
-replace useless-agent/pkg/x11 => ./internal/x11
+replace thunderhead/pkg/x11 => ./internal/x11
 
 replace internal/vision => ./internal/vision

@@ -17,7 +17,7 @@ import (
 
 // DefaultTokenFile is where docker-controller keeps the shared token it
 // generates. Both services mount it as a volume in docker-compose.yml.
-const DefaultTokenFile = "/run/uagent-controller/token"
+const DefaultTokenFile = "/run/thunderhead-controller/token"
 
 // Client is an authenticated HTTP client for the docker-controller.
 type Client struct {

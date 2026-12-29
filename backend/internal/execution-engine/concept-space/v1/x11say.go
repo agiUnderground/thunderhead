@@ -13,8 +13,8 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 
-	"useless-agent/internal/config"
-	"useless-agent/internal/xconn"
+	"thunderhead/internal/config"
+	"thunderhead/internal/xconn"
 )
 
 // ---- Message box on the desktop ----------------------------------------------

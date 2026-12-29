@@ -15,15 +15,15 @@ import (
 	"strconv"
 	"strings"
 
-	"useless-agent/internal/buildinfo"
-	"useless-agent/internal/config"
-	executionengine "useless-agent/internal/execution-engine"
-	"useless-agent/internal/image"
-	"useless-agent/internal/screenshot"
-	"useless-agent/internal/storage"
-	"useless-agent/internal/task"
-	"useless-agent/internal/websocket"
-	"useless-agent/pkg/x11"
+	"thunderhead/internal/buildinfo"
+	"thunderhead/internal/config"
+	executionengine "thunderhead/internal/execution-engine"
+	"thunderhead/internal/image"
+	"thunderhead/internal/screenshot"
+	"thunderhead/internal/storage"
+	"thunderhead/internal/task"
+	"thunderhead/internal/websocket"
+	"thunderhead/pkg/x11"
 )
 
 // ScreenshotHandler handles screenshot requests

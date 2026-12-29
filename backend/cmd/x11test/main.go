@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"useless-agent/internal/config"
-	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
-	"useless-agent/internal/xconn"
+	"thunderhead/internal/config"
+	conceptspace "thunderhead/internal/execution-engine/concept-space/v1"
+	"thunderhead/internal/xconn"
 
 	"github.com/BurntSushi/xgb"
 	"github.com/BurntSushi/xgb/xproto"

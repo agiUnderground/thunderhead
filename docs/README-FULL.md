@@ -17,7 +17,7 @@
 
 **Environment:** `Linux + X11` only. Any desktop environment or window manager on an X11 display works (a headless Xvfb display too).
 
-> The project was renamed from *useless-agent*: the Go module (`useless-agent`), the Docker image names (`useless-agent-*`) and the database files (`useless-agent.db`) still use the old name.
+> The project was renamed from *useless-agent*: the code, module, Docker images, labels and database file now use the Thunderhead name. Only compatibility with old data remains — a legacy `useless-agent.db` in the data directory (and old `useless-agent-*` Docker images or `uagent.disposable` containers) is renamed/migrated or cleaned up on startup.
 
 ## Supported LLM providers and models
 
@@ -54,7 +54,7 @@ Models tagged `FREE` in the model picker are free by their model ID only (OpenRo
 * **Question & answer** — the engine can answer questions about the screen ("what time does the clock show?", "how many windows are open?") and shows the answer on the screen in an auto-dismissing message box.
 * **Per-session recording** — the `Rec` button records the session stream at exactly the session's FPS; finished videos are saved as `data/artifacts/session-recording/<start-time>_<session-ip>.webm`.
 * **Kill switch** — cancels every queued and running task across all workspaces.
-* **Accounts & persistence** — local register/login; workspaces, inventory, preferences and task history live in SQLite (`data/useless-agent.db`), learned concepts in `data/concept-space.db`.
+* **Accounts & persistence** — local register/login; workspaces, inventory, preferences and task history live in SQLite (`data/thunderhead.db`), learned concepts in `data/concept-space.db`.
 * **Model picker** — providers, thinking levels, `FREE` badges and starred favorites.
 * **Versions in the UI** — the frontend and backend print `v<release>.<UTC build time>` under the chat header, so a live update is visible.
 
@@ -123,7 +123,7 @@ Then build from `backend/`:
 ```bash
 cd backend
 go build -trimpath \
-  -ldflags="-s -w -X 'useless-agent/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)'" \
+  -ldflags="-s -w -X 'thunderhead/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)'" \
   -o thunderhead ./cmd/server
 ```
 
@@ -208,7 +208,7 @@ CLI flags (`--provider`, `--key`, `--model`, `--base-url`) remain supported and 
 | Path | Contents |
 | --- | --- |
 | `config.json` | Providers, API keys, default model |
-| `useless-agent.db` | SQLite: users, workspaces, inventory, preferences |
+| `thunderhead.db` | SQLite: users, workspaces, inventory, preferences (a legacy `useless-agent.db` is migrated on startup) |
 | `concept-space.db` | SQLite: learned concepts, weights, prototypes, prober scores |
 | `concept-space/samples/` | Teaching samples (PNG + `labels.json`) |
 | `logs/` | Session logs |
@@ -247,7 +247,7 @@ The video stream and everything else (except the LLM API queries) are not encryp
 * **Can I use a local model?** Yes. Set the provider's `baseUrl` in `config.json` (or pass `--base-url`) to any OpenAI-compatible endpoint, e.g. `http://127.0.0.1:11434/v1`.
 * **Does the engine need an LLM at all?** No — it can run without provider credentials. It resolves, plans and verifies locally and consults an LLM only as a fallback for knowledge it lacks or for requests it cannot map. If it does ask a model, a text-only one is enough — no vision model.
 * **Does it need Tesseract or any OCR package?** No. It was removed; text is read from pixels via geometric letter forms and entropy.
-* **Where does the name *useless-agent* still appear?** In the Go module path, Docker image names (`useless-agent-*`), the database files and some code paths.
+* **Where does the name *useless-agent* still appear?** Only in compatibility for old installs (a legacy `useless-agent.db` is renamed to `thunderhead.db` on startup; old disposable containers labeled `uagent.disposable` are purged) and in the changelog.
 
 ## Demos
 

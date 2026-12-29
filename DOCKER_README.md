@@ -1,6 +1,6 @@
 # Docker Setup for Thunderhead
 
-This document explains how to build and run Thunderhead using Docker. Command examples keep the historical `useless-agent` image and container names (the images are still built under them).
+This document explains how to build and run Thunderhead using Docker.
 
 ## Prerequisites
 
@@ -30,22 +30,22 @@ This document explains how to build and run Thunderhead using Docker. Command ex
 
 1. Build the image:
    ```bash
-   docker build -t useless-agent .
+   docker build -t thunderhead-backend ./backend
    ```
 
 2. Run the container:
    ```bash
    docker run -d \
-     --name useless-agent-server \
+     --name thunderhead-server \
      -p 8080:8080 \
      -e PROVIDER=deepseek \
      -e BASE_URL=https://api.deepseek.com/v1 \
      -e API_KEY=your_actual_api_key_here \
      -e MODEL=deepseek-flash \
-     -e IP=0.0.0.0 \
+     -e BIND_IP=0.0.0.0 \
      -e PORT=8080 \
      -e DISPLAY=:1 \
-     useless-agent
+     thunderhead-backend
    ```
 
 ## Configuration
@@ -61,7 +61,7 @@ The container can be configured using the following environment variables:
 
 ### Server Configuration
 
-- `IP`: The IP address to bind to (default: `0.0.0.0`)
+- `BIND_IP`: The IP address to bind to (default: `127.0.0.1`)
 - `PORT`: The port to listen on (default: `8080`)
 - `DISPLAY`: The X11 display (default: `:2` in Docker Compose, `:1` standalone)
 
@@ -81,10 +81,10 @@ To get the IP address of the running container:
 
 ```bash
 # Method 1: Using docker inspect
-docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' useless-agent-server
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' thunderhead-server
 
 # Method 2: Using docker exec
-docker exec useless-agent-server hostname -I
+docker exec thunderhead-server hostname -I
 
 # Method 3: If running on Docker Desktop (Mac/Windows), use localhost
 # The container is accessible via localhost:8080
@@ -140,14 +140,14 @@ Disposables are created directly through the Docker API, not as Compose services
 `docker compose ps` does not list them. Use:
 
 ```bash
-docker ps --filter label=uagent.disposable=true
+docker ps --filter label=thunderhead.disposable=true
 ```
 
-They are named `uagent-disp-<id>`. Containers whose inventory entry was lost (for
+They are named `thunderhead-disp-<id>`. Containers whose inventory entry was lost (for
 example a deleted user account) can be removed with:
 
 ```bash
-docker ps -q --filter label=uagent.disposable=true | xargs -r docker rm -f
+docker ps -q --filter label=thunderhead.disposable=true | xargs -r docker rm -f
 ```
 
 ### Security
@@ -164,91 +164,91 @@ socket is still equivalent to root on the host, so treat that service as privile
 
 ```bash
 docker run -d \
-  --name useless-agent-server \
+  --name thunderhead-server \
   -p 8080:8080 \
   -e PROVIDER=deepseek \
   -e BASE_URL=https://api.deepseek.com/v1 \
   -e API_KEY=your_deepseek_api_key \
   -e MODEL=deepseek-flash \
-  useless-agent
+  thunderhead-backend
 ```
 
 ### Using Z.AI
 
 ```bash
 docker run -d \
-  --name useless-agent-server \
+  --name thunderhead-server \
   -p 8080:8080 \
   -e PROVIDER=zai \
   -e BASE_URL=https://api.z.ai/api/paas/v4 \
   -e API_KEY=your_zai_api_key \
   -e MODEL=glm-5.3-flash \
-  useless-agent
+  thunderhead-backend
 ```
 
 ### Using Google Gemini
 
 ```bash
 docker run -d \
-  --name useless-agent-server \
+  --name thunderhead-server \
   -p 8080:8080 \
   -e PROVIDER=gemini \
   -e BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/ \
   -e API_KEY=your_gemini_api_key \
   -e MODEL=gemini-4-neon \
-  useless-agent
+  thunderhead-backend
 ```
 
 ### Using OpenAI
 
 ```bash
 docker run -d \
-  --name useless-agent-server \
+  --name thunderhead-server \
   -p 8080:8080 \
   -e PROVIDER=openai \
   -e BASE_URL=https://api.openai.com/v1 \
   -e API_KEY=your_openai_api_key \
   -e MODEL=gpt-6.2-sol \
-  useless-agent
+  thunderhead-backend
 ```
 
 ### Using Anthropic
 
 ```bash
 docker run -d \
-  --name useless-agent-server \
+  --name thunderhead-server \
   -p 8080:8080 \
   -e PROVIDER=anthropic \
   -e BASE_URL=https://api.anthropic.com/v1/ \
   -e API_KEY=your_anthropic_api_key \
   -e MODEL=claude-sonnet-5-5 \
-  useless-agent
+  thunderhead-backend
 ```
 
 ### Using Qwen.AI
 
 ```bash
 docker run -d \
-  --name useless-agent-server \
+  --name thunderhead-server \
   -p 8080:8080 \
   -e PROVIDER=qwen \
   -e BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1 \
   -e API_KEY=your_qwen_api_key \
   -e MODEL=qwen4-max \
-  useless-agent
+  thunderhead-backend
 ```
 
 ### Using MiniMax
 
 ```bash
 docker run -d \
-  --name useless-agent-server \
+  --name thunderhead-server \
   -p 8080:8080 \
   -e PROVIDER=minimax \
   -e BASE_URL=https://api.minimax.io/v1 \
   -e API_KEY=your_minimax_api_key \
   -e MODEL=MiniMax-M3.1-Flash \
-  useless-agent
+  thunderhead-backend
 ```
 
 ## Troubleshooting
@@ -258,7 +258,7 @@ docker run -d \
 To view the logs of the running container:
 
 ```bash
-docker logs useless-agent-server
+docker logs thunderhead-server
 ```
 
 Or with Docker Compose:
@@ -272,7 +272,7 @@ docker compose logs -f
 To stop the container:
 
 ```bash
-docker stop useless-agent-server
+docker stop thunderhead-server
 ```
 
 Or with Docker Compose:
@@ -292,7 +292,7 @@ docker compose build --no-cache
 Or with Docker:
 
 ```bash
-docker build --no-cache -t useless-agent .
+docker build --no-cache -t thunderhead-backend ./backend
 ```
 
 ## Notes

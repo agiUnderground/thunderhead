@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"useless-agent/internal/storage"
+	"thunderhead/internal/storage"
 )
 
 var upgrader = websocket.Upgrader{

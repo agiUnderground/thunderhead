@@ -1,4 +1,4 @@
-// uagent docker-controller: the only service allowed to talk to Docker.
+// thunderhead docker-controller: the only service allowed to talk to Docker.
 //
 // It exposes a deliberately tiny API: create a disposable copy of the
 // backend container, and destroy one by id. Callers may choose another image of the same app (a backend built with another desktop),
@@ -15,6 +15,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -38,13 +39,17 @@ import (
 )
 
 const (
-	labelManaged     = "uagent.disposable"
-	labelOwner       = "uagent.owner"
-	labelComposeSvc  = "com.docker.compose.service"
-	namePrefix       = "uagent-disp-"
-	pidsLimit        = 4096 // processes of a whole desktop session; no fork bomb, no starvation
-	socketPath       = "/var/run/docker.sock"
-	tokenFileDefault = "/run/uagent-controller/token"
+	labelManaged = "thunderhead.disposable"
+	labelOwner   = "thunderhead.owner"
+	// legacyManagedLabel is what controllers before the rename set: leftovers
+	// of a previous session may still carry it, so they are purged, listed
+	// and deletable like the current ones.
+	legacyManagedLabel = "uagent.disposable"
+	labelComposeSvc    = "com.docker.compose.service"
+	namePrefix         = "thunderhead-disp-"
+	pidsLimit          = 4096 // processes of a whole desktop session; no fork bomb, no starvation
+	socketPath         = "/var/run/docker.sock"
+	tokenFileDefault   = "/run/thunderhead-controller/token"
 	// maxConfigBytes bounds the config.json a caller may seed into a copy.
 	maxConfigBytes = 1 << 20
 	configFileName = "config.json"
@@ -55,19 +60,29 @@ var (
 	errBadRequest = errors.New("bad request")
 	errNotFound   = errors.New("not found")
 
-	errUnauth     = errors.New("unauthorized")
-	containerIDRe = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
-	token         = os.Getenv("CONTROLLER_TOKEN")
-	tokenFile     = envOr("CONTROLLER_TOKEN_FILE", tokenFileDefault)
-	sourceService = envOr("SOURCE_SERVICE", "backend")
+	errUnauth            = errors.New("unauthorized")
+	containerIDRe        = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
+	token                = os.Getenv("CONTROLLER_TOKEN")
+	tokenFile            = envOr("CONTROLLER_TOKEN_FILE", tokenFileDefault)
+	sourceService        = envOr("SOURCE_SERVICE", "backend")
+	defaultKdeImageTag   = "thunderhead-backend-kde:latest"
+	defaultKdeDesktopTag = "thunderhead-backend-kde:desktop"
 	// kdeImageTag is the backend built with KDE Plasma, built on demand.
-	kdeImageTag = envOr("KDE_IMAGE_TAG", "useless-agent-backend-kde:latest")
+	kdeImageTag = envOr("KDE_IMAGE_TAG", defaultKdeImageTag)
 	// kdeDesktopTag is the Plasma desktop over the app image: minutes to
 	// build, only when missing. The KDE image is the app's current server
 	// binary on top of it: seconds, whenever the app image changes.
-	kdeDesktopTag = envOr("KDE_DESKTOP_IMAGE_TAG", "useless-agent-backend-kde:desktop")
-	baseLabel     = "uagent.base"
-	listenAddr    = envOr("LISTEN_ADDR", ":8090")
+	kdeDesktopTag = envOr("KDE_DESKTOP_IMAGE_TAG", defaultKdeDesktopTag)
+	baseLabel     = "thunderhead.base"
+	recipeLabel   = "thunderhead.kde-recipe"
+	// Legacy names from before the rename: an image built by an older
+	// controller is tagged with the new name instead of rebuilt from scratch
+	// (its minutes-long KDE layers are kept) and its old labels still count.
+	legacyBaseLabel     = "uagent.base"
+	legacyRecipeLabel   = "uagent.kde-recipe"
+	legacyKdeImageTag   = "useless-agent-backend-kde:latest"
+	legacyKdeDesktopTag = "useless-agent-backend-kde:desktop"
+	listenAddr          = envOr("LISTEN_ADDR", ":8090")
 )
 
 func envOr(key, def string) string {
@@ -181,6 +196,41 @@ func (c *dockerClient) inspectContainer(id string) (*containerInspect, error) {
 	return &ci, nil
 }
 
+// imageRuntimeConfig is the runtime config an image carries: the defaults a
+// container created from it runs with unless the create request overrides them.
+type imageRuntimeConfig struct {
+	Entrypoint []string `json:"Entrypoint"`
+	Cmd        []string `json:"Cmd"`
+	WorkingDir string   `json:"WorkingDir"`
+	User       string   `json:"User"`
+}
+
+func (c *dockerClient) imageRuntimeConfig(ref string) (imageRuntimeConfig, error) {
+	var out struct {
+		Config imageRuntimeConfig `json:"Config"`
+	}
+	if err := c.do("GET", "/images/"+ref+"/json", nil, &out); err != nil {
+		return imageRuntimeConfig{}, err
+	}
+	return out.Config, nil
+}
+
+// runtimeConfig is the entrypoint, command, working dir and user a disposable
+// copy runs with. The template's own config is used when the copy runs the
+// exact image the template runs on (compose may override its entrypoint or
+// command). A copy from another image of the app (the KDE build) takes that
+// image's own config: the template's entrypoint need not exist there — the dev
+// backend starts /app/dev-entry.sh, the KDE image /app/start.sh.
+func runtimeConfig(src *containerInspect, image string, inspectImage func(ref string) (imageRuntimeConfig, error)) (entrypoint, cmd []string, workdir, user string) {
+	if image != src.Image && inspectImage != nil {
+		if ic, err := inspectImage(image); err == nil {
+			return ic.Entrypoint, ic.Cmd, ic.WorkingDir, ic.User
+		}
+	}
+	c := src.Config
+	return c.Entrypoint, c.Cmd, c.WorkingDir, c.User
+}
+
 // imageExists reports whether the daemon still knows an image reference.
 func (c *dockerClient) imageExists(ref string) bool {
 	if strings.TrimSpace(ref) == "" {
@@ -232,18 +282,51 @@ func (c *dockerClient) source(net *networkInspect) (*containerInspect, error) {
 			continue
 		}
 		if ci.Config.Labels[labelComposeSvc] == sourceService &&
-			ci.Config.Labels[labelManaged] != "true" && ci.State.Running {
+			!isManaged(ci.Config.Labels) && ci.State.Running {
 			return ci, nil
 		}
 	}
 	return nil, fmt.Errorf("no running compose service %q on the compose network", sourceService)
 }
 
+// isManaged reports whether a container is a disposable copy, by the current
+// label or the pre-rename one.
+func isManaged(labels map[string]string) bool {
+	return labels[labelManaged] == "true" || labels[legacyManagedLabel] == "true"
+}
+
+// managedContainer is a disposable container as Docker's list endpoint
+// returns it (ID and names, for its private data volume).
+type managedContainer struct {
+	ID    string   `json:"Id"`
+	Names []string `json:"Names"`
+}
+
+// listManaged returns every disposable container on the daemon, current label
+// and pre-rename label alike.
+func (c *dockerClient) listManaged() ([]managedContainer, error) {
+	seen := map[string]bool{}
+	var out []managedContainer
+	for _, label := range []string{labelManaged, legacyManagedLabel} {
+		filters := `{"label":["` + label + `=true"]}`
+		path := "/containers/json?all=1&filters=" + url.QueryEscape(filters)
+		var list []managedContainer
+		if err := c.do("GET", path, nil, &list); err != nil {
+			return nil, err
+		}
+		for _, item := range list {
+			if !seen[item.ID] {
+				seen[item.ID] = true
+				out = append(out, item)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (c *dockerClient) managedCount() (int, error) {
-	var list []json.RawMessage
-	filters := `{"label":["` + labelManaged + `=true"]}`
-	path := "/containers/json?all=1&filters=" + url.QueryEscape(filters)
-	if err := c.do("GET", path, nil, &list); err != nil {
+	list, err := c.listManaged()
+	if err != nil {
 		return 0, err
 	}
 	return len(list), nil
@@ -253,13 +336,8 @@ func (c *dockerClient) managedCount() (int, error) {
 // left over from a previous session. Disposables are per-session by design, so
 // a compose restart must not resurrect them.
 func (c *dockerClient) purgeManaged() (int, error) {
-	var list []struct {
-		ID    string   `json:"Id"`
-		Names []string `json:"Names"`
-	}
-	filters := `{"label":["` + labelManaged + `=true"]}`
-	path := "/containers/json?all=1&filters=" + url.QueryEscape(filters)
-	if err := c.do("GET", path, nil, &list); err != nil {
+	list, err := c.listManaged()
+	if err != nil {
 		return 0, err
 	}
 	n := 0
@@ -296,7 +374,8 @@ USER root
 # Three layers on purpose: a build that is interrupted (a compose restart)
 # keeps its finished layers; the next one resumes after them.
 RUN mkdir -p /usr/share/qt5 && \
-    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kde-plasma-desktop \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      kde-plasma-desktop xvfb dbus-x11 x11-utils x11-xserver-utils wmctrl xdotool dmz-cursor-theme \
     && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       konsole dolphin kate falkon \
@@ -309,28 +388,30 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       plasma-session-x11 kwin-x11 \
     && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+# The app image's own start.sh starts Xvfb, then Plasma because DESKTOP=kde
+# (or Xfce when it is not set). It must not be replaced here: the app image
+# owns it, and kdeAppDockerfile refreshes it from there.
 ENV DESKTOP=kde DISPLAY=:2
-RUN printf '%%s\n' \
-  '#!/bin/bash' \
-  'mkdir -p "${DATA_DIR:-/data}/logs" "${ARTIFACTS_DIR:-/data/artifacts}"' \
-  'rm -f /tmp/.X2-lock /tmp/.X11-unix/X2' \
-  'Xvfb :2 -screen 0 1920x1080x24 & XVFB_PID=$!' \
-  'sleep 3' \
-  'if [ "${DESKTOP:-xfce}" = "kde" ]; then DISPLAY=:2 startplasma-x11 & else DISPLAY=:2 startxfce4 & fi' \
-  'DESKTOP_PID=$!' \
-  'sleep 8' \
-  'cleanup() { kill $XVFB_PID 2>/dev/null; kill $DESKTOP_PID 2>/dev/null; exit 0; }' \
-  'trap cleanup SIGTERM SIGINT' \
-  'exec ./main -ip=${BIND_IP:-} -port=${PORT:-8080} -display=${DISPLAY:-:2} -data-dir=${DATA_DIR:-/data} -config=${CONFIG_PATH:-/data/config.json} -provider=${PROVIDER:-} -key=${API_KEY:-} -model=${MODEL:-} -base-url=${BASE_URL:-}' \
-  > /app/start.sh && chmod +x /app/start.sh
+ENTRYPOINT ["/app/start.sh"]
 `
 
-// kdeAppDockerfile puts the app image's current server binary on top of the
-// KDE desktop image (first %s: the app image, named as a stage; second: the
-// desktop image).
+// kdeRecipe fingerprints the KDE desktop recipe (the Dockerfile template):
+// when it changes (a package added, another start config), the desktop image
+// is rebuilt in the background so KDE copies follow, and not before.
+var kdeRecipe = func() string {
+	sum := sha256.Sum256([]byte(kdeDockerfile))
+	return hex.EncodeToString(sum[:6])
+}()
+
+// kdeAppDockerfile puts the app image's current files — the server binary and
+// the start/entry scripts — on top of the KDE desktop image (first %s: the
+// app image, named as a stage; second: the desktop image). The scripts are
+// refreshed too, so a KDE copy runs the same start.sh (DESKTOP=kde, live
+// binary supervisor) as an Xfce copy.
 const kdeAppDockerfile = `FROM %s AS app
 FROM %s
 COPY --from=app /app/main /app/main
+COPY --from=app /app/*.sh /app/
 `
 
 var buildMu sync.Mutex
@@ -350,23 +431,30 @@ func (c *dockerClient) buildImage(tag, base, dockerfile string) error {
 // ensureKdeImage makes the KDE image current: the desktop image exists
 // (built from the app image when missing — minutes), and the KDE image
 // carries the app image's current binary, which its label records (seconds).
-var errDesktopBuilding = errors.New("the KDE desktop image is being built (the first time takes about 15 minutes); try again in a few minutes")
+var errDesktopBuilding = errors.New("The KDE desktop image is still being built in the background — the first build takes several minutes. Try again in a few minutes.")
+
+// labelsQuery encodes image labels for the build endpoint's ?labels= query.
+func labelsQuery(labels map[string]string) url.Values {
+	b, _ := json.Marshal(labels)
+	return url.Values{"labels": {string(b)}}
+}
 
 var desktopBuildStarted atomic.Bool
 
-// ensureKdeImage makes the KDE image current: the desktop image exists (its
-// first build takes minutes and runs in the background — a request never
-// waits for it), and the KDE image carries the app image's current binary
-// (seconds, in the request).
+// ensureKdeImage makes the KDE image current: the desktop image exists and
+// was built from this recipe (its build takes minutes and runs in the
+// background — a request never waits for it), and the KDE image carries the
+// app image's current binary and scripts (seconds, in the request).
 func (c *dockerClient) ensureKdeImage(base string) error {
-	if !c.imageExists(kdeDesktopTag) {
+	c.adoptLegacyImages()
+	if _, deskLabels := c.imageMeta(kdeDesktopTag); imageRecipe(deskLabels) != kdeRecipe {
 		if desktopBuildStarted.CompareAndSwap(false, true) {
 			go func() {
 				defer desktopBuildStarted.Store(false)
 				buildMu.Lock()
 				defer buildMu.Unlock()
-				if !c.imageExists(kdeDesktopTag) {
-					if err := c.buildLocked(kdeDesktopTag, fmt.Sprintf(kdeDockerfile, base), nil); err != nil {
+				if _, labels := c.imageMeta(kdeDesktopTag); imageRecipe(labels) != kdeRecipe {
+					if err := c.buildLocked(kdeDesktopTag, fmt.Sprintf(kdeDockerfile, base), labelsQuery(map[string]string{recipeLabel: kdeRecipe})); err != nil {
 						log.Printf("building %s in the background failed (it will be tried again on request): %v", kdeDesktopTag, err)
 					}
 				}
@@ -376,14 +464,60 @@ func (c *dockerClient) ensureKdeImage(base string) error {
 	}
 	buildMu.Lock()
 	defer buildMu.Unlock()
-	if !c.imageExists(kdeDesktopTag) {
+	if _, labels := c.imageMeta(kdeDesktopTag); imageRecipe(labels) != kdeRecipe {
 		return errDesktopBuilding
 	}
 	baseID, _ := c.imageMeta(base)
-	if _, labels := c.imageMeta(kdeImageTag); baseID != "" && labels[baseLabel] == baseID {
+	_, labels := c.imageMeta(kdeImageTag)
+	if baseID != "" && labelOr(labels, baseLabel, legacyBaseLabel) == baseID && imageRecipe(labels) == kdeRecipe {
 		return nil
 	}
-	return c.buildLocked(kdeImageTag, fmt.Sprintf(kdeAppDockerfile, base, kdeDesktopTag), url.Values{"labels": {`{"` + baseLabel + `":"` + baseID + `"}`}})
+	return c.buildLocked(kdeImageTag, fmt.Sprintf(kdeAppDockerfile, base, kdeDesktopTag), labelsQuery(map[string]string{baseLabel: baseID, recipeLabel: kdeRecipe}))
+}
+
+// labelOr reads a label under its current name, falling back to the pre-rename
+// name on an image built before the rename.
+func labelOr(labels map[string]string, key, legacyKey string) string {
+	if v := labels[key]; v != "" {
+		return v
+	}
+	return labels[legacyKey]
+}
+
+// imageRecipe is the KDE recipe an image was built from.
+func imageRecipe(labels map[string]string) string {
+	return labelOr(labels, recipeLabel, legacyRecipeLabel)
+}
+
+// adoptLegacyImages gives a KDE image built before the rename its new tag, so
+// the minutes-long desktop build is not thrown away and rebuilt.
+func (c *dockerClient) adoptLegacyImages() {
+	if kdeDesktopTag == defaultKdeDesktopTag {
+		c.adoptImage(legacyKdeDesktopTag, kdeDesktopTag)
+	}
+	if kdeImageTag == defaultKdeImageTag {
+		c.adoptImage(legacyKdeImageTag, kdeImageTag)
+	}
+}
+
+// adoptImage tags oldRef as newRef when only oldRef exists.
+func (c *dockerClient) adoptImage(oldRef, newRef string) {
+	if oldRef == newRef || c.imageExists(newRef) || !c.imageExists(oldRef) {
+		return
+	}
+	repo, tag := newRef, ""
+	if i := strings.LastIndex(newRef, ":"); i > 0 {
+		repo, tag = newRef[:i], newRef[i+1:]
+	}
+	q := url.Values{"repo": {repo}}
+	if tag != "" {
+		q.Set("tag", tag)
+	}
+	if err := c.do("POST", "/images/"+oldRef+"/tag?"+q.Encode(), nil, nil); err != nil {
+		log.Printf("adopting %s as %s failed: %v", oldRef, newRef, err)
+		return
+	}
+	log.Printf("adopted legacy image %s as %s", oldRef, newRef)
 }
 
 // imageMeta is an image's id and labels ("" when it does not exist).
@@ -527,14 +661,15 @@ func sharedBinds(src *containerInspect) []string {
 }
 
 func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, owner, image string, seedConfig []byte) (*containerInspect, error) {
+	entrypoint, cmd, workdir, user := runtimeConfig(src, image, c.imageRuntimeConfig)
 	body := map[string]any{
 		"Image":      image,
 		"Labels":     map[string]string{labelManaged: "true", labelOwner: owner},
 		"Env":        templateEnv(src.Config.Env),
-		"Cmd":        src.Config.Cmd,
-		"Entrypoint": src.Config.Entrypoint,
-		"WorkingDir": src.Config.WorkingDir,
-		"User":       src.Config.User,
+		"Cmd":        cmd,
+		"Entrypoint": entrypoint,
+		"WorkingDir": workdir,
+		"User":       user,
 		"HostConfig": map[string]any{
 			"PidsLimit": pidsLimit,
 			// No CPU and no memory limit: a disposable desktop gets every core
@@ -925,11 +1060,8 @@ func handleCreate(d *dockerClient) apiHandler {
 // reused by the next container: a stale row would show another desktop).
 func handleList(d *dockerClient) apiHandler {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		var list []struct {
-			ID string `json:"Id"`
-		}
-		filters := `{"label":["` + labelManaged + `=true"]}`
-		if err := d.do("GET", "/containers/json?all=1&filters="+url.QueryEscape(filters), nil, &list); err != nil {
+		list, err := d.listManaged()
+		if err != nil {
 			return err
 		}
 		ids := make([]string, 0, len(list))
@@ -951,7 +1083,7 @@ func handleDelete(d *dockerClient) apiHandler {
 		if err != nil {
 			return fmt.Errorf("%w: %v", errNotFound, err)
 		}
-		if ci.Config.Labels[labelManaged] != "true" {
+		if !isManaged(ci.Config.Labels) {
 			return fmt.Errorf("%w: not a disposable container", errNotFound)
 		}
 		if err := d.remove(id); err != nil {

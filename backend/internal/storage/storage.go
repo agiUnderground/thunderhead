@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"useless-agent/internal/config"
+	"thunderhead/internal/config"
 )
 
 var (

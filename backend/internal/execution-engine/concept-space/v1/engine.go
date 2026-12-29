@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"github.com/go-vgo/robotgo"
-	"useless-agent/internal/config"
-	executionengine "useless-agent/internal/execution-engine"
-	"useless-agent/internal/mouse"
-	"useless-agent/internal/screenshot"
+	"thunderhead/internal/config"
+	executionengine "thunderhead/internal/execution-engine"
+	"thunderhead/internal/mouse"
+	"thunderhead/internal/screenshot"
 )
 
 // Engine is the Concept space execution engine (version 1).

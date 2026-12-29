@@ -41,7 +41,7 @@ COPY . .
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags="-s -w -X 'useless-agent/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)'" -o /app/main ./cmd/server
+    go build -trimpath -ldflags="-s -w -X 'thunderhead/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)'" -o /app/main ./cmd/server
 
 # Runtime stage
 FROM ubuntu:26.04 AS runtime

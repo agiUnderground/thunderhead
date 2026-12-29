@@ -23,7 +23,7 @@ services:
       - CHOKIDAR_USEPOLLING=1
 
   backend:
-    # The dev-stage image is built by ./build.sh (useless-agent-backend:latest).
+    # The dev-stage image is built by ./build.sh (thunderhead-backend:latest).
     environment:
       # Bind mounts of this container that disposable copies share: the
       # live-reloaded server binary.

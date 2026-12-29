@@ -1001,7 +1001,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   onClick={() => {
                     const host = selectedSessionIp || selectedSessionId || '';
                     const url = `${window.location.origin}${window.location.pathname}?popout=execution-engine${host ? `&host=${encodeURIComponent(host)}` : ''}`;
-                    window.open(url, 'useless-agent-execution-engine', 'width=1500,height=1000');
+                    window.open(url, 'thunderhead-execution-engine', 'width=1500,height=1000');
                   }}
                 >
                   <span aria-hidden="true">⧉</span>

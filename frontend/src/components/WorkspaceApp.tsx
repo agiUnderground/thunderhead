@@ -830,18 +830,27 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
     toast.textContent = message;
+    toast.title = 'Click to dismiss';
     
-    toastContainer.appendChild(toast);
-    
-    // Auto remove after 3 seconds
-    setTimeout(() => {
+    // Clicking the toast dismisses it immediately (the auto-remove guard below
+    // keeps the timer from touching an already removed element).
+    let dismissed = false;
+    const dismissToast = () => {
+      if (dismissed) return;
+      dismissed = true;
       toast.classList.add('fade-out');
       setTimeout(() => {
         if (toast.parentNode) {
           toast.parentNode.removeChild(toast);
         }
       }, 300);
-    }, 3000);
+    };
+    toast.addEventListener('click', dismissToast);
+    
+    toastContainer.appendChild(toast);
+    
+    // Auto remove after 3 seconds
+    setTimeout(dismissToast, 3000);
   };
 
   // Handle message send

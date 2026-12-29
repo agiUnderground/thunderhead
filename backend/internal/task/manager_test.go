@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	actionpkg "useless-agent/internal/action"
-	executionengine "useless-agent/internal/execution-engine"
+	actionpkg "thunderhead/internal/action"
+	executionengine "thunderhead/internal/execution-engine"
 )
 
 type hostTestEngine struct {

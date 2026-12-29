@@ -10,8 +10,8 @@ import (
 
 	"github.com/BurntSushi/xgb/xproto"
 
-	"useless-agent/internal/config"
-	"useless-agent/internal/xconn"
+	"thunderhead/internal/config"
+	"thunderhead/internal/xconn"
 )
 
 // ---- The pointer, as the server has it --------------------------------------------

@@ -584,6 +584,14 @@
   margin-bottom: 16px;
 }
 
+/* One-time KDE desktop build notice under the header. */
+.inventory-disposable-hint {
+  margin: -12px 0 20px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--shell-text-muted, #5f6772);
+}
+
 /** Desktop toggle for a disposable container: Xfce | KDE, one click to switch. */
 .inventory-desktop-toggle {
   display: inline-flex;

@@ -16,7 +16,7 @@ import (
 	"sync"
 
 	"time"
-	config "useless-agent/internal/config"
+	config "thunderhead/internal/config"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"

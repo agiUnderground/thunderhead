@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"useless-agent/internal/config"
-	executionengine "useless-agent/internal/execution-engine"
+	"thunderhead/internal/config"
+	executionengine "thunderhead/internal/execution-engine"
 )
 
 // ---- Questions and answers ---------------------------------------------------------

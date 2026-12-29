@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"useless-agent/internal/config"
+	"thunderhead/internal/config"
 )
 
 // x11WindowsOf parses the window manager's window list of an observation.

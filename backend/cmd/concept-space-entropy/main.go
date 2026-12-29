@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	_ "useless-agent/internal/execution-engine/concept-space/v1"
-	conceptspace "useless-agent/internal/execution-engine/concept-space/v1"
-	"useless-agent/internal/screenshot"
+	_ "thunderhead/internal/execution-engine/concept-space/v1"
+	conceptspace "thunderhead/internal/execution-engine/concept-space/v1"
+	"thunderhead/internal/screenshot"
 )
 
 func main() {

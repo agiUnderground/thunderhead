@@ -11,16 +11,16 @@ import (
 	"strings"
 	"sync"
 
-	"useless-agent/internal/buildinfo"
-	"useless-agent/internal/config"
-	"useless-agent/internal/db"
-	httpHandlers "useless-agent/internal/http"
-	"useless-agent/internal/llm"
-	"useless-agent/internal/mouse"
-	"useless-agent/internal/screenshot"
-	"useless-agent/internal/storage"
-	"useless-agent/internal/video"
-	"useless-agent/internal/websocket"
+	"thunderhead/internal/buildinfo"
+	"thunderhead/internal/config"
+	"thunderhead/internal/db"
+	httpHandlers "thunderhead/internal/http"
+	"thunderhead/internal/llm"
+	"thunderhead/internal/mouse"
+	"thunderhead/internal/screenshot"
+	"thunderhead/internal/storage"
+	"thunderhead/internal/video"
+	"thunderhead/internal/websocket"
 )
 
 func main() {
@@ -37,8 +37,11 @@ func main() {
 		log.Printf("Warning: Failed to initialize persistent storage: %v", err)
 	}
 
-	// Initialize SQLite database for users, workspaces, and inventory
-	dbPath := filepath.Join(config.GetDataDir(), "useless-agent.db")
+	// Initialize SQLite database for users, workspaces, and inventory.
+	// The database was called useless-agent.db before the rename: move it
+	// (with its WAL files) to the new name once so existing data is kept.
+	dbPath := filepath.Join(config.GetDataDir(), "thunderhead.db")
+	migrateLegacyDB(filepath.Join(config.GetDataDir(), "useless-agent.db"), dbPath)
 	if err := db.InitDB(dbPath); err != nil {
 		log.Fatalf("Failed to initialize SQLite database at %s: %v", dbPath, err)
 	}
@@ -128,6 +131,29 @@ func main() {
 	if err := http.ListenAndServe(bindAddr, httpHandlers.CORSMiddleware(mux)); err != nil {
 		log.Fatal("Server error:", err)
 	}
+}
+
+// migrateLegacyDB renames the pre-rename database (and its -wal/-shm files)
+// to the new name when the new file does not exist yet. If both exist, the new
+// one wins and the old file is left untouched.
+func migrateLegacyDB(legacyPath, dbPath string) {
+	if _, err := os.Stat(dbPath); err == nil {
+		return
+	}
+	if _, err := os.Stat(legacyPath); err != nil {
+		return
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		from, to := legacyPath+suffix, dbPath+suffix
+		if _, err := os.Stat(from); err != nil {
+			continue
+		}
+		if err := os.Rename(from, to); err != nil {
+			log.Printf("Warning: could not rename %s to %s: %v", from, to, err)
+			return
+		}
+	}
+	log.Printf("Migrated database %s -> %s", legacyPath, dbPath)
 }
 
 // setupLogStreaming creates a custom logger that duplicates output to both stdout and WebSocket clients
