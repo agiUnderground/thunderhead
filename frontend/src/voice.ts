@@ -21,12 +21,45 @@ export const STEP_MS = 900;
 /** Longest single utterance sent in one request (ms). */
 export const MAX_UTTERANCE_MS = 14000;
 /** Minimum buffered audio before a window is sent (ms). */
-export const MIN_WINDOW_MS = 350;
+export const MIN_WINDOW_MS = 500;
 
 const SAMPLES_PER_MS = TARGET_SAMPLE_RATE / 1000;
 /** Audio kept while waiting for speech to start (ms). */
 const PREROLL_MS = 500;
 const PREROLL_SAMPLES = Math.round(PREROLL_MS * SAMPLES_PER_MS);
+
+// AudioWorklet source (loaded from a Blob URL). It collects the microphone
+// stream on the audio thread into 4096-sample blocks and posts them over; a
+// ScriptProcessorNode runs on the main thread and drops blocks whenever the UI
+// is busy, which glitches the audio and confuses Whisper.
+const PCM_TAP_WORKLET = `
+class PcmTapProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buf = new Float32Array(4096);
+    this.len = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      let off = 0;
+      while (off < ch.length) {
+        const n = Math.min(ch.length - off, this.buf.length - this.len);
+        this.buf.set(ch.subarray(off, off + n), this.len);
+        this.len += n;
+        off += n;
+        if (this.len === this.buf.length) {
+          const out = this.buf.slice();
+          this.port.postMessage(out, [out.buffer]);
+          this.len = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('pcm-tap', PcmTapProcessor);
+`;
 
 /** Root-mean-square amplitude of a frame (normalized to [-1, 1]). */
 export function rms(samples: Float32Array): number {
@@ -178,6 +211,8 @@ export interface VoiceRecorderOptions {
   stepMs?: number;
   silenceMs?: number;
   maxUtteranceMs?: number;
+  /** RMS above which a frame counts as speech (lower for quiet files). */
+  speechThreshold?: number;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -195,12 +230,14 @@ export class VoiceRecorder {
   private stepMs: number;
   private silenceMs: number;
   private maxUtteranceMs: number;
+  private speechThreshold: number;
 
   private stream: MediaStream | null = null;
   private ownsStream = false;
   private ctx: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private processor: ScriptProcessorNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
   private resampler: StreamingResampler | null = null;
 
   private chunks: Float32Array[] = [];
@@ -221,6 +258,7 @@ export class VoiceRecorder {
     this.stepMs = opts.stepMs ?? STEP_MS;
     this.silenceMs = opts.silenceMs ?? SILENCE_MS;
     this.maxUtteranceMs = opts.maxUtteranceMs ?? MAX_UTTERANCE_MS;
+    this.speechThreshold = opts.speechThreshold ?? SPEECH_RMS_THRESHOLD;
     this.initialStream = opts.stream ?? null;
     this.createAudioContext = opts.createAudioContext ?? null;
   }
@@ -248,19 +286,9 @@ export class VoiceRecorder {
     this.resampler = new StreamingResampler(ctx.sampleRate, TARGET_SAMPLE_RATE);
 
     const source = ctx.createMediaStreamSource(stream);
-    const processor = ctx.createScriptProcessor(4096, 1, 1);
     this.source = source;
-    this.processor = processor;
-    processor.onaudioprocess = (ev: AudioProcessingEvent) => {
-      if (!this.listening) return;
-      const input = ev.inputBuffer.getChannelData(0);
-      this.handleFrame(input);
-    };
-    source.connect(processor);
-    // A ScriptProcessorNode only fires while connected to a destination. Its
-    // output buffer stays silent (we never write to it), so nothing is played
-    // back through the speakers.
-    processor.connect(ctx.destination);
+    this.listening = true;
+    await this.attachTap(ctx, source);
 
     if (ctx.state === 'suspended') {
       try {
@@ -270,8 +298,58 @@ export class VoiceRecorder {
       }
     }
 
-    this.listening = true;
     this.loopPromise = this.runLoop();
+  }
+
+  /**
+   * Wires the stream into 4096-sample mono blocks. Uses an AudioWorklet (runs
+   * on the audio thread, so UI work never drops audio) and falls back to a
+   * ScriptProcessorNode where AudioWorklet is unavailable (tests, old browsers).
+   * Either node's output is silence (we never write to it), so nothing is
+   * played back through the speakers; the connection to destination is what
+   * keeps the graph pulling audio.
+   */
+  private async attachTap(ctx: AudioContext, source: MediaStreamAudioSourceNode): Promise<void> {
+    if (
+      ctx.audioWorklet &&
+      typeof AudioWorkletNode !== 'undefined' &&
+      typeof Blob !== 'undefined' &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      try {
+        const url = URL.createObjectURL(new Blob([PCM_TAP_WORKLET], { type: 'application/javascript' }));
+        try {
+          await ctx.audioWorklet.addModule(url);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        const node = new AudioWorkletNode(ctx, 'pcm-tap', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+          channelCountMode: 'explicit',
+        });
+        node.port.onmessage = (ev: MessageEvent) => {
+          if (!this.listening) return;
+          this.handleFrame(ev.data as Float32Array);
+        };
+        source.connect(node);
+        node.connect(ctx.destination);
+        this.workletNode = node;
+        return;
+      } catch {
+        /* fall back to the ScriptProcessor below */
+      }
+    }
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    processor.onaudioprocess = (ev: AudioProcessingEvent) => {
+      if (!this.listening) return;
+      this.handleFrame(ev.inputBuffer.getChannelData(0));
+    };
+    source.connect(processor);
+    processor.connect(ctx.destination);
+    this.processor = processor;
   }
 
   /** Stops listening; text already transcribed stays in the chat field (no task). */
@@ -317,7 +395,7 @@ export class VoiceRecorder {
     copy.set(pcm16k);
     this.chunks.push(copy);
     this.totalSamples += copy.length;
-    if (rms(copy) >= SPEECH_RMS_THRESHOLD) {
+    if (rms(copy) >= this.speechThreshold) {
       this.lastSpeechSample = this.totalSamples;
       this.speechDetected = true;
     }
@@ -380,8 +458,9 @@ export class VoiceRecorder {
   private async runLoop(): Promise<void> {
     while (this.listening) {
       const started = performance.now();
+      let didWork = false;
       try {
-        await this.step();
+        didWork = await this.step();
       } catch (e) {
         if (!this.errorReported) {
           this.errorReported = true;
@@ -389,13 +468,17 @@ export class VoiceRecorder {
         }
       }
       const elapsed = performance.now() - started;
-      await this.waitStep(elapsed);
+      // While there is nothing to transcribe yet, poll quickly so the first
+      // words of speech are sent as soon as a window exists (a full step
+      // cadence is only worth waiting after a transcription ran).
+      const cadence = didWork ? this.stepMs : Math.min(150, this.stepMs);
+      await this.waitStep(elapsed, cadence);
     }
   }
 
   /** Waits out the rest of the step cadence, waking promptly when stopped. */
-  private async waitStep(elapsedMs: number): Promise<void> {
-    let remaining = this.stepMs - elapsedMs;
+  private async waitStep(elapsedMs: number, cadenceMs: number = this.stepMs): Promise<void> {
+    let remaining = cadenceMs - elapsedMs;
     while (remaining > 0 && this.listening) {
       const slice = Math.min(50, remaining);
       await sleep(slice);
@@ -403,17 +486,17 @@ export class VoiceRecorder {
     }
   }
 
-  private async step(): Promise<void> {
-    if (!this.listening || !this.speechDetected || this.totalSamples === 0) return;
+  private async step(): Promise<boolean> {
+    if (!this.listening || !this.speechDetected || this.totalSamples === 0) return false;
     const durationMs = this.totalSamples / SAMPLES_PER_MS;
     const silenceForMs = (this.totalSamples - this.lastSpeechSample) / SAMPLES_PER_MS;
     const finalize = silenceForMs >= this.silenceMs || durationMs >= this.maxUtteranceMs;
 
-    if (!finalize && durationMs < MIN_WINDOW_MS) return;
+    if (!finalize && durationMs < MIN_WINDOW_MS) return false;
 
     // Snapshot before awaiting: audio keeps arriving while whisper runs.
     const pcm = this.snapshotPcm();
-    if (pcm.length < MIN_WINDOW_MS * SAMPLES_PER_MS) return;
+    if (pcm.length < MIN_WINDOW_MS * SAMPLES_PER_MS) return false;
     const text = await this.transcribe(pcm);
 
     if (finalize) {
@@ -430,16 +513,26 @@ export class VoiceRecorder {
         this.speechDetected = this.lastSpeechSample > 0;
       }
       if (finalText) this.callbacks.onUtterance(finalText);
-      return;
+      return true;
     }
 
     if (text && text !== this.interim) {
       this.interim = text;
       this.callbacks.onTranscript(text);
     }
+    return true;
   }
 
   private teardown() {
+    if (this.workletNode) {
+      try {
+        this.workletNode.port.onmessage = null;
+        this.workletNode.disconnect();
+      } catch {
+        /* already disconnected */
+      }
+      this.workletNode = null;
+    }
     if (this.processor) {
       try {
         this.processor.onaudioprocess = null;

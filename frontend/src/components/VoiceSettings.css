@@ -218,3 +218,28 @@
   color: #5f6772;
   font-size: 11px !important;
 }
+
+.voice-test-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid #1c2026;
+  padding-top: 8px;
+}
+
+.settings-content .voice-settings .voice-test-interim {
+  color: #e7e9ec;
+  font-size: 11px !important;
+  line-height: 1.45;
+}
+
+.settings-content .voice-settings .voice-test-waiting {
+  color: #7d8591;
+  font-size: 11px !important;
+}
+
+.settings-content .voice-settings .voice-test-committed {
+  color: #7dd88a;
+  font-size: 11px !important;
+  line-height: 1.45;
+}

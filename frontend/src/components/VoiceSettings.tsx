@@ -20,11 +20,24 @@ export function formatModelSize(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
+/** Seconds as m:ss. */
+function formatTime(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
   const [status, setStatus] = useState<WhisperStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [testState, setTestState] = useState<VoiceTestState>({ running: false, name: null });
+  const [testState, setTestState] = useState<VoiceTestState>({
+    running: false,
+    name: null,
+    elapsedSec: 0,
+    durationSec: 0,
+    interim: '',
+    committed: '',
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef<number | null>(null);
 
@@ -183,8 +196,10 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
       <div className="voice-test">
         <div className="voice-section-title">Emulate a microphone (test with an audio file)</div>
         <p className="voice-hint">
-          Plays a WAV/MP3/M4A file through the same pipeline as the microphone: live transcript in the chat
-          field, and every finished sentence becomes a task — so voice input can be tested without a mic.
+          Plays a WAV/MP3/M4A file through the same pipeline as the microphone — the interim transcript
+          appears in the chat field and every finished sentence becomes a task. The file plays in real time
+          and Whisper runs on the CPU, so the first words show up a few seconds in; a short clip of clear
+          English works best.
         </p>
         <div className="voice-test-row">
           <input
@@ -205,7 +220,10 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
           </button>
           {testState.running ? (
             <>
-              <span className="voice-test-running">▶ {testState.name}</span>
+              <span className="voice-test-running">
+                ▶ {testState.name} · {formatTime(testState.elapsedSec)}
+                {testState.durationSec > 0 ? ` / ${formatTime(testState.durationSec)}` : ''}
+              </span>
               <button type="button" className="voice-btn danger" onClick={() => stopVoiceTest()}>
                 Stop test
               </button>
@@ -214,6 +232,23 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
             <span className="voice-test-idle">No test running</span>
           )}
         </div>
+        {testState.running && (
+          <div className="voice-test-feedback">
+            {testState.interim ? (
+              <span className="voice-test-interim">“{testState.interim}”</span>
+            ) : (
+              <span className="voice-test-waiting">listening for speech… (first words appear in the chat field)</span>
+            )}
+            {testState.committed && (
+              <span className="voice-test-committed">✓ sent as a task: “{testState.committed}”</span>
+            )}
+          </div>
+        )}
+        {!testState.running && testState.committed && (
+          <div className="voice-test-feedback">
+            <span className="voice-test-committed">✓ last test: sent as a task: “{testState.committed}”</span>
+          </div>
+        )}
       </div>
     </div>
   );

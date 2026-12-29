@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ExecutionEngineOption, WhisperStatus, api, getStoredToken } from '../api';
 import { CONFIG } from '../config';
 import { VoiceRecorder, VoiceRecorderCallbacks } from '../voice';
-import { setVoiceTestHandlers, setVoiceTestState } from '../voiceBridge';
+import { setVoiceTestHandlers, setVoiceTestState, subscribeVoiceTestState, updateVoiceTestState, VoiceTestState } from '../voiceBridge';
 import BuildVersions, { useBackendVersion } from './BuildVersions';
 import './ChatFieldset.css';
 
@@ -131,6 +131,15 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
       Boolean(window.AudioContext || (window as any).webkitAudioContext),
   );
   const recorderRef = useRef<VoiceRecorder | null>(null);
+  const [voiceTest, setVoiceTest] = useState<VoiceTestState>({
+    running: false,
+    name: null,
+    elapsedSec: 0,
+    durationSec: 0,
+    interim: '',
+    committed: '',
+  });
+  useEffect(() => subscribeVoiceTestState(setVoiceTest), []);
   const committedRef = useRef('');
   const messageRef = useRef(message);
   messageRef.current = message;
@@ -142,16 +151,22 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
   onOpenVoiceSettingsRef.current = onOpenVoiceSettings;
 
   const joinText = (a: string, b: string) => [a, b].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  const fmtTime = (sec: number) => {
+    const total = Math.max(0, Math.round(sec));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  };
 
   const voiceCallbacks = (): VoiceRecorderCallbacks => ({
     onTranscript: (text: string) => {
       setMessage(joinText(committedRef.current, text));
+      if (lastTestNameRef.current) updateVoiceTestState({ interim: text });
     },
     onUtterance: (text: string) => {
       const full = joinText(committedRef.current, text);
       if (!full) return;
       committedRef.current = '';
       setMessage('');
+      if (lastTestNameRef.current) updateVoiceTestState({ interim: '', committed: full });
       void onSendMessageRef.current(full, userAssistActiveRef.current);
     },
     onError: (msg: string) => {
@@ -188,13 +203,25 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
 
   // Emulated microphone: an audio file is played in real time into a
   // MediaStream (never through the speakers) and fed to the same recorder.
-  const testRef = useRef<{ ctx: AudioContext; source: AudioBufferSourceNode; timer: number | null } | null>(null);
+  // Name of the last emulated-mic test (kept after it ends so the final
+  // sentence, which lands a few seconds later, still updates the Voice tab).
+  const lastTestNameRef = useRef<string | null>(null);
+  const testRef = useRef<{
+    ctx: AudioContext;
+    source: AudioBufferSourceNode;
+    timer: number | null;
+    ticker: number | null;
+    name: string;
+    durationSec: number;
+    startedAt: number;
+  } | null>(null);
 
   const cleanupEmulatedMic = () => {
     const t = testRef.current;
     testRef.current = null;
     if (t) {
       if (t.timer !== null) window.clearTimeout(t.timer);
+      if (t.ticker !== null) window.clearInterval(t.ticker);
       try {
         t.source.stop();
       } catch {
@@ -206,7 +233,7 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
         /* already closed */
       }
     }
-    setVoiceTestState({ running: false, name: null });
+    setVoiceTestState({ running: false, name: null, interim: '' });
   };
 
   const stopListening = () => {
@@ -222,6 +249,7 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
 
   const startListening = async () => {
     if (recorderRef.current) return;
+    lastTestNameRef.current = null;
     // The browser asks for the microphone here (once), before speech starts.
     // It only can on a secure page; and a block stored for this site is not
     // asked about again — both are said plainly instead of "denied".
@@ -261,6 +289,8 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
 
   const startEmulatedMic = async (file: File) => {
     stopListening();
+    lastTestNameRef.current = file.name;
+    setVoiceTestState({ running: false, name: null, elapsedSec: 0, durationSec: 0, interim: '', committed: '' });
     if (!(await ensureWhisperReady())) return;
     const AudioCtor = window.AudioContext || (window as any).webkitAudioContext;
     let ctx: AudioContext;
@@ -289,7 +319,14 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
     source.connect(dest);
 
     const rec = new VoiceRecorder(
-      { apiBase: CONFIG.BACKEND_URL, token: getStoredToken(), stream: dest.stream },
+      {
+        apiBase: CONFIG.BACKEND_URL,
+        token: getStoredToken(),
+        stream: dest.stream,
+        // A file is known to carry audio: accept quieter material than the
+        // microphone gate would, so a soft recording still gets transcribed.
+        speechThreshold: 0.004,
+      },
       voiceCallbacks(),
     );
     recorderRef.current = rec;
@@ -307,20 +344,44 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
       return;
     }
     setListening(true);
-    setVoiceTestState({ running: true, name: file.name });
+    const startedAt = ctx.currentTime;
+    setVoiceTestState({
+      running: true,
+      name: file.name,
+      elapsedSec: 0,
+      durationSec: buffer.duration,
+      interim: '',
+      committed: '',
+    });
 
-    const test = { ctx, source, timer: null as number | null };
+    const test = {
+      ctx,
+      source,
+      timer: null as number | null,
+      ticker: null as number | null,
+      name: file.name,
+      durationSec: buffer.duration,
+      startedAt,
+    };
     testRef.current = test;
+    test.ticker = window.setInterval(() => {
+      if (testRef.current !== test) return;
+      updateVoiceTestState({ elapsedSec: Math.min(buffer.duration, ctx.currentTime - startedAt) });
+    }, 250);
     source.onended = () => {
       // Give the recorder a moment to receive the last audio buffer, then
       // transcribe and commit whatever is left as the final utterance.
       test.timer = window.setTimeout(() => {
         if (testRef.current !== test) return;
+        if (test.ticker !== null) {
+          window.clearInterval(test.ticker);
+          test.ticker = null;
+        }
         testRef.current = null;
         const current = recorderRef.current;
         recorderRef.current = null;
         setListening(false);
-        setVoiceTestState({ running: false, name: null });
+        updateVoiceTestState({ running: false, elapsedSec: buffer.duration });
         try {
           void ctx.close();
         } catch {
@@ -708,6 +769,19 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
         onKeyDown={handleKeyDown}
       />
       
+      {listening && (
+        <div className="voice-listening-hint" role="status">
+          <span className="voice-listening-dot" aria-hidden="true" />
+          <span>
+            {voiceTest.running
+              ? `Playing ${voiceTest.name ?? 'audio'} (${fmtTime(voiceTest.elapsedSec)}${
+                  voiceTest.durationSec > 0 ? ` / ${fmtTime(voiceTest.durationSec)}` : ''
+                }) — transcribing locally…`
+              : 'Listening — transcribing locally with Whisper (English)… words appear here as you speak'}
+          </span>
+        </div>
+      )}
+
       {/* Voice input and Send, side by side: the microphone sits left of Send */}
       <div className={`chat-send-row ${userAssistActive ? 'user-assist-active' : ''}`}>
       {/* Voice input: speak instead of type (left of Send) */}

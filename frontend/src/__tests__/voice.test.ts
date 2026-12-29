@@ -143,8 +143,8 @@ describe('VoiceRecorder', () => {
 
     await rec.start();
     expect(ctx).not.toBeNull();
-    // ~425 ms of speech (5 frames at 48 kHz → 5 × 85 ms, above MIN_WINDOW_MS).
-    for (let i = 0; i < 5; i++) feed(ctx!, loudFrame());
+    // ~600 ms of speech (7 frames at 48 kHz → 7 × 85 ms, above MIN_WINDOW_MS).
+    for (let i = 0; i < 7; i++) feed(ctx!, loudFrame());
     await wait(60);
     expect(transcripts).toContain('open the file manager');
     expect(fetchMock).toHaveBeenCalled();
@@ -187,7 +187,7 @@ describe('VoiceRecorder', () => {
     );
 
     await rec.start();
-    for (let i = 0; i < 5; i++) feed(ctx!, loudFrame());
+    for (let i = 0; i < 7; i++) feed(ctx!, loudFrame());
     await rec.flushAndStop();
     expect(utterances).toEqual(['ask what you can do']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -217,7 +217,7 @@ describe('VoiceRecorder', () => {
       },
     );
     await rec.start();
-    for (let i = 0; i < 5; i++) feed(ctx!, loudFrame());
+    for (let i = 0; i < 7; i++) feed(ctx!, loudFrame());
     await wait(60);
     for (let i = 0; i < 3; i++) feed(ctx!, loudFrame());
     await wait(60);
