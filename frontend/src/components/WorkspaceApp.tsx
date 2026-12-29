@@ -220,12 +220,13 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const [tasksMaximized, setTasksMaximized] = useState(false);
   const [selectedFps, setSelectedFps] = useState<number>(initialFps > 0 ? initialFps : 5);
   // Delta mode: stream only the changed screen tiles over a WebSocket
-  // instead of polling full screenshots (the old path stays the default).
+  // instead of polling full screenshots. Delta is the default; an explicit
+  // "Full" choice is remembered as '0'.
   const [deltaMode, setDeltaMode] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(DELTA_MODE_STORAGE_KEY) === '1';
+      return localStorage.getItem(DELTA_MODE_STORAGE_KEY) !== '0';
     } catch {
-      return false;
+      return true;
     }
   });
   const [taskSequenceNumber, setTaskSequenceNumber] = useState(() => {

@@ -213,13 +213,13 @@ fieldset legend {
   margin-bottom: 4px;
 }
 
-.fps-title-actions {
+.stream-mode-toggle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
-.delta-toggle {
+.stream-mode-button {
   background: #15181c;
   border: 1px solid #2c313a;
   color: #9aa1ab;
@@ -232,12 +232,12 @@ fieldset legend {
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-.delta-toggle:hover {
+.stream-mode-button:hover {
   background: #1f2328;
   color: #e7e9ec;
 }
 
-.delta-toggle.active {
+.stream-mode-button.active {
   background: #2a2f36;
   border-color: #3a404b;
   color: #ffffff;

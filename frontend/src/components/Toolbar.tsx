@@ -305,18 +305,22 @@ const Toolbar: React.FC<ToolbarProps> = ({
         <div className="fps-selector" style={{marginBottom: '10px'}}>
           <div className="fps-title-row">
             <label style={{fontSize: '12px', color: '#6f6f6f'}}>FPS</label>
-            <div className="fps-title-actions">
-              <button className="debug-button" id="toggleButtonsBtn" title="Debug" onClick={handleDebugClick}></button>
+            <div className="stream-mode-toggle" role="group" aria-label="Video stream mode">
               <button
                 type="button"
-                className={`delta-toggle ${deltaMode ? 'active' : ''}`}
+                className={`stream-mode-button ${!deltaMode ? 'active' : ''}`}
+                aria-pressed={!deltaMode}
+                title="Full: every frame is a complete screenshot polled from the session"
+                onClick={() => onDeltaModeChange?.(false)}
+              >
+                Full
+              </button>
+              <button
+                type="button"
+                className={`stream-mode-button ${deltaMode ? 'active' : ''}`}
                 aria-pressed={deltaMode}
-                title={
-                  deltaMode
-                    ? 'Delta mode on: only changed screen tiles are sent (WebSocket) — click for full screenshots'
-                    : 'Delta mode off: full screenshots are polled — click to send only changed screen tiles'
-                }
-                onClick={() => onDeltaModeChange?.(!deltaMode)}
+                title="Delta: only the screen tiles that changed are sent over a WebSocket"
+                onClick={() => onDeltaModeChange?.(true)}
               >
                 Delta
               </button>
