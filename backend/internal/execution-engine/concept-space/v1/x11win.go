@@ -125,12 +125,22 @@ func (r *Runner) programNames(conceptID string) []string {
 	return out
 }
 
+// programKindNames adds the names of the programs that are kinds of the
+// concept: a Firefox window is a web browser window too.
+func (r *Runner) programKindNames(conceptID string) []string {
+	names := r.programNames(conceptID)
+	for _, e := range r.s.graph.In(conceptID, RelIsA) {
+		names = append(names, r.programNames(e.From)...)
+	}
+	return uniqStrings(names)
+}
+
 // x11ProgramWindows returns the windows the window manager attributes to the
 // program: its title, class or instance name contains one of the program's
 // names ("Terminal - root@host: ~" / "xfce4-terminal" for the terminal). The
 // pixels are not always sure what a window is; the window manager is.
 func (r *Runner) x11ProgramWindows(obs *Observation, conceptID string) []x11Window {
-	names := r.programNames(conceptID)
+	names := r.programKindNames(conceptID)
 	if len(names) == 0 {
 		return nil
 	}
@@ -235,6 +245,17 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 			// is a run dialog on screen: the ways written for one apply to it.
 			if g.IsA(c, "desktop.run-dialog") {
 				out = append(out, &Evidence{ConceptID: "desktop.run-dialog", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: copyDetails(det, "from", "window-manager")})
+			}
+			// A window of a program that is a kind of a concept is that
+			// concept's window too: a Firefox window is a web browser window.
+			for _, e := range g.Out(c, RelIsA) {
+				if e.To == "program" || e.To == CWindow || e.To == "desktop.window" || e.To == "software" {
+					continue
+				}
+				if cc, ok := g.Get(e.To); ok && cc.ID != "program" {
+					out = append(out, &Evidence{ConceptID: e.To, ProberID: p.ID(), Conf: conf * 0.85, Rect: rect, At: time.Now(),
+						Details: copyDetails(det, "from", "window-manager", "kind-of", c)})
+				}
 			}
 		}
 	}

@@ -781,7 +781,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		for _, m := range matches {
 			phrases = append(phrases, m.phrase)
 		}
-		ctxTokens := contextTokens(g, rc.Whole, phrases)
+		// The action verb is not context for choosing what is acted on: "open"
+		// matches the neighborhood of almost anything ("a browser opens …"),
+		// which would outweigh the prior of the real object (net.browser over
+		// desktop.web-browser for "open browser").
+		ctxPhrases := append(append([][]string{}, phrases...), actionPhrase)
+		ctxTokens := contextTokens(g, rc.Whole, ctxPhrases)
 		for i := range matches {
 			matches[i].route = routeScore(g, matches[i].c, ctxTokens, rc)
 		}

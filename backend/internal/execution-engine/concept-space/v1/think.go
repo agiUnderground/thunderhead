@@ -584,7 +584,7 @@ func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x
 // window names the program (title, class or instance).
 func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
 	hay := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
-	for _, n := range r.programNames(conceptID) {
+	for _, n := range r.programKindNames(conceptID) {
 		if strings.Contains(hay, n) {
 			return true
 		}
@@ -1077,22 +1077,52 @@ func (r *Runner) handleUnknownProgram(ctx context.Context, res *Resolution) erro
 	return r.fail(ctx, fmt.Sprintf("started %s (%s), but no window appeared within 4s", name, cmd))
 }
 
+// commandDelegates reports whether a way only hands the job to the desktop's
+// default ("exo-open --launch WebBrowser", "xdg-open …"): the launcher being
+// on the computer says nothing about the program itself being installed.
+func (r *Runner) commandDelegates(conceptID, cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return false
+	}
+	bin := commandBinary(cmd)
+	for _, e := range r.s.graph.Out(conceptID, RelDoneBy) {
+		if !e.MetaBool("delegate") {
+			continue
+		}
+		dc := strings.TrimSpace(e.MetaString("cmd"))
+		if dc == cmd || (bin != "" && bin == commandBinary(dc)) {
+			return true
+		}
+	}
+	return false
+}
+
 // anyCommandInstalled reports whether at least one candidate command for a
 // known program concept exists on this computer (or matches a .desktop entry).
 func (r *Runner) anyCommandInstalled(conceptID string) bool {
 	cmds := r.commandsFor(&Resolution{ConceptID: conceptID, ActOn: conceptID, ActionID: "act.open"}, Plan{Command: true})
 	for _, c := range cmds {
+		if r.commandDelegates(conceptID, c) {
+			continue
+		}
 		fields := strings.Fields(c)
 		if len(fields) > 0 && !strings.HasPrefix(fields[0], "{") && commandWorksCached(fields[0]) {
 			return true
 		}
 	}
 	if c, ok := r.s.graph.Get(conceptID); ok {
-		if cmd, found := findInstalledApp(c.Name); found && commandWorksCached(commandBinary(cmd)) {
+		// A desktop entry named after the concept may only run the desktop's
+		// generic launcher (xfce4-web-browser.desktop → "exo-open --launch
+		// WebBrowser"): that is not a browser installed.
+		real := func(cmd string) bool {
+			return cmd != "" && !r.commandDelegates(conceptID, cmd) && commandWorksCached(commandBinary(cmd))
+		}
+		if cmd, found := findInstalledApp(c.Name); found && real(cmd) {
 			return true
 		}
 		for _, a := range c.Aliases {
-			if cmd, found := findInstalledApp(a); found && commandWorksCached(commandBinary(cmd)) {
+			if cmd, found := findInstalledApp(a); found && real(cmd) {
 				return true
 			}
 		}
@@ -1476,6 +1506,59 @@ func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
 
 // ---- Installing and multiplying -------------------------------------------------
 
+// realizeKind picks the program that realizes a kind ("web browser") when
+// the request names the kind itself: an installed program that is that kind
+// first; otherwise one that fits this desktop and has the most known ways to
+// be installed (Firefox: the package manager, and its own release archive
+// when the package is only a snap wrapper). "" when the kind has no program
+// of its own to realize it.
+func (r *Runner) realizeKind(kind string) string {
+	g := r.s.graph
+	if kind == "" || kind == "program" {
+		return ""
+	}
+	de := r.activeDE()
+	best := ""
+	bestScore := -1
+	for _, e := range g.In(kind, RelIsA) {
+		sub := e.From
+		if sub == kind || !g.IsA(sub, "program") {
+			continue
+		}
+		fits, ways := false, 0
+		for _, ce := range g.Out(sub, RelDoneBy) {
+			cmd := ce.MetaString("cmd")
+			if cmd == "" || ce.MetaBool("delegate") {
+				continue
+			}
+			req := strings.ToLower(ce.MetaString("requires"))
+			if req == "" || req == "none" || (de != "" && req == de) || r.onScreen(req) {
+				fits = true
+			}
+			if ce.MetaString("action") == "act.install" || strings.Contains(cmd, "{installer}") {
+				ways++
+			}
+		}
+		if !fits {
+			continue
+		}
+		score := ways
+		if r.anyCommandInstalled(sub) {
+			score += 100
+		}
+		if score > bestScore {
+			bestScore, best = score, sub
+		} else if score == bestScore && best != "" {
+			if a, okA := g.Get(sub); okA {
+				if b, okB := g.Get(best); okB && a.Prior > b.Prior {
+					best = sub
+				}
+			}
+		}
+	}
+	return best
+}
+
 // installProgram puts a program on the computer with the package manager
 // when it is not there, and confirms that its command exists afterwards.
 func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn string) error {
@@ -1483,6 +1566,19 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 	if r.anyCommandInstalled(actOn) {
 		cmd := launchPackage(r, actOn)
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is installed already (%s)", res.ConceptName, cmd))
+	}
+	// The request names a kind, not a program ("install a web browser",
+	// "open a browser" on a computer with none): the kind is realized by
+	// one of the programs that are it — installed first, then the one with
+	// the most known ways to put it on this computer that fits this desktop.
+	if sub := r.realizeKind(actOn); sub != "" && sub != actOn {
+		if c, ok := r.s.graph.Get(sub); ok {
+			r.event("resolve", actOn, "", fmt.Sprintf("a %s is a kind: the %s is the one to put on this computer (%s)", res.ConceptName, c.Name, sub))
+			subRes := *res
+			subRes.ConceptID, subRes.ActOn, subRes.ConceptName = sub, sub, c.Name
+			subRes.Confidence = 1
+			return r.installProgram(ctx, &subRes, sub)
+		}
 	}
 	cmds := r.commandsFor(&Resolution{ConceptID: actOn, ActOn: actOn, ActionID: "act.install", ConceptName: res.ConceptName}, Plan{Command: true})
 	var notes []string

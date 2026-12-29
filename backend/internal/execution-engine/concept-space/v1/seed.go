@@ -983,6 +983,20 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	} {
 		cmd("desktop.web-browser", c.cmd, c.p, c.req)
 	}
+	// A launcher that hands the job to the desktop's default ("exo-open …",
+	// "xdg-open …") is not the program itself: its being on the computer
+	// says nothing about a browser (or a file manager) being installed.
+	for _, id := range []string{"desktop.web-browser", "desktop.file-manager"} {
+		for _, e := range g.Out(id, RelDoneBy) {
+			cm := e.MetaString("cmd")
+			if strings.HasPrefix(cm, "exo-open ") || strings.HasPrefix(cm, "xdg-open ") {
+				if e.Meta == nil {
+					e.Meta = map[string]any{}
+				}
+				e.Meta["delegate"] = true
+			}
+		}
+	}
 	for _, c := range []struct {
 		cmd string
 		p   float64

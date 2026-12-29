@@ -353,12 +353,14 @@ func seedTheWorld(g *Graph) {
 	const firefoxRelease = "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
 	e("app.firefox", "command", RelDoneBy, 0.1, map[string]any{
 		"action": "act.install",
-		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends " +
+		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends aria2 " +
 			"libasound2t64 libdbus-glib-1-2 libgtk-3-0t64 libx11-xcb1 libxtst6 libxrandr2 libxcomposite1 " +
 			"libxdamage1 libxfixes3 libxcb-shm0 libxcb-xinput0 libxcb-icccm4 libxcb-image0 libxcb-render-util0 " +
-			"libxcb-shape0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon-x11-0 && {downloader} -fsSL -o /tmp/firefox.tar.xz '" + firefoxRelease + "' && " +
+			"libxcb-shape0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon-x11-0 && " +
+			"(aria2c -q -x 8 -s 8 -c --allow-overwrite=true --file-allocation=none -d /tmp -o firefox.tar.xz '" + firefoxRelease + "' || " +
+			"{downloader} -fsSL -o /tmp/firefox.tar.xz '" + firefoxRelease + "') && " +
 			"tar -xJf /tmp/firefox.tar.xz -C /opt && ln -sf /opt/firefox/firefox /usr/local/bin/firefox",
-		"note": "the program's own release archive: downloaded, unpacked into /opt and linked into PATH (the distribution's package may be only a snap wrapper)",
+		"note": "the program's own release archive: fetched over several connections at once (aria2c; curl when it is not there — one connection to the CDN is a tenth of the speed), unpacked into /opt and linked into PATH (the distribution's package may be only a snap wrapper)",
 	})
 
 	// ---- Files and formats -----------------------------------------------------

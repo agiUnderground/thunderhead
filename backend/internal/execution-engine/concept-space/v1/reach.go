@@ -376,6 +376,7 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		install   bool // installs the program with a package manager: last resort
 		deMatch   int  // 2 = matches active DE, 1 = generic, 0 = other DE
 		named     bool // the request names this very command ("open thunar")
+		delegate  bool // hands off to the desktop's default; not the program itself
 		skip      bool
 		why       string
 	}
@@ -406,7 +407,7 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 				continue
 			}
 			seen[cmd] = true
-			c := cand{cmd: cmd, p: r.s.EdgeProb(e), edge: e, deMatch: 1, named: r.namesCmd(res, cmd)}
+			c := cand{cmd: cmd, p: r.s.EdgeProb(e), edge: e, deMatch: 1, named: r.namesCmd(res, cmd), delegate: e.MetaBool("delegate")}
 			req := strings.ToLower(e.MetaString("requires"))
 			if req != "" && req != "none" {
 				if de != "" && req == de {
@@ -454,6 +455,11 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		}
 		if cands[i].installed != cands[j].installed {
 			return cands[i].installed
+		}
+		// A command that starts the program itself comes before a launcher
+		// that only asks the desktop for its default ("exo-open …").
+		if cands[i].delegate != cands[j].delegate {
+			return !cands[i].delegate
 		}
 		if cands[i].deMatch != cands[j].deMatch {
 			return cands[i].deMatch > cands[j].deMatch
