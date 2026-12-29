@@ -487,23 +487,15 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       
       if (imgRef.current) {
         imgRef.current.src = imageUrl;
-        imgRef.current.classList.remove('hidden');
-        // Hide placeholder when image loads successfully
-        if (placeholderRef.current) {
-          placeholderRef.current.classList.add('hidden');
-        }
-        setShowImage(true);
       }
+      // Visibility is React state only (the className below): touching the
+      // classList here would fight React — a fetch landing after delta mode
+      // took over un-hid the <img>, so the screenshot and the delta canvas
+      // were both shown, side by side, and the session image appeared
+      // shifted by half a screen.
+      setShowImage(true);
     } catch (error) {
       console.error(`Error fetching image from ${session.ip}:`, error);
-      // Reset to show placeholder on error
-      if (imgRef.current) {
-        imgRef.current.classList.add('hidden');
-      }
-      // Show placeholder on error
-      if (placeholderRef.current) {
-        placeholderRef.current.classList.remove('hidden');
-      }
       setShowImage(false);
     }
   };
@@ -548,12 +540,6 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       }
       if (!session.isConnected) {
         // Reset to show placeholder
-        if (imgRef.current) {
-          imgRef.current.classList.add('hidden');
-        }
-        if (placeholderRef.current) {
-          placeholderRef.current.classList.remove('hidden');
-        }
         setShowImage(false);
       }
     }
@@ -654,7 +640,6 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     if (!deltaReadyRef.current) {
       deltaReadyRef.current = true;
       setDeltaReady(true);
-      if (placeholderRef.current) placeholderRef.current.classList.add('hidden');
       setShowImage(true);
     }
     const recorder = recorderRef.current;
