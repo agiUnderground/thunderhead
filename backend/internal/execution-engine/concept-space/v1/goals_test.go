@@ -1,6 +1,7 @@
 package conceptspace
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -239,6 +240,36 @@ func TestFinishSemanticTask(t *testing.T) {
 	}
 	if long := s.Memory().LongTermGoals(); len(long) != 1 || !strings.Contains(long[0].Title, "organize my files") {
 		t.Fatalf("long-term goals = %+v", long)
+	}
+}
+
+func TestStoredConstraintBlocksForbiddenAction(t *testing.T) {
+	s := newTestSpace(t)
+	g := s.Graph()
+	s.Memory().ApplySemantics(ParseSemantics(g, "never close the terminal"), "t1", "")
+	if c := s.Memory().ConstraintBlocks("act.close", "desktop.terminal"); c == nil || !strings.Contains(c.Text, "terminal") {
+		t.Fatalf("constraint should block closing the terminal: %+v", c)
+	}
+	if c := s.Memory().ConstraintBlocks("act.close", "desktop.window"); c != nil {
+		t.Fatalf("constraint must not block closing another window: %+v", c)
+	}
+	if c := s.Memory().ConstraintBlocks("act.open", "desktop.terminal"); c != nil {
+		t.Fatalf("constraint must not block opening the terminal: %+v", c)
+	}
+	// The runner refuses the forbidden command before touching the screen.
+	rep := &fakeReporter{}
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "t2", Request: "close the terminal", Reporter: rep, NoSentinel: true})
+	_ = r.Run(context.Background())
+	if rep.status != executionengine.StatusBroken || !strings.Contains(rep.detail, "never close the terminal") {
+		t.Fatalf("status=%q detail=%q", rep.status, rep.detail)
+	}
+	// Forgetting the constraint lets the command through again (to the point
+	// where it needs a screen).
+	if n := s.Memory().ForgetElementsMatching("terminal"); n == 0 {
+		t.Fatal("constraint not forgotten")
+	}
+	if c := s.Memory().ConstraintBlocks("act.close", "desktop.terminal"); c != nil {
+		t.Fatalf("constraint still blocks after forgetting: %+v", c)
 	}
 }
 

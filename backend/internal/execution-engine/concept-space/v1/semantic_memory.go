@@ -342,6 +342,42 @@ func (m *ConceptMemory) ElementsOfKind(kind string) []SemanticElement {
 	return out
 }
 
+// ConstraintBlocks returns the remembered constraint that forbids an action
+// on a concept ("never close the terminal" forbids closing the terminal), or
+// nil when nothing forbids it. A constraint that names only the action
+// forbids it everywhere; one that names a concept does not forbid other
+// concepts.
+func (m *ConceptMemory) ConstraintBlocks(actionID, conceptID string) *SemanticElement {
+	if m == nil || actionID == "" {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := time.Now()
+	for _, el := range m.elements {
+		if el.Kind != ElemConstraint {
+			continue
+		}
+		if !el.ExpiresAt.IsZero() && now.After(el.ExpiresAt) {
+			continue
+		}
+		v, ok := el.Value.(map[string]any)
+		if !ok {
+			continue
+		}
+		a, _ := v["actionId"].(string)
+		if a == "" || a != actionID {
+			continue
+		}
+		c, _ := v["conceptId"].(string)
+		if c == "" || (conceptID != "" && strings.EqualFold(c, conceptID)) {
+			cp := *el
+			return &cp
+		}
+	}
+	return nil
+}
+
 // ForgetElementsMatching forgets the remembered elements whose text or value
 // matches what the user named ("forget my printer", "forget that"). It returns
 // how many were forgotten.

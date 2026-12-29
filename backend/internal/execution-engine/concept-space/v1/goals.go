@@ -551,7 +551,7 @@ func (m *ConceptMemory) ApplySemantics(f *SemanticFrame, taskID, episodeID strin
 		}
 		m.RememberElement(SemanticElement{
 			Kind: ElemConstraint, Text: cm.Text, ConceptID: cm.ConceptID,
-			Value:      map[string]any{"actionId": cm.ActionID, "action": cm.Action, "object": cm.Object, "strict": cm.Strict},
+			Value:      map[string]any{"actionId": cm.ActionID, "action": cm.Action, "conceptId": cm.ConceptID, "object": cm.Object, "strict": cm.Strict},
 			Importance: imp, Confidence: 0.85, Source: "user", Tier: tier, TaskIDs: []string{taskID},
 		})
 	}

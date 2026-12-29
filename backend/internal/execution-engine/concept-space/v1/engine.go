@@ -825,6 +825,13 @@ func (r *Runner) Run(ctx context.Context) error {
 		actOn = "display"
 	}
 	res.ActOn = actOn
+	// A remembered constraint ("never close the terminal") is kept: a request
+	// that would break it is refused before anything is tried.
+	if blocked := r.s.Memory().ConstraintBlocks(res.ActionID, actOn); blocked != nil {
+		why := fmt.Sprintf("not done: it would break what you asked me to keep (%q)", blocked.Text)
+		r.event("judge", res.ConceptID, "", why)
+		return r.fail(ctx, why)
+	}
 	// Before anything is tried: can this be at all, and what would a
 	// mistake cost?
 	if why := r.realism(res); why != "" {
