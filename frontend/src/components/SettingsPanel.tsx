@@ -3,6 +3,7 @@ import { CONFIG } from '../config';
 import ConceptSpacePanel from './ConceptSpacePanel';
 import { CSSnapshot, CSEpisodeRecord, isConceptSpaceEngine, normalizeSnapshot, normalizeState } from '../conceptSpace';
 import EngineDebugPanel from './EngineDebugPanel';
+import VoiceSettings from './VoiceSettings';
 import './SettingsPanel.css';
 
 interface SettingsPanelProps {
@@ -972,6 +973,13 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
             Logs
           </button>
           <button
+            className={`settings-tab ${activeTab === 'voice' ? 'active' : ''}`}
+            onClick={() => handleTabChange('voice')}
+            data-tab="voice"
+          >
+            Voice
+          </button>
+          <button
             className={`settings-tab ${activeTab === 'notifications' ? 'active' : ''}`}
             onClick={() => handleTabChange('notifications')}
             data-tab="notifications"
@@ -1091,6 +1099,10 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 )}
               </div>
             </div>
+          </div>
+
+          <div className={`settings-tab-content ${activeTab === 'voice' ? 'active' : ''}`} id="voice-tab">
+            <VoiceSettings active={activeTab === 'voice'} />
           </div>
 
           <div className={`settings-tab-content ${activeTab === 'notifications' ? 'active' : ''}`} id="notifications-tab">

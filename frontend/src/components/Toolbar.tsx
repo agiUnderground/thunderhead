@@ -64,6 +64,8 @@ interface ToolbarProps {
   onToggleStarModel?: (key: string) => void;
   inventoryServers?: InventoryServer[];
   workspaceId?: string;
+  /** Open Settings on the Voice tab (e.g. when the Whisper model isn't downloaded). */
+  onOpenVoiceSettings?: () => void;
 }
 
 const Toolbar: React.FC<ToolbarProps> = ({
@@ -100,7 +102,8 @@ const Toolbar: React.FC<ToolbarProps> = ({
   starredModels,
   onToggleStarModel,
   inventoryServers = [],
-  workspaceId
+  workspaceId,
+  onOpenVoiceSettings
 }) => {
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [inventoryFilter, setInventoryFilter] = useState('');
@@ -492,6 +495,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
         onSelectEngine={onSelectEngine}
         starredModels={starredModels}
         onToggleStarModel={onToggleStarModel}
+        onOpenVoiceSettings={onOpenVoiceSettings}
       />
     </div>
   );

@@ -124,6 +124,10 @@ func main() {
 	mux.HandleFunc("/api/inventory/", httpHandlers.InventoryByIDHandler)
 	mux.HandleFunc("/api/capabilities", httpHandlers.CapabilitiesHandler)
 	mux.HandleFunc("/api/recordings", httpHandlers.RecordingsHandler)
+	mux.HandleFunc("/api/whisper/status", httpHandlers.WhisperStatusHandler)
+	mux.HandleFunc("/api/whisper/models/", httpHandlers.WhisperModelsHandler)
+	mux.HandleFunc("/api/whisper/selection", httpHandlers.WhisperSelectionHandler)
+	mux.HandleFunc("/api/transcribe", httpHandlers.TranscribeHandler)
 
 	bindAddr := net.JoinHostPort(*config.BindIP, strconv.Itoa(*config.BindPORT))
 	log.Println("Server running on http://" + bindAddr)
