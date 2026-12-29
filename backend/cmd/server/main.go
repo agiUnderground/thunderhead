@@ -21,6 +21,7 @@ import (
 	"thunderhead/internal/storage"
 	"thunderhead/internal/video"
 	"thunderhead/internal/websocket"
+	"thunderhead/internal/whisper"
 )
 
 func main() {
@@ -125,6 +126,14 @@ func main() {
 	mux.HandleFunc("/api/inventory/", httpHandlers.InventoryByIDHandler)
 	mux.HandleFunc("/api/capabilities", httpHandlers.CapabilitiesHandler)
 	mux.HandleFunc("/api/recordings", httpHandlers.RecordingsHandler)
+	mux.HandleFunc("/api/whisper/status", httpHandlers.WhisperStatusHandler)
+	mux.HandleFunc("/api/whisper/models/", httpHandlers.WhisperModelsHandler)
+	mux.HandleFunc("/api/whisper/selection", httpHandlers.WhisperSelectionHandler)
+	mux.HandleFunc("/api/transcribe", httpHandlers.TranscribeHandler)
+
+	// Load the selected Whisper model in the background so the first voice
+	// transcription does not wait for the model to load.
+	go whisper.Default().Warmup()
 
 	bindAddr := net.JoinHostPort(*config.BindIP, strconv.Itoa(*config.BindPORT))
 	log.Println("Server running on http://" + bindAddr)

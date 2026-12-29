@@ -85,6 +85,27 @@ export interface Capabilities {
   disposableContainersReason?: string;
 }
 
+export interface WhisperModelStatus {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  downloaded: boolean;
+  downloadedBytes: number;
+  downloading: boolean;
+  /** 0..1 while downloading. */
+  progress: number;
+  error?: string;
+}
+
+export interface WhisperStatus {
+  models: WhisperModelStatus[];
+  /** Model id currently used for voice input (e.g. "small.en"). */
+  selected: string;
+  /** Whether the backend ships the whisper-server engine binary. */
+  engineReady: boolean;
+  enginePath?: string;
+}
+
 export interface RecordingInfo {
   name: string;
   path: string;
@@ -129,6 +150,11 @@ export function saveStoredAuth(auth: AuthData): void {
 
 export function clearStoredAuth(): void {
   localStorage.removeItem(AUTH_STORAGE_KEY);
+}
+
+/** Token of the signed-in user, for helpers outside the React tree. */
+export function getStoredToken(): string {
+  return loadStoredAuth()?.token ?? '';
 }
 
 async function apiFetch<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
@@ -303,5 +329,30 @@ export const api = {
   },
   listRecordings(token: string) {
     return apiFetch<{ recordings: RecordingInfo[] }>('/api/recordings', token, { method: 'GET' });
+  },
+  /** Whisper (local voice input): model catalog, downloads and selection. */
+  whisperStatus(token: string) {
+    return apiFetch<WhisperStatus>('/api/whisper/status', token, { method: 'GET' });
+  },
+  whisperSelect(token: string, model: string) {
+    return apiFetch<WhisperStatus>('/api/whisper/selection', token, {
+      method: 'PUT',
+      body: JSON.stringify({ model }),
+    });
+  },
+  whisperDownload(token: string, model: string) {
+    return apiFetch<WhisperStatus>(`/api/whisper/models/${encodeURIComponent(model)}/download`, token, {
+      method: 'POST',
+    });
+  },
+  whisperCancelDownload(token: string, model: string) {
+    return apiFetch<WhisperStatus>(`/api/whisper/models/${encodeURIComponent(model)}/cancel`, token, {
+      method: 'POST',
+    });
+  },
+  whisperDelete(token: string, model: string) {
+    return apiFetch<WhisperStatus>(`/api/whisper/models/${encodeURIComponent(model)}`, token, {
+      method: 'DELETE',
+    });
   },
 };

@@ -56,6 +56,7 @@ Models tagged `FREE` in the model picker are free by their model ID only (OpenRo
 * **Kill switch** — cancels every queued and running task across all workspaces.
 * **Accounts & persistence** — local register/login; workspaces, inventory, preferences and task history live in SQLite (`data/thunderhead.db`), learned concepts in `data/concept-space.db`.
 * **Model picker** — providers, thinking levels, `FREE` badges and starred favorites.
+* **Local voice input** — the chat microphone transcribes with `whisper.cpp` on the backend's CPU (English only). Pick and download a model in **Settings → Voice**, or test the whole capture → Whisper → task pipeline without a microphone by feeding it an audio file there. In a VM without a microphone, see [Microphone in a remote VM](#microphone-in-a-remote-vm-ssh).
 * **Versions in the UI** — the frontend and backend print `v<release>.<UTC build time>` under the chat header, so a live update is visible.
 
 For version history, see [CHANGELOG.md](../CHANGELOG.md).
@@ -241,6 +242,66 @@ ssh -p 22 -fN -o IPQoS=ef USERNAME@REMOTE-HOST-PUBLIC-IP -L 127.0.0.1:8080:127.0
 ```
 
 The video stream and everything else (except the LLM API queries) are not encrypted. If connecting to a remote machine, use an SSH tunnel or a private network. Streaming a full desktop at a high FPS is heavy on internet traffic — Delta mode is the default and sends only changed tiles.
+
+### Microphone in a remote VM (SSH)
+
+A headless VM has no microphone input device. To use the microphone of the
+machine you are sitting at (the host) in Thunderhead running on the VM, run
+[`assets/scripts/ssh-mic.sh`](../assets/scripts/ssh-mic.sh) **on the host**
+(the Linux machine that has the microphone):
+
+```bash
+# on the host, from the repo checkout (or copy ssh-mic.sh there and run ./ssh-mic.sh):
+./assets/scripts/ssh-mic.sh USERNAME@VM-HOST
+```
+
+The first run (or `./assets/scripts/ssh-mic.sh --setup USERNAME@VM-HOST`) makes one normal
+SSH connection to the VM to copy a small receiver script to
+`~/.cache/ssh-mic-recv.sh` and to add a dedicated SSH key
+(`~/.ssh/ssh_mic_ed25519`) to the VM's `authorized_keys` with
+`command="$HOME/.cache/ssh-mic-recv.sh",restrict,no-pty`. Streaming then uses
+that key with `-T` and **no remote command**: the connection cannot run a
+shell or any other command, open port forwards or allocate a terminal. The
+audio is raw 16 kHz mono 16-bit PCM (32 KB/s); the SSH connection is marked
+`-o IPQoS=ef` (DSCP Expedited Forwarding, low delay) with compression off.
+That is packet marking — routers have to honour DSCP — not a hard realtime
+guarantee (SSH runs over TCP).
+
+On the VM the receiver feeds the stream into a virtual microphone named
+`sshmic` (PipeWire/PulseAudio `module-pipe-source`) and makes it the default
+source. Reload the Thunderhead UI and press the mic button — or pick `sshmic`
+in the browser's microphone picker. `Ctrl-C` on the host stops the stream and
+the VM removes `sshmic` and restores the previous default source.
+
+Requirements:
+
+* **VM**: PipeWire with `pipewire-pulse` (or PulseAudio) and its tools `pactl`
+  and `pw-record` — any Linux desktop install has them.
+* **Host**: a Linux mic capture tool (`pw-record`, `parec` or `arecord` —
+  auto-detected) and plain SSH access (key or password) to the VM for the
+  one-time setup.
+* **Browser on the VM**: Chromium/Brave and Firefox both speak the PulseAudio
+  protocol, so they see `sshmic` automatically. If the VM's desktop session
+  was started without `XDG_RUNTIME_DIR` (common for VNC/headless sessions —
+  `pavucontrol` then hangs on "Establishing connection to PulseAudio…", and
+  Chromium/Brave see no audio devices at all), set it in the session
+  (e.g. `~/.vnc/xstartup`):
+
+  ```bash
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  ```
+
+  For the already-running session, `~/.config/pulse/client.conf` works
+  without a logout (restart the browser afterwards):
+
+  ```
+  default-server = unix:/run/user/1000/pulse/native
+  ```
+
+No microphone or host at hand? Use **Settings → Voice → Emulate a microphone
+(test with an audio file)** on the VM: an audio file is decoded in the browser
+and fed through the same capture → Whisper → chat field → task pipeline at
+real-time pace.
 
 ## Q&A
 

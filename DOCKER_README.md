@@ -300,6 +300,7 @@ docker build --no-cache -t thunderhead-backend ./backend
 - The container includes Xvfb (X Virtual Framebuffer) and an XFCE4 desktop session; the application itself only needs Linux + X11, so any desktop environment or window manager works (XFCE is just what the image ships with)
 - No OCR package is installed: text is read from raw pixels by the Concept space engine (the image ships Xvfb + XFCE and the X11 helpers the engine uses: `wmctrl`, `xdotool`, `x11-utils`, `x11-xserver-utils`)
 - The application runs on port 8080 inside the container
+- The image also builds whisper.cpp's `whisper-server` (CPU-only, English-only speech-to-text for the chat microphone); the GGML models are not baked in — download one (default `base.en`, ~141 MB; `tiny.en` 74 MB, `small.en` 465 MB, `medium.en` 1.4 GB) from Settings → Voice, stored in `/data/models/whisper`
 - The Go binary is compiled during the build process and installed to `/app/main`
 - The container uses a simple startup script (`start.sh`) to manage Xvfb, the desktop session (XFCE by default, KDE when `DESKTOP=kde`) and the app
 - No special privileges are required to run this container

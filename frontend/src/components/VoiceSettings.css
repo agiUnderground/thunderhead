@@ -1,0 +1,264 @@
+/* Settings → Voice tab.
+ *
+ * SettingsPanel.css styles every <span> under .settings-content with
+ * `font-size: 12px !important`, `font-weight: normal !important` and
+ * `text-transform: uppercase`. Reset that inside the Voice tab and style the
+ * spans with higher-specificity selectors so the "in use" badge keeps its
+ * dark text on a light pill (instead of inheriting white-on-white). */
+
+.settings-content .voice-settings span {
+  color: inherit;
+  font-size: inherit !important;
+  font-weight: normal !important;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.voice-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 20px;
+}
+
+.settings-content .voice-settings .voice-section-title {
+  color: #fff;
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.voice-hint {
+  margin: 0;
+  color: #8b93a1;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.voice-hint code {
+  color: #c9cfd7;
+}
+
+.voice-warning,
+.voice-error {
+  border: 1px solid #6b4a1f;
+  background: rgba(180, 120, 30, 0.12);
+  color: #e7c07a;
+  font-size: 11px;
+  padding: 8px 10px;
+  border-radius: 4px;
+}
+
+.voice-error {
+  border-color: #6b2a2a;
+  background: rgba(180, 60, 60, 0.12);
+  color: #f0a0a0;
+}
+
+.voice-models {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #232830;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.voice-model-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #1c2026;
+  font-size: 12px;
+}
+
+.voice-model-row:last-child {
+  border-bottom: none;
+}
+
+.voice-model-row.selected {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.voice-model-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+  color: #e7e9ec;
+}
+
+.voice-model-radio input {
+  accent-color: #e7e9ec;
+  cursor: pointer;
+}
+
+.settings-content .voice-settings .voice-model-name {
+  color: #e7e9ec;
+  font-size: 12px !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-content .voice-settings .voice-model-size {
+  color: #7d8591;
+  font-size: 11px !important;
+  min-width: 58px;
+  text-align: right;
+}
+
+.voice-model-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 210px;
+  justify-content: flex-end;
+}
+
+.settings-content .voice-settings .voice-progress-text {
+  color: #c9cfd7;
+  font-size: 10px !important;
+  white-space: nowrap;
+}
+
+.voice-progress-bar {
+  display: inline-block;
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: #1c2026;
+  overflow: hidden;
+}
+
+.voice-progress-fill {
+  display: block;
+  height: 100%;
+  background: #e7e9ec;
+  transition: width 0.3s ease;
+}
+
+.settings-content .voice-settings .voice-downloaded {
+  color: #7dd88a;
+  font-size: 10px !important;
+}
+
+.settings-content .voice-settings .voice-selected-tag {
+  color: #0b0d10;
+  background: #e7e9ec;
+  font-size: 9px !important;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.settings-content .voice-settings .voice-error-inline {
+  color: #f0a0a0;
+  font-size: 10px !important;
+}
+
+.voice-btn {
+  background: #15181c;
+  border: 1px solid #2c313a;
+  color: #c9cfd7;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  padding: 4px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
+}
+
+.voice-btn:hover:not(:disabled) {
+  border-color: #3a404b;
+  color: #fff;
+}
+
+.voice-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.voice-btn.primary {
+  border-color: #3d4756;
+  color: #e7e9ec;
+}
+
+.voice-btn.danger:hover:not(:disabled) {
+  border-color: #6b2a2a;
+  color: #f0a0a0;
+}
+
+.voice-test {
+  margin-top: 6px;
+  border: 1px solid #232830;
+  border-radius: 4px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-test-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.voice-file-label {
+  display: inline-block;
+  user-select: none;
+}
+
+.settings-content .voice-settings .voice-test-running {
+  color: #e7c07a;
+  font-size: 11px !important;
+}
+
+.settings-content .voice-settings .voice-test-idle {
+  color: #5f6772;
+  font-size: 11px !important;
+}
+
+.voice-test-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid #1c2026;
+  padding-top: 8px;
+}
+
+.settings-content .voice-settings .voice-test-interim {
+  color: #e7e9ec;
+  font-size: 11px !important;
+  line-height: 1.45;
+}
+
+.settings-content .voice-settings .voice-test-waiting {
+  color: #7d8591;
+  font-size: 11px !important;
+}
+
+.settings-content .voice-settings .voice-test-committed {
+  color: #7dd88a;
+  font-size: 11px !important;
+  line-height: 1.45;
+}
+
+/* Kept rendered but visually hidden: a <label for> opens the picker in every
+   browser, while a display:none input does not work reliably in Firefox. */
+.voice-file-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}

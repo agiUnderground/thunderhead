@@ -485,6 +485,9 @@
 .mic-button.is-listening {
   color: var(--foreground, #eee) !important;
 }
+.mic-icon {
+  display: block;
+}
 .mic-dot {
   display: block;
   width: 12px;

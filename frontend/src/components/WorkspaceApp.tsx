@@ -1119,7 +1119,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const handleSettingsTabNavigation = (direction: 'left' | 'right') => {
     if (!settingsOpen || !selectedSessionId) return;
     
-    const tabs = ['execution', 'logs', 'notifications'];
+    const tabs = ['execution', 'logs', 'voice', 'notifications'];
     const currentTab = sessionSettingsTabs[selectedSessionId] || 'execution';
     const currentIndex = tabs.indexOf(currentTab);
     let newIndex: number;
@@ -2215,6 +2215,10 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
           onToggleStarModel={onToggleStarModel}
           inventoryServers={inventoryServers}
           workspaceId={workspaceId}
+          onOpenVoiceSettings={() => {
+            if (!settingsOpen) onToggleSettings();
+            if (selectedSessionId) onChangeSessionSettingsTab(selectedSessionId, 'voice');
+          }}
         />
       </div>
       
