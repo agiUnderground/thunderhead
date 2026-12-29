@@ -28,6 +28,10 @@ import (
 // ErrDenied is returned by an action the operator refused at a step.
 var ErrDenied = errors.New("action denied by operator")
 
+// errNoObservation is returned by the overlay renderers before any frame was
+// observed.
+var errNoObservation = errors.New("no observation yet")
+
 // StepState is the investigation switch: when enabled, the engine stops at
 // every step (phase change, before every action) until the operator lets it
 // go on — or denies the action it was about to take.
@@ -624,17 +628,91 @@ func (s *Space) ObserveNow(ctx context.Context) error {
 	return rn.ObserveOnce(ctx, "")
 }
 
+// RefreshObservationAsync starts a full observation in the background when
+// the latest one is missing or older than maxAge, and returns at once. A full
+// observation is expensive (the letter prober and every salient concept's
+// evaluator run over the frame), so a live frame never waits for one: it is
+// drawn from the latest result, and the next result is picked up as soon as
+// it lands. At most one observation is in flight per space.
+func (s *Space) RefreshObservationAsync(maxAge time.Duration) {
+	s.obsMu.Lock()
+	if s.observing {
+		s.obsMu.Unlock()
+		return
+	}
+	if f := s.LatestFrame(); f != nil && time.Since(f.At) < maxAge {
+		s.obsMu.Unlock()
+		return
+	}
+	s.observing = true
+	s.obsMu.Unlock()
+	go func() {
+		defer func() {
+			s.obsMu.Lock()
+			s.observing = false
+			s.obsMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := s.ObserveNow(ctx); err != nil {
+			s.obsMu.Lock()
+			logIt := time.Since(s.obsErrAt) >= 5*time.Second
+			if logIt {
+				s.obsErrAt = time.Now()
+			}
+			s.obsMu.Unlock()
+			if logIt {
+				logf("engine view observation failed: %v", err)
+			}
+		}
+	}()
+}
+
+// LiveOverlayImage is the live engine-view frame: a fresh capture of the
+// screen with the latest observation's overlays drawn over it. With no
+// observation yet it is the capture alone.
+func (s *Space) LiveOverlayImage(withPixels bool) (image.Image, error) {
+	base, err := HostCapture(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	img, err := s.OverlayImageOn(base, withPixels)
+	if err != nil {
+		if errors.Is(err, errNoObservation) {
+			return base, nil
+		}
+		return nil, err
+	}
+	return img, nil
+}
+
 // OverlayImage is Overlay without the JPEG encode: the full-resolution RGBA
 // frame (the delta video stream tiles and encodes it itself).
 func (s *Space) OverlayImage(withPixels bool) (*image.RGBA, error) {
+	return s.OverlayImageOn(nil, withPixels)
+}
+
+// OverlayImageOn renders the latest observation's overlays (evidence areas,
+// entropy boxes, labels, read pixels) on top of base instead of the
+// observation's own screenshot; nil uses the screenshot. The live engine
+// view passes a fresh capture, so the screen is current while the overlays
+// come from the last observation.
+func (s *Space) OverlayImageOn(base image.Image, withPixels bool) (*image.RGBA, error) {
 	obs := s.LatestFrame()
 	if obs == nil {
-		return nil, errors.New("no observation yet")
+		return nil, errNoObservation
 	}
 	// Full resolution: the browser scales it for display, and a click on the
 	// displayed image maps 1:1 to screen pixels — no scale to guess anywhere.
 	img := obs.Img
 	w, h := obs.W, obs.H
+	if base != nil {
+		// The overlays are screen coordinates: only a base of the same size
+		// as the observation keeps them on what they were found on.
+		if b := base.Bounds(); b.Dx() == w && b.Dy() == h {
+			img = base
+		}
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
 	for _, ev := range obs.AllEvidence() {

@@ -204,6 +204,9 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const recorderRef = useRef<SessionRecorder | null>(null);
   const deltaWsRef = useRef<WebSocket | null>(null);
   const deltaReadyRef = useRef(false);
+  // Bumped whenever the delta stream is (re)started; frames from a
+  // superseded connection are dropped so they never draw over the new one.
+  const deltaGenRef = useRef(0);
   const selectedFpsRef = useRef(selectedFps);
   selectedFpsRef.current = selectedFps;
   const onNetworkUpdateRef = useRef(onNetworkUpdate);
@@ -576,7 +579,11 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         clearInterval(session.videoInterval);
         session.videoInterval = undefined;
       }
-      if (session.isConnected && !deltaMode) startSessionVideo('screenshot');
+      if (session.isConnected && !deltaMode) {
+        // One full frame right away from the new source (no stale tiles).
+        startSessionVideo('screenshot');
+        fetchSessionImage('screenshot');
+      }
     });
   }, [session.isConnected, deltaMode]);
 
@@ -593,9 +600,9 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
   // Draw one binary delta frame onto the session canvas. Kind 2 is a full
   // JPEG frame, kind 1 is a list of changed JPEG tiles.
-  const applyDeltaFrame = useCallback(async (data: ArrayBuffer) => {
+  const applyDeltaFrame = useCallback(async (data: ArrayBuffer, gen: number) => {
     const canvas = canvasRef.current;
-    if (!canvas || data.byteLength < 9) return;
+    if (!canvas || data.byteLength < 9 || gen !== deltaGenRef.current) return;
     const view = new DataView(data);
     const kind = view.getUint8(0);
     const width = view.getUint16(5);
@@ -609,10 +616,13 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     if (!ctx) return;
 
     const drawJPEG = async (offset: number, length: number, x: number, y: number) => {
-      if (length <= 0 || offset + length > data.byteLength) return;
+      if (gen !== deltaGenRef.current || length <= 0 || offset + length > data.byteLength) return;
       const blob = new Blob([data.slice(offset, offset + length)], { type: 'image/jpeg' });
       const bitmap = await createImageBitmap(blob);
       try {
+        // The stream may have been replaced while the JPEG decoded: never
+        // paint a superseded source onto the shared canvas.
+        if (gen !== deltaGenRef.current) return;
         ctx.drawImage(bitmap, x, y);
       } finally {
         bitmap.close();
@@ -625,6 +635,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       const count = view.getUint16(9);
       let offset = 11;
       for (let i = 0; i < count; i++) {
+        if (gen !== deltaGenRef.current) return;
         if (offset + 12 > data.byteLength) break;
         const x = view.getUint16(offset);
         const y = view.getUint16(offset + 2);
@@ -638,7 +649,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       return;
     }
 
-    if (canvasRef.current !== canvas) return;
+    if (canvasRef.current !== canvas || gen !== deltaGenRef.current) return;
     if (!deltaReadyRef.current) {
       deltaReadyRef.current = true;
       setDeltaReady(true);
@@ -654,6 +665,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   // engine view the stream sends the concept space's overlay frames instead
   // of the raw screenshot (?engine=1, plus ?pixels=1 for the probed pixels).
   useEffect(() => {
+    const gen = ++deltaGenRef.current;
     deltaReadyRef.current = false;
     setDeltaReady(false);
     if (!deltaActive) return;
@@ -680,17 +692,19 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       deltaWsRef.current = ws;
 
       ws.onmessage = (event: MessageEvent) => {
+        if (gen !== deltaGenRef.current) return; // superseded connection
         if (typeof event.data === 'string') return;
         const data = event.data as ArrayBuffer;
         onNetworkUpdateRef.current?.(data.byteLength);
         // Keep arrival order: a later tile must not be drawn before an
         // earlier full frame it depends on.
         drawChain = drawChain
-          .then(() => applyDeltaFrame(data))
+          .then(() => applyDeltaFrame(data, gen))
           .catch((error) => console.error(`Error drawing delta frame from ${session.ip}:`, error));
       };
 
       ws.onclose = () => {
+        if (gen !== deltaGenRef.current) return; // a newer stream owns the canvas
         if (deltaWsRef.current === ws) deltaWsRef.current = null;
         deltaReadyRef.current = false;
         setDeltaReady(false);
@@ -712,6 +726,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
     return () => {
       cancelled = true;
+      deltaGenRef.current++;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       const ws = deltaWsRef.current;
       deltaWsRef.current = null;

@@ -55,6 +55,12 @@ type Space struct {
 	frameSeq int64
 	sentinel *Sentinel
 
+	// Background full observation for the live engine view (at most one in
+	// flight): frames never wait for the expensive observation itself.
+	obsMu     sync.Mutex
+	observing bool
+	obsErrAt  time.Time
+
 	// The high-entropy areas of the latest full observation, isolated in
 	// bounding boxes by the entropy prober (drawn as invisible boxes).
 	entropyAreas []HighEntropyRegion

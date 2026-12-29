@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"runtime"
@@ -65,14 +66,10 @@ func ConceptSpaceGoroutinesHandler(w http.ResponseWriter, r *http.Request) {
 // ConceptSpaceFrameHandler handles GET /concept-space/frame?id=N: a JPEG of
 // the observation (the latest frame when id is omitted). With overlay=1 the
 // frame carries what the probers saw (evidence areas per prober, and the
-// pixels they read with pixels=1); with live=1 a frame older than half a
-// second is refreshed by a full observation first, so the engine view shows
-// the screen as the engine sees it right now.
-func refreshEngineFrame(w http.ResponseWriter, r *http.Request, s *conceptspace.Space) {
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	_ = s.ObserveNow(ctx)
-}
+// pixels they read with pixels=1); with live=1 the overlays of the latest
+// observation are drawn over a fresh capture (so the engine view is the
+// screen right now), and a new full observation is started in the background
+// when the latest one is older than maxAge — the request never waits for it.
 func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -82,32 +79,46 @@ func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if r.URL.Query().Get("live") == "1" {
+	q := r.URL.Query()
+	live := q.Get("live") == "1"
+	overlay := q.Get("overlay") == "1"
+	if live {
 		maxAge := 500 * time.Millisecond
-		if v, err := strconv.Atoi(r.URL.Query().Get("maxAge")); err == nil && v >= 60 {
+		if v, err := strconv.Atoi(q.Get("maxAge")); err == nil && v >= 60 {
 			maxAge = time.Duration(v) * time.Millisecond
 		}
-		if f := s.LatestFrame(); f == nil || time.Since(f.At) >= maxAge {
-			refreshEngineFrame(w, r, s)
-		}
+		s.RefreshObservationAsync(maxAge)
 	}
 	obs := s.LatestFrame()
-	if id := r.URL.Query().Get("id"); id != "" {
+	if id := q.Get("id"); id != "" {
 		if n, err := strconv.ParseInt(id, 10, 64); err == nil {
 			if f := s.Frame(n); f != nil {
 				obs = f
 			}
 		}
 	}
-	if obs == nil {
+	// The live engine view has a frame even before the first observation has
+	// landed (the fresh capture alone, no overlays yet).
+	if obs == nil && !(live && overlay) {
 		writeJSONError(w, http.StatusNotFound, "no observation yet")
 		return
 	}
 	var data []byte
 	var err error
-	if r.URL.Query().Get("overlay") == "1" {
-		data, err = s.Overlay(r.URL.Query().Get("pixels") == "1")
-	} else {
+	switch {
+	case overlay && live:
+		img, lerr := s.LiveOverlayImage(q.Get("pixels") == "1")
+		if lerr != nil {
+			writeJSONError(w, http.StatusInternalServerError, lerr.Error())
+			return
+		}
+		var buf bytes.Buffer
+		if err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70}); err == nil {
+			data = buf.Bytes()
+		}
+	case overlay:
+		data, err = s.Overlay(q.Get("pixels") == "1")
+	default:
 		data, err = obs.Thumbnail(960)
 	}
 	if err != nil {
@@ -142,9 +153,11 @@ func ConceptSpaceFrameHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Frame-Id", strconv.FormatInt(obs.ID, 10))
-	w.Header().Set("X-Frame-Width", strconv.Itoa(obs.W))
-	w.Header().Set("X-Frame-Height", strconv.Itoa(obs.H))
+	if obs != nil {
+		w.Header().Set("X-Frame-Id", strconv.FormatInt(obs.ID, 10))
+		w.Header().Set("X-Frame-Width", strconv.Itoa(obs.W))
+		w.Header().Set("X-Frame-Height", strconv.Itoa(obs.H))
+	}
 	w.Write(data)
 }
 

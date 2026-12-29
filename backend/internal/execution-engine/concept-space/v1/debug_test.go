@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"image/color"
 	"testing"
 	"time"
 )
@@ -115,5 +116,29 @@ func TestOverlayRenders(t *testing.T) {
 	}
 	if v := s.Debug(); len(v.Probers) == 0 || v.Pixels == 0 {
 		t.Fatalf("debug view should list probers and recorded pixels: %+v", v)
+	}
+}
+
+func TestOverlayImageOnUsesFreshBase(t *testing.T) {
+	s := newTestSpace(t)
+	// The observation is black; the live base is a light gray screen.
+	s.NewObservation(newSynthScreen(1920, 1080).img, "", image.Point{}, false, 0)
+	base := newSynthScreen(1920, 1080).img
+	fill(base, Rect{0, 0, 1920, 1080}, color.RGBA{200, 210, 220, 255})
+	out, err := s.OverlayImageOn(base, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing was found on the black observation, so the corner is the base.
+	if c := out.RGBAAt(1919, 1079); c.R != 200 || c.G != 210 || c.B != 220 {
+		t.Fatalf("overlay should sit on the fresh base, got %v", c)
+	}
+	// A nil base keeps the observation's own frame.
+	own, err := s.OverlayImageOn(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := own.RGBAAt(1919, 1079); c.R != 0 || c.G != 0 || c.B != 0 {
+		t.Fatalf("nil base should use the observation frame, got %v", c)
 	}
 }

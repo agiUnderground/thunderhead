@@ -1,7 +1,6 @@
 package video
 
 import (
-	"context"
 	"encoding/json"
 	"image"
 	"log"
@@ -56,19 +55,17 @@ func engineFrameMaxAge(fps int) time.Duration {
 	return age
 }
 
-// engineViewFrame returns the engine's overlay frame (what the engine view
-// shows), running a full observation first when the latest one is stale.
-func engineViewFrame(ctx context.Context, pixels bool, maxAge time.Duration) (image.Image, error) {
+// engineViewFrame returns the live engine-view frame: a fresh capture of the
+// screen with the latest observation's overlays. The next full observation
+// runs in the background when the latest one is stale — a frame never waits
+// for it (a full observation is much slower than a capture).
+func engineViewFrame(pixels bool, maxAge time.Duration) (image.Image, error) {
 	s, err := conceptspace.Default()
 	if err != nil {
 		return nil, err
 	}
-	if f := s.LatestFrame(); f == nil || time.Since(f.At) >= maxAge {
-		obsCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_ = s.ObserveNow(obsCtx)
-		cancel()
-	}
-	return s.OverlayImage(pixels)
+	s.RefreshObservationAsync(maxAge)
+	return s.LiveOverlayImage(pixels)
 }
 
 // Handler upgrades GET /ws/video into a delta video stream.
@@ -149,7 +146,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 				err error
 			)
 			if engineView {
-				img, err = engineViewFrame(r.Context(), pixels, engineFrameMaxAge(fps))
+				img, err = engineViewFrame(pixels, engineFrameMaxAge(fps))
 			} else {
 				img, err = screenshot.CaptureX11Screenshot()
 			}
