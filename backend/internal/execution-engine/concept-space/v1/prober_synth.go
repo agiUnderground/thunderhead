@@ -108,6 +108,10 @@ func (p synthProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sc
 	}
 	de := scope.Space.graph.DE()
 	h := synthesizeHypothesis(scope.Space.graph, scope.ConceptID, de)
+	// What the user said the thing looks like ("a little blue rectangle")
+	// narrows the hypothesis: where it is, its plausible size and shape.
+	hints := scope.Space.VisualHints()
+	applyHintsToHypothesis(&h, hints)
 	if h.Pattern == "" && h.ContainerID == "" {
 		return nil, nil
 	}
@@ -155,6 +159,9 @@ func (p synthProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sc
 
 		// Cluster nearby salient seeds and actively prove/disprove each candidate.
 		boxes := clusterSeedsToBoxes(px, sub, bg, seeds, 22, h)
+		// The candidates the description fits best are examined first (the
+		// rest are still examined: a hint orders, it does not exclude).
+		boxes = hintOrderBoxes(obs, px, boxes, hints)
 		for _, box := range boxes {
 			lo := logit(h.Prior)
 			var trace []string
@@ -194,21 +201,25 @@ func (p synthProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sc
 			if post < 0.58 {
 				continue
 			}
+			details := map[string]any{
+				"synth":     true,
+				"static":    true,
+				"bg":        hexColor(bg),
+				"pattern":   h.Pattern,
+				"shape":     "rectangle",
+				"shapeConf": 0.85,
+				"steps":     trace,
+			}
+			if hints != nil && !hints.Empty() {
+				details["hints"] = hints.Summary()
+			}
 			out = append(out, &Evidence{
 				ConceptID: scope.ConceptID,
 				ProberID:  p.ID(),
 				Conf:      round(clamp(post, 0.58, 0.96), 2),
 				Rect:      box,
 				At:        time.Now(),
-				Details: map[string]any{
-					"synth":     true,
-					"static":    true,
-					"bg":        hexColor(bg),
-					"pattern":   h.Pattern,
-					"shape":     "rectangle",
-					"shapeConf": 0.85,
-					"steps":     trace,
-				},
+				Details:   details,
 			})
 		}
 	}

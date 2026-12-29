@@ -217,71 +217,15 @@ func protectKeyJoins(text string) string {
 }
 
 func Clauses(text string) []string {
-	text = protectKeyJoins(text)
-	protected := []string{"drag and drop", "copy and paste", "cut and paste", "back and forth", "give and take", "find and replace"}
-	// Replace protected phrases case-insensitively while preserving original text.
-	work := text
-	origSaved := make([]string, len(protected))
-	for i, p := range protected {
-		re := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(p))
-		work = re.ReplaceAllStringFunc(work, func(m string) string {
-			origSaved[i] = m
-			return fmt.Sprintf("\x00%d\x00", i)
-		})
+	segs := clauseSegments(text)
+	if len(segs) == 0 {
+		return nil
 	}
-	parts := clauseSplit.Split(work, -1)
-	for i := range parts {
-		for j, p := range protected {
-			repl := origSaved[j]
-			if repl == "" {
-				repl = p
-			}
-			parts[i] = strings.ReplaceAll(parts[i], fmt.Sprintf("\x00%d\x00", j), repl)
-		}
-		// A clause may still start with its conjunction ("then close it").
-		parts[i] = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(parts[i]), " ,;"))
-		lower := strings.ToLower(parts[i])
-		for _, lead := range []string{"then ", "and ", "afterwards ", "after that ", "also ", "next "} {
-			if strings.HasPrefix(lower, lead) {
-				parts[i] = strings.TrimSpace(parts[i][len(lead):])
-				lower = strings.ToLower(parts[i])
-			}
-		}
+	out := make([]string, len(segs))
+	for i, s := range segs {
+		out[i] = s.Text
 	}
-	var out []string
-	for _, p := range parts {
-		if strings.TrimSpace(p) != "" {
-			out = append(out, strings.TrimSpace(p))
-		}
-	}
-	// A trailing clause without any action word is not a task of its own
-	// ("open terminal and type ls" is; "open terminal and firefox" is one
-	// task naming two things — the last clause then belongs to the first).
-	if len(out) > 1 {
-		last := Tokenize(out[len(out)-1])
-		hasGoal := false
-		for _, w := range last {
-			if actionWords_[w] {
-				hasGoal = true
-				break
-			}
-		}
-		if !hasGoal {
-			merged := strings.Join(out[:len(out)-1], " and ") + " and " + out[len(out)-1]
-			out = []string{merged}
-		}
-	}
-	// "press 4 + 4", "type 2 * 3 =": a sequence of keys pressed one after
-	// the other, each its own step ("press 4", "press plus", "press 4").
-	expanded := make([]string, 0, len(out))
-	for _, c := range out {
-		if seq, ok := keySequence(c); ok {
-			expanded = append(expanded, seq...)
-			continue
-		}
-		expanded = append(expanded, c)
-	}
-	return expanded
+	return out
 }
 
 var sizeRe = regexp.MustCompile(`\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b`)
@@ -628,6 +572,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// "called terminal") before matching objects/actions so user-supplied
 	// names never hijack the target concept or action.
 	matchText := quoted.ReplaceAllString(text, " ")
+	// "close all windows without closing the terminal": the "without ..." part
+	// says what not to do, not what to act on. The constraint is kept in the
+	// semantic frame of the whole text; the resolver matches without it.
+	if m := reWithout.FindStringIndex(matchText); m != nil {
+		matchText = strings.TrimSpace(matchText[:m[0]])
+	}
 	if loc := reNamedPhrase.FindStringIndex(matchText); loc != nil {
 		// Keep any trailing path clause ("in /tmp") while hiding the literal name.
 		tail := ""
@@ -677,6 +627,29 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 	inAction := func(i int) bool { return actionAt >= 0 && i >= actionAt && i < actionAt+len(actionPhrase) }
 
+	// "close the other window" closes one window (the other one), not "close
+	// all other windows": a singular noun after "the other" names an instance.
+	if actionID == "act.close-others" {
+		low := strings.ToLower(text)
+		if reRefOtherSingular.MatchString(low) && !strings.Contains(low, "all the other") && !strings.Contains(low, "all other") {
+			if c, ok := g.Get("act.close"); ok {
+				actionID, actionName = c.ID, c.Name
+				// The alias matched "close other window" as one phrase; with
+				// "the other window" the verb is only "close", so the noun has
+				// to be left free to match as the object.
+				trimmed := actionPhrase
+				for i, w := range actionPhrase {
+					if w == "other" || strings.HasPrefix(w, "other") {
+						trimmed = actionPhrase[:i]
+						break
+					}
+				}
+				if len(trimmed) > 0 {
+					actionPhrase = trimmed
+				}
+			}
+		}
+	}
 	// Directional scroll aliases ("scroll down", "scroll up") map to the
 	// primitive act.scroll with a direction parameter so they execute directly.
 	switch actionID {
@@ -926,32 +899,26 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			actionID, actionName = c.ID, c.Name
 		}
 	}
+	// "change the desktop background to red": the words name a property of
+	// the background, not a switch to another workspace — the action alias
+	// "change desktop" must not hijack a request whose object is the
+	// background/wallpaper and whose value is a color or a state.
+	if actionID == "act.switch-workspace" && target != nil && (target.ID == "background" || target.ID == "desktop.wallpaper") && namedProperty(g, tokens, vocab) != nil {
+		if c, ok := g.Get("act.set"); ok {
+			actionID, actionName = c.ID, c.Name
+		}
+	}
 	// A property request ("change the background to orange"): the value is
 	// a property concept named in the request (a color, a state); the
 	// property is its kind in the graph (color, state).
 	if actionID == "act.set" {
-		var valueID, property string
-		for _, c := range g.Concepts() {
-			if c.IsObject() || c.Kind == KindAction {
-				continue
-			}
-			for _, alias := range c.Aliases {
-				if phrase := lemmatizeAll(Tokenize(alias), vocab); len(phrase) > 0 {
-					if _, ok := containsPhrase(tokens, phrase); ok && len(phrase) > len(Tokenize(valueID)) {
-						valueID = c.ID
-					}
-				}
-			}
-		}
-		if valueID != "" {
-			property = strings.TrimPrefix(valueID, "color.")
-			if i := strings.Index(valueID, "."); i >= 0 {
-				property = valueID[:i]
-			} else {
-				property = "state"
+		if value := namedProperty(g, tokens, vocab); value != nil {
+			property := "state"
+			if i := strings.Index(value.ID, "."); i >= 0 {
+				property = value.ID[:i]
 			}
 			params["property"] = property
-			params["value"] = valueID
+			params["value"] = value.ID
 		}
 	}
 
@@ -1224,12 +1191,47 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	res := &Resolution{ConceptID: target.ID, ConceptName: target.Name, ActionID: actionID, ActionName: actionName, Confidence: conf, Tokens: tokens, Reason: reason, Params: params, ActOn: actOn}
 	res.Question = parseQuestion(text, target.ID, target.Name)
 	if fixed := resizeAdjective(g, res, text); fixed != nil {
-		return fixed
+		return withSemantics(g, text, fixed)
 	}
 	if fixed := workspaceAction(g, res, text); fixed != nil {
-		return fixed
+		return withSemantics(g, text, fixed)
+	}
+	return withSemantics(g, text, res)
+}
+
+// withSemantics attaches the semantic reading of the request to a resolution:
+// what kind of message it is, the roles its words play, what it refers to and
+// what is worth remembering. The frame never re-resolves the request, so the
+// resolver stays linear.
+func withSemantics(g *Graph, text string, res *Resolution) *Resolution {
+	if res != nil && res.Semantics == nil {
+		res.Semantics = semanticsForResolution(g, text, res)
 	}
 	return res
+}
+
+// namedProperty returns the property concept (a color, a state) the request
+// names: the value of a "change X to Y" request.
+func namedProperty(g *Graph, tokens []string, vocab map[string]bool) *Concept {
+	var best *Concept
+	bestLen := 0
+	for _, c := range g.Concepts() {
+		// A property is a color or a state; the menu entries and notions that
+		// mention a color in passing ("change background to orange") are not.
+		if c.Kind != KindColor && !strings.HasPrefix(c.ID, "state.") {
+			continue
+		}
+		for _, alias := range c.Aliases {
+			phrase := lemmatizeAll(Tokenize(alias), vocab)
+			if len(phrase) == 0 || len(phrase) <= bestLen {
+				continue
+			}
+			if _, ok := containsPhrase(tokens, phrase); ok {
+				best, bestLen = c, len(phrase)
+			}
+		}
+	}
+	return best
 }
 
 // workspaceAction reads "switch/go/change/select … workspace" as switching
@@ -1331,6 +1333,15 @@ func containsString(list []string, v string) bool {
 func ResolveWithLLM(ctx context.Context, llmAccess interface {
 	Client(provider, model string) (llm.Client, string, error)
 }, provider, model, thinking string, g *Graph, text string) *Resolution {
+	return ResolveWithLLMContext(ctx, llmAccess, provider, model, thinking, g, text, "")
+}
+
+// ResolveWithLLMContext is ResolveWithLLM with what the user asked to keep
+// (goals, preferences, constraints) included in the prompt, so a request that
+// needs outside knowledge is read in the light of what the user wants.
+func ResolveWithLLMContext(ctx context.Context, llmAccess interface {
+	Client(provider, model string) (llm.Client, string, error)
+}, provider, model, thinking string, g *Graph, text, memoryContext string) *Resolution {
 	if llmAccess == nil {
 		return nil
 	}
@@ -1353,6 +1364,9 @@ func ResolveWithLLM(ctx context.Context, llmAccess interface {
 	}
 	prompt := fmt.Sprintf("You map a desktop task to one target concept and one action (goal).\nConcepts:\n%s\nActions: %s\nTask: %q\nReply with JSON only: {\"concept\":\"<concept id>\",\"action\":\"<action id>\",\"key\":\"<optional key>\",\"text\":\"<optional text to type>\"}. Use concept \"none\" when nothing fits.",
 		strings.Join(options, "\n"), strings.Join(actions, ", "), text)
+	if memoryContext != "" {
+		prompt = "What the user wants remembered (goals, preferences, constraints):\n" + memoryContext + "\n" + prompt
+	}
 	req := &llm.ChatCompletionRequest{Model: resolvedModel, Messages: []llm.Message{
 		{Role: llm.RoleSystem, Content: "You answer with JSON only."},
 		{Role: llm.RoleUser, Content: prompt},
@@ -1395,7 +1409,8 @@ func ResolveWithLLM(ctx context.Context, llmAccess interface {
 	if out.Text != "" {
 		params["text"] = out.Text
 	}
-	return &Resolution{ConceptID: c.ID, ConceptName: c.Name, ActionID: actionID, ActionName: a.Name, Confidence: 0.6, Tokens: Tokenize(text), Reason: "chosen by llm", Params: params}
+	res := &Resolution{ConceptID: c.ID, ConceptName: c.Name, ActionID: actionID, ActionName: a.Name, Confidence: 0.6, Tokens: Tokenize(text), Reason: "chosen by llm", Params: params}
+	return withSemantics(g, text, res)
 }
 
 var (
@@ -1566,6 +1581,14 @@ var (
 	reMeasureWord = regexp.MustCompile(`\b(?:(one|two|three|an?|1|2|3)\s+)?(halves|half|thirds?|quarters?|fourths?)\b`)
 )
 
+// hyphenCorners are the hyphenated corner and side names, folded to their two
+// words before hyphens become negation words.
+var hyphenCorners = [][2]string{
+	{"top-left", "top left"}, {"top-right", "top right"}, {"bottom-left", "bottom left"}, {"bottom-right", "bottom right"},
+	{"upper-left", "upper left"}, {"upper-right", "upper right"}, {"lower-left", "lower left"}, {"lower-right", "lower right"},
+	{"top-center", "top center"}, {"bottom-center", "bottom center"}, {"left-center", "left center"}, {"right-center", "right center"},
+}
+
 // fracToken is a fraction of a whole as a word (f500 = half), so it survives
 // tokenizing like any other word.
 func fracToken(f float64) string { return fmt.Sprintf(" f%03d ", int(math.Round(f*1000))) }
@@ -1600,6 +1623,14 @@ func normalizeMeasures(text string) string {
 		v, _ := strconv.ParseFloat(reMeasurePct.FindStringSubmatch(m)[1], 64)
 		return fracToken(v / 100)
 	})
+	// A hyphenated corner ("top-left", "bottom-right") is one corner, not a
+	// minus sign: fold it to its two words before hyphens become "neg". The
+	// table is precomputed: Tokenize calls this on every word of every alias.
+	for _, c := range hyphenCorners {
+		if strings.Contains(text, c[0]) {
+			text = strings.ReplaceAll(text, c[0], c[1])
+		}
+	}
 	text = strings.ReplaceAll(text, "-", " neg ") // a minus before a value flips it: "-80%" shrinks
 	text = reMeasureWord.ReplaceAllStringFunc(text, func(m string) string {
 		parts := reMeasureWord.FindStringSubmatch(m)

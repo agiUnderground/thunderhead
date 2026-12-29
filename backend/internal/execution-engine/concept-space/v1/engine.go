@@ -67,26 +67,67 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// A question is never completed with the previous subject: it asks about
 	// what it names ("which user is logged in?" is not about the last window).
 	if task.PreviousMessage != "" && task.PreviousMessage != request && parseQuestion(request, "", "") == nil {
-		if effective, ok := CompleteFollowup(s.graph, request, task.PreviousMessage); ok {
-			logf("follow-up %q read as %q (subject from the previous request)", request, effective)
+		if effective, ok := CompleteFollowupWith(s.graph, s.Memory(), request, task.PreviousMessage); ok {
+			logf("follow-up %q read as %q (subject from the previous request or memory)", request, effective)
 			request = effective
 		}
+	}
+	// The semantic reading of the message: what kind of message it is, the
+	// goals, preferences and constraints it states, what it refers to, and the
+	// appearance it describes (a soft prior for the visual probers).
+	frame := ParseSemantics(s.graph, request)
+	// "continue"/"resume"/"what's next": pick up the next goal left undone.
+	if isResumeRequest(request) {
+		if cmd, ok, msg := resumeRequest(s); ok {
+			logf("resume %q read as %q (the next goal left undone)", request, cmd)
+			request = cmd
+			frame = ParseSemantics(s.graph, request)
+		} else {
+			return finishSemanticTask(s, task, deps, request, frame, msg)
+		}
+	}
+	// Feedback with a correction ("no, the left one") is the previous request
+	// done differently: it is run as that corrected follow-up, before the
+	// feedback is only stored.
+	if frame.Feedback != nil && frame.Feedback.Correction != "" && task.PreviousMessage != "" {
+		if corrected, ok := CompleteCorrection(s.graph, frame.Feedback.Correction, task.PreviousMessage); ok {
+			logf("feedback correction %q read as %q", frame.Feedback.Correction, corrected)
+			request = corrected
+			frame = ParseSemantics(s.graph, request)
+		}
+	}
+	// A message that only states something to keep (a goal, a preference, a
+	// constraint, a request to remember, feedback) is applied to semantic
+	// memory and answered: there is no desktop action in it.
+	if semanticOnlyKind(frame) {
+		return finishSemanticTask(s, task, deps, request, frame, "")
 	}
 	task.Subject = request
 	// A request that names several tasks ("open a menu and click settings")
 	// is executed as the tasks it names, in order.
 	clauses := Clauses(request)
+	// Everything the message says becomes memory (goal mentions, names,
+	// preferences...); the task itself becomes a goal whose clauses are its
+	// subgoals.
+	s.Memory().ApplySemantics(frame, task.ID, "")
+	hints := frame.Visual
+	taskGoal := taskGoalFor(s, task.ID, request, frame)
 	// A request that is one calculation ("calculate 5 + 5", "what is 12 / 3",
 	// "press 4 + 4") is done on the calculator as a calculation — its keys,
 	// =, the result read from the display and shown — never as "press 5,
 	// press 5" (the + was dropped and 55 shown as success).
 	if expr, ok := calcExpr(request); ok {
+		sub := subgoalFor(s, task.ID, taskGoal, request, frame)
 		rn := NewRunner(RunnerDeps{Space: s, TaskID: task.ID, Request: request, Reporter: deps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
 		res, err := rn.calculate(ctx, expr)
 		if err != nil {
+			failGoalIf(s.Memory(), sub, err.Error())
+			failGoalIf(s.Memory(), taskGoal, err.Error())
 			deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, err.Error())
 			return err
 		}
+		completeGoalIf(s.Memory(), sub, res.Display)
+		completeGoalIf(s.Memory(), taskGoal, res.Display)
 		answerCalc(ctx, s, deps, fmt.Sprintf("%s = %s", expr, res.Display))
 		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
 		return nil
@@ -108,15 +149,31 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		// its result kept; a comparison of them is answered.
 		var calcResults []calcResult
 		for i, clause := range clauses {
+			cFrame := ParseSemantics(s.graph, clause)
+			// A clause that only states something to keep (a preference, a
+			// constraint, a request to remember) is applied to memory between
+			// the steps, never executed.
+			if semanticOnlyKind(cFrame) {
+				created := s.Memory().ApplySemantics(cFrame, task.ID, "")
+				msg := semanticConfirmation(cFrame, created)
+				sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
+				completeGoalIf(s.Memory(), sub, msg)
+				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, msg))
+				continue
+			}
 			if expr, ok := calcExpr(clause); ok {
+				sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
 				chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: calculate %s", i+1, len(clauses), expr), true, nil)
 				rn := NewRunner(RunnerDeps{Space: s, TaskID: task.ID, Request: "calculate " + expr, Reporter: cdeps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
 				res, err := rn.calculate(ctx, expr)
 				if err != nil {
+					failGoalIf(s.Memory(), sub, err.Error())
+					failGoalIf(s.Memory(), taskGoal, err.Error())
 					results = append(results, fmt.Sprintf("%d. %s — %v", i+1, clause, err))
 					chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, strings.Join(results, "; "))
 					return fmt.Errorf("%s", strings.Join(results, "; "))
 				}
+				completeGoalIf(s.Memory(), sub, res.Display)
 				calcResults = append(calcResults, res)
 				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, res.Display))
 				continue
@@ -126,16 +183,25 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				answer := compareResults(calcResults, clause)
 				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, answer))
 				answerCalc(ctx, s, &cdeps, answer)
+				completeGoalIf(s.Memory(), taskGoal, answer)
 				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 				return nil
 			}
 			// "open the menu and close it": a bare pronoun is the thing the
-			// task before was about.
+			// task before was about. A clause that names no target of its own
+			// ("type ls" after "open a terminal") is done on the same thing.
 			if last != nil && hasBarePronoun(clause) {
 				clause = replacePronoun(clause, last.ConceptName)
+			} else if last != nil && ResolveLocalCtx(s.graph, clause, ResolveContext{Whole: request}) == nil && leadingActionWord(clause) != "" {
+				if eff, ok := completeWith(s.graph, clause, last.ConceptName, whereOf(last)); ok {
+					logf("clause %q read as %q (subject from the step before)", clause, eff)
+					clause = eff
+					cFrame = ParseSemantics(s.graph, clause)
+				}
 			}
+			sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
 			chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
-			res, err := runOneInContext(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal, request)
+			res, err := runOneInContext(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal, request, hints)
 			if res != nil && (res.ConceptID == "desktop.terminal" || r_namesTerminal(s, res)) {
 				inTerminal = true
 			}
@@ -143,6 +209,8 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				last = res
 			}
 			if err != nil {
+				failGoalIf(s.Memory(), sub, err.Error())
+				failGoalIf(s.Memory(), taskGoal, err.Error())
 				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, err.Error()))
 				for j := i + 1; j < len(clauses); j++ {
 					results = append(results, fmt.Sprintf("%d. %s — not tried: the step before it failed", j+1, clauses[j]))
@@ -153,16 +221,32 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			if chain.ended {
 				// The user stepped in during this clause and the task ended
 				// with what they asked: the rest of the chain is not run.
+				completeGoalIf(s.Memory(), sub, chain.lastDetail)
+				if chain.lastStatus == executionengine.StatusCompleted {
+					completeGoalIf(s.Memory(), taskGoal, chain.lastDetail)
+				} else {
+					failGoalIf(s.Memory(), taskGoal, chain.lastDetail)
+				}
 				results = append(results, fmt.Sprintf("%d. %s — replaced by the user's assist: %s", i+1, clause, chain.lastDetail))
 				chain.Reporter.UpdateTaskStatus(task.ID, chain.lastStatus, strings.Join(results, "; "))
 				return nil
 			}
+			completeGoalIf(s.Memory(), sub, "done")
 			results = append(results, fmt.Sprintf("%d. %s — done", i+1, clause))
 		}
+		completeGoalIf(s.Memory(), taskGoal, strings.Join(results, "; "))
 		chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 		return nil
 	}
-	_, err = runOne(ctx, task, deps, s, request, 1, 1, false)
+	sub := subgoalFor(s, task.ID, taskGoal, request, frame)
+	_, err = runOne(ctx, task, deps, s, request, 1, 1, false, hints)
+	if err != nil {
+		failGoalIf(s.Memory(), sub, err.Error())
+		failGoalIf(s.Memory(), taskGoal, err.Error())
+	} else {
+		completeGoalIf(s.Memory(), sub, "done")
+		completeGoalIf(s.Memory(), taskGoal, "done")
+	}
 	return err
 }
 
@@ -195,7 +279,7 @@ func (r *Runner) steerByAssist(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	msg = strings.TrimSpace(msg)
-	if eff, ok := completeAssist(r.s.graph, msg, r.deps.Context, r.deps.Request); ok {
+	if eff, ok := completeAssistWith(r.s.graph, r.s.Memory(), msg, r.deps.Context, r.deps.Request); ok {
 		r.event("assist", r.ep.Target.ConceptID, "", fmt.Sprintf("user assist %q read as %q (a follow-up of this task)", msg, eff))
 		msg = eff
 	} else {
@@ -266,13 +350,14 @@ func replacePronoun(clause, name string) string {
 }
 
 // runOne executes one task (one clause of a request) on the concept space.
-func runOne(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool) (*Resolution, error) {
-	return runOneInContext(ctx, task, deps, s, request, index, total, inTerminal, request)
+func runOne(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, hints *VisualHints) (*Resolution, error) {
+	return runOneInContext(ctx, task, deps, s, request, index, total, inTerminal, request, hints)
 }
 
 // runOneInContext runs one clause of a request; contextOf is the whole request
-// (what a user-assist follow-up during the clause is about).
-func runOneInContext(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string) (*Resolution, error) {
+// (what a user-assist follow-up during the clause is about). hints is the
+// appearance the request described, handed to the visual probers.
+func runOneInContext(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string, hints *VisualHints) (*Resolution, error) {
 	r := NewRunner(RunnerDeps{
 		Space:           s,
 		TaskID:          task.ID,
@@ -280,6 +365,7 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 		Context:         contextOf,
 		PreferTerminal:  inTerminal,
 		BehindTheScenes: behindTheScenes(contextOf),
+		Hints:           hints,
 		Reporter:        deps.Reporter,
 		LLM:             deps.LLM,
 		Provider:        task.Provider,
@@ -575,6 +661,7 @@ type RunnerDeps struct {
 	PreferTerminal  bool          // run commands inside a terminal window when one is there (the request opened one for it)
 	BehindTheScenes bool          // the request asked to work without showing it (in the background): skip the human-observer filter
 	Context         string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
+	Hints           *VisualHints  // the appearance the request described ("a little blue rectangle"): a soft prior for the visual probers
 
 	PollBase          time.Duration        // first poll interval while verifying
 	PollMax           time.Duration        // largest poll interval
@@ -672,6 +759,21 @@ func (r *Runner) Run(ctx context.Context) error {
 	// The world timeline spans episodes: mark where this one begins so the
 	// transitions it causes can be read as a stretch between two boundaries.
 	r.s.Memory().RecordEvent("task-start", "", "", fmt.Sprintf("request: %s", ep.Request), 0)
+	// The semantic reading of the clause (the whole request's reading is
+	// already there when Engine.Run made the runner): the appearance it
+	// describes becomes a soft prior for the visual probers, and what it says
+	// (names, goals, preferences) is kept in semantic memory.
+	if r.ep.Semantics == nil {
+		r.ep.Semantics = ParseSemantics(r.s.graph, r.deps.Request)
+	}
+	if r.deps.Hints != nil && !r.deps.Hints.Empty() {
+		r.s.SetVisualHints(r.deps.Hints)
+	} else if r.ep.Semantics != nil && r.ep.Semantics.Visual != nil {
+		r.s.SetVisualHints(r.ep.Semantics.Visual)
+	}
+	if r.ep.Semantics != nil {
+		r.s.Memory().ApplySemantics(r.ep.Semantics, r.deps.TaskID, r.ep.ID)
+	}
 	r.setPhase(PhaseResolve)
 	r.subtask(1, "Resolve request → target concept", true, nil)
 	res := r.resolve(ctx)
@@ -1128,7 +1230,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				ep.Attempts = append(ep.Attempts, att)
 				// Between actions the pointer waits on a quiet spot: over a button
 				// or a workspace cell its pixels were in what the probers read.
-				if !cursorExpectation(ep.Expectations) {
+				if !cursorExpectation(ep.Expectations) && hostPointer(r.raw) {
 					r.parkCursor(ctx)
 				}
 
@@ -1510,6 +1612,13 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 		r.emit(true)
 		return res
 	}
+	// A question the local tokenizer could not map to an action (what are my
+	// goals, what was I doing, what does the clock show) is still a question:
+	// it is answered from memory or by looking, never sent to a model to pick
+	// an action from.
+	if q := parseQuestion(r.deps.Request, "", ""); q != nil {
+		return &Resolution{ConceptID: "display", ConceptName: "display", ActionID: "act.ask", ActionName: "ask", Confidence: 0.6, Params: map[string]any{}, Question: q, By: "local"}
+	}
 	if r.deps.LLM == nil || !r.s.LLMAllowed() {
 		return nil
 	}
@@ -1519,9 +1628,12 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 	}
 	llmCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	res = ResolveWithLLM(llmCtx, r.deps.LLM, r.deps.Provider, r.deps.Model, r.deps.Thinking, r.s.graph, r.deps.Request)
+	res = ResolveWithLLMContext(llmCtx, r.deps.LLM, r.deps.Provider, r.deps.Model, r.deps.Thinking, r.s.graph, r.deps.Request, r.s.Memory().SemanticContext(6))
 	if res != nil {
 		res.By = "llm"
+		if res.Semantics == nil {
+			res.Semantics = semanticsForResolution(r.s.graph, r.deps.Request, res)
+		}
 	} else if llmCtx.Err() != nil {
 		r.s.RecordLLMFailure(llmCtx.Err())
 	}
@@ -3836,6 +3948,11 @@ func (r *Runner) finish(status, msg string) error {
 	if r.ep.Target != nil {
 		target, targetName = r.ep.Target.ConceptID, r.ep.Target.ConceptName
 	}
+	// What this task was and named goes to semantic memory before it closes,
+	// so "what was I doing?" has the last task to read; the appearance hint
+	// only lived for this task.
+	r.recordTaskMemory()
+	r.s.SetVisualHints(nil)
 	r.s.Memory().RecordEvent("task-end", target, targetName, fmt.Sprintf("%s: %s", status, msg), time.Since(r.ep.StartedAt).Milliseconds())
 	detail, _ := json.Marshal(r.ep)
 	// Everything the engine saw, thought and did during this task is kept

@@ -153,3 +153,348 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 	}
 	return effective, true
 }
+
+// prevRequest is what the previous request asked for: the action word, the
+// target it named and where it was.
+type prevRequest struct {
+	ActionID    string
+	ActionName  string
+	ConceptID   string
+	ConceptName string
+	Where       string
+	Clause      string
+}
+
+// previousRequestOf resolves the last clause of the previous request, so a
+// follow-up can name the same action and thing.
+func previousRequestOf(g *Graph, previous string) prevRequest {
+	previous = strings.TrimSpace(previous)
+	if previous == "" {
+		return prevRequest{}
+	}
+	clauses := Clauses(previous)
+	if len(clauses) == 0 {
+		return prevRequest{}
+	}
+	clause := clauses[len(clauses)-1]
+	res := ResolveLocalCtx(g, clause, ResolveContext{})
+	if res == nil {
+		return prevRequest{Clause: clause}
+	}
+	where, _ := res.Params["where"].(string)
+	return prevRequest{ActionID: res.ActionID, ActionName: res.ActionName, ConceptID: res.ConceptID, ConceptName: res.ConceptName, Where: where, Clause: clause}
+}
+
+// CompleteFollowupWith resolves a message that names no subject against the
+// previous request and against memory. Beyond CompleteFollowup (a pronoun or
+// a bare action), it understands:
+//   - "the other one" / "the other window": the same thing on the other side;
+//   - "the one on the left": the same thing on that side;
+//   - "the folder I created" / "the program I opened": the thing remembered
+//     from an earlier task;
+//   - "do the same for X": the previous action on X;
+//   - "use X instead": the previous action with X.
+func CompleteFollowupWith(g *Graph, mem *ConceptMemory, request, previous string) (string, bool) {
+	request = strings.TrimSpace(request)
+	if request == "" {
+		return request, false
+	}
+	if eff, ok := CompleteFollowup(g, request, previous); ok {
+		return eff, true
+	}
+	prev := previousRequestOf(g, previous)
+	refs := parseReferences(g, request)
+	// "do the same for X": the previous action on X.
+	for _, ref := range refs {
+		if ref.Kind != RefSameFor || ref.Target == "" || prev.ActionName == "" {
+			continue
+		}
+		eff := strings.TrimSpace(prev.ActionName + " " + ref.Target)
+		if ResolveLocalCtx(g, eff, ResolveContext{}) != nil {
+			return eff, true
+		}
+	}
+	// "the folder I created": replace the reference with the remembered name.
+	for _, ref := range refs {
+		if ref.Kind != RefMemory {
+			continue
+		}
+		name := rememberedThing(mem, ref.Hint, ref.ConceptID)
+		if name == "" {
+			continue
+		}
+		// Keep the noun as well ("the folder My_Project-1"): the remembered
+		// name alone reads as a digit or a program, the noun says what it is.
+		noun := nounOfReference(ref, g)
+		replacement := name
+		if noun != "" {
+			replacement = noun + " " + name
+		}
+		replaced := replaceFirstFold(request, ref.Text, replacement)
+		if ResolveLocalCtx(g, replaced, ResolveContext{}) != nil {
+			return replaced, true
+		}
+	}
+	// "the other one": the same thing on the other side (only when the
+	// previous request said where it was: guessing which one is worse than
+	// asking).
+	for _, ref := range refs {
+		if ref.Kind != RefOther || prev.ConceptName == "" {
+			continue
+		}
+		where := oppositeSide(prev.Where)
+		if where == "" {
+			continue
+		}
+		eff := strings.TrimSpace(prev.ActionName + " " + prev.ConceptName + " on the " + where)
+		if ResolveLocalCtx(g, eff, ResolveContext{}) != nil {
+			return eff, true
+		}
+	}
+	// "the one on the left": the previous thing on that side.
+	for _, ref := range refs {
+		if ref.Kind != RefDefinite || prev.ConceptName == "" {
+			continue
+		}
+		action := prev.ActionName
+		if res := ResolveLocalCtx(g, request, ResolveContext{}); res != nil && res.ActionID != "" && res.ActionID != "act.key" {
+			action = res.ActionName
+		}
+		eff := strings.TrimSpace(action + " " + prev.ConceptName + " on the " + ref.Hint)
+		if ResolveLocalCtx(g, eff, ResolveContext{}) != nil {
+			return eff, true
+		}
+	}
+	// "use firefox instead": the previous action with the new thing.
+	if strings.Contains(strings.ToLower(request), "instead") {
+		target := strings.ToLower(request)
+		for _, w := range []string{"instead", "use", "please", "now"} {
+			target = strings.ReplaceAll(target, w, " ")
+		}
+		target = strings.TrimSpace(strings.Trim(strings.Join(strings.Fields(target), " "), ",.!"))
+		if target != "" && prev.ActionName != "" {
+			eff := prev.ActionName + " " + target
+			if ResolveLocalCtx(g, eff, ResolveContext{}) != nil {
+				return eff, true
+			}
+		}
+	}
+	return request, false
+}
+
+// CompleteCorrection reads a correction given with feedback ("no, the left
+// one", "the right window") as the previous request done differently.
+func CompleteCorrection(g *Graph, correction, previous string) (string, bool) {
+	correction = strings.TrimSpace(correction)
+	if correction == "" {
+		return "", false
+	}
+	if leadingActionWord(correction) != "" {
+		if ResolveLocalCtx(g, correction, ResolveContext{}) != nil {
+			return correction, true
+		}
+	}
+	prev := previousRequestOf(g, previous)
+	action := prev.ActionName
+	if action == "" {
+		if w := firstActionWord(correction); w != "" {
+			action = w
+		}
+	}
+	if action == "" {
+		return "", false
+	}
+	low := strings.ToLower(correction)
+	side := ""
+	switch {
+	case strings.Contains(low, "left"):
+		side = "left"
+	case strings.Contains(low, "right"):
+		side = "right"
+	case strings.Contains(low, "top"):
+		side = "top"
+	case strings.Contains(low, "bottom"):
+		side = "bottom"
+	case strings.Contains(low, "middle") || strings.Contains(low, "center"):
+		side = "center"
+	}
+	concept := prev.ConceptName
+	if res := ResolveLocalCtx(g, correction, ResolveContext{}); res != nil && res.ConceptName != "" && res.ConceptName != "display" && res.ConceptName != "desktop" {
+		concept = res.ConceptName
+	}
+	if concept != "" {
+		eff := strings.TrimSpace(action + " " + concept)
+		if side != "" {
+			eff += " on the " + side
+		}
+		if ResolveLocalCtx(g, eff, ResolveContext{}) != nil {
+			return eff, true
+		}
+	}
+	if eff := strings.TrimSpace(action + " " + correction); ResolveLocalCtx(g, eff, ResolveContext{}) != nil {
+		return eff, true
+	}
+	return "", false
+}
+
+// completeAssistWith is completeAssist with memory: a user assist that names
+// a thing remembered from an earlier task ("close the folder I created") or
+// the other side ("no, the left one") is understood as well.
+func completeAssistWith(g *Graph, mem *ConceptMemory, msg, contextOf, current string) (string, bool) {
+	// "no, the left one" during a task: the correction is the task done
+	// differently ("close the left window").
+	if fb := parseFeedback(msg); fb != nil && fb.Correction != "" {
+		if eff, ok := CompleteCorrection(g, fb.Correction, current); ok {
+			return eff, true
+		}
+		if eff, ok := CompleteCorrection(g, fb.Correction, contextOf); ok {
+			return eff, true
+		}
+	}
+	if subject, where := assistSubject(g, contextOf, current); subject != "" {
+		if eff, ok := completeWith(g, msg, subject, where); ok {
+			return eff, true
+		}
+		if eff, ok := CompleteFollowupWith(g, mem, msg, current); ok {
+			return eff, true
+		}
+		if eff, ok := CompleteFollowupWith(g, mem, msg, contextOf); ok {
+			return eff, true
+		}
+	}
+	return CompleteFollowupWith(g, mem, msg, current)
+}
+
+// oppositeSide names the side across from a side ("left" → "right",
+// "top-left" → "bottom-right"); "" for a place with no across.
+func oppositeSide(where string) string {
+	switch strings.ToLower(strings.TrimSpace(where)) {
+	case "left":
+		return "right"
+	case "right":
+		return "left"
+	case "top":
+		return "bottom"
+	case "bottom":
+		return "top"
+	case "top-left":
+		return "bottom-right"
+	case "top-right":
+		return "bottom-left"
+	case "bottom-left":
+		return "top-right"
+	case "bottom-right":
+		return "top-left"
+	}
+	return ""
+}
+
+// rememberedThing returns the name of the thing the user last created, opened
+// or found — from the session facts, then from the semantic memory of names.
+func rememberedThing(mem *ConceptMemory, verb, conceptID string) string {
+	if mem == nil {
+		return ""
+	}
+	verb = strings.ToLower(strings.TrimSpace(verb))
+	key := ""
+	switch verb {
+	case "created", "create", "made", "make":
+		key = "last.created"
+	case "opened", "open":
+		key = "last.opened"
+	case "found", "find", "searched", "search":
+		key = "last.found"
+	}
+	if key != "" {
+		if f, ok := mem.GetFact(key); ok {
+			if s, ok := f.Value.(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+			if list, ok := f.Value.([]string); ok && len(list) > 0 && strings.TrimSpace(list[0]) != "" {
+				return list[0]
+			}
+		}
+	}
+	for _, pass := range []bool{true, false} {
+		for _, el := range mem.ElementsOfKind(ElemValue) {
+			if pass && conceptID != "" && el.ConceptID != "" && el.ConceptID != conceptID {
+				continue
+			}
+			if verb != "" {
+				hit := false
+				for _, e := range el.Evidence {
+					le := strings.ToLower(e)
+					for _, form := range verbForms(verb) {
+						if strings.Contains(le, form) {
+							hit = true
+							break
+						}
+					}
+					if hit {
+						break
+					}
+				}
+				if !hit {
+					continue
+				}
+			}
+			if strings.TrimSpace(el.Text) != "" {
+				return el.Text
+			}
+		}
+	}
+	return ""
+}
+
+// replaceFirstFold replaces the first occurrence of old in s regardless of
+// case (the reference in the request rarely matches the canonical case).
+func replaceFirstFold(s, old, replacement string) string {
+	if old == "" {
+		return s
+	}
+	ls, lo := strings.ToLower(s), strings.ToLower(old)
+	if i := strings.Index(ls, lo); i >= 0 && i+len(old) <= len(s) {
+		return s[:i] + replacement + s[i+len(old):]
+	}
+	return strings.Replace(s, old, replacement, 1)
+}
+
+// nounOfReference returns the noun phrase a reference names ("the folder"
+// for "the folder I created"), so a remembered name can be said with it.
+func nounOfReference(ref SemReference, g *Graph) string {
+	for _, w := range wordSplit.FindAllString(strings.ToLower(ref.Text), -1) {
+		switch w {
+		case "the", "a", "an", "that", "this", "i", "you", "we", "just", "created", "opened", "found",
+			"closed", "minimized", "maximized", "moved", "typed", "searched", "used", "named", "called", "selected",
+			"one", "other", "first", "second", "third", "fourth", "fifth", "last", "next", "previous":
+			continue
+		}
+		if g != nil && conceptForNoun(g, w) != "" {
+			return w
+		}
+		return w
+	}
+	return ""
+}
+
+// verbForms lists the forms a past-tense verb may take in evidence ("created"
+// → "created", "create").
+func verbForms(verb string) []string {
+	verb = strings.ToLower(strings.TrimSpace(verb))
+	switch verb {
+	case "found":
+		return []string{"found", "find"}
+	case "made":
+		return []string{"made", "make", "create"}
+	}
+	out := []string{verb}
+	if strings.HasSuffix(verb, "ied") {
+		out = append(out, strings.TrimSuffix(verb, "ied")+"y")
+	} else if strings.HasSuffix(verb, "ed") {
+		stem := strings.TrimSuffix(verb, "ed")
+		out = append(out, stem, stem+"e")
+	} else if strings.HasSuffix(verb, "d") {
+		out = append(out, strings.TrimSuffix(verb, "d"))
+	}
+	return out
+}
