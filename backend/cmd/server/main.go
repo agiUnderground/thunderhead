@@ -19,6 +19,7 @@ import (
 	"useless-agent/internal/mouse"
 	"useless-agent/internal/screenshot"
 	"useless-agent/internal/storage"
+	"useless-agent/internal/video"
 	"useless-agent/internal/websocket"
 )
 
@@ -68,6 +69,7 @@ func main() {
 	// Set up HTTP routes
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", websocket.WSHandler)
+	mux.HandleFunc("/ws/video", video.Handler)
 	mux.HandleFunc("/screenshot", httpHandlers.ScreenshotHandler)
 	mux.HandleFunc("/mouse-input", mouse.MouseInputHandler)
 	mux.HandleFunc("/mouse-press", mouse.MousePressHandler)

@@ -45,6 +45,9 @@ interface ToolbarProps {
   tokenUsage: number;
   selectedFps?: number;
   onFpsChange?: (fps: number) => void;
+  /** Stream only the screen tiles that changed (delta mode) instead of full screenshots. */
+  deltaMode?: boolean;
+  onDeltaModeChange?: (on: boolean) => void;
   sessions?: Array<{ id: string; ip: string }>;
   selectedSessionId?: string | null;
   availableModels?: ModelOption[];
@@ -81,6 +84,8 @@ const Toolbar: React.FC<ToolbarProps> = ({
   tokenUsage,
   selectedFps = 5,
   onFpsChange,
+  deltaMode = false,
+  onDeltaModeChange,
   sessions = [],
   selectedSessionId,
   availableModels = [],
@@ -301,7 +306,22 @@ const Toolbar: React.FC<ToolbarProps> = ({
         
         {/* FPS Selection */}
         <div className="fps-selector" style={{marginBottom: '10px'}}>
-          <label style={{display: 'block', marginBottom: '4px', fontSize: '12px', color: '#6f6f6f'}}>FPS</label>
+          <div className="fps-title-row">
+            <label style={{fontSize: '12px', color: '#6f6f6f'}}>FPS</label>
+            <button
+              type="button"
+              className={`delta-toggle ${deltaMode ? 'active' : ''}`}
+              aria-pressed={deltaMode}
+              title={
+                deltaMode
+                  ? 'Delta mode on: only changed screen tiles are sent (WebSocket) — click for full screenshots'
+                  : 'Delta mode off: full screenshots are polled — click to send only changed screen tiles'
+              }
+              onClick={() => onDeltaModeChange?.(!deltaMode)}
+            >
+              Delta
+            </button>
+          </div>
           <div className="fps-buttons" style={{display: 'flex', gap: '4px', height: '20px'}}>
             {[1, 5, 10, 15, 30].map((fps) => (
               <button

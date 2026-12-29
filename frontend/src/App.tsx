@@ -9,6 +9,7 @@ import {
   InventoryServer,
   PersistedSession,
   PersistedTask,
+  RecordingUpload,
   loadStoredAuth,
   saveStoredAuth,
   clearStoredAuth,
@@ -557,7 +558,7 @@ const App: React.FC = () => {
 
   // Saves a finished session recording to the backend artifacts directory.
   const handleSaveRecording = useCallback(
-    (payload: { sessionId: string; sessionIp: string; startedAt: number; blob: Blob }) => {
+    (payload: RecordingUpload) => {
       if (!auth) {
         return Promise.reject(new Error('Not authenticated'));
       }

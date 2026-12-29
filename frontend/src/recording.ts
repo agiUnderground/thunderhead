@@ -15,13 +15,15 @@ const RECORDING_MIME_TYPES = [
   'video/mp4',
 ];
 
+export type RecordingFrameSource = HTMLImageElement | HTMLCanvasElement;
+
 export interface SessionRecorder {
   /** Epoch milliseconds when the recording started. */
   readonly startedAt: number;
   /** Mime type of the produced blob. */
   readonly mimeType: string;
-  /** Record the frame currently shown by the session image. */
-  drawFrame(source: HTMLImageElement): void;
+  /** Record the frame currently shown by the session image (or delta canvas). */
+  drawFrame(source: RecordingFrameSource): void;
   /** Flush the encoder and resolve the finished recording. */
   stop(): Promise<Blob>;
 }
@@ -61,13 +63,13 @@ export interface SessionRecorderOptions {
  * Creates a recorder for the given image element. Returns null when the
  * browser cannot record (no MediaRecorder / canvas capture support).
  */
-export function createSessionRecorder(source: HTMLImageElement, fps: number, options?: SessionRecorderOptions): SessionRecorder | null {
+export function createSessionRecorder(source: RecordingFrameSource, fps: number, options?: SessionRecorderOptions): SessionRecorder | null {
   if (typeof MediaRecorder === 'undefined' || typeof document === 'undefined') {
     return null;
   }
 
-  const width = source.naturalWidth || source.width;
-  const height = source.naturalHeight || source.height;
+  const width = source instanceof HTMLCanvasElement ? source.width : (source.naturalWidth || source.width);
+  const height = source instanceof HTMLCanvasElement ? source.height : (source.naturalHeight || source.height);
   if (!width || !height) {
     return null;
   }
@@ -149,7 +151,7 @@ export function createSessionRecorder(source: HTMLImageElement, fps: number, opt
   return {
     startedAt,
     mimeType: recorder.mimeType || mimeType || 'video/webm',
-    drawFrame(image: HTMLImageElement) {
+    drawFrame(image: RecordingFrameSource) {
       ctx.drawImage(image, 0, 0);
       frameTrack?.requestFrame?.();
     },

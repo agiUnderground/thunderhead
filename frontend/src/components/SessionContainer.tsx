@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CONFIG } from '../config';
 import { isEngineView, sessionFrameEndpoint, sessionFrameIntervalMs, subscribeEngineView } from '../engineView';
 import { createSessionRecorder, formatRecordingTime } from '../recording';
+import type { RecordingInfo, RecordingUpload } from '../api';
 import type { SessionRecorder } from '../recording';
 import './SessionContainer.css';
 
@@ -32,6 +33,8 @@ interface Task {
   originalMessage?: string; // Store original message to match with backend response
 }
 
+type FrameSurface = HTMLImageElement | HTMLCanvasElement;
+
 interface SessionContainerProps {
   session: Session;
   isSelected: boolean;
@@ -44,16 +47,13 @@ interface SessionContainerProps {
   onNetworkUpdate?: (bytes: number) => void;
   inProgressTask?: Task;
   selectedFps?: number;
+  /** Stream only changed screen tiles over a WebSocket instead of full /screenshot polls. */
+  deltaMode?: boolean;
   userAssistTaskId?: string;
   /** Width of this session in grid columns (>1 only for a widened last row). */
   gridSpan?: number;
   /** Persists a finished session recording on the backend. */
-  onSaveRecording?: (payload: {
-    sessionId: string;
-    sessionIp: string;
-    startedAt: number;
-    blob: Blob;
-  }) => Promise<unknown>;
+  onSaveRecording?: (payload: RecordingUpload) => Promise<RecordingInfo>;
 }
 
 const SessionContainer: React.FC<SessionContainerProps> = ({
@@ -68,6 +68,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   onNetworkUpdate,
   inProgressTask,
   selectedFps = 5, // Default to 5 FPS if not provided
+  deltaMode = false,
   userAssistTaskId,
   gridSpan,
   onSaveRecording
@@ -76,6 +77,10 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const [isFocused, setIsFocused] = useState(false);
   const [showImage, setShowImage] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  // Delta mode (WebSocket, changed tiles only): the session canvas replaces
+  // the screenshot image while the stream is live. Engine view still polls.
+  const [engineViewOn, setEngineViewOn] = useState(() => isEngineView());
+  const [deltaReady, setDeltaReady] = useState(false);
 
   // Cursor control: while on, the pointer over the session image is the
   // session's own pointer — its position goes out as it moves, a click or a
@@ -85,16 +90,24 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const cursorLastSend = useRef(0);
   const cursorPending = useRef<{ x: number; y: number } | null>(null);
 
+  // Natural (screen) size of the element showing the session: the image in
+  // full-screenshot mode, the canvas in delta mode.
+  const surfaceSize = (el: FrameSurface) =>
+    el instanceof HTMLCanvasElement
+      ? { width: el.width, height: el.height }
+      : { width: el.naturalWidth || el.width, height: el.naturalHeight || el.height };
+
   // A point of the image in the session's screen pixels (the image is scaled).
-  const sessionPoint = (e: React.MouseEvent<HTMLImageElement>) => {
-    const img = e.currentTarget;
-    const r = img.getBoundingClientRect();
-    if (!img.naturalWidth || !img.naturalHeight || r.width === 0 || r.height === 0) return null;
+  const sessionPoint = (e: React.MouseEvent<FrameSurface>) => {
+    const el = e.currentTarget;
+    const r = el.getBoundingClientRect();
+    const { width, height } = surfaceSize(el);
+    if (!width || !height || r.width === 0 || r.height === 0) return null;
     // The engine view frame is full resolution, so image pixels are screen
     // pixels; the browser only scales it for display.
     return {
-      x: Math.min(img.naturalWidth - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * img.naturalWidth))),
-      y: Math.min(img.naturalHeight - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * img.naturalHeight))),
+      x: Math.min(width - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * width))),
+      y: Math.min(height - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * height))),
     };
   };
   const sendCursorPosition = useCallback(
@@ -110,7 +123,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     [session.ip],
   );
 
-  const handleCursorMove = (e: React.MouseEvent<HTMLImageElement>) => {
+  const handleCursorMove = (e: React.MouseEvent<FrameSurface>) => {
     if (!cursorControl) return;
     const p = sessionPoint(e);
     if (!p) return;
@@ -133,7 +146,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
   // A drag is press at down, moves while held, release at up — the throttle
   // in handleCursorMove already streams the intermediate positions.
-  const handleCursorDown = async (e: React.MouseEvent<HTMLImageElement>) => {
+  const handleCursorDown = async (e: React.MouseEvent<FrameSurface>) => {
     if (!cursorControl) return;
     e.preventDefault();
     e.stopPropagation();
@@ -150,7 +163,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       console.error(`Error pressing ${button} button on ${session.ip}:`, error);
     }
   };
-  const handleCursorUp = async (e: React.MouseEvent<HTMLImageElement>) => {
+  const handleCursorUp = async (e: React.MouseEvent<FrameSurface>) => {
     const button = dragButtonRef.current;
     if (!button) return;
     dragButtonRef.current = null;
@@ -164,7 +177,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       console.error(`Error releasing ${button} button on ${session.ip}:`, error);
     }
   };
-  const handleCursorClick = async (e: React.MouseEvent<HTMLImageElement>, button: 'left' | 'right') => {
+  const handleCursorClick = async (e: React.MouseEvent<FrameSurface>, button: 'left' | 'right') => {
     e.preventDefault();
     e.stopPropagation();
     const p = sessionPoint(e);
@@ -184,8 +197,23 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const [recordingError, setRecordingError] = useState<string | null>(null);
   const sessionRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const placeholderRef = useRef<HTMLDivElement>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
+  const deltaWsRef = useRef<WebSocket | null>(null);
+  const deltaReadyRef = useRef(false);
+  const selectedFpsRef = useRef(selectedFps);
+  selectedFpsRef.current = selectedFps;
+  const onNetworkUpdateRef = useRef(onNetworkUpdate);
+  onNetworkUpdateRef.current = onNetworkUpdate;
+
+  // The delta stream replaces full-screenshot polling only while the session
+  // is connected and delta mode is on; engine view still uses the polled
+  // concept-space frame.
+  const deltaActive = deltaMode && session.isConnected && !engineViewOn;
+  const showCanvas = deltaActive && deltaReady;
+  // Element currently showing the session (canvas in delta mode, image else).
+  const frameSurface = (): FrameSurface | null => (showCanvas ? canvasRef.current : imgRef.current);
   const recordingStartedAtRef = useRef(0);
   const recordingNameRef = useRef<string | undefined>(undefined);
   const recordingStreamedRef = useRef(false);
@@ -348,8 +376,9 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       return;
     }
 
-    const image = imgRef.current;
-    if (!session.isConnected || !image || !image.naturalWidth) {
+    const image = frameSurface();
+    const imageWidth = image ? surfaceSize(image).width : 0;
+    if (!session.isConnected || !image || !imageWidth) {
       setRecordingError('No frames to record yet');
       return;
     }
@@ -388,26 +417,33 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     setIsRecording(true);
   };
 
-  // Every screenshot the stream delivers is pushed into the encoder.
-  const handleImageLoad = () => {
+  // Every frame the stream delivers is pushed into the encoder.
+  const recordCurrentFrame = () => {
     const recorder = recorderRef.current;
-    if (recorder && imgRef.current) {
-      recorder.drawFrame(imgRef.current);
+    const source = frameSurface();
+    if (recorder && source) {
+      recorder.drawFrame(source);
     }
+  };
+
+  // Every screenshot (or delta canvas frame) delivered is pushed into the encoder.
+  const handleImageLoad = () => {
+    recordCurrentFrame();
   };
 
   // Handle session fullscreen
   const handleFullscreen = () => {
-    if (imgRef.current) {
+    const surface = frameSurface();
+    if (surface) {
       if (!isFullscreen) {
-        if (imgRef.current.requestFullscreen) {
-          imgRef.current.requestFullscreen();
-        } else if ((imgRef.current as any).webkitRequestFullscreen) {
-          (imgRef.current as any).webkitRequestFullscreen();
-        } else if ((imgRef.current as any).mozRequestFullScreen) {
-          (imgRef.current as any).mozRequestFullScreen();
-        } else if ((imgRef.current as any).msRequestFullscreen) {
-          (imgRef.current as any).msRequestFullscreen();
+        if (surface.requestFullscreen) {
+          surface.requestFullscreen();
+        } else if ((surface as any).webkitRequestFullscreen) {
+          (surface as any).webkitRequestFullscreen();
+        } else if ((surface as any).mozRequestFullScreen) {
+          (surface as any).mozRequestFullScreen();
+        } else if ((surface as any).msRequestFullscreen) {
+          (surface as any).msRequestFullscreen();
         }
         setIsFullscreen(true);
       } else {
@@ -491,28 +527,31 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     }
   };
 
-  // Auto-start video when session becomes connected
+  // Auto-start video when session becomes connected. While delta mode is on
+  // the delta WebSocket below takes over and the screenshot poll stays off.
   useEffect(() => {
-    if (session.isConnected) {
+    if (session.isConnected && !deltaActive) {
       // Start video streaming immediately when connected
       console.log(`Starting video stream for ${session.ip}`);
       startSessionVideo('screenshot');
       // Also fetch initial image
       fetchSessionImage('screenshot');
     } else {
-      // Stop video when disconnected
+      // Stop the poll when disconnected or when the delta stream takes over
       if (session.videoInterval) {
         clearInterval(session.videoInterval);
         session.videoInterval = undefined;
       }
-      // Reset to show placeholder
-      if (imgRef.current) {
-        imgRef.current.classList.add('hidden');
+      if (!session.isConnected) {
+        // Reset to show placeholder
+        if (imgRef.current) {
+          imgRef.current.classList.add('hidden');
+        }
+        if (placeholderRef.current) {
+          placeholderRef.current.classList.remove('hidden');
+        }
+        setShowImage(false);
       }
-      if (placeholderRef.current) {
-        placeholderRef.current.classList.remove('hidden');
-      }
-      setShowImage(false);
     }
     
     return () => {
@@ -521,26 +560,163 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         session.videoInterval = undefined;
       }
     };
-  }, [session.isConnected, session.ip, userAssistTaskId]);
+  }, [session.isConnected, session.ip, userAssistTaskId, deltaActive]);
 
   // Switching between the host screenshot and the engine view (or toggling the
   // pixel overlay) restarts the stream with the other source and rate.
-  useEffect(() => subscribeEngineView(() => {
-    if (session.videoInterval) {
-      clearInterval(session.videoInterval);
-      session.videoInterval = undefined;
-    }
-    if (session.isConnected) startSessionVideo('screenshot');
-  }), [session.isConnected]);
+  useEffect(() => {
+    setEngineViewOn(isEngineView());
+    return subscribeEngineView(() => {
+      const on = isEngineView();
+      setEngineViewOn(on);
+      if (session.videoInterval) {
+        clearInterval(session.videoInterval);
+        session.videoInterval = undefined;
+      }
+      // Delta mode (when engine view is off) keeps using its WebSocket.
+      if (session.isConnected && !(deltaMode && !on)) startSessionVideo('screenshot');
+    });
+  }, [session.isConnected, deltaMode]);
 
   // Also start video when component mounts if session is already connected
   useEffect(() => {
-    if (session.isConnected && !session.videoInterval) {
+    if (session.isConnected && !session.videoInterval && !deltaActive) {
       console.log(`Session already connected, starting video stream for ${session.ip}`);
       startSessionVideo('screenshot');
       fetchSessionImage('screenshot');
     }
   }, []);
+
+  // --- Delta mode: changed tiles over a WebSocket -------------------------
+
+  // Draw one binary delta frame onto the session canvas. Kind 2 is a full
+  // JPEG frame, kind 1 is a list of changed JPEG tiles.
+  const applyDeltaFrame = useCallback(async (data: ArrayBuffer) => {
+    const canvas = canvasRef.current;
+    if (!canvas || data.byteLength < 9) return;
+    const view = new DataView(data);
+    const kind = view.getUint8(0);
+    const width = view.getUint16(5);
+    const height = view.getUint16(7);
+    if (!width || !height) return;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const drawJPEG = async (offset: number, length: number, x: number, y: number) => {
+      if (length <= 0 || offset + length > data.byteLength) return;
+      const blob = new Blob([data.slice(offset, offset + length)], { type: 'image/jpeg' });
+      const bitmap = await createImageBitmap(blob);
+      try {
+        ctx.drawImage(bitmap, x, y);
+      } finally {
+        bitmap.close();
+      }
+    };
+
+    if (kind === 2) {
+      await drawJPEG(13, view.getUint32(9), 0, 0);
+    } else if (kind === 1) {
+      const count = view.getUint16(9);
+      let offset = 11;
+      for (let i = 0; i < count; i++) {
+        if (offset + 12 > data.byteLength) break;
+        const x = view.getUint16(offset);
+        const y = view.getUint16(offset + 2);
+        const length = view.getUint32(offset + 8);
+        offset += 12;
+        if (offset + length > data.byteLength) break;
+        await drawJPEG(offset, length, x, y);
+        offset += length;
+      }
+    } else {
+      return;
+    }
+
+    if (canvasRef.current !== canvas) return;
+    if (!deltaReadyRef.current) {
+      deltaReadyRef.current = true;
+      setDeltaReady(true);
+      if (placeholderRef.current) placeholderRef.current.classList.add('hidden');
+      setShowImage(true);
+    }
+    const recorder = recorderRef.current;
+    if (recorder) recorder.drawFrame(canvas);
+  }, []);
+
+  // Open the delta WebSocket while delta mode is on for this connected
+  // session. Nothing here runs in the default (full screenshot) mode.
+  useEffect(() => {
+    deltaReadyRef.current = false;
+    setDeltaReady(false);
+    if (!deltaActive) return;
+
+    // The WebSocket replaces the full-screenshot poll for this session.
+    if (session.videoInterval) {
+      clearInterval(session.videoInterval);
+      session.videoInterval = undefined;
+    }
+
+    let cancelled = false;
+    let retryTimer: number | undefined;
+    let drawChain: Promise<void> = Promise.resolve();
+
+    const connect = () => {
+      if (cancelled) return;
+      const ws = new WebSocket(CONFIG.getWsUrl(session.ip, `/ws/video?fps=${selectedFpsRef.current}`));
+      ws.binaryType = 'arraybuffer';
+      deltaWsRef.current = ws;
+
+      ws.onmessage = (event: MessageEvent) => {
+        if (typeof event.data === 'string') return;
+        const data = event.data as ArrayBuffer;
+        onNetworkUpdateRef.current?.(data.byteLength);
+        // Keep arrival order: a later tile must not be drawn before an
+        // earlier full frame it depends on.
+        drawChain = drawChain
+          .then(() => applyDeltaFrame(data))
+          .catch((error) => console.error(`Error drawing delta frame from ${session.ip}:`, error));
+      };
+
+      ws.onclose = () => {
+        if (deltaWsRef.current === ws) deltaWsRef.current = null;
+        deltaReadyRef.current = false;
+        setDeltaReady(false);
+        if (!cancelled) {
+          retryTimer = window.setTimeout(connect, 1500);
+        }
+      };
+
+      ws.onerror = () => {
+        try {
+          ws.close();
+        } catch {
+          /* already closed */
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      const ws = deltaWsRef.current;
+      deltaWsRef.current = null;
+      if (ws) ws.close();
+    };
+  }, [deltaActive, session.ip, applyDeltaFrame]);
+
+  // The FPS selector doubles as the delta stream's capture rate.
+  useEffect(() => {
+    const ws = deltaWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'fps', fps: selectedFps }));
+    }
+  }, [selectedFps]);
 
   // Add event listeners for focus/blur
   useEffect(() => {
@@ -621,7 +797,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         {/* Screenshot placeholder */}
         <div 
           ref={placeholderRef}
-          className={`screenshot-placeholder ${showImage ? 'hidden' : ''}`}
+          className={`screenshot-placeholder ${showImage || showCanvas ? 'hidden' : ''}`}
         >
           Video stream will appear here
         </div>
@@ -631,7 +807,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
           {/* Screenshot image */}
           <img
             ref={imgRef}
-            className={`screenshot-img ${showImage ? '' : 'hidden'} ${cursorControl ? 'cursor-controlled' : ''}`}
+            className={`screenshot-img ${showImage && !showCanvas ? '' : 'hidden'} ${cursorControl ? 'cursor-controlled' : ''}`}
             alt={`Video stream from ${session.ip}`}
             draggable={false}
             onDoubleClick={cursorControl ? undefined : handleFullscreen}
@@ -640,6 +816,18 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
             onMouseUp={cursorControl ? handleCursorUp : undefined}
             onContextMenu={cursorControl ? (e) => e.preventDefault() : undefined}
             onLoad={handleImageLoad}
+          />
+
+          {/* Delta mode canvas: changed tiles from /ws/video are drawn here */}
+          <canvas
+            ref={canvasRef}
+            className={`screenshot-canvas ${showCanvas ? '' : 'hidden'} ${cursorControl ? 'cursor-controlled' : ''}`}
+            aria-label={`Video stream from ${session.ip}`}
+            onDoubleClick={cursorControl ? undefined : handleFullscreen}
+            onMouseMove={handleCursorMove}
+            onMouseDown={cursorControl ? handleCursorDown : undefined}
+            onMouseUp={cursorControl ? handleCursorUp : undefined}
+            onContextMenu={cursorControl ? (e) => e.preventDefault() : undefined}
           />
           
           {/* Image size container */}

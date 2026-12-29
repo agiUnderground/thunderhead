@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import '../App.css';
 import { CONFIG } from '../config';
-import { PersistedSession, PersistedTask, InventoryServer, ExecutionEngineOption } from '../api';
+import { PersistedSession, PersistedTask, InventoryServer, ExecutionEngineOption, RecordingInfo, RecordingUpload } from '../api';
 import SessionContainer from './SessionContainer';
 import Toolbar from './Toolbar';
 import SettingsPanel from './SettingsPanel';
 import ConnectionOverlay from './ConnectionOverlay';
 import { computeSessionGrid, gridStyle } from '../sessionLayout';
 import TasksSection from './TasksSection';
+
+const DELTA_MODE_STORAGE_KEY = 'thunderhead.deltaVideo';
 
 interface Session {
   id: string;
@@ -93,12 +95,7 @@ export interface WorkspaceAppProps {
   onToggleStarModel?: (key: string) => void;
   onZoomOut: () => void;
   /** Saves a finished session recording on the backend. */
-  onSaveRecording?: (payload: {
-    sessionId: string;
-    sessionIp: string;
-    startedAt: number;
-    blob: Blob;
-  }) => Promise<unknown>;
+  onSaveRecording?: (payload: RecordingUpload) => Promise<RecordingInfo>;
   onPersistState: (
     workspaceId: string,
     payload: {
@@ -222,6 +219,15 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const [serverOffline, setServerOffline] = useState(false);
   const [tasksMaximized, setTasksMaximized] = useState(false);
   const [selectedFps, setSelectedFps] = useState<number>(initialFps > 0 ? initialFps : 5);
+  // Delta mode: stream only the changed screen tiles over a WebSocket
+  // instead of polling full screenshots (the old path stays the default).
+  const [deltaMode, setDeltaMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(DELTA_MODE_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [taskSequenceNumber, setTaskSequenceNumber] = useState(() => {
     const maxSeq = initialTasks.reduce((max, t) => Math.max(max, t.sequenceNumber || 0), 0);
     return maxSeq + 1;
@@ -764,6 +770,16 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   // Handle network update
   const handleNetworkUpdate = (bytes: number) => {
     setNetworkUsage(prev => prev + bytes);
+  };
+
+  // Handle delta mode toggle (changed-tile WebSocket stream instead of polls)
+  const handleDeltaModeChange = (on: boolean) => {
+    setDeltaMode(on);
+    try {
+      localStorage.setItem(DELTA_MODE_STORAGE_KEY, on ? '1' : '0');
+    } catch {
+      /* storage unavailable: keep the in-memory toggle */
+    }
   };
 
   // Handle FPS change
@@ -1686,6 +1702,9 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
     };
 
     const handleToggleVideoEvent = (event: any) => {
+      // Delta mode streams live over its own WebSocket; the legacy
+      // full-screenshot toggle does not apply while it is on.
+      if (deltaMode) return;
       const selectedSession = sessions.find(s => s.id === selectedSessionId);
       if (selectedSession) {
         if (selectedSession.videoInterval) {
@@ -1789,7 +1808,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
       document.removeEventListener('mouseMove', handleMouseMoveEvent);
       document.removeEventListener('mouseClick', handleMouseClickEvent);
     };
-  }, [sessions, selectedSessionId]);
+  }, [sessions, selectedSessionId, deltaMode]);
 
   // Function to navigate between sessions
   const navigateSession = (direction: string) => {
@@ -2169,6 +2188,8 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
           tokenUsage={tokenUsage}
           selectedFps={selectedFps}
           onFpsChange={handleFpsChange}
+          deltaMode={deltaMode}
+          onDeltaModeChange={handleDeltaModeChange}
           sessions={sessions}
           selectedSessionId={selectedSessionId}
           availableModels={availableModels}
@@ -2218,6 +2239,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
               onNetworkUpdate={handleNetworkUpdate}
               inProgressTask={getInProgressTaskForSelectedSession()}
               selectedFps={selectedFps}
+              deltaMode={deltaMode}
               gridSpan={sessionGrid.spans[sessionIndex]}
               onSaveRecording={onSaveRecording}
             />

@@ -55,19 +55,19 @@ func CaptureX11Screenshot() (image.Image, error) {
 		return nil, err
 	}
 
-	// Create an RGBA image and copy the pixel data
+	// Create an RGBA image and reorder the BGRX/BGRA pixels X11 returns
+	// (the padding byte is often 0x00) to opaque RGBA in one pass.
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	copy(img.Pix, reply.Data)
-
-	// Reorder pixel data (BGRX/BGRA -> opaque RGBA; X11 root window padding byte is often 0x00)
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
-			i := (y*width + x) * 4
-			b := reply.Data[i+0]
-			g := reply.Data[i+1]
-			r := reply.Data[i+2]
-			img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
-		}
+	pix, data := img.Pix, reply.Data
+	n := len(pix)
+	if len(data) < n {
+		n = len(data)
+	}
+	for i := 0; i+3 < n; i += 4 {
+		pix[i+0] = data[i+2]
+		pix[i+1] = data[i+1]
+		pix[i+2] = data[i+0]
+		pix[i+3] = 255
 	}
 
 	// Get cursor position
