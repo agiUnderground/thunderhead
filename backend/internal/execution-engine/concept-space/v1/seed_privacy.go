@@ -52,6 +52,20 @@ const firefoxPrivacyPolicies = `{"policies":{` +
 	`"network.dns.disablePrefetch":{"Value":true,"Status":"locked"},` +
 	`"browser.urlbar.suggest.searches":{"Value":false,"Status":"locked"},` +
 	`"browser.search.suggest.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.quicksuggest.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.quicksuggest.online.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.quicksuggest.mlEnabled":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.quicksuggest.all":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.quicksuggest.sponsored":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.quicksuggest.nonsponsored":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.trending":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.trending.featureGate":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.weather":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.temporal":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.temporal.seasonal":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.mdn":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.yelp":{"Value":false,"Status":"locked"},` +
+	`"browser.urlbar.suggest.addons":{"Value":false,"Status":"locked"},` +
 	`"browser.newtabpage.activity-stream.showWeather":{"Value":false,"Status":"locked"},` +
 	`"browser.newtabpage.activity-stream.showSponsored":{"Value":false,"Status":"locked"},` +
 	`"browser.newtabpage.activity-stream.showSponsoredTopSites":{"Value":false,"Status":"locked"},` +
