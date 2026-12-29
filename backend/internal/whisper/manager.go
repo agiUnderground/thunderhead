@@ -212,6 +212,8 @@ func (m *Manager) Select(id string) error {
 		return err
 	}
 	m.stopServer()
+	// Start loading the newly selected model right away, in the background.
+	go m.Warmup()
 	return nil
 }
 

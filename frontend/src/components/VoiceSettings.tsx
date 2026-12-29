@@ -101,8 +101,10 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
     <div className="voice-settings">
       <div className="voice-section-title">Whisper voice input (CPU · English only)</div>
       <p className="voice-hint">
-        The microphone button transcribes locally with <code>whisper.cpp</code>. The model runs on the CPU
-        and only understands English. Models are several hundred MB — download the one you want first.
+        The microphone button transcribes locally with <code>whisper.cpp</code>: CPU only, English only.
+        Each request encodes a fixed 30 s window, so speed depends on the model — <strong>tiny.en</strong> and
+        <strong>base.en</strong> feel near real-time, <strong>small.en</strong> takes a few seconds per request,
+        <strong>medium.en</strong> is slower still. Models are several hundred MB — download the one you want first.
       </p>
 
       {status && !status.engineReady && (
@@ -198,8 +200,8 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
         <p className="voice-hint">
           Plays a WAV/MP3/M4A file through the same pipeline as the microphone — the interim transcript
           appears in the chat field and every finished sentence becomes a task. The file plays in real time
-          and Whisper runs on the CPU, so the first words show up a few seconds in; a short clip of clear
-          English works best.
+          and Whisper runs on the CPU, so the first words show up a few seconds in (longer with small.en or
+          medium.en); a short clip of clear English works best.
         </p>
         <div className="voice-test-row">
           <input

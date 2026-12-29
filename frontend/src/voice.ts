@@ -22,6 +22,8 @@ export const STEP_MS = 900;
 export const MAX_UTTERANCE_MS = 14000;
 /** Minimum buffered audio before a window is sent (ms). */
 export const MIN_WINDOW_MS = 500;
+/** At the end of an utterance, reuse the last interim if less new audio arrived (ms). */
+export const MIN_FINAL_NEW_MS = 800;
 
 const SAMPLES_PER_MS = TARGET_SAMPLE_RATE / 1000;
 /** Audio kept while waiting for speech to start (ms). */
@@ -245,6 +247,10 @@ export class VoiceRecorder {
   private lastSpeechSample = 0;
   private speechDetected = false;
   private interim = '';
+  /** Buffer length (16 kHz samples) covered by the last transcription request. */
+  private lastSentSamples = 0;
+  /** Duration of the last transcription request (ms), for the adaptive cadence. */
+  private lastInferenceMs = 0;
   private listening = false;
   private loopPromise: Promise<void> | null = null;
   private errorReported = false;
@@ -374,8 +380,13 @@ export class VoiceRecorder {
     }
     if (this.speechDetected && this.totalSamples > 0) {
       const pcm = this.snapshotPcm();
+      const newAudioMs = (this.totalSamples - this.lastSentSamples) / SAMPLES_PER_MS;
       let text = this.interim;
-      if (pcm.length >= MIN_WINDOW_MS * SAMPLES_PER_MS) {
+      // Skip the last request when the previous transcription already covers
+      // almost the whole utterance (each request costs a full whisper pass).
+      const needRequest =
+        this.lastSentSamples === 0 || newAudioMs >= MIN_FINAL_NEW_MS || !text.trim();
+      if (needRequest && pcm.length >= MIN_WINDOW_MS * SAMPLES_PER_MS) {
         const fresh = await this.transcribe(pcm);
         if (fresh) text = fresh;
       }
@@ -432,12 +443,14 @@ export class VoiceRecorder {
     }
     this.totalSamples = Math.max(0, this.totalSamples - n);
     this.lastSpeechSample = Math.max(0, this.lastSpeechSample - n);
+    this.lastSentSamples = Math.max(0, this.lastSentSamples - n);
   }
 
   private resetUtterance() {
     this.chunks = [];
     this.totalSamples = 0;
     this.lastSpeechSample = 0;
+    this.lastSentSamples = 0;
     this.speechDetected = false;
     this.interim = '';
   }
@@ -491,19 +504,45 @@ export class VoiceRecorder {
     const durationMs = this.totalSamples / SAMPLES_PER_MS;
     const silenceForMs = (this.totalSamples - this.lastSpeechSample) / SAMPLES_PER_MS;
     const finalize = silenceForMs >= this.silenceMs || durationMs >= this.maxUtteranceMs;
+    const newAudioMs = (this.totalSamples - this.lastSentSamples) / SAMPLES_PER_MS;
 
-    if (!finalize && durationMs < MIN_WINDOW_MS) return false;
+    if (!finalize) {
+      if (durationMs < MIN_WINDOW_MS) return false;
+      // Every whisper request costs about the same (the model always encodes
+      // a 30 s window), so re-transcribing the growing utterance on every
+      // tick is wasteful — and when the CPU cannot keep up, it means
+      // back-to-back inference. Only re-transcribe when enough new audio
+      // arrived, waiting at least twice as long as the previous request took
+      // (capped), so a slow model still leaves the CPU to the rest of the app.
+      if (this.lastSentSamples > 0) {
+        const intervalMs = Math.min(6000, Math.max(this.stepMs, this.lastInferenceMs * 2));
+        if (newAudioMs < intervalMs) return false;
+      }
+    }
 
     // Snapshot before awaiting: audio keeps arriving while whisper runs.
     const pcm = this.snapshotPcm();
     if (pcm.length < MIN_WINDOW_MS * SAMPLES_PER_MS) return false;
-    const text = await this.transcribe(pcm);
+
+    // At the end of an utterance the previous transcription may already cover
+    // almost all of it — then no extra whisper pass is needed.
+    const needRequest = finalize
+      ? this.lastSentSamples === 0 || newAudioMs >= MIN_FINAL_NEW_MS || !this.interim.trim()
+      : true;
+    let text = '';
+    if (needRequest) {
+      const t0 = performance.now();
+      text = await this.transcribe(pcm);
+      this.lastInferenceMs = performance.now() - t0;
+      this.lastSentSamples = pcm.length;
+    }
 
     if (finalize) {
       const finalText = (text || this.interim).trim();
       // Only consume the audio that was transcribed; anything captured while
       // the request ran stays in the buffer for the next utterance.
       this.consumeSamples(pcm.length);
+      this.lastSentSamples = 0;
       this.interim = '';
       if (this.totalSamples === 0) {
         this.resetUtterance();

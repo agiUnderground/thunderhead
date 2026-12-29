@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,11 +53,20 @@ func (m *Manager) ensureServer(model Model) (*serverProc, error) {
 	sock := filepath.Join(m.modelsDir, "whisper-server.sock")
 	_ = os.Remove(sock)
 
+	// whisper.cpp defaults to 4 threads; give the CPU engine more of the
+	// machine (capped at 8: beyond that, contention hurts more than it helps).
+	threads := runtime.NumCPU()
+	if threads > 8 {
+		threads = 8
+	}
+	if threads < 1 {
+		threads = 1
+	}
 	args := []string{
 		"-m", m.modelPath(model),
 		"-l", "en", // English only
 		"-ng",      // CPU only, never touch a GPU
-		"-t", "4",
+		"-t", strconv.Itoa(threads),
 		"--host", sock,
 	}
 	cmd := exec.Command(bin, args...)
@@ -274,4 +286,26 @@ func cleanTranscript(s string) string {
 	s = replacer.Replace(s)
 	s = strings.Join(strings.Fields(s), " ")
 	return strings.TrimSpace(s)
+}
+
+// Warmup starts whisper-server for the selected model ahead of the first
+// transcription request, so the first words do not wait for the model load.
+func (m *Manager) Warmup() {
+	m.procMu.Lock()
+	defer m.procMu.Unlock()
+
+	id := m.SelectedModel()
+	model, ok := FindModel(id)
+	if !ok {
+		return
+	}
+	if info, err := os.Stat(m.modelPath(model)); err != nil || info.IsDir() || info.Size() == 0 {
+		return
+	}
+	if m.resolveBin() == "" {
+		return
+	}
+	if _, err := m.ensureServer(model); err != nil {
+		log.Printf("whisper: warm-up failed: %v", err)
+	}
 }
