@@ -40,22 +40,73 @@ func inkAt(px *Pixels, x, y int, bg rgb, thr int) bool {
 	return dist(px.At(x, y), bg) > thr
 }
 
+// lineInk is the tone (distance from the line's background) of every pixel
+// of a text line's box, read once through the instrumented Pixels reader.
+// The letter reader looks at the same pixels many times (row profile,
+// columns, glyph boxes, flood fill, form probes); reading them once and
+// looking them up makes the reading cost one read per pixel of the line
+// instead of a dozen. Coordinates outside the box read as background.
+type lineInk struct {
+	X0, Y0, W, H int
+	tone         []int
+}
+
+// The line box is grown by this much before it is read: expandLine looks
+// up to 10 rows above and below for ascenders and descenders, and a glyph
+// is cut again a few pixels past its segmentation box.
+const (
+	lineInkPadX = 6
+	lineInkPadY = 14
+)
+
+func newLineInk(px *Pixels, r Rect, bg rgb) *lineInk {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	li := &lineInk{X0: r.X0, Y0: r.Y0, W: r.W(), H: r.H()}
+	if li.W <= 0 || li.H <= 0 {
+		return li
+	}
+	li.tone = make([]int, li.W*li.H)
+	for y := 0; y < li.H; y++ {
+		row := y * li.W
+		for x := 0; x < li.W; x++ {
+			li.tone[row+x] = dist(px.At(r.X0+x, r.Y0+y), bg)
+		}
+	}
+	return li
+}
+
+// at is the tone at a screen position (0 outside the read box).
+func (li *lineInk) at(x, y int) int {
+	if li == nil || len(li.tone) == 0 {
+		return 0
+	}
+	x -= li.X0
+	y -= li.Y0
+	if x < 0 || y < 0 || x >= li.W || y >= li.H {
+		return 0
+	}
+	return li.tone[y*li.W+x]
+}
+
+// ink reports whether the pixel is ink at a threshold.
+func (li *lineInk) ink(x, y, thr int) bool { return li.at(x, y) > thr }
+
 // measureLine derives the metrics of a text line from its row ink profile:
 // the x-height band is the longest run of rows carrying most of the ink.
-func measureLine(px *Pixels, line Rect, bg rgb) lineMetrics {
+func measureLine(li *lineInk, line Rect) lineMetrics {
 	// The ink threshold is relative to the tone of the text: the darkest
 	// (or lightest) color in the line is its ink; anti-aliased edges are not.
 	tone := 0
-	for y := line.Y0; y < line.Y1; y += 2 {
-		for x := line.X0; x < line.X1; x += 2 {
-			tone = max(tone, dist(px.At(x, y), bg))
+	for y := line.Y0; y < line.Y1; y++ {
+		for x := line.X0; x < line.X1; x++ {
+			tone = max(tone, li.at(x, y))
 		}
 	}
 	thr, segThr := 30, max(40, min(110, tone*3/10))
 	rows := make([]int, line.H())
 	for y := line.Y0; y < line.Y1; y++ {
 		for x := line.X0 + line.W()/4; x < line.X1; x++ {
-			if inkAt(px, x, y, bg, thr) {
+			if li.ink(x, y, thr) {
 				rows[y-line.Y0]++
 			}
 		}
@@ -110,6 +161,7 @@ func measureLine(px *Pixels, line Rect, bg rgb) lineMetrics {
 // about -0.3, descenders down to about +0.4.
 type glyph struct {
 	Rect     Rect // the classified box: x extent, and y from the top of the class band to its bottom
+	raw      Rect // the segmentation box: the glyph's own ink extent, tight
 	m        lineMetrics
 	tall     bool  // the main body reaches above the x-height
 	desc     bool  // the main body reaches below the baseline
@@ -120,10 +172,21 @@ type glyph struct {
 	bw, bh   int
 	holes    []hole
 	px       *Pixels
+	li       *lineInk
 	bg       rgb
 }
 
 type hole struct{ cx, cy, area float64 }
+
+// ink reports whether a pixel is ink: the line's tone map when there is
+// one (the normal case), the counted reader otherwise (a glyph read on its
+// own, from ReadDigitsIn).
+func (g *glyph) ink(x, y, thr int) bool {
+	if g.li != nil {
+		return g.li.ink(x, y, thr)
+	}
+	return inkAt(g.px, x, y, g.bg, thr)
+}
 
 // build measures the forms of a glyph in its box.
 func (g *glyph) build(px *Pixels, bg rgb) {
@@ -132,7 +195,7 @@ func (g *glyph) build(px *Pixels, bg rgb) {
 	g.bmp = make([]bool, W*H)
 	for y := 0; y < H; y++ {
 		for x := 0; x < W; x++ {
-			g.bmp[y*W+x] = inkAt(px, g.Rect.X0+x, g.Rect.Y0+y, bg, g.m.thr)
+			g.bmp[y*W+x] = g.ink(g.Rect.X0+x, g.Rect.Y0+y, g.m.thr)
 		}
 	}
 	// Enclosed background: flood the background from the border of the box
@@ -235,7 +298,7 @@ func (g *glyph) pix(fx, fy float64) bool {
 			}
 			continue
 		}
-		if inkAt(g.px, xx, y, g.bg, g.m.thr) {
+		if g.ink(xx, y, g.m.thr) {
 			return true
 		}
 	}
@@ -257,7 +320,7 @@ func (g *glyph) pixV(fx, fy float64) bool {
 			}
 			continue
 		}
-		if inkAt(g.px, x, yy, g.bg, g.m.thr) {
+		if g.ink(x, yy, g.m.thr) {
 			return true
 		}
 	}
@@ -280,7 +343,7 @@ func (g *glyph) vfrac(fx, fy0, fy1 float64) float64 {
 			if xx >= g.Rect.X0 && xx < g.Rect.X1 && y >= g.Rect.Y0 && y < g.Rect.Y1 {
 				ink = g.bmp[(y-g.Rect.Y0)*g.bw+(xx-g.Rect.X0)]
 			} else {
-				ink = inkAt(g.px, xx, y, g.bg, g.m.thr)
+				ink = g.ink(xx, y, g.m.thr)
 			}
 		}
 		if ink {
@@ -310,7 +373,7 @@ func (g *glyph) hfrac(fy, fx0, fx1 float64) float64 {
 			if x >= g.Rect.X0 && x < g.Rect.X1 && yy >= g.Rect.Y0 && yy < g.Rect.Y1 {
 				ink = g.bmp[(yy-g.Rect.Y0)*g.bw+(x-g.Rect.X0)]
 			} else {
-				ink = inkAt(g.px, x, yy, g.bg, g.m.thr)
+				ink = g.ink(x, yy, g.m.thr)
 			}
 		}
 		if ink {
@@ -521,11 +584,11 @@ var lowerDesc = map[rune][]formProbe{
 // separate letters; a dot above a narrow stem belongs to the letter below
 // it; an icon at the left of the line is not a letter; a box that holds
 // two touching letters is split only at an (almost) empty column.
-func segmentGlyphs(px *Pixels, line Rect, m lineMetrics, bg rgb) []Rect {
+func segmentGlyphs(li *lineInk, line Rect, m lineMetrics) []Rect {
 	col := make([]int, line.W())
 	for i := range col {
 		for y := m.AscTop; y <= m.DescBot; y++ {
-			if inkAt(px, line.X0+i, y, bg, m.segThr) {
+			if li.ink(line.X0+i, y, m.segThr) {
 				col[i]++
 			}
 		}
@@ -539,7 +602,7 @@ func segmentGlyphs(px *Pixels, line Rect, m lineMetrics, bg rgb) []Rect {
 		y0, y1 := m.DescBot+1, m.AscTop-1
 		for y := m.AscTop - 1; y <= m.DescBot+1; y++ {
 			for x := x0; x <= x1; x++ {
-				if inkAt(px, x, y, bg, m.thr) {
+				if li.ink(x, y, m.thr) {
 					y0 = min(y0, y)
 					y1 = max(y1, y)
 					break
@@ -594,7 +657,8 @@ func segmentGlyphs(px *Pixels, line Rect, m lineMetrics, bg rgb) []Rect {
 
 // classify decides the letter's class (body, tall, descending, dotted) from
 // its ink, sets the box to the class band and measures the forms in it.
-func (g *glyph) classify(px *Pixels, bg rgb) {
+func (g *glyph) classify(px *Pixels, li *lineInk, bg rgb) {
+	g.li = li
 	m := g.m
 	W := g.Rect.W()
 	rawX0, rawY0 := g.Rect.X0, g.Rect.Y0
@@ -604,7 +668,7 @@ func (g *glyph) classify(px *Pixels, bg rgb) {
 	for x := 0; x < W; x++ {
 		colTop[x], colBot[x] = -1, -1
 		for y := g.Rect.Y0; y < g.Rect.Y1; y++ {
-			if inkAt(px, g.Rect.X0+x, y, bg, m.thr) {
+			if g.ink(g.Rect.X0+x, y, m.thr) {
 				if colTop[x] < 0 {
 					colTop[x] = y
 				}
@@ -623,7 +687,7 @@ func (g *glyph) classify(px *Pixels, bg rgb) {
 		// continuous: a gap of background separates it from the letter).
 		n, continuous := 0, true
 		for y := colTop[x]; y <= m.XTop+1; y++ {
-			if inkAt(px, g.Rect.X0+x, y, bg, m.thr) {
+			if g.ink(g.Rect.X0+x, y, m.thr) {
 				if y < m.XTop {
 					n++
 				}
@@ -637,7 +701,7 @@ func (g *glyph) classify(px *Pixels, bg rgb) {
 		}
 		n, continuous = 0, true
 		for y := colBot[x]; y >= m.Base-1; y-- {
-			if inkAt(px, g.Rect.X0+x, y, bg, m.thr) {
+			if g.ink(g.Rect.X0+x, y, m.thr) {
 				if y > m.Base {
 					n++
 				}
@@ -661,7 +725,7 @@ func (g *glyph) classify(px *Pixels, bg rgb) {
 		width := func(y int) int {
 			n := 0
 			for x := 0; x < W; x++ {
-				if inkAt(px, g.Rect.X0+x, y, bg, m.thr) {
+				if g.ink(g.Rect.X0+x, y, m.thr) {
 					n++
 				}
 			}
@@ -701,20 +765,20 @@ func (g *glyph) classify(px *Pixels, bg rgb) {
 	for x := 0; x < W; x++ {
 		body := 0
 		for y := m.XTop + 1; y <= m.Base; y++ {
-			if inkAt(px, rawX0+x, y, bg, m.thr) {
+			if g.ink(rawX0+x, y, m.thr) {
 				body++
 			}
 		}
 		belowArch := 0
 		for y := m.XTop + 2; y <= m.Base; y++ {
-			if inkAt(px, rawX0+x, y, bg, m.thr) {
+			if g.ink(rawX0+x, y, m.thr) {
 				belowArch++
 			}
 		}
 		full := float64(body) >= 0.7*float64(m.Base-m.XTop)
 		arch := 0
 		for y := rawY0; y <= m.XTop+1; y++ {
-			if inkAt(px, rawX0+x, y, bg, m.thr) {
+			if g.ink(rawX0+x, y, m.thr) {
 				arch++
 			}
 		}
@@ -839,13 +903,17 @@ func (lr *lineReader) alternatives(boxes []Rect) [][]Rect {
 	for _, it := range lr.items(boxes) {
 		b := it.raw
 		g := it.g
-		if (g.stems < 4 && float64(b.W()) < 1.5*float64(lr.m.XH)) || (len(g.joins) == 0 && g.stems < 3) {
+		// A box wider than a letter of its x-height may hold two letters that
+		// touch (a proportional font sets "Fa" with no blank column between
+		// them): it is tried for a cut at its thin columns, and the reading
+		// decides. A box of letter width with no joins is one letter.
+		if (g.stems < 4 && float64(b.W()) < 1.4*float64(lr.m.XH)) || (len(g.joins) == 0 && g.stems < 3 && float64(b.W()) < 1.4*float64(lr.m.XH)) {
 			continue
 		}
 		if amb++; amb > 3 {
 			break
 		}
-		px, m, bg := lr.px, lr.m, lr.bg
+		m := lr.m
 		var cands []int
 		seen := map[int]bool{}
 		add := func(c int) {
@@ -867,7 +935,7 @@ func (lr *lineReader) alternatives(boxes []Rect) [][]Rect {
 		counts := make([]int, b.W())
 		for x := range counts {
 			for y := m.XTop + 1; y <= m.Base; y++ {
-				if inkAt(px, b.X0+x, y, bg, m.thr) {
+				if lr.li.ink(b.X0+x, y, m.thr) {
 					counts[x]++
 				}
 			}
@@ -925,6 +993,7 @@ func (lr *lineReader) alternatives(boxes []Rect) [][]Rect {
 // lineReader scores the letter boxes of one line, remembering each box.
 type lineReader struct {
 	px     *Pixels
+	li     *lineInk
 	m      lineMetrics
 	bg     rgb
 	digits bool               // where digits are expected (a number pad): small glyphs are read by their masks
@@ -939,8 +1008,8 @@ func (lr *lineReader) items(boxes []Rect) []glyphItem {
 	for _, b := range boxes {
 		it, ok := lr.cache[b]
 		if !ok {
-			g := glyph{Rect: b, m: lr.m}
-			g.classify(lr.px, lr.bg)
+			g := glyph{Rect: b, raw: b, m: lr.m}
+			g.classify(lr.px, lr.li, lr.bg)
 			if g.Rect.H() < int(0.5*float64(lr.m.XH)) || g.Rect.W() < 1 || g.Rect.Y1 <= g.Rect.Y0 {
 				it = glyphItem{g: g, s: glyphScores{best: ' ', s: map[rune]float64{}}, raw: b}
 				it.g.Rect = Rect{} // skipped
@@ -994,13 +1063,21 @@ func readWords(items []glyphItem, m lineMetrics, vocab map[string]bool) (string,
 		rawConf := sum / float64(len(w))
 		text, score := string(raw), rawConf
 		if len(vocab) > 0 && !vocab[strings.ToLower(text)] {
-			best, bestScore := "", rawConf-0.03
+			// A word the concept space knows is preferred when its letters
+			// explain the boxes nearly as well as the raw reading does: the
+			// raw confidence says how well each glyph fits its own best
+			// letter, and two letters alike at a small size (l/I, c/e) fit
+			// almost equally — the word decides.
+			best, bestScore := "", rawConf-0.12
 			for word := range vocab {
 				runes := []rune(word)
 				if len(runes) == 0 || strings.ContainsAny(word, " ") || abs64(len(runes)-len(w)) > 1 {
 					continue
 				}
-				if sc := alignScore(w, runes); sc > bestScore {
+				sc := alignScore(w, runes)
+				// Equal scores (two words of the same letters, "child" and
+				// "Child"): the first by word order, never the map's.
+				if sc > bestScore && sc >= 0.5 || sc == bestScore && sc >= 0.5 && word < best {
 					best, bestScore = word, sc
 				}
 			}
@@ -1025,6 +1102,27 @@ func readWords(items []glyphItem, m lineMetrics, vocab map[string]bool) (string,
 	return strings.Join(out, " "), total/float64(weight) + 0.05*float64(known)
 }
 
+// letterScore is a glyph's score for a letter either way round: a label's
+// "Failed" and the vocabulary's "failed" are one word.
+func letterScore(sc map[rune]float64, r rune) float64 {
+	if v, ok := sc[r]; ok && v > 0 {
+		return v
+	}
+	alt := r
+	switch {
+	case r >= 'a' && r <= 'z':
+		alt = r - ('a' - 'A')
+	case r >= 'A' && r <= 'Z':
+		alt = r + ('a' - 'A')
+	}
+	if alt != r {
+		if v, ok := sc[alt]; ok && v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 // alignScore is the normalized score of reading the letter boxes as the
 // given word, allowing one box to be extra (an icon's remnant, a split
 // letter) or one letter to be missing.
@@ -1043,7 +1141,7 @@ func alignScore(items []glyphItem, word []rune) float64 {
 	}
 	for i := 1; i <= n; i++ {
 		for j := 1; j <= L; j++ {
-			best := dp[i-1][j-1] + items[i-1].s.s[word[j-1]]
+			best := dp[i-1][j-1] + letterScore(items[i-1].s.s, word[j-1])
 			if v := dp[i-1][j] + gap; v > best {
 				best = v
 			}
@@ -1069,11 +1167,15 @@ type reading struct {
 func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 	line = line.Clamp(px.obs.W, px.obs.H)
 	bg := lineBackground(px, line)
-	line = expandLine(px, line, bg)
-	m := measureLine(px, line, bg)
-	lr := &lineReader{px: px, m: m, bg: bg, digits: px.digits, cache: map[Rect]glyphItem{}}
+	// The line's tone map is read once (the box grown by the most the
+	// reader looks past the line); every pass below is a lookup.
+	grown := Rect{X0: line.X0 - lineInkPadX, Y0: line.Y0 - lineInkPadY, X1: line.X1 + lineInkPadX, Y1: line.Y1 + lineInkPadY}
+	li := newLineInk(px, grown, bg)
+	line = expandLine(li, line)
+	m := measureLine(li, line)
+	lr := &lineReader{px: px, li: li, m: m, bg: bg, digits: px.digits, cache: map[Rect]glyphItem{}}
 	best := reading{Score: -1}
-	for _, boxes := range lr.alternatives(segmentGlyphs(px, line, m, bg)) {
+	for _, boxes := range lr.alternatives(segmentGlyphs(li, line, m)) {
 		items := lr.items(boxes)
 		text, score := readWords(items, m, vocab)
 		if px.digits {
@@ -1129,11 +1231,26 @@ func groupWords(items []glyphItem, m lineMetrics) [][]glyphItem {
 // expandLine grows a text line's rect vertically to the text's full
 // extent (the row bands found on the screen may cut ascenders and
 // descenders): rows just above and below that carry ink belong to it.
-func expandLine(px *Pixels, line Rect, bg rgb) Rect {
+func expandLine(li *lineInk, line Rect) Rect {
+	// Columns that carry ink on nearly every row of the line are its frame
+	// (a dialog's border, a separator): they do not make a row part of the
+	// text and must not hold the line open into the next one.
+	W := max(1, line.W())
+	colInk := make([]int, W)
+	for x := 0; x < W; x++ {
+		n := 0
+		for y := line.Y0; y < line.Y1; y++ {
+			if li.ink(line.X0+x, y, 30) {
+				n++
+			}
+		}
+		colInk[x] = n
+	}
+	border := func(x int) bool { return colInk[x-line.X0]*100 >= max(1, line.H())*80 }
 	ink := func(y int) int {
 		n := 0
 		for x := line.X0 + line.W()/4; x < line.X1; x += 1 {
-			if inkAt(px, x, y, bg, 30) {
+			if !border(x) && li.ink(x, y, 30) {
 				n++
 			}
 		}
@@ -1148,7 +1265,7 @@ func expandLine(px *Pixels, line Rect, bg rgb) Rect {
 			break
 		}
 	}
-	for k := 1; k <= 10 && y1+k <= px.obs.H; k++ {
+	for k := 1; k <= 10; k++ {
 		if ink(y1+k-1) >= 2 {
 			y1 += k
 			k = 0
@@ -1160,13 +1277,26 @@ func expandLine(px *Pixels, line Rect, bg rgb) Rect {
 }
 
 // lineBackground is the color the text is written on: the dominant color
-// of the line's right part (the left may hold an icon or a border).
+// of the line's right part (the left may hold an icon or a border), sampled
+// on a fixed grid — the same line always reads the same background (a
+// random sample made the same glyph read differently from run to run).
 func lineBackground(px *Pixels, line Rect) rgb {
 	r := Rect{X0: line.X0 + line.W()/4, Y0: line.Y0, X1: line.X1, Y1: line.Y1}.Clamp(px.obs.W, px.obs.H)
 	if r.Area() == 0 {
 		r = line.Clamp(px.obs.W, px.obs.H)
 	}
-	return px.RectEstimate(r, 48, 24).Color
+	if r.W() <= 0 || r.H() <= 0 {
+		return rgb{}
+	}
+	samples := make([]rgb, 0, 48)
+	for j := 0; j < 4; j++ {
+		y := r.Y0 + (2*j+1)*r.H()/8
+		for i := 0; i < 12; i++ {
+			x := r.X0 + (2*i+1)*r.W()/24
+			samples = append(samples, px.At(x, y))
+		}
+	}
+	return dominantOf(samples, 24).Color
 }
 
 // readText reads the words of a text line from pixels.

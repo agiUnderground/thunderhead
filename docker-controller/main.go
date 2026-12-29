@@ -273,6 +273,59 @@ func (c *dockerClient) ownNetwork() (*networkInspect, error) {
 	return nil, errors.New("cannot determine the docker network of the controller")
 }
 
+// internalNetworkName is the network a disposable container joins when the
+// inventory asks for no networking. It is an internal bridge: the host (and
+// so the browser talking to the inventory) can reach the container by its
+// IP, but the container has no gateway and cannot reach the internet.
+const internalNetworkName = "thunderhead-disposable-internal"
+
+// ensureInternalNetwork returns that network, creating it on first use.
+func (c *dockerClient) ensureInternalNetwork() (*networkInspect, error) {
+	var list []struct {
+		ID   string `json:"Id"`
+		Name string `json:"Name"`
+	}
+	if err := c.do("GET", "/networks", nil, &list); err != nil {
+		return nil, err
+	}
+	for _, n := range list {
+		if n.Name == internalNetworkName {
+			var full networkInspect
+			if err := c.do("GET", "/networks/"+n.ID, nil, &full); err == nil {
+				return &full, nil
+			}
+		}
+	}
+	body := map[string]any{
+		"Name":           internalNetworkName,
+		"Driver":         "bridge",
+		"Internal":       true,
+		"CheckDuplicate": true,
+	}
+	var created struct {
+		ID string `json:"Id"`
+	}
+	if err := c.do("POST", "/networks/create", body, &created); err != nil {
+		// Another request may have created it between the list and here.
+		if err2 := c.do("GET", "/networks", nil, &list); err2 == nil {
+			for _, n := range list {
+				if n.Name == internalNetworkName {
+					var full networkInspect
+					if err3 := c.do("GET", "/networks/"+n.ID, nil, &full); err3 == nil {
+						return &full, nil
+					}
+				}
+			}
+		}
+		return nil, fmt.Errorf("create internal network: %w", err)
+	}
+	var full networkInspect
+	if err := c.do("GET", "/networks/"+created.ID, nil, &full); err != nil {
+		return nil, err
+	}
+	return &full, nil
+}
+
 // source returns the running compose service container that serves as the
 // template, plus the network it lives on.
 func (c *dockerClient) source(net *networkInspect) (*containerInspect, error) {
@@ -660,8 +713,26 @@ func sharedBinds(src *containerInspect) []string {
 	return out
 }
 
-func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, owner, image string, seedConfig []byte) (*containerInspect, error) {
+func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, owner, image string, seedConfig []byte, network bool) (*containerInspect, error) {
 	entrypoint, cmd, workdir, user := runtimeConfig(src, image, c.imageRuntimeConfig)
+	hostConfig := map[string]any{
+		"PidsLimit": pidsLimit,
+		// No CPU and no memory limit: a disposable desktop gets every core
+		// and as much RAM as the host has (NanoCpus/CpuQuota/Memory 0 =
+		// unlimited). Desktop apps (KDE/Qt/X11) get a generous /dev/shm
+		// (2 GiB instead of Docker's 64 MiB default).
+		"NanoCpus": int64(0),
+		"CpuQuota": int64(0),
+		"Memory":   int64(0),
+		"ShmSize":  int64(2 << 30),
+		"Binds":    append([]string{name + ":/data"}, sharedBinds(src)...),
+		// Same resolvers as the template (e.g. compose dns: 1.1.1.1 ...).
+		// Every desktop is created by this one function, so Xfce and KDE
+		// copies resolve identically.
+		"Dns":        src.HostConfig.Dns,
+		"DnsSearch":  src.HostConfig.DnsSearch,
+		"DnsOptions": src.HostConfig.DnsOptions,
+	}
 	body := map[string]any{
 		"Image":      image,
 		"Labels":     map[string]string{labelManaged: "true", labelOwner: owner},
@@ -670,27 +741,25 @@ func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, 
 		"Entrypoint": entrypoint,
 		"WorkingDir": workdir,
 		"User":       user,
-		"HostConfig": map[string]any{
-			"PidsLimit": pidsLimit,
-			// No CPU and no memory limit: a disposable desktop gets every core
-			// and as much RAM as the host has (NanoCpus/CpuQuota/Memory 0 =
-			// unlimited). Desktop apps (KDE/Qt/X11) get a generous /dev/shm
-			// (2 GiB instead of Docker's 64 MiB default).
-			"NanoCpus": int64(0),
-			"CpuQuota": int64(0),
-			"Memory":   int64(0),
-			"ShmSize":  int64(2 << 30),
-			"Binds":    append([]string{name + ":/data"}, sharedBinds(src)...),
-			// Same resolvers as the template (e.g. compose dns: 1.1.1.1 ...).
-			// Every desktop is created by this one function, so Xfce and KDE
-			// copies resolve identically.
-			"Dns":        src.HostConfig.Dns,
-			"DnsSearch":  src.HostConfig.DnsSearch,
-			"DnsOptions": src.HostConfig.DnsOptions,
-		},
-		"NetworkingConfig": map[string]any{
+		"HostConfig": hostConfig,
+	}
+	if network {
+		// Attached to the compose network: reachable by the inventory and
+		// with internet access (the same network the template lives on).
+		body["NetworkingConfig"] = map[string]any{
 			"EndpointsConfig": map[string]any{net.Name: map[string]any{}},
-		},
+		}
+	} else {
+		// No internet: the container joins the internal bridge instead of
+		// the compose network. It still gets an IP the host can reach (the
+		// inventory connects to it the same way), but it has no gateway.
+		hostConfig["NetworkMode"] = net.Name
+		body["NetworkingConfig"] = map[string]any{
+			"EndpointsConfig": map[string]any{net.Name: map[string]any{}},
+		}
+		delete(hostConfig, "Dns")
+		delete(hostConfig, "DnsSearch")
+		delete(hostConfig, "DnsOptions")
 	}
 	var created struct {
 		ID string `json:"Id"`
@@ -989,6 +1058,9 @@ func handleCreate(d *dockerClient) apiHandler {
 			Owner  string `json:"owner"`
 			Config string `json:"config"`
 			Image  string `json:"image"` // optional: another image of the same app (another desktop)
+			// Network allows the copy to use the network (the compose network
+			// and the internet). Omitted means allowed (the default).
+			Network *bool `json:"network"`
 		}
 		// base64 of the config plus overhead
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxConfigBytes)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -1004,11 +1076,11 @@ func handleCreate(d *dockerClient) apiHandler {
 			return err
 		}
 
-		net, err := d.ownNetwork()
+		composeNet, err := d.ownNetwork()
 		if err != nil {
 			return err
 		}
-		src, err := d.source(net)
+		src, err := d.source(composeNet)
 		if err != nil {
 			return err
 		}
@@ -1038,17 +1110,26 @@ func handleCreate(d *dockerClient) apiHandler {
 
 		// Copy-on-write: same image (shared read-only layers) plus a thin
 		// per-container write layer. Nothing is copied from disk.
+		network := req.Network == nil || *req.Network
+		net := composeNet
+		if !network {
+			net, err = d.ensureInternalNetwork()
+			if err != nil {
+				return err
+			}
+		}
 		name := namePrefix + randHex(4)
-		ci, err := d.create(src, net, name, owner, image, seed)
+		ci, err := d.create(src, net, name, owner, image, seed, network)
 		if err != nil {
 			return err
 		}
 
-		log.Printf("created %s (%s)", name, ci.ID[:12])
+		ip := ci.NetworkSettings.Networks[net.Name].IPAddress
+		log.Printf("created %s (%s, network=%v)", name, ci.ID[:12], network)
 		writeOK(w, map[string]any{
 			"id":        ci.ID,
 			"name":      name,
-			"ip":        ci.NetworkSettings.Networks[net.Name].IPAddress,
+			"ip":        ip,
 			"createdAt": time.Now().UnixMilli(),
 		})
 		return nil

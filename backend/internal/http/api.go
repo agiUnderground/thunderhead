@@ -532,8 +532,12 @@ func DisposableCreateHandler(w http.ResponseWriter, r *http.Request) {
 	// desktops known here are named; anything else means the template's own.
 	var body struct {
 		Desktop string `json:"desktop"`
+		// Network allows the container to use the network; omitted = allowed
+		// (the default — a copy is a full desktop with the internet).
+		Network *bool `json:"network"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	network := body.Network == nil || *body.Network
 	image := ""
 	switch strings.ToLower(strings.TrimSpace(body.Desktop)) {
 	case "kde", "plasma", "kde plasma":
@@ -543,7 +547,7 @@ func DisposableCreateHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	c, err := disposables.Create(r.Context(), user.ID, seed, image)
+	c, err := disposables.Create(r.Context(), user.ID, seed, image, network)
 	if err != nil {
 		// 503 from the controller: the image is still being built — the
 		// message says so and is shown as-is.
@@ -557,11 +561,15 @@ func DisposableCreateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := strings.TrimPrefix(c.Name, "thunderhead-disp-")
+	desc := "Temporary container " + c.Name + " (" + desktopName(body.Desktop) + "). Destroyed together with this entry."
+	if !network {
+		desc = "Temporary container " + c.Name + " (" + desktopName(body.Desktop) + ", no internet). Destroyed together with this entry."
+	}
 	srv, err := db.CreateDisposableInventoryServer(
 		user.ID,
 		"disposable-"+name,
 		c.IP,
-		"Temporary container "+c.Name+" ("+desktopName(body.Desktop)+"). Destroyed together with this entry.",
+		desc,
 		c.ID,
 		desktopKey(body.Desktop),
 	)

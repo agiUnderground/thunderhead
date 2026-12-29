@@ -731,7 +731,23 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// A key combination names its keys, not objects: in "press Control plus c"
 	// the "c" is a key (it is also the alias of a concept — source code).
 	withModifier := containsAnyToken(tokens, "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta")
-	if actionID == "act.key" || ((len(actionPhrase) > 0 && (actionPhrase[0] == "press" || actionPhrase[0] == "hit" || actionPhrase[0] == "push")) && withModifier) || (actionID == "" && withModifier) {
+	pressVerb := len(actionPhrase) > 0 && (actionPhrase[0] == "press" || actionPhrase[0] == "hit" || actionPhrase[0] == "push")
+	// "press enter", "press escape": a named key after a press verb is a key,
+	// even where some button of the screen shares the word (a calculator's
+	// key marked "enter", a dialog's "enter" button).
+	if pressVerb && !withModifier && actionID != "act.key" {
+		kept := matches[:0]
+		for _, m := range matches {
+			if len(m.phrase) == 1 {
+				if _, isNamed := keyNames[m.phrase[0]]; isNamed {
+					continue
+				}
+			}
+			kept = append(kept, m)
+		}
+		matches = kept
+	}
+	if actionID == "act.key" || (pressVerb && withModifier) || (actionID == "" && withModifier) {
 		keyish := func(c *match) bool {
 			if len(c.phrase) != 1 {
 				return false

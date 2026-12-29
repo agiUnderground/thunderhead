@@ -243,7 +243,7 @@ func seedTheWorld(g *Graph) {
 	// ---- Programs --------------------------------------------------------------
 	programs := []struct{ id, name, alias, shown string }{
 		{"app.firefox", "Firefox", "firefox,mozilla", "web-page"}, {"app.chromium", "Chromium", "chromium,chrome,google chrome,brave,edge,vivaldi,opera", "web-page"},
-		{"app.epiphany", "GNOME Web", "epiphany,gnome web,web browser", "web-page"}, {"app.falkon", "Falkon", "falkon,konqueror", "web-page"},
+		{"app.epiphany", "GNOME Web", "epiphany,gnome web", "web-page"}, {"app.falkon", "Falkon", "falkon,konqueror", "web-page"},
 		{"app.konsole", "Konsole", "konsole", "command"}, {"app.gnome-terminal", "GNOME Terminal", "gnome terminal,gnome-terminal", "command"},
 		{"app.xfce4-terminal", "Xfce Terminal", "xfce terminal,xfce4-terminal", "command"}, {"app.xterm", "xterm", "xterm", "command"},
 		{"app.alacritty", "Alacritty", "alacritty", "command"}, {"app.kitty", "kitty", "kitty", "command"}, {"app.tilix", "Tilix", "tilix", "command"}, {"app.terminator", "Terminator", "terminator", "command"},

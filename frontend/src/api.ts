@@ -252,11 +252,11 @@ export const api = {
    * Starts a disposable copy of the backend container and returns the new
    * inventory row pointing at its IP. Deleting that row destroys it.
    */
-  createDisposableContainer(token: string, desktop: 'xfce' | 'kde' = 'xfce') {
+  createDisposableContainer(token: string, desktop: 'xfce' | 'kde' = 'xfce', network: boolean = true) {
     return apiFetch<InventoryServer>('/api/inventory/disposable', token, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ desktop }),
+      body: JSON.stringify({ desktop, network }),
     });
   },
   /**

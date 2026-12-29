@@ -1373,7 +1373,17 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		}
 		r.event("act", actOn, "", fmt.Sprintf("install with: %s", cmd))
 		r.s.Memory().RecordAction(actOn, res.ConceptName, "install: "+cmd)
-		if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
+		err = r.deps.Actuator.RunSync(ctx, cmd)
+		// A fresh container ships with an empty package index: the package
+		// manager answers "Unable to locate package" (or "no installation
+		// candidate"), which is not "this program does not exist" — the
+		// index is refreshed (the concept space's own act.update) and the
+		// install is tried once more.
+		if err != nil && looksLikeMissingIndex(err.Error()) && r.updatePackageIndex(ctx) {
+			r.event("act", actOn, "", "the package index was empty or stale: retrying after updating it")
+			err = r.deps.Actuator.RunSync(ctx, cmd)
+		}
+		if err != nil {
 			notes = append(notes, fmt.Sprintf("%s: %v", cmd, err))
 			continue
 		}
@@ -1387,6 +1397,35 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		notes = append(notes, "no way to install it is known for this computer")
 	}
 	return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", res.ConceptName, strings.Join(notes, "; ")))
+}
+
+// looksLikeMissingIndex reports whether a package manager's failure is
+// about its package list rather than about the package: a container (or a
+// system) that has never updated its index knows no packages at all.
+func looksLikeMissingIndex(msg string) bool {
+	m := strings.ToLower(msg)
+	for _, s := range []string{"unable to locate package", "no installation candidate", "has no installation candidate", "cannot locate", "not available, but is referred to", "could not resolve", "no match for argument"} {
+		if strings.Contains(m, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// updatePackageIndex refreshes the system package list with the way the
+// concept space knows for act.update (apt-get update, dnf check-update …).
+func (r *Runner) updatePackageIndex(ctx context.Context) bool {
+	cmds := r.commandsFor(&Resolution{ConceptID: "act.update", ActOn: "act.update", ActionID: "act.update", ConceptName: "update"}, Plan{Command: true})
+	for _, cmd := range cmds {
+		if strings.Contains(cmd, "{") {
+			continue
+		}
+		r.event("act", "act.update", "", "refresh the package index: "+cmd)
+		if err := r.deps.Actuator.RunSync(ctx, cmd); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // openMany opens N instances of a program one after the other, confirming

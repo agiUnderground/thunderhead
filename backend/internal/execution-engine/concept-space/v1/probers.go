@@ -969,6 +969,71 @@ func (p iconProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 // glyph-like clusters (narrow, similar height, aligned on a baseline, evenly
 // spaced). Which word it is stays unknown to pixels alone; identity comes
 // from learned prototypes.
+// textBands cuts a window's content into the lines of text it shows: a line
+// is a run of rows carrying some ink, ended by one blank row. A row that is
+// content across almost the whole width is a border or a filled bar, not a
+// line of text.
+func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
+	cols := max(1, (pr.W()+1)/2)
+	// Columns that are ink on most rows are borders or rules: a window's
+	// frame, a separator. They are not text and must not make every row look
+	// like it carries ink (that merged every line of a message into one).
+	colInk := make([]int, cols)
+	nrows := pr.H()
+	for i := 0; i < cols; i++ {
+		x := pr.X0 + i*2
+		n := 0
+		for y := pr.Y0; y < pr.Y1; y++ {
+			if dist(px.At(x, y), bg) > 48 {
+				n++
+			}
+		}
+		colInk[i] = n
+	}
+	border := func(i int) bool { return colInk[i]*100 >= nrows*60 }
+	var out []Rect
+	run, blank := -1, 0
+	for y := pr.Y0; y < pr.Y1; y++ {
+		n, runs := 0, 0
+		prev := false
+		for i := 0; i < cols; i++ {
+			if border(i) {
+				prev = false
+				continue
+			}
+			on := dist(px.At(pr.X0+i*2, y), bg) > 48
+			if on {
+				n++
+				if !prev {
+					runs++
+				}
+			}
+			prev = on
+		}
+		// A line of text has several separate marks in a row; a row that is
+		// one or two solid blocks is an icon, a swatch or a scrollbar.
+		texty := n >= 2 && n <= cols*80/100 && runs >= 4
+		if texty {
+			if run < 0 {
+				run = y
+			}
+			blank = 0
+		} else if run >= 0 {
+			blank++
+			if blank > 1 {
+				if y-blank+1-run >= 5 {
+					out = append(out, Rect{X0: pr.X0, Y0: run, X1: pr.X1, Y1: y - blank + 1})
+				}
+				run = -1
+			}
+		}
+	}
+	if run >= 0 && pr.Y1-run >= 5 {
+		out = append(out, Rect{X0: pr.X0, Y0: run, X1: pr.X1, Y1: pr.Y1})
+	}
+	return out
+}
+
 type textProber struct{}
 
 func (textProber) ID() string   { return "pixel.text" }
@@ -989,35 +1054,93 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 		return nil, nil
 	}
 	// A strip (a panel button, a header) is read as one line; a tall area (a
-	// window's content) is read band by band, or its sampled rows would step
-	// over the labels.
+	// window's content) is cut into its text lines by the rows that carry
+	// ink: fixed bands cut ascenders and merged two lines of a message.
 	if pr.H() > 40 {
-		var out []*Evidence
-		for y := pr.Y0; y < pr.Y1; y += 16 {
-			band := Rect{X0: pr.X0, Y0: y, X1: pr.X1, Y1: min(pr.Y1, y+24)}
-			if band.H() < 8 {
-				break
-			}
-			evs, err := p.Probe(ctx, obs, px, Scope{Space: scope.Space, ConceptID: scope.ConceptID, Rect: band, Anchor: scope.Anchor})
-			if err != nil {
-				return out, err
-			}
-			for _, e := range evs {
-				// Bands overlap: a glyph found in two of them is one label.
-				dup := false
-				for _, o := range out {
-					if o.Rect.IoU(e.Rect) > 0.5 || o.Rect.ContainsRect(e.Rect) || e.Rect.ContainsRect(o.Rect) {
-						dup = true
-						break
+		bg := px.RectEstimate(pr, 48, 24).Color
+		bands := textBands(px, pr, bg)
+		if len(bands) > 0 {
+			var out []*Evidence
+			for _, band := range bands {
+				if band.H() < 6 {
+					continue
+				}
+				for _, e := range p.probeBand(px, band) {
+					// A glyph found in two lines at once is one label.
+					dup := false
+					for _, o := range out {
+						if o.Rect.IoU(e.Rect) > 0.5 || o.Rect.ContainsRect(e.Rect) || e.Rect.ContainsRect(o.Rect) {
+							dup = true
+							break
+						}
+					}
+					if !dup {
+						out = append(out, e)
 					}
 				}
-				if !dup {
-					out = append(out, e)
-				}
+			}
+			return out, nil
+		}
+	}
+	return p.probeStrip(ctx, obs, px, scope, pr)
+}
+
+// probeBand reads one line band of a window's body: segments close together
+// are one line of text — a single label the letter reader splits into
+// letters and words itself (the strip's coarse segments merge the letters of
+// a proportional font); segments far apart are separate things (a key's
+// digit, an icon).
+func (p textProber) probeBand(px *Pixels, band Rect) []*Evidence {
+	sp := px.stripProfileTol(band, 60)
+	segs := px.segments(sp, 0)
+	lineH := max(1, band.H())
+	split := max(6, lineH*2)
+	var groups [][]segment
+	for _, sg := range segs {
+		if n := len(groups); n > 0 && sg.X0-groups[n-1][len(groups[n-1])-1].X1-1 <= split {
+			groups[n-1] = append(groups[n-1], sg)
+			continue
+		}
+		groups = append(groups, []segment{sg})
+	}
+	var out []*Evidence
+	for _, g := range groups {
+		if len(g) >= 3 {
+			x0, x1 := g[0].X0, g[0].X1
+			for _, sg := range g {
+				x0, x1 = min(x0, sg.X0), max(x1, sg.X1)
+			}
+			r := Rect{X0: x0, Y0: band.Y0, X1: x1 + 1, Y1: band.Y1}.Clamp(px.obs.W, px.obs.H)
+			if r.W() >= lineH*2 && r.H() >= 5 {
+				out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.7, Rect: r, At: time.Now(),
+					Details: map[string]any{"glyphs": len(g), "glyphH": r.H(), "line": true, "contentRect": rectDetails(r)}})
+			}
+			continue
+		}
+		for _, sg := range g {
+			if e := p.singleGlyph(px, sg, sp.Bg); e != nil {
+				out = append(out, e)
 			}
 		}
-		return out, nil
 	}
+	return out
+}
+
+// singleGlyph is a lone glyph of a band as a label (a digit on a key, a sign
+// on a keycap): a shape, not a block, of glyph size.
+func (p textProber) singleGlyph(px *Pixels, sg segment, bg rgb) *Evidence {
+	sw, sh := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
+	density := inkDensity(px, Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}, bg)
+	if sw >= 3 && sw <= 34 && sh >= 8 && sh <= 44 && density >= 0.12 && density <= 0.82 {
+		r := growToInk(px, Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}, bg)
+		return &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.62, Rect: r, At: time.Now(),
+			Details: map[string]any{"glyphs": 1, "glyphH": sh, "glyphW": sw, "single": true, "contentRect": rectDetails(r)}}
+	}
+	return nil
+}
+
+// probeStrip reads one strip (a line of text) as a run of glyphs.
+func (p textProber) probeStrip(ctx context.Context, obs *Observation, px *Pixels, scope Scope, pr Rect) ([]*Evidence, error) {
 	sp := px.stripProfileTol(pr, 60)
 	segs := px.segments(sp, 0) // every gap separates glyphs
 	var out []*Evidence
@@ -1141,7 +1264,10 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 			continue
 		}
 		sw, sh := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
-		if sw >= 3 && sw <= 34 && sh >= 8 && sh <= 44 && inkDensity(px, Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}, sp.Bg) >= 0.12 {
+		// A glyph is a shape, not a block: a solid rectangle (an icon, a
+		// swatch, a colour chip) has no background inside and is no label.
+		density := inkDensity(px, Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}, sp.Bg)
+		if sw >= 3 && sw <= 34 && sh >= 8 && sh <= 44 && density >= 0.12 && density <= 0.82 {
 			// The sampled rows may have cut the glyph (a 4's bar, a J's hook):
 			// the box grows to the glyph's full ink extent.
 			r := Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}

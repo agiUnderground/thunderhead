@@ -401,7 +401,27 @@ func (s *Space) words() map[string]bool {
 			}
 		}
 	}
-	for _, w := range []string{"the", "of", "and", "run", "program", "open", "new", "file", "edit", "view", "go", "bookmarks", "help", "about", "quit", "exit", "settings", "preferences", "system", "tools", "window", "close", "ok", "cancel", "apply", "user", "home", "root", "desktop", "documents", "downloads", "pictures", "music", "videos", "trash"} {
+	// The glue of English and the words desktop messages are made of: the
+	// concept space has no concept for "the" or "to", but a label is read
+	// word by word and these words settle letters alike at a small size
+	// (l/I/1, rn/m, c/e).
+	for _, w := range []string{
+		"the", "of", "and", "to", "or", "a", "an", "in", "on", "at", "by", "for", "with", "from", "into", "onto",
+		"over", "under", "up", "down", "out", "off", "is", "are", "was", "were", "be", "been", "not", "no", "yes",
+		"as", "than", "that", "this", "these", "those", "it", "its", "if", "then", "else", "when", "where", "what",
+		"which", "who", "whom", "whose", "why", "how", "can", "could", "will", "would", "shall", "should", "may",
+		"might", "must", "have", "has", "had", "do", "does", "did", "done", "more", "most", "all", "any", "some",
+		"each", "every", "other", "another", "only", "own", "same", "too", "very", "just", "also", "now", "still",
+		"after", "before", "between", "through", "while", "because", "about", "without", "during", "since", "until",
+		"again", "once", "ever", "never", "always", "often", "first", "second", "next", "last", "such",
+		"run", "program", "open", "new", "file", "files", "edit", "view", "go", "bookmarks", "help", "quit", "exit",
+		"settings", "preferences", "system", "tools", "window", "close", "ok", "cancel", "apply", "user", "home",
+		"root", "desktop", "documents", "downloads", "pictures", "music", "videos", "trash",
+		"failed", "failure", "error", "cannot", "unable", "missing", "found", "command", "child", "process",
+		"execute", "execve", "directory", "permission", "denied", "invalid", "unknown", "exists", "exist",
+		"already", "available", "install", "installed", "package", "repository", "update", "upgrade", "warning",
+		"please", "try", "sure", "make", "made", "using", "used", "started", "stopped", "running", "success",
+	} {
 		v[w] = true
 	}
 	s.mu.Lock()
@@ -890,6 +910,14 @@ func (s *Space) countPrototypes(conceptID string) int {
 }
 
 // hasPrototypeProber reports whether a concept can be recognized by pixel patterns.
+// hasRepresentative reports whether a pattern of the concept was taught or
+// learned (the pixel prototype a launcher or an icon is found by).
+func (s *Space) hasRepresentative(conceptID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.prototypes[conceptID]) > 0
+}
+
 func (s *Space) hasPrototypeProber(conceptID string) bool {
 	for _, cid := range s.graph.Lineage(conceptID) {
 		if c, ok := s.graph.Get(cid); ok {

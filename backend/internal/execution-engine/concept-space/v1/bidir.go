@@ -72,10 +72,38 @@ func (r *Runner) planFacts(obs *Observation) *planFacts {
 	if obs == nil {
 		return f
 	}
-	for _, e := range obs.AllEvidence() {
-		f.onScreen[e.ConceptID] = true
-		if !representativeProbers[e.ProberID] {
-			f.thing[e.ConceptID] = true
+	// What is on screen is what the last look identified — not every piece of
+	// evidence a prober ever proposed: the entropy prober names a concept for
+	// any high-entropy patch, and counting that as "on screen" made the
+	// planner believe every program, icon and menu was already there (so no
+	// step was ever planned and "open firefox" never reached installing it).
+	instances := r.seen
+	if len(instances) == 0 {
+		instances = r.ep.OnScreen
+	}
+	if len(instances) > 0 {
+		for _, inst := range instances {
+			if !inst.Identified {
+				continue
+			}
+			prober := ""
+			if inst.Anchor != nil {
+				prober = inst.Anchor.ProberID
+			}
+			f.onScreen[inst.ConceptID] = true
+			if !representativeProbers[prober] {
+				f.thing[inst.ConceptID] = true
+			}
+		}
+	} else {
+		for _, e := range obs.AllEvidence() {
+			if e.Conf < 0.5 {
+				continue // a weak proposal is not a thing on screen
+			}
+			f.onScreen[e.ConceptID] = true
+			if !representativeProbers[e.ProberID] {
+				f.thing[e.ConceptID] = true
+			}
 		}
 	}
 	for _, w := range x11WindowsOf(obs) {
@@ -101,6 +129,17 @@ func (f *planFacts) clone() *planFacts {
 	return n
 }
 
+// envWhole reports whether a whole is the environment itself — the desktop
+// environment or the screen. Its parts are not thereby on screen: a desktop
+// environment has the panel, the icons and the application finder among its
+// parts, and it is always there (counting it as "the whole is on screen, so
+// its part is too" made the planner believe the application finder, the
+// launcher and every icon were already on screen).
+func (f *planFacts) envWhole(id string) bool {
+	g := f.r.s.graph
+	return id == "desktop-environment" || id == "desktop" || id == "display" || g.IsA(id, "desktop-environment")
+}
+
 // hasThing reports the thing itself on screen (a window or a running
 // program), not merely an icon or a menu entry that stands for it.
 func (f *planFacts) hasThing(conceptID string) bool {
@@ -114,7 +153,7 @@ func (f *planFacts) hasThing(conceptID string) bool {
 		}
 		// A kind of it, or a whole it is a part of (the calculator's buttons
 		// are there when the calculator is).
-		if f.r.s.graph.IsA(id, conceptID) || wholes[id] {
+		if f.r.s.graph.IsA(id, conceptID) || (wholes[id] && !f.envWhole(id)) {
 			return true
 		}
 	}
@@ -131,7 +170,7 @@ func (f *planFacts) has(conceptID string) bool {
 	for id, ok := range f.onScreen {
 		// A kind of it is there, or a whole it is a part of (an opened
 		// calculator has its buttons on screen).
-		if ok && (f.r.s.graph.IsA(id, conceptID) || wholes[id]) {
+		if ok && (f.r.s.graph.IsA(id, conceptID) || (wholes[id] && !f.envWhole(id))) {
 			return true
 		}
 	}
@@ -140,11 +179,32 @@ func (f *planFacts) has(conceptID string) bool {
 
 // planRequirement is what a way needs before it can run: "" when nothing.
 func (r *Runner) planRequirement(res *Resolution, p Plan, f *planFacts) string {
+	// Opening a program needs the program to exist on this computer: a
+	// program that is not installed is not in the menu, has no icon to
+	// click and no command to run — every way relies on it, so what every
+	// way lacks is the program itself (installing it comes first).
+	// "command:<program>" is the fact an install produces: a planned install
+	// in the simulated state satisfies it, so the path search can get past
+	// this point (checking the machine itself would never see a planned step).
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ActOn, "program") && res.ActOn != "program" {
+		if !f.has("command:"+res.ActOn) && !r.anyCommandInstalled(res.ActOn) {
+			return "command:" + res.ActOn
+		}
+	} else if p.Command && len(r.commandsFor(res, p)) == 0 {
+		return "command:" + res.ActOn // the way needs a command for the target: none installed
+	}
 	if p.Requires != "" && !f.has(p.Requires) && p.Requires != res.ConceptID && p.Requires != res.ActOn {
 		return p.Requires
 	}
-	if p.Command && len(r.commandsFor(res, p)) == 0 {
-		return "command:" + res.ActOn // the way needs a command for the target: none installed
+	// A way that acts through a launcher or an icon needs one known to be
+	// this program: a launcher on screen stands for some other program until
+	// its pattern has been taught or learned (the engine never guesses which
+	// icon is which). Without one the way is not usable, and what is left is
+	// the program's own command (or installing it first).
+	if p.Target == "desktop.launcher" || p.Target == "desktop.icon" {
+		if !f.hasThing(res.ActOn) && !r.s.hasRepresentative(res.ActOn) {
+			return "representative:" + res.ActOn
+		}
 	}
 	if p.Target != "" && !p.Part && p.Primitive != "act.run" && !f.has(p.Target) {
 		return p.Target

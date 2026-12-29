@@ -62,14 +62,19 @@ type maskRef struct {
 	f    glyphFeatures
 }
 
-// digitAlphabet is what the mask classifier may read: digits and the
-// operators a calculator shows.
+// digitAlphabet is what the mask classifier may read where digits are
+// expected: digits and the operators a calculator shows.
 const digitAlphabet = "0123456789+-*/=.(),%×÷−"
 
+// letterAlphabet is what a label is read with: the letters (both cases), the
+// digits and the punctuation and math marks a desktop message or a key shows.
+const letterAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?'\"-_/()[]&%#@+*=<>|~$"
+
 var (
-	maskOnce sync.Once
-	maskRefs []maskRef
-	maskErr  error
+	maskOnce   sync.Once
+	maskRefs   []maskRef // the digit/operator alphabet (a calculator's pad)
+	letterRefs []maskRef // the letter alphabet (labels, messages)
+	maskErr    error
 )
 
 // uiFontPaths are the fonts desktops draw labels with, when installed.
@@ -160,12 +165,22 @@ func buildMaskRefs() {
 					maskRefs = append(maskRefs, maskRef{r: r, font: f.name, px: px, f: feat})
 				}
 			}
+			for _, r := range letterAlphabet {
+				if strings.ContainsRune(digitAlphabet, r) {
+					continue // already in the digit alphabet
+				}
+				if feat, ok := renderMaskGlyph(face, r, px); ok {
+					letterRefs = append(letterRefs, maskRef{r: r, font: f.name, px: px, f: feat})
+				}
+			}
 			face.Close()
 		}
 	}
 	if len(maskRefs) == 0 {
 		maskErr = os.ErrNotExist
 	}
+	// The letter alphabet also reads the digits and operators.
+	letterRefs = append(letterRefs, maskRefs...)
 }
 
 func baseName(p string) string {
@@ -187,7 +202,7 @@ func renderMaskGlyph(face font.Face, r rune, px int) (glyphFeatures, bool) {
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			c := img.RGBAAt(x, y)
-			if int(c.R)+int(c.G)+int(c.B) < 600 {
+			if int(c.R)+int(c.G)+int(c.B) < 450 {
 				box.X0, box.Y0 = min(box.X0, x), min(box.Y0, y)
 				box.X1, box.Y1 = max(box.X1, x+1), max(box.Y1, y+1)
 			}
@@ -319,6 +334,123 @@ func classifyByMaskIn(g *glyph, signsExpected bool) (r rune, conf float64, secon
 	return best.r, conf, sec.r
 }
 
+// glyphMaskBitmap is a glyph's ink cut at half its tone (the references are
+// rendered black on white and cut the same way), in the glyph's own box.
+func glyphMaskBitmap(g *glyph, box Rect) ([]bool, int, int) {
+	W, H := box.W(), box.H()
+	if W <= 0 || H <= 0 {
+		return nil, 0, 0
+	}
+	tone := 0
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			if g.li != nil {
+				tone = max(tone, g.li.at(box.X0+x, box.Y0+y))
+			} else if g.px != nil {
+				tone = max(tone, dist(g.px.At(box.X0+x, box.Y0+y), g.bg))
+			} else if g.bmp[y*W+x] {
+				tone = max(tone, 128)
+			}
+		}
+	}
+	if tone < 30 {
+		return nil, 0, 0
+	}
+	// The reference glyphs are cut at 450 of 765 (black ink on white paper:
+	// about 40% of the tone), so the glyph is cut the same way. A stricter
+	// cut drops the thin strokes of a small font and leaves an empty bitmap
+	// (a bare "|" reference with no ink at all matched anything).
+	thr := max(35, tone*40/100)
+	bmp := make([]bool, W*H)
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			if g.li != nil || g.px != nil {
+				bmp[y*W+x] = g.ink(box.X0+x, box.Y0+y, thr)
+			} else {
+				bmp[y*W+x] = g.bmp[y*W+x] // already a bitmap: keep it as it is
+			}
+		}
+	}
+	return bmp, W, H
+}
+
+// classifyByLetters reads a glyph as the letter, digit or punctuation whose
+// rendered masks lie closest. Besides the winner and the margin over the
+// second rune, it returns a score for every rune that was near: the shape of
+// the glyph is the shape of its best candidate, and letters alike at a small
+// size (l/I/1, o/c/e, rn/m) keep a share that the words of the line settle.
+func classifyByLetters(g *glyph) (r rune, conf float64, second rune, dist float64, scores map[rune]float64) {
+	maskOnce.Do(buildMaskRefs)
+	if maskErr != nil || g == nil || len(g.bmp) == 0 {
+		return 0, 0, 0, 0, nil
+	}
+	// A label's letters stand a pixel apart: the glyph's own box is its
+	// ink (recutInk would grow into the neighbour). The ink is cut at half
+	// the glyph's tone — how the rendered references are cut.
+	box := g.Rect
+	if g.raw.W() > 0 && g.raw.H() > 0 {
+		box = g.raw
+	}
+	bmp, w, h := glyphMaskBitmap(g, box)
+	if w == 0 || h == 0 || h > 48 || w > 80 {
+		return 0, 0, 0, 0, nil
+	}
+	f := glyphFeaturesOf(bmp, w, h)
+	type hit struct {
+		r  rune
+		d  float64
+		px int
+	}
+	var hits []hit
+	for _, ref := range letterRefs {
+		if ref.f.h == 0 {
+			continue
+		}
+		if h < 4 || h > 48 || ref.f.h < h-2 || ref.f.h > h+2 {
+			continue
+		}
+		hits = append(hits, hit{ref.r, maskDistance(f, ref.f), ref.px})
+	}
+	if len(hits) == 0 {
+		return 0, 0, 0, 0, nil
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].d < hits[j].d })
+	best := hits[0]
+	var sec hit
+	for _, h := range hits[1:] {
+		if h.r != best.r {
+			sec = h
+			break
+		}
+	}
+	// The nearest distance of every rune: the winner is the reading, the
+	// others are scored by how much farther they lie.
+	bestByRune := map[rune]float64{}
+	for _, h := range hits {
+		if d, ok := bestByRune[h.r]; !ok || h.d < d {
+			bestByRune[h.r] = h.d
+		}
+	}
+	scores = make(map[rune]float64, len(bestByRune))
+	// A rune's score is how far its own nearest reference lies from the
+	// winner's, on a fixed scale: the margin to the second letter alone is
+	// tiny when two shapes are alike (o / Q / 0), and scoring by that margin
+	// left every other candidate at zero — then a word could not settle them.
+	for k, d := range bestByRune {
+		if k == best.r {
+			scores[k] = 1
+			continue
+		}
+		scores[k] = round(clamp(1-(d-best.d)/0.25, 0, 0.9), 3)
+	}
+	if sec.r == 0 {
+		return best.r, 1, 0, best.d, scores
+	}
+	margin := (sec.d - best.d) / max(0.02, best.d+0.02)
+	conf = round(clamp(margin/(1+margin), 0, 1), 3)
+	return best.r, conf, sec.r, best.d, scores
+}
+
 // DigitMasks returns the approximate mask numbers of a digit or operator as
 // the concept space holds them (the UI font's rendering at 10 px, else the
 // engine's font): what a visual concept's entropy numbers are.
@@ -349,7 +481,44 @@ func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
 	if g.bw == 0 {
 		return s
 	}
-	r, conf, second := classifyByMaskIn(g, digitsExpected)
+	if !digitsExpected {
+		// A label is read by the masks of the whole alphabet: the geometric
+		// forms were made for large type and misread the strokes of a 10 px
+		// letter (a whole word of l's, an e read as c). The mask reading
+		// replaces the forms when it has a margin, or when it agrees.
+		lr, lc, _, dist, ls := classifyByLetters(g)
+		if lr == 0 {
+			return s
+		}
+		// The masks are the letter's shape: the nearest reference is the
+		// reading. Its distance says how well the glyph fits it, its margin
+		// over the next letter how much the reading is to be trusted — the
+		// per-rune scores below keep the near ones for the words to settle.
+		if lr != s.best {
+			s.corrected = true
+		}
+		s.best = lr
+		s.conf = round(clamp(0.55+0.45*(1-min(1, dist/0.5))+0.1*lc, 0, 1), 3)
+		s.validated, s.byMask = true, true
+		if s.s == nil {
+			s.s = map[rune]float64{}
+		}
+		for k := range s.s {
+			if k != lr && s.s[k] > s.conf*0.6 {
+				s.s[k] = round(s.conf*0.3, 3)
+			}
+		}
+		for k, v := range ls {
+			if s.s[k] < v {
+				s.s[k] = v
+			}
+		}
+		if s.s[lr] < s.conf {
+			s.s[lr] = s.conf
+		}
+		return s
+	}
+	r, conf, second := classifyByMaskIn(g, true)
 	if r == 0 {
 		if debugDigits {
 			bmp, w, h := recutInk(g)
@@ -361,7 +530,7 @@ func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
 	_ = second
 	decide := false
 	switch {
-	case digitsExpected && g.bw <= g.bh*3/2+2: // a key-shaped glyph (× and = are wider than tall; a word is much wider)
+	case g.bw <= g.bh*3/2+2: // a key-shaped glyph (× and = are wider than tall; a word is much wider)
 		decide = true // a key shows a digit or an operator: there is nothing else it could be (a word-shaped box is a word: "sqrt")
 	case conf >= 0.35 && (!formReadsSymbol || s.conf < 0.5):
 		decide = true
@@ -381,10 +550,7 @@ func (g *glyph) validateByMask(s glyphScores, digitsExpected bool) glyphScores {
 		s.corrected = true
 	}
 	s.best = r
-	s.conf = round(clamp(0.45+conf*0.55, 0, 1), 3)
-	if digitsExpected {
-		s.conf = round(clamp(0.55+conf*0.45, 0, 1), 3) // where digits are expected the glyph is one of them; the masks pick which
-	}
+	s.conf = round(clamp(0.55+conf*0.45, 0, 1), 3) // where digits are expected the glyph is one of them; the masks pick which
 	s.validated, s.byMask = true, true
 	// The per-rune scores are what names are matched by (a digit's score was
 	// never in the map when the forms scored letters only): the mask's
@@ -421,13 +587,16 @@ type DebugGlyph struct {
 // DebugReadDigits reads a line's glyphs with both readers (forms and masks).
 func DebugReadDigits(obs *Observation, line Rect) []DebugGlyph {
 	px := &Pixels{obs: obs, prober: "debug", digits: true}
+	line = line.Clamp(px.obs.W, px.obs.H)
 	bg := lineBackground(px, line)
-	m := measureLine(px, line, bg)
+	li := newLineInk(px, Rect{X0: line.X0 - lineInkPadX, Y0: line.Y0 - lineInkPadY, X1: line.X1 + lineInkPadX, Y1: line.Y1 + lineInkPadY}, bg)
+	line = expandLine(li, line)
+	m := measureLine(li, line)
 	maskOnce.Do(buildMaskRefs)
 	var out []DebugGlyph
-	for _, b := range segmentGlyphs(px, line, m, bg) {
+	for _, b := range segmentGlyphs(li, line, m) {
 		g := glyph{Rect: b, m: m}
-		g.classify(px, bg)
+		g.classify(px, li, bg)
 		fs := g.score()
 		r, conf, second := classifyByMaskIn(&g, true)
 		font := ""
@@ -468,7 +637,11 @@ func recutInk(g *glyph) ([]bool, int, int) {
 	tone := 0
 	for y := r.Y0; y < r.Y1; y++ {
 		for x := r.X0; x < r.X1; x++ {
-			tone = max(tone, dist(g.px.At(x, y), g.bg))
+			if g.li != nil {
+				tone = max(tone, g.li.at(x, y))
+			} else {
+				tone = max(tone, dist(g.px.At(x, y), g.bg))
+			}
 		}
 	}
 	// Ink well past the anti-aliased edge; a grey unfocused label (a low
@@ -489,7 +662,12 @@ func recutInk(g *glyph) ([]bool, int, int) {
 	if tone < 170 {
 		thr = max(35, tone*pct/100)
 	}
-	ink := func(x, y int) bool { return inkAt(g.px, x, y, g.bg, thr) }
+	ink := func(x, y int) bool {
+		if g.li != nil {
+			return g.li.ink(x, y, thr)
+		}
+		return inkAt(g.px, x, y, g.bg, thr)
+	}
 	box := Rect{X0: r.X1, Y0: r.Y1}
 	for y := r.Y0; y < r.Y1; y++ {
 		for x := r.X0; x < r.X1; x++ {

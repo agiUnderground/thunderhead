@@ -623,3 +623,42 @@
   opacity: 0.5;
   cursor: default;
 }
+
+.inventory-network-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+  padding: 4px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  border: 1px solid var(--border-color, #2c313a);
+  border-radius: 999px;
+  background: #2a2e35;
+  color: #8b949e;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.inventory-network-toggle:hover:not(:disabled) {
+  color: #d0d6dd;
+}
+.inventory-network-toggle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+.inventory-network-toggle.is-active {
+  background: var(--success-color, #5fd3a0);
+  border-color: var(--success-color, #5fd3a0);
+  color: #06170e;
+}
+.inventory-network-toggle.is-active .inventory-network-toggle-dot {
+  opacity: 1;
+}
+.inventory-network-toggle:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

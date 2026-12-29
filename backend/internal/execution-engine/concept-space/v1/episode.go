@@ -77,6 +77,7 @@ type ExpectationState struct {
 	ConceptID   string    `json:"conceptId"`
 	ConceptName string    `json:"conceptName"`
 	Relation    string    `json:"relation,omitempty"`
+	Target      string    `json:"target,omitempty"`   // for "window-of": the program whose window is expected
 	Gone        bool      `json:"gone,omitempty"`     // the concept must have disappeared
 	Hidden      bool      `json:"hidden,omitempty"`   // a minimized window: still listed by the window manager, but not shown
 	WindowID    uint32    `json:"windowId,omitempty"` // the window manager's id of the window the concept is (gone is judged by id then, never by place)

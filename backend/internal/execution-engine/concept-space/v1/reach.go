@@ -386,9 +386,18 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		sources = append(sources, res.ActionID)
 	}
 	for _, cid := range sources {
+		fromKind := cid != target
 		for _, e := range r.s.graph.Out(cid, RelDoneBy) {
 			cmd := e.MetaString("cmd")
 			if cmd == "" || seen[cmd] {
+				continue
+			}
+			// A kind's own command starts the kind's program, not this one:
+			// a web browser's "exo-open --launch WebBrowser" opens whatever
+			// browser the desktop has, which is not Firefox. A command
+			// inherited from a kind is kept only when it is a template
+			// ({name}, {installer} …) or names this program.
+			if fromKind && r.s.graph.IsA(target, "program") && !strings.Contains(cmd, "{") && !r.namesProgramCmd(target, cmd) {
 				continue
 			}
 			// If an edge is scoped to a specific action (e.g. act.update vs act.upgrade),
@@ -415,9 +424,23 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 			// Check whether the command's primary executable is installed locally.
 			first := commandBinary(cmd)
 			c.install = strings.Contains(cmd, "{installer}")
-			if strings.HasPrefix(first, "{") {
-				c.installed = true // template resolved later by fillCommand
-			} else if first != "" {
+			switch {
+			case strings.HasPrefix(first, "{name}"):
+				// "{name}" is the program's own name as a command: installed
+				// only when that command is (an uninstalled program's own
+				// name looked like a template that "is installed", which
+				// made the installer count as unnecessary).
+				name := ""
+				if cc, ok := r.s.graph.Get(target); ok {
+					name = strings.ToLower(cc.Name)
+					if strings.ContainsAny(name, " ") {
+						name = strings.ToLower(shortName(cc.ID))
+					}
+				}
+				c.installed = name != "" && toolAvailable(name)
+			case strings.HasPrefix(first, "{"):
+				c.installed = true // template resolved later by fillCommand ({installer}, {downloader}, …)
+			case first != "":
 				c.installed = toolAvailable(first)
 			}
 			cands = append(cands, c)
@@ -849,6 +872,31 @@ func explicitlyOffscreen(res *Resolution) bool {
 	for _, t := range res.Tokens {
 		switch t {
 		case "offscreen", "off-screen", "outside", "hidden", "partly", "partially", "beyond", "past", "overhang":
+			return true
+		}
+	}
+	return false
+}
+
+// namesProgramCmd reports whether a command line starts a program by one of
+// the program's own names (the binary is the program or one of its aliases).
+func (r *Runner) namesProgramCmd(conceptID, cmd string) bool {
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return false
+	}
+	bin := strings.ToLower(fields[0])
+	if i := strings.LastIndexByte(bin, '/'); i >= 0 {
+		bin = bin[i+1:]
+	}
+	if bin == "" {
+		return false
+	}
+	for _, n := range r.programNames(conceptID) {
+		if n == "" {
+			continue
+		}
+		if strings.Contains(bin, n) || strings.Contains(n, bin) {
 			return true
 		}
 	}

@@ -371,3 +371,14 @@ func copyDetails(d map[string]any, kv ...any) map[string]any {
 	}
 	return out
 }
+
+// windowExistedBefore reports whether the window manager already listed this
+// window before the action of the current attempt.
+func (r *Runner) windowExistedBefore(w x11Window) bool {
+	for _, b := range r.x11Before {
+		if b.ID == w.ID {
+			return true
+		}
+	}
+	return false
+}

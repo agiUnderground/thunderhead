@@ -329,7 +329,15 @@ func SeedGraph() *Graph {
 			c.Taskable = true
 		}
 	}
-	for _, pair := range [][2]string{{"app.calculator", "desktop.calculator"}} {
+	for _, pair := range [][2]string{
+		{"app.calculator", "desktop.calculator"},
+		// A named program that does the desktop's job is a kind of that job:
+		// Firefox is a web browser. A request naming the program ("open
+		// firefox") resolves to it — more specific than the job — while a
+		// request naming the job ("open a browser") stays the job.
+		{"app.firefox", "desktop.web-browser"}, {"app.chromium", "desktop.web-browser"},
+		{"app.epiphany", "desktop.web-browser"}, {"app.falkon", "desktop.web-browser"},
+	} {
 		if a, ok := g.Get(pair[0]); ok {
 			if b, ok2 := g.Get(pair[1]); ok2 && a != b {
 				g.AddEdge(pair[0], pair[1], RelIsA, 0.95, nil)
@@ -765,7 +773,7 @@ func seedMoreOfTheWorld(g *Graph) {
 	for i, o := range ops {
 		id := "desktop.button-op-" + o
 		name := map[string]string{"plus": "plus", "minus": "minus", "multiply": "multiply", "divide": "divide", "equals": "equals", "clear": "clear"}[o]
-		symbols := map[string][]string{"clear": {"C", "AC", "clear"}, "plus": {"+", "plus", "add"}, "minus": {"-", "−", "minus", "subtract"}, "multiply": {"*", "×", "x", "multiply", "times"}, "divide": {"/", "÷", "divide", "over"}, "equals": {"=", "equals", "enter"}}[o]
+		symbols := map[string][]string{"clear": {"C", "AC", "clear"}, "plus": {"+", "plus", "add"}, "minus": {"-", "−", "minus", "subtract"}, "multiply": {"*", "×", "x", "multiply", "times"}, "divide": {"/", "÷", "divide", "over"}, "equals": {"=", "equals"}}[o]
 		add(id, name+" button", "a calculator operation button: "+name, KindDesktop, aliases(symbols...), salient(), probes("pixel.letters"))
 		e("desktop.number-pad", id, RelHasPart, 0.7, map[string]any{"optional": true})
 		e(id, "desktop.press-button", RelIsA, 0.95, nil)
@@ -1249,7 +1257,7 @@ func seedDesktopWorld(g *Graph) {
 
 	add("desktop.file-manager", "file manager", "a program that shows files and folders", KindSoftware, aliases("file manager", "files", "file browser"), taskable(), fpr(0.05), probes("pixel.prototype"))
 	add("desktop.terminal", "terminal", "a program in which you type commands to the operating system", KindSoftware, aliases("terminal", "console", "command line", "shell"), taskable(), fpr(0.05), probes("pixel.prototype"))
-	add("desktop.web-browser", "web browser", "a program that shows web pages", KindSoftware, aliases("browser", "web browser", "firefox", "internet"), taskable(), fpr(0.05), probes("pixel.prototype"))
+	add("desktop.web-browser", "web browser", "a program that shows web pages", KindSoftware, aliases("browser", "web browser", "internet"), taskable(), fpr(0.05), probes("pixel.prototype"))
 	add("desktop.text-editor", "text editor", "a program to write and change text files", KindSoftware, aliases("text editor", "editor", "notepad"), taskable(), fpr(0.05), probes("pixel.prototype"))
 	add("desktop.settings", "settings", "the program where the desktop and its programs are configured", KindSoftware,
 		aliases("settings", "preferences", "configuration", "system settings", "settings manager", "control center"), taskable(), fpr(0.05), probes("pixel.prototype"))

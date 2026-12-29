@@ -7,7 +7,7 @@ interface InventoryViewProps {
   servers: InventoryServer[];
   /** True only when the backend can create disposable containers (docker compose). */
   disposableAvailable: boolean;
-  onCreateDisposable: (desktop: 'xfce' | 'kde') => Promise<void>;
+  onCreateDisposable: (desktop: 'xfce' | 'kde', network: boolean) => Promise<void>;
   onAddServer: (payload: { name: string; ip: string; description: string }) => Promise<void>;
   onUpdateServer: (id: string, payload: { name: string; ip: string; description: string }) => Promise<void>;
   onDeleteServer: (id: string) => Promise<void>;
@@ -74,6 +74,8 @@ const InventoryView: React.FC<InventoryViewProps> = ({
   const [filter, setFilter] = useState('');
   const [creatingDisposable, setCreatingDisposable] = useState(false);
   const [disposableDesktop, setDisposableDesktop] = useState<'xfce' | 'kde'>('xfce');
+  // Networking of the new disposable container: allowed by default.
+  const [disposableNetwork, setDisposableNetwork] = useState(true);
   // Inventory rows whose container is being destroyed right now. They stay
   // visible but greyed out and ignore clicks until the request finishes.
   const [destroyingIds, setDestroyingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -149,7 +151,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({
     setCreatingDisposable(true);
     setError(null);
     try {
-      await onCreateDisposable(disposableDesktop);
+      await onCreateDisposable(disposableDesktop, disposableNetwork);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create container');
     } finally {
@@ -224,6 +226,22 @@ const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
             <button
               type="button"
+              role="switch"
+              aria-checked={disposableNetwork}
+              className={`inventory-network-toggle ${disposableNetwork ? 'is-active' : ''}`}
+              disabled={creatingDisposable}
+              onClick={() => setDisposableNetwork((v) => !v)}
+              title={
+                disposableNetwork
+                  ? 'Network allowed: the disposable container can use the internet'
+                  : 'No internet: the disposable container has no internet access (still reachable from this inventory)'
+              }
+            >
+              <span className="inventory-network-toggle-dot" aria-hidden="true" />
+              <span>Network {disposableNetwork ? 'ON' : 'OFF'}</span>
+            </button>
+            <button
+              type="button"
               className="inventory-secondary-btn inventory-disposable-btn"
               onClick={handleCreateDisposable}
               disabled={!disposableAvailable || creatingDisposable}
@@ -268,6 +286,12 @@ const InventoryView: React.FC<InventoryViewProps> = ({
           <p className="inventory-disposable-hint">
             The first KDE container builds the Plasma desktop image in the background — this can take several
             minutes, once. Later KDE containers start in about a second.
+          </p>
+        )}
+        {disposableAvailable && !disposableNetwork && (
+          <p className="inventory-disposable-hint">
+            Networking is off: the new container has no internet access. It is still reachable from this
+            inventory and can be connected to in a workspace.
           </p>
         )}
 
@@ -437,7 +461,8 @@ const ContainerIcon: React.FC = () => (
 /** One inventory line. Disposable rows are tinted and cannot be edited. */
 const DisposableAwareRow: React.FC<RowProps> = ({ srv, onConnectServer, onEdit, onDelete, destroying }) => {
   const isDisposable = !!srv.isDisposable;
-  const ready = useContainerReady(isDisposable ? srv.ip : null);
+  const noNetwork = isDisposable && !srv.ip;
+  const ready = useContainerReady(isDisposable && srv.ip ? srv.ip : null);
 
   if (destroying) {
     return (
@@ -463,7 +488,7 @@ const DisposableAwareRow: React.FC<RowProps> = ({ srv, onConnectServer, onEdit, 
                 {srv.desktop === 'kde' ? 'KDE' : 'XFCE'}
               </span>
             )}
-            <span className="inventory-card-ip">{srv.ip}</span>
+            <span className="inventory-card-ip">{srv.ip || (isDisposable ? 'no internet' : '')}</span>
           </div>
           <div className="inventory-card-desc">Container is being destroyed…</div>
         </div>
@@ -491,7 +516,7 @@ const DisposableAwareRow: React.FC<RowProps> = ({ srv, onConnectServer, onEdit, 
               TEMP
             </span>
           )}
-          <span className="inventory-card-ip">{srv.ip}</span>
+          <span className="inventory-card-ip">{srv.ip || (isDisposable ? 'no internet' : '')}</span>
         </div>
         {isDisposable && !ready ? (
           <div className="inventory-card-desc">Starting container…</div>
@@ -505,10 +530,10 @@ const DisposableAwareRow: React.FC<RowProps> = ({ srv, onConnectServer, onEdit, 
           type="button"
           className="inventory-action-btn connect"
           onClick={() => onConnectServer(srv.ip)}
-          disabled={isDisposable && !ready}
-          title="Connect in active workspace"
+          disabled={isDisposable && (!ready || noNetwork)}
+          title={noNetwork ? 'This container was created without networking' : 'Connect in active workspace'}
         >
-          {isDisposable && !ready ? 'Starting…' : 'Connect'}
+          {isDisposable && !ready && !noNetwork ? 'Starting…' : 'Connect'}
         </button>
         {!isDisposable && (
           <button type="button" className="inventory-action-btn" onClick={() => onEdit(srv)}>

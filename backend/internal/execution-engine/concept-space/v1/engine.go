@@ -1,6 +1,7 @@
 package conceptspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -447,6 +448,12 @@ var sessionEnvOnce sync.Once
 // Run executes a command line on this computer, the way a user would in a
 // terminal: in the desktop's session (its session bus, when one is found),
 // detached from the engine so that programs keep running.
+//
+// A command that dies within a moment is an error, with what it printed: a
+// program whose wrapper finds nothing to start (a snap stub on a machine
+// without snapd, a missing interpreter) ends at once and no window ever
+// appears for it — waiting ten seconds for a window that cannot come and
+// then trying menu ways hid the real cause.
 func (HostActuator) Run(ctx context.Context, command string) error {
 	sessionEnvOnce.Do(func() {
 		if addr := sessionBusAddress(); addr != "" {
@@ -456,12 +463,22 @@ func (HostActuator) Run(ctx context.Context, command string) error {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Env = append(os.Environ(), "DISPLAY="+*config.Display)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Stdout, cmd.Stderr = nil, nil
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("%s: %v: %s", command, err, strings.TrimSpace(out.String()))
+		}
+		return nil
+	case <-time.After(700 * time.Millisecond):
+		return nil // still running: the program is up
+	}
 }
 
 // sessionBusAddress finds the D-Bus session bus of the running desktop: the
@@ -1572,16 +1589,6 @@ func (r *Runner) observe(ctx context.Context, full bool, notBefore ...time.Time)
 // concepts persist through time and are only revalidated when the sentinel
 // reports an entropy spike (something actually changed).
 func (r *Runner) evaluateSalient(obs *Observation) {
-	// Every label of a full look is read before anything is evaluated: the
-	// reading used to be lazy (a label was read when some concept asked for
-	// it), so a frame's digits were read or not by chance of what asked.
-	if obs.ReadText {
-		debugDigits = os.Getenv("TH_DEBUG_DIGITS") != ""
-		_ = r.s.ensureProber(context.Background(), obs, "pixel.letters", "desktop.label", "desktop.label")
-		// The keys around the digits read, before anything is evaluated: a
-		// key identified only after the on-screen list was built never shows.
-		r.s.padKeysFromDigits(obs)
-	}
 	entropy := obs.Entropy()
 	// Something changed when the samples moved (entropy) or when the colors
 	// of the screen changed their distribution (a recolored background, a
@@ -1638,6 +1645,18 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		r.s.Memory().SyncObservation(obs.At, seen, r.s.graph)
 		r.event("persist", "", "", fmt.Sprintf("entropy %.3f below spike %.3f: %d active concepts kept", entropy, r.s.config.EntropySpike, len(r.ep.OnScreen)))
 		return
+	}
+	// Every label of a full look is read before anything is evaluated: the
+	// reading used to be lazy (a label was read when some concept asked for
+	// it), so a frame's digits were read or not by chance of what asked.
+	// Only on a frame that changed: a stable frame is not re-read (the
+	// letters are the most expensive prober and its answers cannot change).
+	if obs.ReadText {
+		debugDigits = os.Getenv("TH_DEBUG_DIGITS") != ""
+		_ = r.s.ensureProber(context.Background(), obs, "pixel.letters", "desktop.label", "desktop.label")
+		// The keys around the digits read, before anything is evaluated: a
+		// key identified only after the on-screen list was built never shows.
+		r.s.padKeysFromDigits(obs)
 	}
 	var onScreen []*Instance
 	for _, c := range r.s.graph.Concepts() {
@@ -2614,6 +2633,19 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			out = append(out, exp)
 		}
 	}
+	// Opening a named program is confirmed by a window of that program: any
+	// window is not it (a terminal that failed to start it, an error dialog).
+	// The window manager's name for the window settles it, or the title read
+	// as letters.
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ActOn, "program") && res.ActOn != "program" {
+		for _, e := range out {
+			if e.ConceptID == CWindow && e.Relation == "" && !e.Gone {
+				e.Relation = "window-of"
+				e.Target = res.ActOn
+				e.ConceptName = res.ConceptName + " window"
+			}
+		}
+	}
 	// Maximizing is confirmed by the window filling the screen — not by any
 	// change (clicking the wrong button changes the screen too); minimizing
 	// by the window no longer being shown.
@@ -2773,6 +2805,29 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				r.event("explore", "", "", "not seen where it was expected: looking over the whole screen")
 			}
 			for _, e := range pending {
+				if e.Relation == "window-of" {
+					// A window of the program itself: the window manager's entry
+					// names the program (title, class or instance) and the window
+					// is new (it was not on screen before the action).
+					for _, w := range x11WindowsOf(obs) {
+						if !w.app() || w.Minimized || w.Width <= 0 {
+							continue
+						}
+						if !r.windowNamesProgram(w, e.Target) {
+							continue
+						}
+						if r.windowExistedBefore(w) {
+							continue
+						}
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 0.9
+						e.Rect = w.rect()
+						r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("a window of the %s: %q (%s)", shortName(e.Target), w.Title, w.Class), e.MinMs, e.MaxMs, e.ActualMs)
+						break
+					}
+					continue
+				}
 				if e.Relation == "unmaximized" {
 					for _, w := range x11WindowsOf(obs) {
 						wr := w.rect()

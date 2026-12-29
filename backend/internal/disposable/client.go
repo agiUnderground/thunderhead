@@ -109,16 +109,19 @@ const MaxConfigBytes = 1 << 20
 // seedConfig, when not empty, becomes /data/config.json of the new container.
 // image, when not empty, is the image to create from (a backend built with
 // another desktop); empty means the template's own image.
-func (c *Client) Create(ctx context.Context, owner string, seedConfig []byte, image string) (*Container, error) {
+// network allows the container to use the network (the compose network and
+// the internet); when false the container is created isolated (no interface).
+func (c *Client) Create(ctx context.Context, owner string, seedConfig []byte, image string, network bool) (*Container, error) {
 	if !c.Configured() {
 		return nil, ErrNotConfigured
 	}
 	if len(seedConfig) > MaxConfigBytes {
 		return nil, fmt.Errorf("config.json is too large to copy (%d bytes)", len(seedConfig))
 	}
-	req := map[string]string{
-		"owner":  owner,
-		"config": base64.StdEncoding.EncodeToString(seedConfig),
+	req := map[string]any{
+		"owner":   owner,
+		"config":  base64.StdEncoding.EncodeToString(seedConfig),
+		"network": network,
 	}
 	if image != "" {
 		req["image"] = image // the same app built with another desktop
