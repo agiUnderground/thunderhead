@@ -91,7 +91,12 @@ requirement unconfirmed and the posterior clears the threshold; the identity
 of a label is a learned pixel prototype, not a word. A sentinel goroutine
 probes the screen continuously, reports entropy per screen square and keeps
 concepts alive through time until an entropy spike forces revalidation.
-Probers are scored from runtime outcomes and with
+A per-frame layer model turns evidence and the X11 window manager's stacking
+order into z-ordered windows, dialogs, menus, panels and icons, computes the
+visible fragments left after subtracting opaque layers above, and measures
+menu coverage of working areas and tab-content replacements. The engine uses it
+to click visible fragments, distinguish occlusion from closure, and expose
+`GET /concept-space/layers`. Probers are scored from runtime outcomes and with
 `go run ./cmd/concept-space-score -samples <dir>` against labeled
 screenshots (`labels.json`). The live state is served under
 `/concept-space/*` and shown in Settings → Execution engine. Everything

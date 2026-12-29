@@ -108,6 +108,7 @@ func main() {
 	mux.HandleFunc("/concept-space/entropy/glyphs", httpHandlers.ConceptSpaceEntropyGlyphsHandler)
 	mux.HandleFunc("/concept-space/entropy/reference", httpHandlers.ConceptSpaceEntropyReferenceHandler)
 	mux.HandleFunc("/concept-space/evidence", httpHandlers.ConceptSpaceEvidenceHandler)
+	mux.HandleFunc("/concept-space/layers", httpHandlers.ConceptSpaceLayersHandler)
 	mux.HandleFunc("/concept-space/x11", httpHandlers.ConceptSpaceX11Handler)
 	mux.HandleFunc("/concept-space/debug/not-agi", httpHandlers.ConceptSpaceDebugNotAGIHandler)
 	mux.HandleFunc("/ping", httpHandlers.PingHandler)

@@ -1605,6 +1605,11 @@ func (r *Runner) observe(ctx context.Context, full bool, notBefore ...time.Time)
 	}
 	if full {
 		r.evaluateSalient(obs)
+		// Layer understanding is published once per full frame: annotations
+		// on existing evidence (occlusion, visible fragments, split layers,
+		// window-menu coverage, tab switches) plus layer evidence for the
+		// concept graph and the debug overlay.
+		obs.RefreshLayers(r.s)
 	}
 	r.ep.Frame = infoOf(obs)
 	r.event("observe", "", "", fmt.Sprintf("frame %d: %s, entropy %.3f, %d px probed (%.2f%%)", obs.ID, latency.Round(time.Millisecond), obs.Entropy(), obs.PixelsProbed(), 100*float64(obs.PixelsProbed())/float64(max(1, obs.W*obs.H))))
@@ -1901,9 +1906,28 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		if r.ep.Target != nil {
 			where, _ = r.ep.Target.Params["where"].(string)
 		}
+		lm := obs.Layers()
+		visibleScore := func(inst *Instance) float64 {
+			if lm == nil || inst == nil {
+				return 1
+			}
+			l := lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+			if l == nil {
+				return 1
+			}
+			if l.FullyOccluded {
+				return 0
+			}
+			return 1 - 0.5*l.Occlusion
+		}
 		better := func(a, b *Instance) bool {
 			if b == nil {
 				return true
+			}
+			// A visible instance is preferred to one hidden behind another
+			// layer; between similar candidates the named place decides.
+			if va, vb := visibleScore(a), visibleScore(b); math.Abs(va-vb) > 0.05 {
+				return va > vb
 			}
 			// The instance where the request says it is comes first.
 			if ka, kb := cornerScore(where, a.Rect, obs), cornerScore(where, b.Rect, obs); ka != kb {
@@ -2013,7 +2037,16 @@ func cornerScore(where string, r Rect, obs *Observation) float64 {
 // identified concept: where "right click the desktop" happens.
 func (r *Runner) backgroundInstance(conceptID string) *Instance {
 	screen := obsRectSize(r)
+	var lm *LayerModel
+	if obs := r.actionObservation(); obs != nil {
+		lm = obs.Layers()
+	}
 	covered := func(x, y int) bool {
+		if lm != nil {
+			if top := lm.TopOpaqueAt(x, y); top != nil && top.Kind != LayerDesktop {
+				return true
+			}
+		}
 		for _, inst := range r.ep.OnScreen {
 			if inst.ConceptID == "desktop.cursor" || inst.ConceptID == conceptID {
 				continue
@@ -2030,12 +2063,39 @@ func (r *Runner) backgroundInstance(conceptID string) *Instance {
 	if c != nil {
 		name = c.Name
 	}
+	found := func(x, y int) *Instance {
+		if x < screen.X0+20 || x >= screen.X1-20 || y < screen.Y0+20 || y >= screen.Y1-20 || covered(x, y) {
+			return nil
+		}
+		inst := &Instance{ID: "desktop", ConceptID: conceptID, ConceptName: name, Rect: Rect{X0: x - 20, Y0: y - 20, X1: x + 20, Y1: y + 20}, Prior: 1, Posterior: 1, Identified: true, EvaluatedAt: time.Now()}
+		r.ep.Instances = []*Instance{inst}
+		return inst
+	}
 	for _, p := range [][2]int{{cx, cy}, {screen.X0 + screen.W()/5, cy}, {screen.X1 - screen.W()/5, cy}, {cx, screen.Y0 + screen.H()/4}, {cx, screen.Y1 - screen.H()/4}, {screen.X0 + screen.W()/3, screen.Y0 + screen.H()/3}, {screen.X1 - screen.W()/3, screen.Y1 - screen.H()/3}} {
-		if !covered(p[0], p[1]) {
-			inst := &Instance{ID: "desktop", ConceptID: conceptID, ConceptName: name, Rect: Rect{X0: p[0] - 20, Y0: p[1] - 20, X1: p[0] + 20, Y1: p[1] + 20}, Prior: 1, Posterior: 1, Identified: true, EvaluatedAt: time.Now()}
-			r.ep.Instances = []*Instance{inst}
+		if inst := found(p[0], p[1]); inst != nil {
 			return inst
 		}
+	}
+	// With windows, panels, icons and menus occupying the usual spots, scan
+	// the screen for any uncovered patch (preferring one nearest the centre).
+	bestDist := math.MaxInt
+	var bx, by int
+	for y := screen.Y0 + 28; y < screen.Y1; y += 24 {
+		for x := screen.X0 + 28; x < screen.X1; x += 24 {
+			if covered(x, y) {
+				continue
+			}
+			// Require a little clearance from the edges of whatever is near.
+			if covered(x-12, y) || covered(x+12, y) || covered(x, y-12) || covered(x, y+12) {
+				continue
+			}
+			if d := abs64(x-cx) + abs64(y-cy); d < bestDist {
+				bestDist, bx, by = d, x, y
+			}
+		}
+	}
+	if bestDist != math.MaxInt {
+		return found(bx, by)
 	}
 	return nil
 }
@@ -2108,6 +2168,146 @@ func (r *Runner) wasFailed(rect Rect) bool {
 	return false
 }
 
+// actionObservation is the frame the current action's target was recognized
+// on (or the latest frame when recognition did not keep one).
+func (r *Runner) actionObservation() *Observation {
+	if r.recogRef != nil {
+		return r.recogRef
+	}
+	return r.s.LatestFrame()
+}
+
+// UsesPointer reports whether the plan aims the pointer at the target before
+// or while acting. Key and command-only ways do not have a click point.
+func (pl Plan) UsesPointer() bool {
+	switch pl.Primitive {
+	case "act.move", "act.click", "act.double-click", "act.right-click", "act.scroll":
+		return true
+	case "act.type":
+		if key, _ := pl.Params["key"].(string); key != "" {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// actedWindowID returns the WM window (from the pre-action list) that best
+// matches the acted rectangle.
+func (r *Runner) actedWindowID(inst *Instance) uint32 {
+	if inst == nil || len(r.x11Before) == 0 {
+		return 0
+	}
+	best, bestArea := uint32(0), 0
+	for _, w := range r.x11Before {
+		if !w.app() || w.Minimized || w.ID == 0 {
+			continue
+		}
+		if a := w.rect().Intersection(inst.Rect).Area(); a > bestArea {
+			best, bestArea = w.ID, a
+		}
+	}
+	return best
+}
+
+// actedWindowStillListed reports whether the window that was acted on is
+// still present in the window manager's list of the current frame.
+func (r *Runner) actedWindowStillListed(obs *Observation, inst *Instance) bool {
+	id := r.actedWindowID(inst)
+	if id == 0 || obs == nil {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if w.ID == id && !w.Minimized {
+			return true
+		}
+	}
+	return false
+}
+
+func layerConceptMatches(conceptID string, kind LayerKind) bool {
+	switch conceptID {
+	case CWindow, "program":
+		return kind == LayerWindow || kind == LayerDialog
+	case "desktop.dialog":
+		return kind == LayerDialog
+	case CMenu, "desktop.context-menu", "desktop.dropdown", "desktop.applications-menu":
+		return kind == LayerMenu || kind == LayerContextMenu || kind == LayerWindowMenu || kind == LayerPopup
+	case CPanel, "desktop.dock":
+		return kind == LayerPanel
+	case CIcon:
+		return kind == LayerIcon
+	}
+	return true
+}
+
+// occludedNotGone reports whether the acted concept is still present but
+// hidden (wholly or partly) behind another layer. A covered dialog is not a
+// closed dialog; the layer model can still see it in the WM list or infer it
+// from the previous frame.
+func (r *Runner) occludedNotGone(obs *Observation, inst *Instance, conceptID string) bool {
+	if obs == nil || inst == nil {
+		return false
+	}
+	if r.actedWindowID(inst) != 0 {
+		// With a WM list, presence is ground truth: still listed = still open.
+		return r.actedWindowStillListed(obs, inst)
+	}
+	lm := obs.Layers()
+	if lm == nil {
+		return false
+	}
+	l := lm.OwnerForConcept(inst.Rect, conceptID)
+	if l == nil || !layerConceptMatches(conceptID, l.Kind) {
+		return false
+	}
+	if l.Inferred || l.Occlusion > 0.02 || l.FullyOccluded {
+		return true
+	}
+	return false
+}
+
+// visibleTargetPoint finds a clickable point of targetRect that is not under
+// an opaque layer above the target's own layer. The owner is looked up from
+// the target's concept (menu entries belong to menus, buttons to windows,
+// dialogs to dialogs); sub is the representative or a part being acted on.
+// When no part is visible it returns ok=false and a human-readable reason.
+func (r *Runner) visibleTargetPoint(obs *Observation, inst, sub, acted *Instance, targetRect Rect, cx, cy int) (image.Point, string, bool) {
+	if obs == nil || inst == nil {
+		return image.Pt(cx, cy), "", true
+	}
+	lm := obs.Layers()
+	if lm == nil {
+		return image.Pt(cx, cy), "", true
+	}
+	owner := lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+	if sub != nil && sub == r.rep {
+		owner = lm.OwnerForConcept(sub.Rect, sub.ConceptID)
+	}
+	if owner == nil && acted != nil {
+		owner = lm.OwnerForConcept(acted.Rect, acted.ConceptID)
+	}
+	if pt, ok := lm.ClickPointFor(targetRect, owner, image.Pt(cx, cy), true); ok {
+		return pt, "", true
+	}
+	if owner == nil {
+		return image.Pt(cx, cy), "", true
+	}
+	occ := lm.Occluders(targetRect, owner)
+	names := make([]string, 0, len(occ))
+	for _, o := range occ {
+		name := string(o.Kind)
+		if o.Title != "" {
+			name = o.Title
+		}
+		names = append(names, name)
+	}
+	if len(names) > 0 {
+		return image.Pt(cx, cy), fmt.Sprintf("the %s is fully covered by %s", inst.ConceptName, strings.Join(names, ", ")), false
+	}
+	return image.Pt(cx, cy), fmt.Sprintf("the %s has no visible part", inst.ConceptName), false
+}
+
 // actAndVerify performs one plan on an instance and verifies the expected
 // consequence within its time window.
 func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, inst *Instance, attempt int) (bool, Attempt) {
@@ -2124,6 +2324,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		att.WindowID = windowActedOn(f, inst.Rect)
 	}
 	cx, cy := inst.Rect.Center()
+	targetRect := inst.Rect
 	sub := (*Instance)(nil)
 	r.plan = plan
 	r.before = r.windowsBefore()
@@ -2138,6 +2339,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		// middle of the menu.
 		if !(r.rep.Rect.Pad(6).ContainsPoint(cx, cy) && inst.Rect.Area() < r.rep.Rect.Area()/2) {
 			sub = r.rep
+			targetRect = sub.Rect
 			cx, cy = sub.Rect.Center()
 		}
 	} else if tgt := plan.Target; tgt != "" && tgt != res.ConceptID {
@@ -2155,6 +2357,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 			r.event("act", tgt, "", att.Note)
 			return false, att
 		}
+		targetRect = sub.Rect
 		cx, cy = sub.Rect.Center()
 	}
 	// If the acted instance (or its sub-target, e.g. fm.working-area) probed a
@@ -2167,12 +2370,31 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		if v, ok := acted.Anchor.Details["clickRect"].(map[string]int); ok {
 			cr := Rect{X0: v["x0"], Y0: v["y0"], X1: v["x1"], Y1: v["y1"]}
 			if !cr.Empty() {
+				targetRect = cr
 				cx, cy = cr.Center()
 			}
 		}
 	}
 	if plan.Params["where"] == "outside" {
 		cx, cy = outsidePoint(inst.Rect, obsRectSize(r))
+	} else if plan.UsesPointer() {
+		// A target may be partially covered (a dialog behind a window, a
+		// working area under a menu, an icon under a context menu). Aim at a
+		// visible fragment instead of clicking through the covering layer.
+		if obs := r.actionObservation(); obs != nil {
+			pt, note, ok := r.visibleTargetPoint(obs, inst, sub, acted, targetRect, cx, cy)
+			if ok {
+				if pt.X != cx || pt.Y != cy {
+					r.event("act", inst.ConceptID, "pixel.layers", fmt.Sprintf("%s is partly covered: aiming at its visible part (%d,%d) instead of (%d,%d)", inst.ConceptName, pt.X, pt.Y, cx, cy))
+				}
+				cx, cy = pt.X, pt.Y
+			} else if note != "" {
+				att.Outcome = "error"
+				att.Note = note
+				r.event("act", inst.ConceptID, "pixel.layers", att.Note)
+				return false, att
+			}
+		}
 	}
 	r.subtask(3, fmt.Sprintf("%s: %s at (%d,%d)", plan.Goal, plan.Primitive, cx, cy), true, nil)
 	r.lastActed = inst.Rect
@@ -2815,6 +3037,10 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 			return false
 		}
 		obs.Hint = hint
+		// Publish the layer facts on the verification frame too: a covered
+		// dialog is still present, a menu over a working area is still an
+		// overlay, and a tab content replacement is not a new window.
+		obs.RefreshLayers(r.s)
 		ev := r.s.NewEvaluator(obs)
 		for pass := 0; pass < 2; pass++ {
 			if pass == 1 {
@@ -3204,6 +3430,15 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 								stackedClosed = true
 							}
 						}
+					}
+					if !still && r.occludedNotGone(obs, inst, e.ConceptID) {
+						still = true
+					}
+					if r.actedWindowStillListed(obs, inst) {
+						// The window manager still lists the acted window: it is
+						// covered, not closed.
+						still = true
+						stackedClosed = false
 					}
 					if (!still || stackedClosed) && elapsed >= time.Duration(e.MinMs)*time.Millisecond {
 						e.Status = "met"

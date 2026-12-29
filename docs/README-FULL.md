@@ -63,9 +63,10 @@ For version history, see [CHANGELOG.md](../CHANGELOG.md).
 
 ## How it works: the Concept space engine
 
-Everything the engine knows is derived from raw pixels — no OCR, no window-manager hints, no per-app integration.
+Everything visual the engine knows is derived from raw pixels — no OCR, no per-app integration. When the X11 window manager is available its list contributes the real stacking order and hidden windows; the pixel layer model remains an independent fallback (and detects client-side overlays the WM does not list).
 
 * **Concepts** are the things the engine knows: a window, a desktop, a panel, a button, a digit, a calculator display, a color, … Each one has a description, parts, approximate geometry, an approximate entropy value and relations to other concepts.
+* **Layers and occlusion** — a z-ordered layer model turns the frame into a desktop, panels, icons, windows, dialogs, menus and cursor. The visible part of a layer is what remains after subtracting the opaque layers above it: a dialog behind a window crossing its middle has two separate visible fragments; a fully covered dialog is known to exist but is not reported gone. Window menus and context menus are overlays, with working-area coverage (and icons covered) measured; a browser tab switch replaces the working area while the chrome stays and is not mistaken for a new window. Click targets land in a visible fragment, or the action is refused when the target is fully covered.
 * **Probers** read pixels through a counted reader: they sample where a concept is most probable, refine candidates by probing their edges, and stop as soon as a sequential probability ratio test confirms or refutes them.
 * **Recognition** walks the probability-ordered requirement chain: a concept is identified when no hard requirement is unconfirmed and the posterior clears the threshold. Text is recognized as geometric letter forms confirmed by an entropy validator; the identity of a label is a learned pixel prototype, not a word.
 * **Sentinel** — a background goroutine probes the screen continuously, measures entropy per screen square and keeps concepts alive through time until an entropy spike forces revalidation.
@@ -83,7 +84,7 @@ curl -s -X POST 'localhost:8080/concept-space/observe?concept=desktop.window' >/
 curl -s 'localhost:8080/concept-space/frame?overlay=1&crop=990,290,1740,360&scale=2' -o crop.png
 ```
 
-`GET /concept-space/evidence[?concept=…&prober=…]` lists the raw evidence with the window list; `GET /concept-space/x11` is the window list alone; `go run ./cmd/concept-space-resolve "…"` shows how a request resolves (`PLANS=1` prints the ways, `CHAIN=<id>` prints what a concept is made of). The live state is served under `/concept-space/*` and shown in Settings → Execution engine.
+`GET /concept-space/evidence[?concept=…&prober=…]` lists the raw evidence with the window list; `GET /concept-space/x11` is the window list alone; `GET /concept-space/layers` is the z-ordered layer model (full rects, visible fragments, occlusion, menu coverage, inferred covered windows); `go run ./cmd/concept-space-resolve "…"` shows how a request resolves (`PLANS=1` prints the ways, `CHAIN=<id>` prints what a concept is made of). The live state is served under `/concept-space/*` and shown in Settings → Execution engine.
 
 More details, the engine contract and how to add an engine: [backend/internal/execution-engine/README.md](../backend/internal/execution-engine/README.md).
 

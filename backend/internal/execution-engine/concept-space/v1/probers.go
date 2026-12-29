@@ -48,6 +48,7 @@ func registerProbers(s *Space) {
 	r.Register(&panelClockProber{})
 	r.Register(&synthProber{})
 	r.Register(&deltaWindowProber{})
+	r.Register(&layerProber{})
 }
 
 // lettersProber reads the text of every label from its pixels (geometric
@@ -2949,6 +2950,13 @@ func (p deltaWindowProber) Probe(ctx context.Context, obs *Observation, px *Pixe
 		}
 		// Skip thin full-width panel strips.
 		if (r.Y0 <= 4 || r.Y1 >= obs.H-4) && r.H() < obs.H/6 && r.W() >= obs.W*6/10 {
+			continue
+		}
+		// A browser tab switch (or any content replacement) changes a large
+		// part of an existing window's working area while its chrome stays
+		// put. It is not a new window: the window layer sees a content
+		// replacement, not another window over it.
+		if contentOnlyChange(obs, ref, r) {
 			continue
 		}
 		conf := clamp(0.68+0.25*density, 0.68, 0.94)

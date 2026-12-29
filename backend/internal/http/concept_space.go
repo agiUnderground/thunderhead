@@ -599,6 +599,31 @@ func ConceptSpaceX11Handler(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(snap))
 }
 
+// ConceptSpaceLayersHandler handles GET /concept-space/layers: the z-ordered
+// layer model of the latest frame (what covers what, visible fragments of a
+// split object, menus over working areas, inferred occluded windows). It is
+// the machine-readable form of the layer outlines the engine view draws.
+func ConceptSpaceLayersHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	obs := s.LatestFrame()
+	if obs == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "no frame yet")
+		return
+	}
+	m := obs.Layers()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"frame": obs.ID, "width": m.W, "height": m.H,
+		"layers": m.Layers,
+	})
+}
+
 // ConceptSpaceEvidenceHandler handles GET /concept-space/evidence: the raw
 // evidence of the latest frame (every prober's, before any gating), optionally
 // filtered by ?concept= and ?prober= — for finding out why something is not

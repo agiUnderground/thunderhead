@@ -32,6 +32,14 @@ func x11WindowsOf(obs *Observation) []x11Window {
 			State            []string `json:"state"`
 			Shaded           bool     `json:"shaded"`
 			OverrideRedirect bool     `json:"overrideRedirect"`
+			StackRank        int      `json:"stackRank"`
+			TransientFor     uint32   `json:"transientFor"`
+			Desktop          *int     `json:"desktop"`
+			Modal            bool     `json:"modal"`
+			Above            bool     `json:"above"`
+			Below            bool     `json:"below"`
+			Fullscreen       bool     `json:"fullscreen"`
+			Opacity          *float64 `json:"opacity"`
 			X                int      `json:"x"`
 			Y                int      `json:"y"`
 			Width            int      `json:"width"`
@@ -51,7 +59,14 @@ func x11WindowsOf(obs *Observation) []x11Window {
 	}
 	out := make([]x11Window, 0, len(snap.Windows))
 	for _, w := range snap.Windows {
-		xw := x11Window{ID: w.ID, Title: w.Title, Class: w.Class, Instance: w.Instance, Type: w.Type, X: w.X, Y: w.Y, Width: w.Width, Height: w.Height, Active: w.Active, State: w.State, Shaded: w.Shaded, OverrideRedirect: w.OverrideRedirect}
+		xw := x11Window{ID: w.ID, Title: w.Title, Class: w.Class, Instance: w.Instance, Type: w.Type, X: w.X, Y: w.Y, Width: w.Width, Height: w.Height, Active: w.Active, State: w.State, Shaded: w.Shaded, OverrideRedirect: w.OverrideRedirect,
+			StackRank: w.StackRank, TransientFor: w.TransientFor, Desktop: -2, Modal: w.Modal, Above: w.Above, Below: w.Below, Fullscreen: w.Fullscreen}
+		if w.Opacity != nil {
+			xw.Opacity, xw.OpacityKnown = *w.Opacity, true
+		}
+		if w.Desktop != nil {
+			xw.Desktop = *w.Desktop
+		}
 		if xw.Instance == "" {
 			xw.Instance = w.Name
 		}

@@ -720,6 +720,28 @@ func (s *Space) OverlayImageOn(base image.Image, withPixels bool) (*image.RGBA, 
 	for _, ev := range obs.AllEvidence() {
 		drawOutline(dst, scaledRect(ev.Rect, w, h), proberColor(ev.ProberID))
 	}
+	// The layer stack: each layer's full extent as a dashed outline when it is
+	// partly or fully covered, and its visible fragments as solid outlines.
+	// This is what lets a covered dialog read as two wings around a window.
+	if lm := obs.Layers(); lm != nil {
+		for _, l := range lm.Layers {
+			if l.Kind == LayerDesktop {
+				continue
+			}
+			col := layerOutlineColor(l.Kind)
+			full := scaledRect(l.Rect, w, h)
+			if l.Occlusion > 0.02 || l.Split || l.Inferred {
+				drawDashedOutline(dst, full, col)
+			} else {
+				drawOutline(dst, full, col)
+			}
+			for _, fr := range l.VisibleFragments {
+				if l.Occlusion > 0.02 || l.Split || l.Inferred {
+					drawOutline(dst, scaledRect(fr, w, h), color.RGBA{R: 0x00, G: 0xd0, B: 0x90, A: 0xff})
+				}
+			}
+		}
+	}
 	// High-entropy areas, isolated in bounding boxes by the entropy prober:
 	// dashed frames (every other pixel) named by their entropy and the
 	// concept it points to. Invisible on the real screen; shown here.
@@ -1137,6 +1159,43 @@ func drawOutline(img *image.RGBA, r Rect, c color.RGBA) {
 	for y := r.Y0; y < r.Y1; y++ {
 		img.Set(r.X0, y, c)
 		img.Set(r.X1-1, y, c)
+	}
+}
+
+// drawDashedOutline marks a layer whose full extent is not fully visible.
+func drawDashedOutline(img *image.RGBA, r Rect, c color.RGBA) {
+	if r.X1 <= r.X0 || r.Y1 <= r.Y0 {
+		return
+	}
+	for x := r.X0; x < r.X1; x++ {
+		if (x/6)%2 == 0 {
+			img.Set(x, r.Y0, c)
+			img.Set(x, r.Y1-1, c)
+		}
+	}
+	for y := r.Y0; y < r.Y1; y++ {
+		if (y/6)%2 == 0 {
+			img.Set(r.X0, y, c)
+			img.Set(r.X1-1, y, c)
+		}
+	}
+}
+
+// layerOutlineColor is the engine-view colour of a layer kind.
+func layerOutlineColor(k LayerKind) color.RGBA {
+	switch k {
+	case LayerPanel:
+		return color.RGBA{R: 0x99, G: 0x99, B: 0x99, A: 0xff}
+	case LayerDialog:
+		return color.RGBA{R: 0xff, G: 0xd0, B: 0x40, A: 0xff}
+	case LayerMenu, LayerContextMenu, LayerWindowMenu, LayerPopup:
+		return color.RGBA{R: 0xff, G: 0x60, B: 0xd0, A: 0xff}
+	case LayerIcon:
+		return color.RGBA{R: 0x60, G: 0xd0, B: 0x60, A: 0xff}
+	case LayerTooltip, LayerCursor:
+		return color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	default:
+		return color.RGBA{R: 0x40, G: 0xc8, B: 0xff, A: 0xff}
 	}
 }
 
