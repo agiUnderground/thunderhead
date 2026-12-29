@@ -598,16 +598,20 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
   // --- Delta mode: changed tiles over a WebSocket -------------------------
 
-  // Draw one binary delta frame onto the session canvas. Kind 2 is a full
-  // JPEG frame, kind 1 is a list of changed JPEG tiles.
-  const applyDeltaFrame = useCallback(async (data: ArrayBuffer, gen: number) => {
+  // Draw a merged delta state onto the session canvas: an optional full JPEG
+  // frame (kind 2) plus the newest JPEG for each changed tile (kind 1) since
+  // the last draw. Tiles decode in parallel and are drawn in one pass — a
+  // moved window changes dozens of tiles, and awaiting them one by one made
+  // each frame take hundreds of milliseconds.
+  const drawDeltaState = useCallback(async (
+    full: ArrayBuffer | null,
+    tiles: Array<{ x: number; y: number; buf: ArrayBuffer }>,
+    width: number,
+    height: number,
+    gen: number,
+  ) => {
     const canvas = canvasRef.current;
-    if (!canvas || data.byteLength < 9 || gen !== deltaGenRef.current) return;
-    const view = new DataView(data);
-    const kind = view.getUint8(0);
-    const width = view.getUint16(5);
-    const height = view.getUint16(7);
-    if (!width || !height) return;
+    if (!canvas || gen !== deltaGenRef.current || !width || !height) return;
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
@@ -615,38 +619,35 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const drawJPEG = async (offset: number, length: number, x: number, y: number) => {
-      if (gen !== deltaGenRef.current || length <= 0 || offset + length > data.byteLength) return;
-      const blob = new Blob([data.slice(offset, offset + length)], { type: 'image/jpeg' });
-      const bitmap = await createImageBitmap(blob);
-      try {
-        // The stream may have been replaced while the JPEG decoded: never
-        // paint a superseded source onto the shared canvas.
-        if (gen !== deltaGenRef.current) return;
-        ctx.drawImage(bitmap, x, y);
-      } finally {
-        bitmap.close();
-      }
-    };
+    const decode = (buf: ArrayBuffer) =>
+      createImageBitmap(new Blob([buf], { type: 'image/jpeg' })).catch(() => null);
 
-    if (kind === 2) {
-      await drawJPEG(13, view.getUint32(9), 0, 0);
-    } else if (kind === 1) {
-      const count = view.getUint16(9);
-      let offset = 11;
-      for (let i = 0; i < count; i++) {
-        if (gen !== deltaGenRef.current) return;
-        if (offset + 12 > data.byteLength) break;
-        const x = view.getUint16(offset);
-        const y = view.getUint16(offset + 2);
-        const length = view.getUint32(offset + 8);
-        offset += 12;
-        if (offset + length > data.byteLength) break;
-        await drawJPEG(offset, length, x, y);
-        offset += length;
+    if (full) {
+      const bitmap = await decode(full);
+      if (bitmap) {
+        try {
+          // The stream may have been replaced while the JPEG decoded: never
+          // paint a superseded source onto the shared canvas.
+          if (gen !== deltaGenRef.current) return;
+          ctx.drawImage(bitmap, 0, 0);
+        } finally {
+          bitmap.close();
+        }
       }
-    } else {
-      return;
+    }
+
+    if (tiles.length > 0) {
+      if (gen !== deltaGenRef.current) return;
+      const bitmaps = await Promise.all(tiles.map((t) => decode(t.buf)));
+      try {
+        if (gen !== deltaGenRef.current) return;
+        for (let i = 0; i < tiles.length; i++) {
+          const bitmap = bitmaps[i];
+          if (bitmap) ctx.drawImage(bitmap, tiles[i].x, tiles[i].y);
+        }
+      } finally {
+        for (const bitmap of bitmaps) bitmap?.close();
+      }
     }
 
     if (canvasRef.current !== canvas || gen !== deltaGenRef.current) return;
@@ -678,7 +679,74 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
     let cancelled = false;
     let retryTimer: number | undefined;
-    let drawChain: Promise<void> = Promise.resolve();
+
+    // Frames that arrive while a draw is running are coalesced into the
+    // state the next draw needs: the newest full frame (it supersedes
+    // everything before it) plus the newest JPEG for each changed tile.
+    // Applying the merged state is the same as applying every frame in
+    // order, but a client that fell behind catches up at once instead of
+    // replaying a backlog of stale frames (which looked like a slideshow
+    // while a window was dragged).
+    let pendingFull: ArrayBuffer | null = null;
+    let pendingTiles = new Map<string, { x: number; y: number; buf: ArrayBuffer }>();
+    let pendingWidth = 0;
+    let pendingHeight = 0;
+    let drawing = false;
+
+    const drawPending = async () => {
+      if (drawing) return;
+      drawing = true;
+      try {
+        while (gen === deltaGenRef.current && (pendingFull !== null || pendingTiles.size > 0)) {
+          const full = pendingFull;
+          const tiles = Array.from(pendingTiles.values());
+          const width = pendingWidth;
+          const height = pendingHeight;
+          pendingFull = null;
+          pendingTiles = new Map();
+          await drawDeltaState(full, tiles, width, height, gen);
+        }
+      } catch (error) {
+        console.error(`Error drawing delta frame from ${session.ip}:`, error);
+      } finally {
+        drawing = false;
+      }
+    };
+
+    const enqueueFrame = (data: ArrayBuffer) => {
+      if (data.byteLength < 9) return;
+      const view = new DataView(data);
+      const kind = view.getUint8(0);
+      const width = view.getUint16(5);
+      const height = view.getUint16(7);
+      if (!width || !height) return;
+      pendingWidth = width;
+      pendingHeight = height;
+      if (kind === 2) {
+        if (data.byteLength < 13) return;
+        const length = view.getUint32(9);
+        if (13 + length > data.byteLength) return;
+        pendingFull = data.slice(13, 13 + length);
+        pendingTiles.clear();
+      } else if (kind === 1) {
+        if (data.byteLength < 11) return;
+        const count = view.getUint16(9);
+        let offset = 11;
+        for (let i = 0; i < count; i++) {
+          if (offset + 12 > data.byteLength) break;
+          const x = view.getUint16(offset);
+          const y = view.getUint16(offset + 2);
+          const length = view.getUint32(offset + 8);
+          offset += 12;
+          if (offset + length > data.byteLength) break;
+          pendingTiles.set(`${x},${y}`, { x, y, buf: data.slice(offset, offset + length) });
+          offset += length;
+        }
+      } else {
+        return;
+      }
+      void drawPending();
+    };
 
     const connect = () => {
       if (cancelled) return;
@@ -696,11 +764,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         if (typeof event.data === 'string') return;
         const data = event.data as ArrayBuffer;
         onNetworkUpdateRef.current?.(data.byteLength);
-        // Keep arrival order: a later tile must not be drawn before an
-        // earlier full frame it depends on.
-        drawChain = drawChain
-          .then(() => applyDeltaFrame(data, gen))
-          .catch((error) => console.error(`Error drawing delta frame from ${session.ip}:`, error));
+        enqueueFrame(data);
       };
 
       ws.onclose = () => {
@@ -732,7 +796,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       deltaWsRef.current = null;
       if (ws) ws.close();
     };
-  }, [deltaActive, session.ip, engineViewOn, showPixelsOn, applyDeltaFrame]);
+  }, [deltaActive, session.ip, engineViewOn, showPixelsOn, drawDeltaState]);
 
   // The FPS selector doubles as the delta stream's capture rate.
   useEffect(() => {

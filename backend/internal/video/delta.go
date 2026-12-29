@@ -18,8 +18,15 @@ const (
 	JPEGQuality = 70
 
 	// fullFrameFraction is the share of tiles that must have changed before
-	// one whole-frame JPEG is cheaper than the sum of the changed tiles.
-	fullFrameFraction = 0.6
+	// the frame is sent whole without even encoding the tiles (a moved window
+	// changes far fewer tiles yet its tiles already outweigh one full JPEG).
+	fullFrameFraction = 0.35
+
+	// fullFrameByteRatio: when the changed tiles encode to more than this
+	// share of the last full frame, one full JPEG is sent instead — every
+	// 64x64 tile carries its own JPEG headers, so many tiles cost more bytes
+	// (and far more decodes) than the whole screen.
+	fullFrameByteRatio = 0.8
 
 	// Binary message kinds (byte 0 of every frame message).
 	messageTiles = 1
@@ -31,11 +38,12 @@ const (
 // reference to the last frame it was given (screenshots are fresh images on
 // every call), so the caller must not reuse or modify it afterwards.
 type Differ struct {
-	prev     *image.RGBA
-	seq      uint32
-	width    int
-	height   int
-	tileSize int
+	prev      *image.RGBA
+	seq       uint32
+	width     int
+	height    int
+	tileSize  int
+	fullBytes int // size of the last whole-frame message
 }
 
 // NewDiffer returns a Differ that sends a full frame on its first Encode.
@@ -97,7 +105,18 @@ func (d *Differ) Encode(img image.Image) ([]byte, bool) {
 	if float64(len(changed)) >= fullFrameFraction*float64(total) {
 		return d.encodeFull(rgba)
 	}
-	return d.encodeTiles(rgba, changed)
+	msg, ok := d.encodeTiles(rgba, changed)
+	if !ok {
+		return nil, false
+	}
+	// Many tiles (a moved window, scrolling) outweigh one full JPEG: the
+	// per-tile headers alone add up, and the client would have to decode
+	// every tile separately. Fall back to one whole-frame JPEG.
+	if d.fullBytes > 0 && float64(len(msg)) > float64(d.fullBytes)*fullFrameByteRatio {
+		d.seq-- // the tile frame is dropped, not sent: keep the numbering contiguous
+		return d.encodeFull(rgba)
+	}
+	return msg, true
 }
 
 type tile struct {
@@ -132,6 +151,7 @@ func (d *Differ) encodeFull(rgba *image.RGBA) ([]byte, bool) {
 	d.seq++
 	d.prev = rgba
 	d.width, d.height = w, h
+	d.fullBytes = len(buf)
 	return buf, true
 }
 

@@ -155,3 +155,58 @@ func TestDifferSizeChangeSendsFullFrame(t *testing.T) {
 		t.Fatalf("got kind=%d size=%dx%d, want full 120x100", kind, w, h)
 	}
 }
+
+func TestDifferFallsBackToFullFrameWhenTilesOutweighIt(t *testing.T) {
+	d := NewDiffer()
+	// A mostly flat screen: its whole-frame JPEG is tiny.
+	flat := newFrame(512, 512, color.RGBA{R: 40, G: 60, B: 90, A: 255})
+	if msg, ok := d.Encode(flat); !ok || msg[0] != messageFull {
+		t.Fatalf("first frame must be full, got ok=%v kind=%d", ok, msg)
+	}
+	// Change four tiles (far fewer than the 35% threshold) with noisy pixels:
+	// their tile JPEGs outweigh the tiny full frame.
+	next := newFrame(512, 512, color.RGBA{R: 40, G: 60, B: 90, A: 255})
+	for _, origin := range [][2]int{{0, 0}, {64, 0}, {0, 64}, {64, 64}} {
+		for y := origin[1]; y < origin[1]+64; y++ {
+			for x := origin[0]; x < origin[0]+64; x++ {
+				next.SetRGBA(x, y, color.RGBA{R: uint8(x * 7), G: uint8(y * 11), B: uint8(x ^ y), A: 255})
+			}
+		}
+	}
+	msg, ok := d.Encode(next)
+	if !ok {
+		t.Fatal("changed frame must be sent")
+	}
+	kind, _, _, _ := parseHeader(t, msg)
+	if kind != messageFull {
+		t.Fatalf("kind = %d, want full (%d) when tile bytes outweigh the full frame", kind, messageFull)
+	}
+}
+
+func TestDifferKeepsTilesForSmallChangeOnBusyScreen(t *testing.T) {
+	d := NewDiffer()
+	// Busy screen: a full frame is large, so a two-tile change stays tiles.
+	busy := newFrame(512, 512, color.RGBA{R: 30, G: 30, B: 30, A: 255})
+	for y := 0; y < 512; y++ {
+		for x := 0; x < 512; x++ {
+			busy.SetRGBA(x, y, color.RGBA{R: uint8(x * 13), G: uint8(y * 7), B: uint8((x * y) % 251), A: 255})
+		}
+	}
+	if _, ok := d.Encode(busy); !ok {
+		t.Fatal("first frame must be sent")
+	}
+	next := image.NewRGBA(busy.Bounds())
+	copy(next.Pix, busy.Pix)
+	for y := 64; y < 128; y++ {
+		for x := 64; x < 128; x++ {
+			next.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	msg, ok := d.Encode(next)
+	if !ok {
+		t.Fatal("changed frame must be sent")
+	}
+	if kind, _, _, count := parseHeader(t, msg); kind != messageTiles || count != 1 {
+		t.Fatalf("got kind=%d count=%d, want tiles with 1 tile", kind, count)
+	}
+}
