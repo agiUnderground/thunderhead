@@ -213,23 +213,32 @@ fieldset legend {
   margin-bottom: 4px;
 }
 
+/* Full | Delta: one segmented toggle — a single border around the pair,
+   a 1px divider between the two halves. */
 .stream-mode-toggle {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  align-items: stretch;
+  height: 18px;
+  border: 1px solid #2c313a;
+  border-radius: 4px;
+  overflow: hidden;
 }
 
 .stream-mode-button {
   background: #15181c;
-  border: 1px solid #2c313a;
+  border: none;
+  border-right: 1px solid #2c313a;
   color: #9aa1ab;
-  padding: 1px 6px;
-  border-radius: 4px;
+  padding: 0 6px;
+  height: 100%;
   cursor: pointer;
   font-size: 10px;
-  line-height: 1.4;
-  height: 18px;
+  line-height: 1;
   transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.stream-mode-button:last-child {
+  border-right: none;
 }
 
 .stream-mode-button:hover {
@@ -239,7 +248,6 @@ fieldset legend {
 
 .stream-mode-button.active {
   background: #2a2f36;
-  border-color: #3a404b;
   color: #ffffff;
 }
 
