@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ExecutionEngineOption, WhisperStatus, api, getStoredToken } from '../api';
 import { CONFIG } from '../config';
 import { VoiceRecorder, VoiceRecorderCallbacks } from '../voice';
-import { setVoiceTestHandlers, setVoiceTestState, subscribeVoiceTestState, updateVoiceTestState, VoiceTestState } from '../voiceBridge';
+import { setVoiceTestHandlers, setVoiceTestState, updateVoiceTestState } from '../voiceBridge';
 import BuildVersions, { useBackendVersion } from './BuildVersions';
 import './ChatFieldset.css';
 
@@ -131,15 +131,9 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
       Boolean(window.AudioContext || (window as any).webkitAudioContext),
   );
   const recorderRef = useRef<VoiceRecorder | null>(null);
-  const [voiceTest, setVoiceTest] = useState<VoiceTestState>({
-    running: false,
-    name: null,
-    elapsedSec: 0,
-    durationSec: 0,
-    interim: '',
-    committed: '',
-  });
-  useEffect(() => subscribeVoiceTestState(setVoiceTest), []);
+  // Incremented on every start and on stop(): an async start that resumes
+  // after an await sees the mismatch and stops instead of taking over.
+  const voiceStartSeqRef = useRef(0);
   const committedRef = useRef('');
   const messageRef = useRef(message);
   messageRef.current = message;
@@ -151,10 +145,6 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
   onOpenVoiceSettingsRef.current = onOpenVoiceSettings;
 
   const joinText = (a: string, b: string) => [a, b].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-  const fmtTime = (sec: number) => {
-    const total = Math.max(0, Math.round(sec));
-    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-  };
 
   const voiceCallbacks = (): VoiceRecorderCallbacks => ({
     onTranscript: (text: string) => {
@@ -201,15 +191,14 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
     return true;
   };
 
-  // Emulated microphone: an audio file is played in real time into a
-  // MediaStream (never through the speakers) and fed to the same recorder.
-  // Name of the last emulated-mic test (kept after it ends so the final
-  // sentence, which lands a few seconds later, still updates the Voice tab).
+  // Emulated microphone: the recorder decodes the file in the browser and
+  // pushes it through the same speech gate as real microphone audio at
+  // real-time pace — no AudioContext playback, MediaStream or autoplay
+  // permission involved (so it works in every browser, including Firefox).
+  // Name of the last emulated-mic test is kept after it ends so the final
+  // sentence, which lands a few seconds later, still updates the Voice tab.
   const lastTestNameRef = useRef<string | null>(null);
   const testRef = useRef<{
-    ctx: AudioContext;
-    source: AudioBufferSourceNode;
-    timer: number | null;
     ticker: number | null;
     name: string;
     durationSec: number;
@@ -219,24 +208,12 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
   const cleanupEmulatedMic = () => {
     const t = testRef.current;
     testRef.current = null;
-    if (t) {
-      if (t.timer !== null) window.clearTimeout(t.timer);
-      if (t.ticker !== null) window.clearInterval(t.ticker);
-      try {
-        t.source.stop();
-      } catch {
-        /* already stopped */
-      }
-      try {
-        void t.ctx.close();
-      } catch {
-        /* already closed */
-      }
-    }
+    if (t && t.ticker !== null) window.clearInterval(t.ticker);
     setVoiceTestState({ running: false, name: null, interim: '' });
   };
 
   const stopListening = () => {
+    voiceStartSeqRef.current++;
     cleanupEmulatedMic();
     const rec = recorderRef.current;
     recorderRef.current = null;
@@ -261,136 +238,136 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
       alert('This browser cannot capture the microphone (getUserMedia is unavailable).');
       return;
     }
-    if (!(await ensureWhisperReady())) return;
+
+    // Firefox drops the click's user activation at the first `await`; an
+    // AudioContext created after `await ensureWhisperReady()` would stay
+    // suspended forever and the recorder would look stuck. Create (and
+    // resume) it here, synchronously inside the click handler.
+    let ctx: AudioContext;
+    try {
+      const AudioCtor = window.AudioContext || (window as any).webkitAudioContext;
+      ctx = new AudioCtor();
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    } catch (e) {
+      alert('Could not start audio capture: ' + (e instanceof Error ? e.message : String(e)));
+      return;
+    }
+
+    const seq = ++voiceStartSeqRef.current;
+    if (!(await ensureWhisperReady())) {
+      void ctx.close().catch(() => {});
+      return;
+    }
+    if (seq !== voiceStartSeqRef.current) {
+      // Stop (or another start) happened while the status was being checked.
+      void ctx.close().catch(() => {});
+      return;
+    }
 
     const rec = new VoiceRecorder(
-      { apiBase: CONFIG.BACKEND_URL, token: getStoredToken() },
+      { apiBase: CONFIG.BACKEND_URL, token: getStoredToken(), audioContext: ctx },
       voiceCallbacks(),
     );
     recorderRef.current = rec;
     committedRef.current = messageRef.current ? messageRef.current.trim() : '';
     try {
       await rec.start();
-      setListening(true);
     } catch (e) {
-      recorderRef.current = null;
-      const err = e as { name?: string; message?: string };
-      const blocked = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
-      const noDevice = err?.name === 'NotFoundError';
-      alert(
-        noDevice
-          ? 'The browser finds no microphone on this machine (Linux browsers need PulseAudio/PipeWire and an input device): check about:support → Media, or use a browser on a machine that has a microphone.'
-          : blocked
-          ? 'Microphone access is blocked for this site and the browser will not ask again: click the permissions icon at the left of the address bar, allow the microphone, and reload.'
-          : 'Microphone access failed: ' + (e instanceof Error ? e.message : String(e)),
-      );
+      if (recorderRef.current === rec) recorderRef.current = null;
+      if (seq === voiceStartSeqRef.current) {
+        const err = e as { name?: string; message?: string };
+        const blocked = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
+        const noDevice = err?.name === 'NotFoundError';
+        alert(
+          noDevice
+            ? 'The browser finds no microphone on this machine (Linux browsers need PulseAudio/PipeWire and an input device): check about:support → Media, or use a browser on a machine that has a microphone.'
+            : blocked
+            ? 'Microphone access is blocked for this site and the browser will not ask again: click the permissions icon at the left of the address bar, allow the microphone, and reload.'
+            : 'Microphone access failed: ' + (e instanceof Error ? e.message : String(e)),
+        );
+      }
+      return;
     }
+    if (seq !== voiceStartSeqRef.current || recorderRef.current !== rec) {
+      // Stop was pressed while the microphone/context was starting.
+      rec.stop();
+      return;
+    }
+    setListening(true);
   };
 
   const startEmulatedMic = async (file: File) => {
     stopListening();
+    const seq = ++voiceStartSeqRef.current;
     lastTestNameRef.current = file.name;
     setVoiceTestState({ running: false, name: null, elapsedSec: 0, durationSec: 0, interim: '', committed: '' });
-    if (!(await ensureWhisperReady())) return;
-    const AudioCtor = window.AudioContext || (window as any).webkitAudioContext;
-    let ctx: AudioContext;
-    try {
-      ctx = new AudioCtor();
-    } catch (e) {
-      alert('Could not start audio playback for the voice test: ' + (e instanceof Error ? e.message : String(e)));
+    if (!(await ensureWhisperReady())) {
+      if (seq === voiceStartSeqRef.current) lastTestNameRef.current = null;
       return;
     }
-    let buffer: AudioBuffer;
-    try {
-      buffer = await ctx.decodeAudioData(await file.arrayBuffer());
-    } catch (e) {
-      try {
-        void ctx.close();
-      } catch {
-        /* ignore */
-      }
-      alert('Could not decode the audio file: ' + (e instanceof Error ? e.message : String(e)));
-      return;
-    }
-
-    const dest = ctx.createMediaStreamDestination();
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(dest);
+    if (seq !== voiceStartSeqRef.current) return;
 
     const rec = new VoiceRecorder(
       {
         apiBase: CONFIG.BACKEND_URL,
         token: getStoredToken(),
-        stream: dest.stream,
+        file,
         // A file is known to carry audio: accept quieter material than the
         // microphone gate would, so a soft recording still gets transcribed.
         speechThreshold: 0.004,
       },
-      voiceCallbacks(),
+      {
+        ...voiceCallbacks(),
+        onPlaybackEnded: () => {
+          const current = recorderRef.current;
+          if (current !== rec) return;
+          // All of the file has been fed into the buffer: stop listening and
+          // transcribe/commit whatever is left as the final utterance.
+          if (testRef.current) {
+            if (testRef.current.ticker !== null) window.clearInterval(testRef.current.ticker);
+            testRef.current = null;
+          }
+          recorderRef.current = null;
+          setListening(false);
+          updateVoiceTestState({ running: false, elapsedSec: rec.durationSec });
+          void rec.flushAndStop();
+        },
+      },
     );
     recorderRef.current = rec;
     committedRef.current = messageRef.current ? messageRef.current.trim() : '';
     try {
       await rec.start();
     } catch (e) {
-      recorderRef.current = null;
-      try {
-        void ctx.close();
-      } catch {
-        /* ignore */
+      if (recorderRef.current === rec) recorderRef.current = null;
+      if (seq === voiceStartSeqRef.current) {
+        lastTestNameRef.current = null;
+        setVoiceTestState({ running: false, name: null });
+        alert('Could not load the audio file: ' + (e instanceof Error ? e.message : String(e)));
       }
-      alert('Could not start the voice test: ' + (e instanceof Error ? e.message : String(e)));
+      return;
+    }
+    if (seq !== voiceStartSeqRef.current || recorderRef.current !== rec) {
+      rec.stop();
       return;
     }
     setListening(true);
-    const startedAt = ctx.currentTime;
+    const durationSec = rec.durationSec;
+    const startedAt = performance.now();
     setVoiceTestState({
       running: true,
       name: file.name,
       elapsedSec: 0,
-      durationSec: buffer.duration,
+      durationSec,
       interim: '',
       committed: '',
     });
-
-    const test = {
-      ctx,
-      source,
-      timer: null as number | null,
-      ticker: null as number | null,
-      name: file.name,
-      durationSec: buffer.duration,
-      startedAt,
-    };
+    const test = { ticker: null as number | null, name: file.name, durationSec, startedAt };
     testRef.current = test;
     test.ticker = window.setInterval(() => {
       if (testRef.current !== test) return;
-      updateVoiceTestState({ elapsedSec: Math.min(buffer.duration, ctx.currentTime - startedAt) });
+      updateVoiceTestState({ elapsedSec: Math.min(durationSec, (performance.now() - startedAt) / 1000) });
     }, 250);
-    source.onended = () => {
-      // Give the recorder a moment to receive the last audio buffer, then
-      // transcribe and commit whatever is left as the final utterance.
-      test.timer = window.setTimeout(() => {
-        if (testRef.current !== test) return;
-        if (test.ticker !== null) {
-          window.clearInterval(test.ticker);
-          test.ticker = null;
-        }
-        testRef.current = null;
-        const current = recorderRef.current;
-        recorderRef.current = null;
-        setListening(false);
-        updateVoiceTestState({ running: false, elapsedSec: buffer.duration });
-        try {
-          void ctx.close();
-        } catch {
-          /* ignore */
-        }
-        if (current) void current.flushAndStop();
-      }, 300);
-    };
-    source.start();
   };
 
   useEffect(() => {
@@ -769,19 +746,6 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
         onKeyDown={handleKeyDown}
       />
       
-      {listening && (
-        <div className="voice-listening-hint" role="status">
-          <span className="voice-listening-dot" aria-hidden="true" />
-          <span>
-            {voiceTest.running
-              ? `Playing ${voiceTest.name ?? 'audio'} (${fmtTime(voiceTest.elapsedSec)}${
-                  voiceTest.durationSec > 0 ? ` / ${fmtTime(voiceTest.durationSec)}` : ''
-                }) — transcribing locally…`
-              : 'Listening — transcribing locally with Whisper (English)… words appear here as you speak'}
-          </span>
-        </div>
-      )}
-
       {/* Voice input and Send, side by side: the microphone sits left of Send */}
       <div className={`chat-send-row ${userAssistActive ? 'user-assist-active' : ''}`}>
       {/* Voice input: speak instead of type (left of Send) */}
@@ -793,8 +757,21 @@ const ChatFieldset: React.FC<ChatFieldsetProps> = ({
           onClick={listening ? stopListening : startListening}
           title={listening ? 'Stop listening' : 'Speak (local Whisper, English): each finished sentence is sent as a task while you talk'}
           aria-pressed={listening}
+          aria-label={listening ? 'Stop listening' : 'Speak'}
         >
-          {listening ? <span className="mic-dot" aria-hidden="true" /> : '🎙'}
+          {listening ? (
+            <span className="mic-dot" aria-hidden="true" />
+          ) : (
+            <svg className="mic-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none">
+              <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="M3 7.5v.5a5 5 0 0 0 10 0v-.5M8 13v2M5.5 15h5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+          )}
         </button>
         )}
 

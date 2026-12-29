@@ -922,12 +922,16 @@ const App: React.FC = () => {
                       }))
                     }
                     initialUserAssistTaskId={userAssistTaskIdByWorkspace[activeWorkspace.id] ?? null}
-                    onUserAssistTaskIdChange={(taskId) =>
-                      setUserAssistTaskIdByWorkspace((prev) => ({
-                        ...prev,
-                        [activeWorkspace.id]: taskId,
-                      }))
-                    }
+                    onUserAssistTaskIdChange={(taskId) => {
+                      // WorkspaceApp calls this from an effect whose dependency
+                      // includes this callback: keep the same object when the
+                      // value did not change, or every render would set state
+                      // again and spin in an endless re-render loop.
+                      const wsId = activeWorkspace.id;
+                      setUserAssistTaskIdByWorkspace((prev) =>
+                        (prev[wsId] ?? null) === (taskId ?? null) ? prev : { ...prev, [wsId]: taskId },
+                      );
+                    }}
                     initialModelSelection={modelSelectionByWorkspace[activeWorkspace.id] ?? null}
                     starredModels={starredModels}
                     onToggleStarModel={toggleStarredModel}

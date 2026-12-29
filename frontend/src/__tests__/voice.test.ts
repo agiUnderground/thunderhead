@@ -94,6 +94,20 @@ class FakeAudioContext {
   }
 }
 
+function loud16k(samples: number): Float32Array {
+  const buf = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) buf[i] = 0.2 * Math.sin(i / 8);
+  return buf;
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for condition');
+    await wait(25);
+  }
+}
+
 function loudFrame(frames = 4096): Float32Array {
   const buf = new Float32Array(frames);
   for (let i = 0; i < frames; i++) buf[i] = 0.2 * Math.sin(i / 8);
@@ -265,5 +279,103 @@ describe('VoiceRecorder', () => {
     rec.stop();
     expect(errors.length).toBe(1);
     expect(errors[0]).toContain('model not downloaded');
+  });
+
+  it('uses the AudioContext the caller created in the click gesture', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ text: '' }), { status: 200 })));
+    const ctx = new FakeAudioContext();
+    let made = 0;
+    const rec = new VoiceRecorder(
+      {
+        apiBase: 'http://localhost:8080',
+        stream: {} as MediaStream,
+        audioContext: ctx as unknown as AudioContext,
+        createAudioContext: () => {
+          made++;
+          return new FakeAudioContext() as unknown as AudioContext;
+        },
+        stepMs: 20,
+        silenceMs: 1000,
+      },
+      { onTranscript: () => {}, onUtterance: () => {}, onError: () => {} },
+    );
+    await rec.start();
+    expect(made).toBe(0); // the caller's context is the one wired up
+    feed(ctx, loudFrame());
+    rec.stop();
+  });
+
+  it('file mode feeds decoded audio through the speech gate and commits on playback end (no AudioContext)', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ text: 'turn on the lights' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const utterances: string[] = [];
+    let ended = 0;
+    let createCalls = 0;
+    const rec = new VoiceRecorder(
+      {
+        apiBase: 'http://localhost:8080',
+        file: {} as File,
+        decodeFile: async () => ({ samples: loud16k(16000 * 0.8), durationSec: 0.8 }),
+        createAudioContext: () => {
+          createCalls++;
+          return new FakeAudioContext() as unknown as AudioContext;
+        },
+        stepMs: 50,
+        silenceMs: 10000,
+        maxUtteranceMs: 60000,
+      },
+      {
+        onTranscript: () => {},
+        onUtterance: (t) => utterances.push(t),
+        onError: (m) => {
+          throw new Error('unexpected error: ' + m);
+        },
+        onPlaybackEnded: () => {
+          ended++;
+          void rec.flushAndStop();
+        },
+      },
+    );
+    await rec.start();
+    expect(rec.durationSec).toBeCloseTo(0.8, 2);
+    expect(createCalls).toBe(0); // emulated mic never needs WebAudio
+    await waitFor(() => ended === 1, 3000);
+    await waitFor(() => utterances.length === 1, 1500);
+    expect(utterances).toEqual(['turn on the lights']);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('stop() during file decoding cancels the emulated test', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ text: 'should not happen' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    let resolveDecode: ((d: { samples: Float32Array; durationSec: number }) => void) | null = null;
+    let ended = 0;
+    const rec = new VoiceRecorder(
+      {
+        apiBase: 'http://localhost:8080',
+        file: {} as File,
+        decodeFile: () =>
+          new Promise((resolve) => {
+            resolveDecode = resolve;
+          }),
+        stepMs: 20,
+        silenceMs: 1000,
+      },
+      {
+        onTranscript: () => {},
+        onUtterance: () => {},
+        onError: () => {},
+        onPlaybackEnded: () => {
+          ended++;
+        },
+      },
+    );
+    const starting = rec.start();
+    rec.stop();
+    resolveDecode?.({ samples: loud16k(16000), durationSec: 1 });
+    await starting;
+    await wait(150);
+    expect(ended).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

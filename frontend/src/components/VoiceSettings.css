@@ -203,10 +203,16 @@
 }
 
 .voice-test-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.voice-file-label {
+  display: inline-block;
+  user-select: none;
 }
 
 .settings-content .voice-settings .voice-test-running {
@@ -242,4 +248,17 @@
   color: #7dd88a;
   font-size: 11px !important;
   line-height: 1.45;
+}
+
+/* Kept rendered but visually hidden: a <label for> opens the picker in every
+   browser, while a display:none input does not work reliably in Firefox. */
+.voice-file-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
 }

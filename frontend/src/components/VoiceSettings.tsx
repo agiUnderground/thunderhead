@@ -14,7 +14,7 @@ interface VoiceSettingsProps {
 }
 
 /** Bytes as a human-readable size (MB below 1 GB, GB above). */
-export function formatModelSize(bytes: number): string {
+function formatModelSize(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
   if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
   return `${Math.round(bytes / 1024)} KB`;
@@ -38,7 +38,6 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
     interim: '',
     committed: '',
   });
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef<number | null>(null);
 
   const refresh = useCallback(async () => {
@@ -198,28 +197,27 @@ const VoiceSettings: React.FC<VoiceSettingsProps> = ({ active }) => {
       <div className="voice-test">
         <div className="voice-section-title">Emulate a microphone (test with an audio file)</div>
         <p className="voice-hint">
-          Plays a WAV/MP3/M4A file through the same pipeline as the microphone — the interim transcript
-          appears in the chat field and every finished sentence becomes a task. The file plays in real time
-          and Whisper runs on the CPU, so the first words show up a few seconds in (longer with small.en or
-          medium.en); a short clip of clear English works best.
+          Feeds a WAV/MP3/M4A file into the same pipeline as the microphone at real-time pace — the interim
+          transcript appears in the chat field and every finished sentence becomes a task. The file is
+          decoded in the browser and sent straight to Whisper (CPU), so it works in every browser without
+          an audio device; the first words show up a few seconds in (longer with small.en or medium.en).
+          A short clip of clear English works best.
         </p>
         <div className="voice-test-row">
+          {/* A <label for> opens the native picker itself — no programmatic
+              input.click(), which Firefox ignores across an await or on a
+              display:none input. The input stays rendered but visually hidden. */}
           <input
-            ref={fileInputRef}
+            id="voice-test-file"
             type="file"
             accept="audio/*"
-            style={{ display: 'none' }}
+            className="voice-file-input"
             onChange={onPickTestFile}
             data-testid="voice-test-file"
           />
-          <button
-            type="button"
-            className="voice-btn"
-            disabled={testState.running}
-            onClick={() => fileInputRef.current?.click()}
-          >
+          <label htmlFor="voice-test-file" className="voice-btn voice-file-label">
             Choose audio file…
-          </button>
+          </label>
           {testState.running ? (
             <>
               <span className="voice-test-running">

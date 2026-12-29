@@ -1,13 +1,14 @@
 /**
  * Local voice input.
  *
- * Captures microphone audio in the browser (or a MediaStream created from an
- * audio file, which is how the Settings → Voice test emulates a microphone),
- * converts it to 16 kHz mono PCM WAV and posts short windows to the backend's
- * /api/transcribe endpoint, where whisper.cpp (CPU only, English only)
- * transcribes it. Interim text is reported as it arrives; a pause (or a very
- * long utterance) finishes the utterance, which the chat field then sends as
- * one task — the same behavior the browser SpeechRecognition used to have.
+ * Captures microphone audio in the browser (or, for the Settings → Voice
+ * test, feeds a decoded audio file through the same pipeline at real-time
+ * pace to emulate a microphone), converts it to 16 kHz mono PCM WAV and posts
+ * short windows to the backend's /api/transcribe endpoint, where whisper.cpp
+ * (CPU only, English only) transcribes it. Interim text is reported as it
+ * arrives; a pause (or a very long utterance) finishes the utterance, which
+ * the chat field then sends as one task — the same behavior the browser
+ * SpeechRecognition used to have.
  */
 
 export const TARGET_SAMPLE_RATE = 16000;
@@ -194,6 +195,44 @@ export async function transcribeWav(opts: TranscribeOptions): Promise<string> {
   return String(data?.text ?? '').trim();
 }
 
+export interface DecodedAudio {
+  /** Mono PCM at TARGET_SAMPLE_RATE (16 kHz). */
+  samples: Float32Array;
+  /** Length of the audio in seconds. */
+  durationSec: number;
+}
+
+/**
+ * Decodes an audio file to 16 kHz mono PCM entirely in the browser — no
+ * playback, no MediaStream, no autoplay permission. Uses an
+ * OfflineAudioContext: decoding works even when regular AudioContexts are
+ * blocked/suspended (Firefox never lets a suspended context start playing
+ * without a fresh user gesture) and it needs none.
+ */
+export async function decodeAudioFileTo16k(file: File): Promise<DecodedAudio> {
+  const Offline: any =
+    typeof window !== 'undefined' &&
+    ((window as any).OfflineAudioContext || (window as any).webkitOfflineAudioContext);
+  if (!Offline) throw new Error('This browser cannot decode audio files (OfflineAudioContext is unavailable).');
+  const bytes = await file.arrayBuffer();
+  // decodeAudioData only needs a context object, not a rendered graph.
+  const ctx: BaseAudioContext = new Offline(1, 1, 44100);
+  const buffer: AudioBuffer = await ctx.decodeAudioData(bytes);
+  const channels = buffer.numberOfChannels;
+  const mono = new Float32Array(buffer.length);
+  for (let c = 0; c < channels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < buffer.length; i++) mono[i] += data[i];
+  }
+  if (channels > 1) {
+    for (let i = 0; i < mono.length; i++) mono[i] /= channels;
+  }
+  return {
+    samples: resample(mono, buffer.sampleRate, TARGET_SAMPLE_RATE),
+    durationSec: buffer.duration,
+  };
+}
+
 export interface VoiceRecorderCallbacks {
   /** Latest partial text of the utterance being spoken. */
   onTranscript: (text: string) => void;
@@ -201,15 +240,32 @@ export interface VoiceRecorderCallbacks {
   onUtterance: (text: string) => void;
   /** A user-visible problem (transcription request failed, etc.). */
   onError: (message: string) => void;
+  /** Emulated-file mode: the file finished playing (the recorder still holds the tail). */
+  onPlaybackEnded?: () => void;
 }
 
 export interface VoiceRecorderOptions {
   apiBase: string;
   token?: string;
-  /** Use this stream instead of the microphone (the emulated-mic test). */
+  /** Use this stream instead of the microphone. */
   stream?: MediaStream;
+  /**
+   * Emulated microphone: the file is decoded in the browser and pushed
+   * through the same speech gate / windowing / transcription pipeline as
+   * microphone audio, at real-time pace. It never touches an AudioContext,
+   * so it works even when the browser blocks audio output.
+   */
+  file?: File;
+  /**
+   * AudioContext created synchronously by the caller inside the click
+   * gesture. Firefox discards the user activation after the first `await`,
+   * and a context created afterwards stays suspended forever.
+   */
+  audioContext?: AudioContext;
   /** Test hook to replace the AudioContext. */
   createAudioContext?: () => AudioContext;
+  /** Test hook to replace audio-file decoding. */
+  decodeFile?: (file: File) => Promise<DecodedAudio>;
   stepMs?: number;
   silenceMs?: number;
   maxUtteranceMs?: number;
@@ -238,9 +294,11 @@ export class VoiceRecorder {
   private ownsStream = false;
   private ctx: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
+  private _durationSec = 0;
   private processor: ScriptProcessorNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private resampler: StreamingResampler | null = null;
+  private suspendedTimer: number | null = null;
 
   private chunks: Float32Array[] = [];
   private totalSamples = 0; // 16 kHz samples in the current utterance buffer
@@ -258,7 +316,10 @@ export class VoiceRecorder {
   private loopPromise: Promise<void> | null = null;
   private errorReported = false;
   private initialStream: MediaStream | null;
+  private initialFile: File | null;
+  private initialContext: AudioContext | null;
   private createAudioContext: (() => AudioContext) | null;
+  private decodeFile: (file: File) => Promise<DecodedAudio>;
 
   constructor(opts: VoiceRecorderOptions, callbacks: VoiceRecorderCallbacks) {
     this.apiBase = opts.apiBase;
@@ -269,57 +330,143 @@ export class VoiceRecorder {
     this.maxUtteranceMs = opts.maxUtteranceMs ?? MAX_UTTERANCE_MS;
     this.speechThreshold = opts.speechThreshold ?? SPEECH_RMS_THRESHOLD;
     this.initialStream = opts.stream ?? null;
+    this.initialFile = opts.file ?? null;
+    this.initialContext = opts.audioContext ?? null;
     this.createAudioContext = opts.createAudioContext ?? null;
+    this.decodeFile = opts.decodeFile ?? decodeAudioFileTo16k;
   }
 
   get isListening(): boolean {
     return this.listening;
   }
 
-  /** Acquires the microphone (unless a stream was supplied) and starts listening. */
+  /** Length of the emulated file in seconds (0 for a microphone recording). */
+  get durationSec(): number {
+    return this._durationSec;
+  }
+
+  /** Acquires the microphone (or feeds the emulated file) and starts listening. */
   async start(): Promise<void> {
     if (this.listening) return;
     this.cancelled = false;
+    this._durationSec = 0;
+    try {
+      if (this.initialFile) {
+        await this.startFileMode();
+      } else {
+        await this.startMicMode();
+      }
+    } catch (e) {
+      // The caller (or a stop() racing with startup) may have already torn
+      // down; make sure nothing (context, mic tracks) is left behind.
+      this.teardown();
+      throw e;
+    }
+  }
+
+  /**
+   * Emulated microphone: decode the file and push its 16 kHz samples into
+   * the speech gate in 50 ms blocks on a wall-clock schedule. Same cadence,
+   * same windowing, same Whisper requests as a microphone — but no
+   * AudioContext, no MediaStream, no autoplay permission and no audio device,
+   * so it behaves identically in Chrome, Brave and Firefox (and headless).
+   */
+  private async startFileMode(): Promise<void> {
+    const decoded = await this.decodeFile(this.initialFile!);
+    if (this.cancelled) return;
+    this._durationSec = decoded.durationSec;
+    this.listening = true;
+    this.loopPromise = this.runLoop();
+    void this.playFile(decoded.samples).catch((e) => this.reportError(e));
+  }
+
+  private async playFile(samples: Float32Array): Promise<void> {
+    const blockSamples = Math.max(1, Math.round(TARGET_SAMPLE_RATE * 0.05));
+    const t0 = performance.now();
+    let off = 0;
+    while (off < samples.length && this.listening && !this.cancelled) {
+      const dueMs = (off / TARGET_SAMPLE_RATE) * 1000;
+      let remaining = dueMs - (performance.now() - t0);
+      while (remaining > 0 && this.listening && !this.cancelled) {
+        await sleep(Math.min(remaining, 50));
+        remaining = dueMs - (performance.now() - t0);
+      }
+      if (!this.listening || this.cancelled) return;
+      const n = Math.min(blockSamples, samples.length - off);
+      this.pushPcm16k(samples.subarray(off, off + n));
+      off += n;
+    }
+    if (this.cancelled || !this.listening) return;
+    this.callbacks.onPlaybackEnded?.();
+  }
+
+  private async startMicMode(): Promise<void> {
+    const ctx: AudioContext =
+      this.initialContext ??
+      (this.createAudioContext
+        ? this.createAudioContext()
+        : new (window.AudioContext || (window as any).webkitAudioContext)());
+    this.ctx = ctx;
+    this.resampler = new StreamingResampler(ctx.sampleRate, TARGET_SAMPLE_RATE);
+    // Never await resume(): a context the browser refuses to start (autoplay
+    // policy, no audio device, headless) would hang startup forever instead
+    // of failing visibly.
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+
     let stream = this.initialStream;
     if (!stream) {
-      stream = await navigator.mediaDevices.getUserMedia({
+      const got = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
+      if (this.cancelled) {
+        got.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      stream = got;
       this.ownsStream = true;
     }
     this.stream = stream;
-
-    const ctx: AudioContext = this.createAudioContext
-      ? this.createAudioContext()
-      : new (window.AudioContext || (window as any).webkitAudioContext)();
-    this.ctx = ctx;
-    this.resampler = new StreamingResampler(ctx.sampleRate, TARGET_SAMPLE_RATE);
+    if (this.cancelled) return;
 
     const source = ctx.createMediaStreamSource(stream);
     this.source = source;
     this.listening = true;
     await this.attachTap(ctx, source);
+    if (this.cancelled) return;
 
-    if (ctx.state === 'suspended') {
-      try {
-        await ctx.resume();
-      } catch {
-        /* ignore; frames will start when the browser allows audio */
-      }
-    }
-
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    this.watchSuspended(ctx);
     this.loopPromise = this.runLoop();
+  }
+
+  /** Reports a context the browser keeps suspended instead of looking stuck. */
+  private watchSuspended(ctx: AudioContext): void {
+    this.suspendedTimer = window.setTimeout(() => {
+      this.suspendedTimer = null;
+      if (this.cancelled || !this.listening) return;
+      if (ctx.state !== 'running') {
+        this.reportError(
+          'The browser is not allowing audio capture to start (audio context is still suspended). Click the page, then press the mic button again.',
+        );
+      }
+    }, 1500);
+  }
+
+  private reportError(e: unknown): void {
+    if (this.errorReported || this.cancelled) return;
+    this.errorReported = true;
+    this.callbacks.onError(errMessage(e));
   }
 
   /**
    * Wires the stream into 4096-sample mono blocks. Uses an AudioWorklet (runs
    * on the audio thread, so UI work never drops audio) and falls back to a
-   * ScriptProcessorNode where AudioWorklet is unavailable (tests, old browsers).
-   * Either node's output is silence (we never write to it), so nothing is
-   * played back through the speakers; the connection to destination is what
-   * keeps the graph pulling audio.
+   * ScriptProcessorNode where AudioWorklet is unavailable (tests, old browsers)
+   * or fails to load. Either node's output is silence (we never write to it),
+   * so nothing is played back through the speakers; the connection to
+   * destination is what keeps the graph pulling audio.
    */
-  private async attachTap(ctx: AudioContext, source: MediaStreamAudioSourceNode): Promise<void> {
+  private async attachTap(ctx: AudioContext, source: AudioNode): Promise<void> {
     if (
       ctx.audioWorklet &&
       typeof AudioWorkletNode !== 'undefined' &&
@@ -330,10 +477,16 @@ export class VoiceRecorder {
       try {
         const url = URL.createObjectURL(new Blob([PCM_TAP_WORKLET], { type: 'application/javascript' }));
         try {
-          await ctx.audioWorklet.addModule(url);
+          // On a suspended context Firefox can leave addModule pending
+          // forever; give up after a moment and use the ScriptProcessor.
+          await Promise.race([
+            ctx.audioWorklet.addModule(url),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+          ]);
         } finally {
           URL.revokeObjectURL(url);
         }
+        if (this.cancelled) return;
         const node = new AudioWorkletNode(ctx, 'pcm-tap', {
           numberOfInputs: 1,
           numberOfOutputs: 1,
@@ -352,6 +505,7 @@ export class VoiceRecorder {
         /* fall back to the ScriptProcessor below */
       }
     }
+    if (this.cancelled) return;
     const processor = ctx.createScriptProcessor(4096, 1, 1);
     processor.onaudioprocess = (ev: AudioProcessingEvent) => {
       if (!this.listening) return;
@@ -414,6 +568,11 @@ export class VoiceRecorder {
     if (!this.resampler) return;
     const pcm16k = this.resampler.push(input);
     if (pcm16k.length === 0) return;
+    this.pushPcm16k(pcm16k);
+  }
+
+  /** Speech gate + utterance buffer, shared by the microphone and file emulation. */
+  private pushPcm16k(pcm16k: Float32Array) {
     // getChannelData returns a view the audio engine reuses: keep a copy.
     const copy = new Float32Array(pcm16k.length);
     copy.set(pcm16k);
@@ -583,6 +742,10 @@ export class VoiceRecorder {
   }
 
   private teardown() {
+    if (this.suspendedTimer !== null) {
+      window.clearTimeout(this.suspendedTimer);
+      this.suspendedTimer = null;
+    }
     if (this.workletNode) {
       try {
         this.workletNode.port.onmessage = null;

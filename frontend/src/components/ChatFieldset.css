@@ -485,6 +485,9 @@
 .mic-button.is-listening {
   color: var(--foreground, #eee) !important;
 }
+.mic-icon {
+  display: block;
+}
 .mic-dot {
   display: block;
   width: 12px;
@@ -558,23 +561,4 @@
 
 .build-version-backend {
   opacity: 0.85;
-}
-
-/** Voice input status line above the mic/Send row (listening / emulated-file test). */
-.voice-listening-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  color: #9aa3ae;
-  font-size: 10px;
-  line-height: 1.4;
-}
-.voice-listening-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #e5484d;
-  flex: 0 0 auto;
-  animation: mic-pulse 1.3s ease-out infinite;
 }
