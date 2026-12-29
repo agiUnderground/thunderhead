@@ -218,6 +218,45 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const showCanvas = deltaActive && deltaReady;
   // Element currently showing the session (canvas in delta mode, image else).
   const frameSurface = (): FrameSurface | null => (showCanvas ? canvasRef.current : imgRef.current);
+
+  // Wheel with cursor control: the wheel scrolls the session's screen under
+  // the pointer, not this page. Wheel notches are accumulated from pixel
+  // deltas so a trackpad's small moves add up to a notch. Native listeners
+  // are used because React's wheel listener is passive: preventDefault there
+  // would not stop the page itself from scrolling.
+  const wheelAccum = useRef({ x: 0, y: 0 });
+  useEffect(() => {
+    if (!cursorControl) {
+      wheelAccum.current = { x: 0, y: 0 };
+      return;
+    }
+    const elements = [imgRef.current, canvasRef.current].filter(
+      (el): el is FrameSurface => el !== null,
+    );
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const el = e.currentTarget as FrameSurface;
+      const r = el.getBoundingClientRect();
+      const { width, height } = surfaceSize(el);
+      if (!width || !height || r.width === 0 || r.height === 0) return;
+      const x = Math.min(width - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * width)));
+      const y = Math.min(height - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * height)));
+      // deltaMode: 0 = pixels, 1 = lines, 2 = pages; about 100 px a notch.
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1;
+      wheelAccum.current.y += e.deltaY * unit;
+      wheelAccum.current.x += e.deltaX * unit;
+      const dy = Math.trunc(wheelAccum.current.y / 100);
+      const dx = Math.trunc(wheelAccum.current.x / 100);
+      if (dy === 0 && dx === 0) return;
+      wheelAccum.current.y -= dy * 100;
+      wheelAccum.current.x -= dx * 100;
+      fetch(CONFIG.getHttpUrl(session.ip, `mouse-scroll?x=${x}&y=${y}&dy=${dy}&dx=${dx}`)).catch(
+        () => undefined,
+      );
+    };
+    elements.forEach((el) => el.addEventListener('wheel', onWheel, { passive: false }));
+    return () => elements.forEach((el) => el.removeEventListener('wheel', onWheel));
+  }, [cursorControl, session.ip]);
   const recordingStartedAtRef = useRef(0);
   const recordingNameRef = useRef<string | undefined>(undefined);
   const recordingStreamedRef = useRef(false);

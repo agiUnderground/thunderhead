@@ -79,6 +79,7 @@ func main() {
 	mux.HandleFunc("/mouse-release", mouse.MouseReleaseHandler)
 	mux.HandleFunc("/mouse-move", mouse.MouseMoveHandler)
 	mux.HandleFunc("/mouse-click", mouse.MouseClickHandler)
+	mux.HandleFunc("/mouse-scroll", mouse.MouseScrollHandler)
 	mux.HandleFunc("/llm-input", httpHandlers.LLMInputHandler)
 	mux.HandleFunc("/models", httpHandlers.ModelsHandler)
 	mux.HandleFunc("/execution-engines", httpHandlers.ExecutionEnginesHandler)

@@ -122,6 +122,61 @@ func MouseReleaseHandler(w http.ResponseWriter, r *http.Request) {
 	writeOK(w)
 }
 
+// MouseScrollHandler turns the wheel at a point of the screen: x, y (the
+// pointer is moved there first) and dy/dx in wheel notches — dy > 0 scrolls
+// down, dx > 0 scrolls right (what the session view's cursor control sends
+// from the wheel). The numbers are clamped so a runaway wheel event cannot
+// spin the wheel hundreds of clicks.
+func MouseScrollHandler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if xs, ys := q.Get("x"), q.Get("y"); xs != "" && ys != "" {
+		x, _ := strconv.Atoi(xs)
+		y, _ := strconv.Atoi(ys)
+		mouseMutex.Lock()
+		robotgo.Move(x, y)
+		mouseMutex.Unlock()
+	}
+	clamp := func(n int) int {
+		if n > 10 {
+			return 10
+		}
+		if n < -10 {
+			return -10
+		}
+		return n
+	}
+	dy := clamp(atoiDefault(q.Get("dy"), 0))
+	dx := clamp(atoiDefault(q.Get("dx"), 0))
+	mouseMutex.Lock()
+	defer mouseMutex.Unlock()
+	if dy != 0 {
+		// robotgo's Scroll: negative y is the wheel down (X11 button 5).
+		if err := robotgo.Scroll(0, -dy); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	if dx != 0 {
+		// Negative x is the wheel right (X11 button 7).
+		if err := robotgo.Scroll(-dx, 0); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	writeOK(w)
+}
+
+func atoiDefault(s string, def int) int {
+	if s == "" {
+		return def
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
 func writeOK(w http.ResponseWriter) {
 	jsonBytes, err := json.Marshal([]map[string]interface{}{{"result": "ok"}})
 	if err != nil {

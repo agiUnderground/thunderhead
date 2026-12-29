@@ -10,7 +10,8 @@ package conceptspace
 // background", "without a terminal") skips the visible way.
 
 // firefoxPrivacyPolicies is Firefox's own policy file: the telemetry, studies,
-// sponsored content and AI features turned off and locked. The policies named
+// sponsored content, new-tab widgets and AI features turned off and locked,
+// DuckDuckGo the search engine, and "restore previous session" on startup. The policies named
 // first are the documented ones; the rest are prefs set through the
 // Preferences policy (the telemetry prefs that Firefox refuses for stability
 // reasons are left to DisableTelemetry, which covers them).
@@ -56,12 +57,30 @@ const firefoxPrivacyPolicies = `{"policies":{` +
 	`"browser.newtabpage.activity-stream.showSponsoredTopSites":{"Value":false,"Status":"locked"},` +
 	`"browser.newtabpage.activity-stream.feeds.section.topstories":{"Value":false,"Status":"locked"},` +
 	`"browser.newtabpage.activity-stream.asrouter.userprefs.cfr.addons":{"Value":false,"Status":"locked"},` +
-	`"browser.newtabpage.activity-stream.asrouter.userprefs.cfr.features":{"Value":false,"Status":"locked"}` +
+	`"browser.newtabpage.activity-stream.asrouter.userprefs.cfr.features":{"Value":false,"Status":"locked"},` +
+	`"browser.startup.page":{"Value":3,"Status":"locked"},` +
+	`"browser.sessionstore.resume_from_crash":{"Value":true,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.system.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.clocks.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.focusTimer.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.lists.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.weather.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.privacy.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.crossword.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.stocks.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.recentSearches.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.horoscopes.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.travel.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.solitaire.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.wrexhamAFC.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.newtabpage.activity-stream.widgets.pictureOfTheDay.enabled":{"Value":false,"Status":"locked"}` +
 	`}}}`
 
 // chromiumPrivacyPolicies is Chromium/Chrome's own policy file: telemetry,
-// feedback, sign-in, sync, network prediction and the Privacy Sandbox and
-// generative-AI features off, with DuckDuckGo as the default search engine.
+// feedback, sign-in, sync, network prediction, new-tab suggestions and the
+// Privacy Sandbox and generative-AI features off, DuckDuckGo the default
+// search engine, and "restore last session" on startup.
 const chromiumPrivacyPolicies = `{` +
 	`"DefaultSearchProviderEnabled":true,` +
 	`"DefaultSearchProviderName":"DuckDuckGo",` +
@@ -82,6 +101,9 @@ const chromiumPrivacyPolicies = `{` +
 	`"PrivacySandboxAdMeasurementEnabled":false,` +
 	`"GenAiDefaultSettings":2,` +
 	`"NetworkPredictionOptions":2,` +
+	`"RestoreOnStartup":1,` +
+	`"NTPContentSuggestionsEnabled":false,` +
+	`"NTPCardsVisible":false,` +
 	`"DefaultBrowserSettingEnabled":false` +
 	`}`
 
@@ -141,12 +163,12 @@ func seedPrivacy(g *Graph) {
 		"action":  "act.protect-privacy",
 		"cmd":     chromiumPrivacyCmd,
 		"content": chromiumPrivacyPolicies,
-		"note":    "write Chromium's policy file: telemetry, sign-in, sync, Privacy Sandbox, generative AI and network prediction off, DuckDuckGo the default search engine",
+		"note":    "write Chromium's policy file: telemetry, sign-in, sync, Privacy Sandbox, generative AI, network prediction and new-tab suggestions off, DuckDuckGo the default search engine, and restore the last session on startup",
 	})
 	e("app.firefox", "command", RelDoneBy, 0.9, map[string]any{
 		"action":  "act.protect-privacy",
 		"cmd":     firefoxPrivacyCmd,
 		"content": firefoxPrivacyPolicies,
-		"note":    "write Firefox's policy file: telemetry, studies, sponsored content and AI features off and locked",
+		"note":    "write Firefox's policy file: telemetry, studies, sponsored content, new-tab widgets and AI features off and locked, DuckDuckGo the search engine, and restore the previous tabs and windows on startup",
 	})
 }

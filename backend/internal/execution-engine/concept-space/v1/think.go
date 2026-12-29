@@ -1679,6 +1679,13 @@ func (r *Runner) widenTerminal(ctx context.Context) *x11Window {
 	return term
 }
 
+// visibleCommandTimeout bounds how long a command typed in the terminal may
+// run. A package install on a slow connection (index update, dependencies,
+// a browser tarball) is a long job a person waits on: the screen shows the
+// elapsed seconds while it runs, and the limit is only for a command that is
+// truly stuck.
+const visibleCommandTimeout = 20 * time.Minute
+
 // exitMarkerPath is where the visible terminal's shell writes the exit code
 // of the command it just ran: the screen alone cannot tell "still working"
 // from "waiting silently", and a quiet terminal is no proof a command ended.
@@ -1807,9 +1814,15 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 			r.subtask(3, fmt.Sprintf("%s (%ds)…", what, el), true, nil)
 			r.emit(false)
 		}
-		if now.Sub(start) > 6*time.Minute {
+		if now.Sub(start) > visibleCommandTimeout {
+			// It may have finished just as the limit hit (a download that
+			// ended between two reads of the exit marker): check the thing
+			// asked for before giving up on it.
+			if done != nil && done() {
+				return true, nil
+			}
 			r.abortTerminalCommand(ctx)
-			return true, fmt.Errorf("%s did not finish within 6 minutes", what)
+			return true, fmt.Errorf("%s did not finish within %d minutes", what, int(visibleCommandTimeout/time.Minute))
 		}
 		// A command that takes minutes is fine; keys that never reached the
 		// terminal are not. A screen that did not change at all 15 s after
