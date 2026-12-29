@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	defaultFPS = 5
+	defaultFPS = 15
 	minFPS     = 1
 	maxFPS     = 30
 
@@ -70,7 +70,7 @@ func engineViewFrame(pixels bool, maxAge time.Duration) (image.Image, error) {
 
 // Handler upgrades GET /ws/video into a delta video stream.
 //
-// The stream captures the screen at ?fps=N (1..30, default 5) and sends only
+// The stream captures the screen at ?fps=N (1..30, default 15) and sends only
 // the tiles that changed since the previous frame, as binary WebSocket
 // messages (see Differ.Encode for the wire format). When nothing changed no
 // message is sent. Clients can adjust the rate mid-stream by sending

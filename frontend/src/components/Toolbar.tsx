@@ -82,7 +82,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
   onDeactivateUserAssist,
   networkUsage,
   tokenUsage,
-  selectedFps = 5,
+  selectedFps = 15,
   onFpsChange,
   deltaMode = false,
   onDeltaModeChange,

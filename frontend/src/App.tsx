@@ -897,7 +897,7 @@ const App: React.FC = () => {
                     workspaceName={activeWorkspace.name}
                     initialSessions={activeWorkspace.sessions}
                     initialTasks={activeWorkspace.tasks}
-                    initialFps={activeWorkspace.fps || 5}
+                    initialFps={activeWorkspace.fps || 15}
                     initialTokenUsage={activeWorkspace.tokenUsage || 0}
                     initialNetworkUsage={activeWorkspace.networkUsage || 0}
                     inventoryServers={inventory}

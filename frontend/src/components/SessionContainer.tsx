@@ -67,7 +67,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   onActivateUserAssist,
   onNetworkUpdate,
   inProgressTask,
-  selectedFps = 5, // Default to 5 FPS if not provided
+  selectedFps = 15, // Default to 15 FPS if not provided
   deltaMode = false,
   userAssistTaskId,
   gridSpan,

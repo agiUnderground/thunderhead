@@ -13,6 +13,7 @@
 * **No stale tiles on engine-view switch**: the delta stream bumps a generation on every (re)connect and drops frames (and in-flight JPEG decodes) from a superseded connection, so frames of the old source can no longer draw over the new one; after switching engine view off the new connection starts with a full frame, and the polled path fetches one immediately.
 
 #### Changes
+* **Default FPS is 15** everywhere a default is applied: new workspaces (Default and user-created), the fallback when a workspace's stored FPS is missing/0, the backend delta stream's `?fps` default, and the frontend fallbacks (`WorkspaceApp`, `SessionContainer`, `Toolbar`, `engineView`). A workspace's stored FPS is still what the UI shows and edits — a user's choice is remembered as before.
 * **Thunderhead**: the project is renamed from "useless-agent" (UI title, brand, login and package names; Docker image names are unchanged for now).
 * Removed the **Default engine** (the LLM-per-move engine); the **Concept space** engine is the only engine and the default selection.
 * **No tesseract / OCR in the project**: the `internal/ocr` package is deleted and tesseract/leptonica are out of the backend images. Text is read from pixels only — geometric letter forms, confirmed by the entropy validator.

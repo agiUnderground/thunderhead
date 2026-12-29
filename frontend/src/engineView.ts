@@ -33,7 +33,7 @@ export const subscribeEngineView = (l: () => void): (() => void) => {
 };
 
 /** The endpoint the session image is fetched from (relative to the host). */
-export const sessionFrameEndpoint = (base: string, fps = 2): string =>
+export const sessionFrameEndpoint = (base: string, fps = 15): string =>
   engineView
     ? `concept-space/frame?overlay=1&live=1&maxAge=${Math.max(120, Math.round(1000 / Math.max(1, fps)))}${showPixels ? '&pixels=1' : ''}&t=${Date.now()}`
     : base;

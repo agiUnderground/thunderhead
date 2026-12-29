@@ -218,7 +218,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const [networkUsage, setNetworkUsage] = useState<number>(initialNetworkUsage || 0);
   const [serverOffline, setServerOffline] = useState(false);
   const [tasksMaximized, setTasksMaximized] = useState(false);
-  const [selectedFps, setSelectedFps] = useState<number>(initialFps > 0 ? initialFps : 5);
+  const [selectedFps, setSelectedFps] = useState<number>(initialFps > 0 ? initialFps : 15);
   // Delta mode: stream only the changed screen tiles over a WebSocket
   // instead of polling full screenshots. Delta is the default; an explicit
   // "Full" choice is remembered as '0'.
@@ -1729,7 +1729,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
             } catch (error) {
               console.error(`Error streaming from ${selectedSession.ip}:`, error);
             }
-          }, 1000 / 10) as unknown as number; // 10 FPS default
+          }, 1000 / 15) as unknown as number; // 15 FPS default
 
           selectedSession.videoInterval = interval;
         }
