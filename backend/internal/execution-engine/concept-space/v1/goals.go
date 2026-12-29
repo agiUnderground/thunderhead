@@ -727,7 +727,7 @@ func (m *ConceptMemory) pruneGoalsLocked(now time.Time) {
 	}
 }
 
-var reResume = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:continue|resume|carry\s+on|keep\s+going|go\s+on|proceed|next(?:\s+step)?|do\s+the\s+next\s+(?:thing|step|task)|what(?:'s|\s+is)\s+next(?:\s+step)?|what\s+should\s+i\s+do\s+next)(?:\s+(?:please|now|where\s+i\s+left\s+off))?\s*[?.!]*\s*$`)
+var reResume = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:continue|resume|carry\s+on|keep\s+going|go\s+on|proceed|next(?:\s+step)?|do\s+the\s+next\s+(?:thing|step|task))(?:\s+(?:please|now|where\s+i\s+left\s+off))?\s*[?.!]*\s*$`)
 
 // isResumeRequest reports whether a message asks to continue what was left
 // undone ("continue", "resume", "what's next", "next step").

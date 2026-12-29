@@ -116,15 +116,19 @@ func TestResumableGoal(t *testing.T) {
 	if got := m2.ResumableGoal(g); got != nil {
 		t.Fatalf("unresolvable command resumed: %+v", got)
 	}
-	for _, text := range []string{"continue", "resume", "carry on", "keep going", "what's next?", "next step"} {
+	for _, text := range []string{"continue", "resume", "carry on", "keep going", "next step"} {
 		if !isResumeRequest(text) {
 			t.Errorf("%q should ask to resume", text)
 		}
 	}
-	for _, text := range []string{"continue reading", "open the next window", "resume the download"} {
+	for _, text := range []string{"continue reading", "open the next window", "resume the download", "what's next?", "what should I do next?"} {
 		if isResumeRequest(text) {
 			t.Errorf("%q is not a resume request", text)
 		}
+	}
+	// "what's next?" asks about the next goal instead of running it.
+	if q := parseQuestion("what's next?", "", ""); q == nil || q.Kind != "goal" || q.Query != "next" {
+		t.Errorf("what's next? question = %+v", q)
 	}
 }
 

@@ -1173,6 +1173,7 @@ func conceptForNoun(g *Graph, phrase string) string {
 // ---- roles ---------------------------------------------------------------------
 
 var (
+	reLiteralPath   = regexp.MustCompile(`(?i)\b(?:in|inside|under|at|on)\s+(?:the\s+)?((?:~/?|\.{1,2}/|/)[^\s,;]+)`)
 	reRoleSource    = regexp.MustCompile(`(?i)\bfrom\s+((?:the\s+|a\s+|an\s+)?[a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})`)
 	reRoleWith      = regexp.MustCompile(`(?i)\b(?:with|using)\s+((?:the\s+|a\s+|an\s+)?[a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})`)
 	reRoleTime      = regexp.MustCompile(`(?i)\b(in\s+\d+\s+(?:seconds?|minutes?|hours?|days?)|tomorrow(?:\s+(?:morning|afternoon|evening))?|today|tonight|later|now|every\s+(?:day|morning|evening|week|month|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|after\s+\w+|before\s+\w+)\b`)
@@ -1208,8 +1209,12 @@ func semanticRoles(g *Graph, text string, tokens []SemToken, res *Resolution) Se
 	}
 	if v, ok := params["path"].(string); ok && v != "" {
 		r.Path = v
-	} else if p := extractPath(text); p != "" {
-		r.Path = p
+	} else if res != nil && (res.ActionID == "act.create" || res.ActionID == "act.find" || res.ActionID == "act.search") {
+		r.Path = extractPath(text)
+	} else {
+		// Only a literal path ("in /tmp", "under ~/notes") is a path role:
+		// "on the file system icon" names a thing, not a place on disk.
+		r.Path = literalPathIn(text)
 	}
 	if v, ok := params["query"].(string); ok && v != "" {
 		r.Query = v
@@ -1397,7 +1402,11 @@ func semanticElements(g *Graph, f *SemanticFrame) []SemElement {
 		}
 		out = append(out, SemElement{Role: role, Text: text, ConceptID: conceptID, Importance: round(imp, 3), Durable: durable})
 	}
-	if f.Intent != nil {
+	// The resolved target and action are elements of a command (or of a
+	// question about a thing); in a statement to keep ("I prefer Firefox",
+	// "never install edge") the resolver's match is incidental and must not
+	// be remembered as what the message was about.
+	if f.Intent != nil && (f.Kind == SemCommand || f.Kind == SemFollowup || f.Kind == SemQuestion) {
 		if f.Intent.ConceptID != "" && g != nil {
 			if c, ok := g.Get(f.Intent.ConceptID); ok && c.Taskable && c.ID != "display" && c.ID != "desktop" && c.ID != "screen" {
 				add(RoleTarget, c.Name, c.ID, 0.45, false)
@@ -1779,4 +1788,12 @@ func clauseSegments(text string) []ClauseSegment {
 		expanded = append(expanded, c)
 	}
 	return expanded
+}
+
+// literalPathIn returns a path written out in the text ("/tmp", "~/notes").
+func literalPathIn(text string) string {
+	if m := reLiteralPath.FindStringSubmatch(text); m != nil {
+		return strings.TrimRight(m[1], ".,;:!?")
+	}
+	return ""
 }
