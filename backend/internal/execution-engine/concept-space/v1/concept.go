@@ -44,6 +44,8 @@ const (
 	RelProbedBy      = "probed-by"      // From is recognized on screen by the prober To
 	RelValidatedBy   = "validated-by"   // From's reading is confirmed by the validator To (Meta: granularity, args)
 	RelMeasures      = "measures"       // From measures To
+	RelCollects      = "collects"       // From collects and sends To away (telemetry, usage data, AI features)
+	RelValues        = "values"         // From holds To as a value of its own (the engine values privacy)
 )
 
 // identificationRelations are the edges evaluated as a concept's requirement

@@ -13,8 +13,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
+	"sync"
 	executionengine "thunderhead/internal/execution-engine"
+	"time"
 
 	"thunderhead/internal/llm"
 )
@@ -40,20 +41,29 @@ func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) b
 		}
 		if r.s.graph.HasPartTo(thing, CWindow) && !r.s.graph.IsA(thing, CWindow) {
 			// A program is open when its window is on screen, not when an
-			// icon or a menu entry stands for it: the instance found must be
-			// a window of it, or lie inside one (its title names it).
-			if withPart := r.instanceWithPart(ctx, thing, Plan{Target: CWindow, Scope: CWindow}); withPart == nil {
-				inside := false
-				cx, cy := inst.Rect.Center()
-				for _, w := range r.s.NewEvaluator(r.recogRef).Evaluate(ctx, CWindow, 12) {
-					if w.Identified && w.Rect.Pad(4).ContainsPoint(cx, cy) && w.Rect.Area() > inst.Rect.Area()*3 {
-						inside = true
+			// icon or a menu entry stands for it — and not when some other
+			// window merely shows the word (a terminal printing the path
+			// /opt/firefox/distribution is not Firefox). The window manager's
+			// list says which window is the program's: its title, class or
+			// instance names it, or names a kind of it.
+			open := false
+			if obs := r.recogRef; obs != nil {
+				for _, w := range x11WindowsOf(obs) {
+					if !w.app() || w.Minimized {
+						continue
+					}
+					if r.windowNamesProgram(w, thing) {
+						open = true
+						break
+					}
+					if named := programNamedBy(r.s.graph, w); named != "" && (named == thing || r.s.graph.IsA(named, thing)) {
+						open = true
 						break
 					}
 				}
-				if !inside {
-					return false
-				}
+			}
+			if !open {
+				return false
 			}
 		}
 		r.event("judge", thing, "", fmt.Sprintf("%s is on screen already (p=%.2f)", res.ConceptName, inst.Posterior))
@@ -675,6 +685,90 @@ func toolAvailable(name string) bool {
 	return cmd.Run() == nil
 }
 
+// commandWorks reports whether a command on this computer can really run:
+// some packages are only wrappers (Ubuntu's firefox is a snap stub — a shell
+// script that exits 1 with "requires the firefox snap to be installed" when
+// snapd, and /snap/bin/<name>, is not there; a container has none). A command
+// that exists but only prints that is not the program. The check reads the
+// file (a stub is a small text script, a real program is ELF): it never runs
+// the command, so finding out has no side effect (no window opens).
+func commandWorks(name string) bool {
+	if name == "" {
+		return false
+	}
+	exe, err := exec.LookPath(strings.Fields(name)[0])
+	if err != nil {
+		return false
+	}
+	f, err := os.Open(exe)
+	if err != nil {
+		return true // exists but unreadable: let the caller try it
+	}
+	defer f.Close()
+	head := make([]byte, 4096)
+	n, _ := f.Read(head)
+	head = head[:n]
+	if len(head) >= 4 && head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F' {
+		return true // a real binary
+	}
+	body := strings.ToLower(string(head))
+	if !strings.Contains(body, "snap") {
+		return true // a script, but not a snap wrapper
+	}
+	// A snap wrapper only works when the snap is installed.
+	base := filepath.Base(exe)
+	if strings.HasSuffix(base, ".wrapper") {
+		base = strings.TrimSuffix(base, ".wrapper")
+	}
+	if _, err := os.Stat("/snap/bin/" + base); err == nil {
+		return true
+	}
+	return false
+}
+
+// commandWorksCache remembers commandWorks answers for a few seconds: the
+// planner asks about the same commands many times in one pass, and each
+// answer starts a process (cached, the check costs nothing).
+var commandWorksCache struct {
+	mu   sync.Mutex
+	at   map[string]time.Time
+	good map[string]bool
+}
+
+const commandWorksTTL = 30 * time.Second
+
+// commandWorksCached is commandWorks with the short cache.
+func commandWorksCached(name string) bool {
+	key := strings.Fields(name)[0]
+	commandWorksCache.mu.Lock()
+	if t, ok := commandWorksCache.at[key]; ok && time.Since(t) < commandWorksTTL {
+		good := commandWorksCache.good[key]
+		commandWorksCache.mu.Unlock()
+		return good
+	}
+	commandWorksCache.mu.Unlock()
+	good := commandWorks(key)
+	commandWorksCache.mu.Lock()
+	if commandWorksCache.at == nil {
+		commandWorksCache.at, commandWorksCache.good = map[string]time.Time{}, map[string]bool{}
+	}
+	commandWorksCache.at[key] = time.Now()
+	commandWorksCache.good[key] = good
+	commandWorksCache.mu.Unlock()
+	return good
+}
+
+// forgetCommandWorks drops the cached answers: an install just changed what
+// the computer has.
+func forgetCommandWorks() {
+	commandWorksCache.mu.Lock()
+	commandWorksCache.at, commandWorksCache.good = nil, nil
+	commandWorksCache.mu.Unlock()
+	findAppCache.mu.Lock()
+	findAppCache.at, findAppCache.cmd, findAppCache.ok = nil, nil, nil
+	findAppCache.mu.Unlock()
+}
+
 // pickTool returns the first of the candidate tools that is installed here
 // (the knowledge says which tools can do the thing; the machine says which
 // of them it has).
@@ -821,10 +915,42 @@ func expandPath(p string) string {
 	return p
 }
 
+// findAppCache keeps findInstalledApp answers for a few seconds: the
+// planner asks about the same programs many times in one pass, and every
+// answer reads the desktop entry directories
+var findAppCache struct {
+	mu  sync.Mutex
+	at  map[string]time.Time
+	cmd map[string]string
+	ok  map[string]bool
+}
+
 // findInstalledApp probes the local machine (PATH + standard XDG .desktop
 // entries) for a program by name. Returns the executable command and true if
 // installed; otherwise ("", false). Zero LLM calls.
 func findInstalledApp(name string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return "", false
+	}
+	findAppCache.mu.Lock()
+	if at, has := findAppCache.at[key]; has && time.Since(at) < 20*time.Second {
+		c, o := findAppCache.cmd[key], findAppCache.ok[key]
+		findAppCache.mu.Unlock()
+		return c, o
+	}
+	findAppCache.mu.Unlock()
+	cmd, ok := findInstalledAppUncached(name)
+	findAppCache.mu.Lock()
+	if findAppCache.at == nil {
+		findAppCache.at, findAppCache.cmd, findAppCache.ok = map[string]time.Time{}, map[string]string{}, map[string]bool{}
+	}
+	findAppCache.at[key], findAppCache.cmd[key], findAppCache.ok[key] = time.Now(), cmd, ok
+	findAppCache.mu.Unlock()
+	return cmd, ok
+}
+
+func findInstalledAppUncached(name string) (string, bool) {
 	raw := strings.TrimSpace(name)
 	if raw == "" {
 		return "", false
@@ -957,16 +1083,16 @@ func (r *Runner) anyCommandInstalled(conceptID string) bool {
 	cmds := r.commandsFor(&Resolution{ConceptID: conceptID, ActOn: conceptID, ActionID: "act.open"}, Plan{Command: true})
 	for _, c := range cmds {
 		fields := strings.Fields(c)
-		if len(fields) > 0 && toolAvailable(fields[0]) {
+		if len(fields) > 0 && !strings.HasPrefix(fields[0], "{") && commandWorksCached(fields[0]) {
 			return true
 		}
 	}
 	if c, ok := r.s.graph.Get(conceptID); ok {
-		if _, found := findInstalledApp(c.Name); found {
+		if cmd, found := findInstalledApp(c.Name); found && commandWorksCached(commandBinary(cmd)) {
 			return true
 		}
 		for _, a := range c.Aliases {
-			if _, found := findInstalledApp(a); found {
+			if cmd, found := findInstalledApp(a); found && commandWorksCached(commandBinary(cmd)) {
 				return true
 			}
 		}
@@ -1353,6 +1479,7 @@ func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
 // installProgram puts a program on the computer with the package manager
 // when it is not there, and confirms that its command exists afterwards.
 func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn string) error {
+	defer r.closeVisibleTerminal(ctx)
 	if r.anyCommandInstalled(actOn) {
 		cmd := launchPackage(r, actOn)
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is installed already (%s)", res.ConceptName, cmd))
@@ -1374,15 +1501,15 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		r.event("act", actOn, "", fmt.Sprintf("install with: %s", cmd))
 		r.s.Memory().RecordAction(actOn, res.ConceptName, "install: "+cmd)
 		r.subtask(3, fmt.Sprintf("Installing %s: %s", res.ConceptName, cmd), true, nil)
-		err = r.runSyncWithProgress(ctx, cmd, "installing "+res.ConceptName)
-		// A fresh container ships with an empty package index: the package
-		// manager answers "Unable to locate package" (or "no installation
-		// candidate"), which is not "this program does not exist" — the
-		// index is refreshed (the concept space's own act.update) and the
-		// install is tried once more.
-		if err != nil && looksLikeMissingIndex(err.Error()) && r.updatePackageIndex(ctx) {
-			r.event("act", actOn, "", "the package index was empty or stale: retrying after updating it")
-			err = r.runSyncWithProgress(ctx, cmd, "installing "+res.ConceptName)
+		installed := func() bool { return r.anyCommandInstalled(actOn) }
+		err = r.runInstall(ctx, cmd, "installing "+res.ConceptName, installed)
+		// A fresh container ships with an empty package index: every package
+		// is "not available" until the index is refreshed — the person's
+		// way is to update the packages first (the concept space's own
+		// act.update), then try the install once more.
+		if err != nil && r.updatePackageIndex(ctx) {
+			r.event("act", actOn, "", "the package index was refreshed: retrying the install once more")
+			err = r.runInstall(ctx, cmd, "installing "+res.ConceptName, installed)
 		}
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("%s: %v", cmd, err))
@@ -1390,6 +1517,9 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		}
 		sleepCtx(ctx, 500*time.Millisecond)
 		if r.anyCommandInstalled(actOn) {
+			// A freshly installed program that sends data home is hardened
+			// before it is ever opened.
+			r.protectPrivacy(ctx, actOn)
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s installed (%s)", res.ConceptName, cmd))
 		}
 		notes = append(notes, fmt.Sprintf("%s ran but %s is still not installed", cmd, res.ConceptName))
@@ -1398,6 +1528,359 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		notes = append(notes, "no way to install it is known for this computer")
 	}
 	return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", res.ConceptName, strings.Join(notes, "; ")))
+}
+
+// behindTheScenes reports whether the request explicitly asks to work without
+// showing it: the human-observer filter (do it the way a person would — a
+// terminal opened, the command typed in it, the terminal closed after) is
+// skipped then, and the command runs on the host directly.
+func behindTheScenes(request string) bool {
+	l := strings.ToLower(request)
+	for _, s := range []string{
+		"in the background", "in background", "behind the scenes", "without a terminal", "no terminal",
+		"without showing", "without opening", "silently", "no windows", "no gui", "headless",
+		"directly", "as fast as possible", "efficiently", "without any ui",
+	} {
+		if strings.Contains(l, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// visibleTerminal is a terminal window on screen now (a light look: the
+// window manager's list is enough).
+func (r *Runner) visibleTerminal(ctx context.Context) *x11Window {
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return nil
+	}
+	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
+		if !w.Minimized && w.Width > 80 && w.Height > 60 {
+			return &w
+		}
+	}
+	return nil
+}
+
+// openTerminal starts a terminal program (its own command) and waits for its
+// window: a person opens a terminal first.
+func (r *Runner) openTerminal(ctx context.Context) bool {
+	cmds := r.commandsFor(&Resolution{ConceptID: "desktop.terminal", ActOn: "desktop.terminal", ActionID: "act.open"}, Plan{Command: true})
+	for _, c := range cmds {
+		if strings.Contains(c, "{") {
+			continue
+		}
+		r.event("act", "desktop.terminal", "", "open a terminal for the command: "+c)
+		if err := r.deps.Actuator.Run(ctx, c); err != nil {
+			continue
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if r.visibleTerminal(ctx) != nil {
+				return true
+			}
+			sleepCtx(ctx, 300*time.Millisecond)
+		}
+	}
+	return false
+}
+
+// regionDiffRatio is the share of sampled pixels of a rect that differ
+// between two frames — a deterministic grid, so a blinking cursor (a few
+// pixels) is nearly nothing and a screen of new text is a lot.
+func regionDiffRatio(a, b *Observation, r Rect) float64 {
+	if a == nil || b == nil || a.W != b.W || a.H != b.H {
+		return 0
+	}
+	r = r.Clamp(a.W, a.H)
+	if r.Area() == 0 {
+		return 0
+	}
+	step := max(2, min(r.W(), r.H())/40)
+	changed, n := 0, 0
+	for y := r.Y0; y < r.Y1; y += step {
+		for x := r.X0; x < r.X1; x += step {
+			n++
+			if dist(a.Pix[y*a.W+x], b.Pix[y*b.W+x]) > 40 {
+				changed++
+			}
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return float64(changed) / float64(n)
+}
+
+// readTerminalSaid reads the text a terminal shows (its lines, with the
+// geometric letter reader): what a command printed is on the screen.
+func readTerminalSaid(obs *Observation, r Rect) string {
+	if obs == nil {
+		return ""
+	}
+	r = r.Clamp(obs.W, obs.H)
+	if r.W() < 40 || r.H() < 20 {
+		return ""
+	}
+	px := &Pixels{obs: obs, prober: "desktop.output"}
+	bg := lineBackground(px, r)
+	bands := textBands(px, r, bg)
+	if len(bands) == 0 {
+		return ""
+	}
+	if len(bands) > 6 {
+		bands = bands[len(bands)-6:] // the last lines: the result is at the bottom
+	}
+	var lines []string
+	for _, b := range bands {
+		if rd := readLine(px, b, nil); strings.TrimSpace(rd.Text) != "" {
+			lines = append(lines, strings.TrimSpace(rd.Text))
+		}
+	}
+	return strings.Join(lines, " ")
+}
+
+// widenTerminal makes the terminal wide enough that a command line fits
+// without wrapping — what a person does before typing a long command: pull
+// the window wider and maximize it (a double-click on its title bar does
+// that on xfwm4 and kwin; nothing else is clicked, so a window button is
+// never hit by mistake). It returns the terminal's window afterwards.
+func (r *Runner) widenTerminal(ctx context.Context) *x11Window {
+	term := r.visibleTerminal(ctx)
+	if term == nil || r.deps.Actuator == nil {
+		return term
+	}
+	obs := r.recogRef
+	if obs == nil || obs.W == 0 {
+		obs = r.observe(ctx, false)
+	}
+	if obs == nil {
+		return term
+	}
+	tr := term.rect()
+	if term.Maximized || tr.W() >= obs.W*9/10 {
+		return term // already wide: most command lines fit
+	}
+	// The title bar is the top band of the frame (the window manager's own
+	// frame, which the window list already includes), clear of the buttons
+	// at the right and the icon at the left.
+	ty := tr.Y0 + max(8, min(14, tr.H()/24))
+	if ty >= tr.Y1-4 {
+		return term
+	}
+	cx := tr.X0 + tr.W()/2
+	r.event("act", "desktop.terminal", "", fmt.Sprintf("widen the terminal (double-click its title bar at (%d,%d)) so a command fits on one line", cx, ty))
+	_ = r.deps.Actuator.DoubleClick(ctx, cx, ty)
+	sleepCtx(ctx, 500*time.Millisecond)
+	if cur := r.visibleTerminal(ctx); cur != nil {
+		return cur
+	}
+	return term
+}
+
+// exitMarkerPath is where the visible terminal's shell writes the exit code
+// of the command it just ran: the screen alone cannot tell "still working"
+// from "waiting silently", and a quiet terminal is no proof a command ended.
+func exitMarkerPath() string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf(".thunderhead-exit-%d-%d", os.Getpid(), time.Now().UnixNano()))
+}
+
+// readExitMarker reads the exit code the shell wrote when the command ended.
+func readExitMarker(path string) (int, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// saidSuffix appends what the terminal shows after a colon, when it shows
+// anything readable at all.
+func saidSuffix(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	return ": " + s
+}
+
+// runVisible runs a command the way a person would: in a terminal window on
+// the desktop (opening one if there is none), typed at its prompt and watched
+// on the screen — not as a hidden subprocess. The shell writes the command's
+// exit code to a small file when it ends: that is what says the command
+// finished (a quiet screen is not proof — a long install waits silently
+// between downloads). done, when given, is what says the thing asked for
+// actually happened; a command that ends with success but leaves it undone is
+// reported as a failure with what the terminal showed. A terminal this runner
+// opened stays open for the next visible command and is closed (typing exit)
+// by closeVisibleTerminal. It reports whether the command ran this way; false
+// means there is no terminal to use and the caller runs it on the host.
+func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() bool) (bool, error) {
+	if r.deps.Windows == nil || r.deps.Actuator == nil {
+		return false, nil
+	}
+	term := r.visibleTerminal(ctx)
+	if term == nil {
+		if !r.openTerminal(ctx) {
+			return false, nil
+		}
+		term = r.visibleTerminal(ctx)
+		if term == nil {
+			return false, nil
+		}
+		r.termOwned = true
+	}
+	// A person about to type a long command makes the terminal wider first:
+	// the command then sits on one line instead of wrapping.
+	if wide := r.widenTerminal(ctx); wide != nil {
+		term = wide
+	}
+	r.event("act", "desktop.terminal", "x11.windows", fmt.Sprintf("%s in the terminal: %s", what, cmd))
+	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
+	// The command's output is the engine's own doing: while it runs (and
+	// for a moment after), a screen that keeps changing is not a dialog
+	// that appeared — the dialog guard must leave the terminal alone.
+	r.lastActionAt = time.Now()
+	defer func() { r.lastActionAt = time.Now() }()
+	tr := term.rect()
+	tx, ty := tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10)
+	_ = r.deps.Actuator.Click(ctx, tx, ty)
+	sleepCtx(ctx, 200*time.Millisecond)
+	before := r.observe(ctx, false)
+	marker := exitMarkerPath()
+	_ = os.Remove(marker)
+	defer os.Remove(marker)
+	// The person sees the command typed at the prompt; the small echo of its
+	// exit status on the same line is what the wait reads.
+	line := fmt.Sprintf("%s; echo $? > %s", cmd, marker)
+	if err := r.deps.Actuator.TypeText(ctx, line); err != nil {
+		return true, err
+	}
+	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+		return true, err
+	}
+	start := time.Now()
+	lastTick := start
+	for {
+		if ctx.Err() != nil {
+			r.abortTerminalCommand(ctx)
+			return true, ctx.Err()
+		}
+		if code, ok := readExitMarker(marker); ok {
+			if code == 0 {
+				if done == nil || done() {
+					return true, nil
+				}
+				// The command succeeded but what was asked for is not there
+				// yet: give the system a moment, then check once more.
+				sleepCtx(ctx, 1500*time.Millisecond)
+				if done() {
+					return true, nil
+				}
+				said := ""
+				if cur := r.observe(ctx, false); cur != nil {
+					said = readTerminalSaid(cur, term.rect())
+				}
+				return true, fmt.Errorf("%s finished without doing it%s", what, saidSuffix(said))
+			}
+			said := ""
+			if cur := r.observe(ctx, false); cur != nil {
+				said = readTerminalSaid(cur, term.rect())
+			}
+			return true, fmt.Errorf("%s failed (exit %d)%s", what, code, saidSuffix(said))
+		}
+		now := time.Now()
+		r.lastActionAt = now // the terminal's output is this command's own
+		if now.Sub(lastTick) >= 5*time.Second {
+			lastTick = now
+			el := int(now.Sub(start).Seconds())
+			r.event("act", "desktop.terminal", "", fmt.Sprintf("%s: still running (%ds)…", what, el))
+			r.subtask(3, fmt.Sprintf("%s (%ds)…", what, el), true, nil)
+			r.emit(false)
+		}
+		if now.Sub(start) > 6*time.Minute {
+			r.abortTerminalCommand(ctx)
+			return true, fmt.Errorf("%s did not finish within 6 minutes", what)
+		}
+		// A command that takes minutes is fine; keys that never reached the
+		// terminal are not. A screen that did not change at all 15 s after
+		// typing means the command never appeared: stop instead of waiting
+		// out the whole timeout.
+		if now.Sub(start) > 15*time.Second && before != nil && now.Sub(lastTick) < 2*time.Second {
+			if cur := r.observe(ctx, false); cur != nil && regionDiffRatio(cur, before, term.rect()) < 0.005 {
+				return true, fmt.Errorf("%s: the command did not appear in the terminal (the typing went elsewhere)", what)
+			}
+		}
+		sleepCtx(ctx, 300*time.Millisecond)
+	}
+}
+
+// abortTerminalCommand interrupts whatever is running in the terminal (Ctrl+C)
+// so a timed-out command does not keep going behind the next one.
+func (r *Runner) abortTerminalCommand(ctx context.Context) {
+	if r.deps.Actuator == nil {
+		return
+	}
+	if ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	term := r.visibleTerminal(ctx)
+	if term == nil {
+		return
+	}
+	tr := term.rect()
+	_ = r.deps.Actuator.Click(ctx, tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10))
+	_ = r.deps.Actuator.TapKey(ctx, "c", []string{"ctrl"})
+	sleepCtx(ctx, 200*time.Millisecond)
+}
+
+// closeVisibleTerminal closes the terminal window this runner opened for its
+// visible commands: a person closes it when done (typing exit). A terminal
+// that was already on the desktop before is left as it was.
+func (r *Runner) closeVisibleTerminal(ctx context.Context) {
+	if !r.termOwned || r.deps.Actuator == nil {
+		return
+	}
+	r.termOwned = false
+	if ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	term := r.visibleTerminal(ctx)
+	if term == nil {
+		return
+	}
+	tr := term.rect()
+	r.event("act", "desktop.terminal", "", "close the terminal when done (exit)")
+	_ = r.deps.Actuator.Click(ctx, tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10))
+	sleepCtx(ctx, 150*time.Millisecond)
+	_ = r.deps.Actuator.TypeText(ctx, "exit")
+	_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+	sleepCtx(ctx, 400*time.Millisecond)
+}
+
+// runInstall runs an install (or index-update) command: a person would do it
+// in a terminal, visibly — so it is typed there when the human-observer
+// filter is on (the default), and run on the host only when the request
+// asked for it, or when no terminal can be had.
+func (r *Runner) runInstall(ctx context.Context, cmd, what string, done func() bool) error {
+	if !r.deps.BehindTheScenes {
+		if ran, err := r.runVisible(ctx, cmd, what, done); ran {
+			forgetCommandWorks()
+			return err
+		}
+	}
+	err := r.runSyncWithProgress(ctx, cmd, what)
+	forgetCommandWorks()
+	return err
 }
 
 // runSyncWithProgress runs a command that may take a while (a package
@@ -1448,7 +1931,7 @@ func (r *Runner) updatePackageIndex(ctx context.Context) bool {
 			continue
 		}
 		r.event("act", "act.update", "", "refresh the package index: "+cmd)
-		if err := r.deps.Actuator.RunSync(ctx, cmd); err == nil {
+		if err := r.runInstall(ctx, cmd, "updating the package index", nil); err == nil {
 			return true
 		}
 	}

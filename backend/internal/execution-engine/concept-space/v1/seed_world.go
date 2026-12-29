@@ -343,6 +343,24 @@ func seedTheWorld(g *Graph) {
 		}
 	}
 
+	// A distribution's "firefox" package can be only a wrapper: Ubuntu's is a
+	// snap stub that cannot run without snapd (a container has none) and
+	// exits with "requires the firefox snap to be installed". The program's
+	// own release archive is the way that really puts it on the computer:
+	// the runtime libraries it needs from the package manager, its archive
+	// downloaded, unpacked into /opt and the binary linked into PATH.
+	// Slower and less likely than the package manager, so it is tried after it.
+	const firefoxRelease = "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
+	e("app.firefox", "command", RelDoneBy, 0.1, map[string]any{
+		"action": "act.install",
+		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends " +
+			"libasound2t64 libdbus-glib-1-2 libgtk-3-0t64 libx11-xcb1 libxtst6 libxrandr2 libxcomposite1 " +
+			"libxdamage1 libxfixes3 libxcb-shm0 libxcb-xinput0 libxcb-icccm4 libxcb-image0 libxcb-render-util0 " +
+			"libxcb-shape0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon-x11-0 && {downloader} -fsSL -o /tmp/firefox.tar.xz '" + firefoxRelease + "' && " +
+			"tar -xJf /tmp/firefox.tar.xz -C /opt && ln -sf /opt/firefox/firefox /usr/local/bin/firefox",
+		"note": "the program's own release archive: downloaded, unpacked into /opt and linked into PATH (the distribution's package may be only a snap wrapper)",
+	})
+
 	// ---- Files and formats -----------------------------------------------------
 	formats := []struct{ id, name, alias, shownBy string }{
 		{"file.text", "text file", "text file,txt,plain text,document,note,readme", "desktop.text-editor"},

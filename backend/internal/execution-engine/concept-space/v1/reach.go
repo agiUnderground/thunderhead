@@ -437,11 +437,13 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 						name = strings.ToLower(shortName(cc.ID))
 					}
 				}
-				c.installed = name != "" && toolAvailable(name)
+				c.installed = name != "" && commandWorksCached(name)
 			case strings.HasPrefix(first, "{"):
 				c.installed = true // template resolved later by fillCommand ({installer}, {downloader}, …)
 			case first != "":
-				c.installed = toolAvailable(first)
+				// A command that exists but cannot run (a snap stub for a
+				// program that needs snapd) is not the program installed.
+				c.installed = commandWorksCached(first)
 			}
 			cands = append(cands, c)
 		}

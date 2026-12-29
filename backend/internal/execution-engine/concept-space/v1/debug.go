@@ -15,8 +15,8 @@ import (
 	"strings"
 	"sync"
 
-	"time"
 	config "thunderhead/internal/config"
+	"time"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -181,7 +181,9 @@ func (a *steppingActuator) TypeText(ctx context.Context, text string) error {
 	if err := a.before("type " + quoteText(text)); err != nil {
 		return err
 	}
-	return a.Actuator.TypeText(ctx, text)
+	err := a.Actuator.TypeText(ctx, text)
+	a.r.lastActionAt = time.Now() // a long typing is still the engine's own change
+	return err
 }
 
 func (a *steppingActuator) TapKey(ctx context.Context, key string, mods []string) error {
@@ -1282,6 +1284,19 @@ func (r *Runner) guardDialog() error {
 	}
 	if r.plan.Target != "" && r.s.graph.IsA(r.plan.Target, "desktop.dialog") {
 		return nil // the way acts on a dialog it opens itself
+	}
+	// A terminal's screen changes as the command in it prints: a command is
+	// running there (ours, or the person's), not a strange dialog appearing.
+	if r.s.graph != nil {
+		cx, cy := box.Center()
+		for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
+			if w.Minimized {
+				continue
+			}
+			if w.rect().Pad(obs.W/16).ContainsPoint(cx, cy) {
+				return nil
+			}
+		}
 	}
 	r.event("guard", "desktop.dialog", "", fmt.Sprintf("something appeared on screen since the last step (%d of %d sentinel cells changed, at %v): dismissing it with Escape, nothing of it is clicked", changed, total, box))
 	_ = r.raw.TapKey(r.ctx, "esc", nil)

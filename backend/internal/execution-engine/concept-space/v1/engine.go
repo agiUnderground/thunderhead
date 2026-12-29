@@ -211,7 +211,13 @@ func (r *Runner) steerByAssist(ctx context.Context) (bool, error) {
 	rd.Context = msg
 	rd.Actuator = r.raw
 	nr := NewRunner(rd)
-	return true, nr.Run(ctx)
+	if err := nr.Run(ctx); err != nil {
+		return true, err
+	}
+	if nep := nr.Episode(); nep != nil && nep.Outcome != "" && nep.Outcome != executionengine.StatusCompleted {
+		return true, fmt.Errorf("%s", nep.Summary)
+	}
+	return true, nil
 }
 
 // wantsAnother reports whether the request asks for one more of a thing that
@@ -268,17 +274,18 @@ func runOne(ctx context.Context, task *executionengine.Task, deps *executionengi
 // (what a user-assist follow-up during the clause is about).
 func runOneInContext(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string) (*Resolution, error) {
 	r := NewRunner(RunnerDeps{
-		Space:          s,
-		TaskID:         task.ID,
-		Request:        request,
-		Context:        contextOf,
-		PreferTerminal: inTerminal,
-		Reporter:       deps.Reporter,
-		LLM:            deps.LLM,
-		Provider:       task.Provider,
-		Model:          task.Model,
-		Thinking:       task.ThinkingLevel,
-		Capture:        deps.Session.CaptureScreenshot,
+		Space:           s,
+		TaskID:          task.ID,
+		Request:         request,
+		Context:         contextOf,
+		PreferTerminal:  inTerminal,
+		BehindTheScenes: behindTheScenes(contextOf),
+		Reporter:        deps.Reporter,
+		LLM:             deps.LLM,
+		Provider:        task.Provider,
+		Model:           task.Model,
+		Thinking:        task.ThinkingLevel,
+		Capture:         deps.Session.CaptureScreenshot,
 		// The cursor as the X server reports it (not a library's memory of
 		// where it meant to put it).
 		Cursor: HostCursor,
@@ -294,6 +301,12 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 	})
 	if err := r.Run(ctx); err != nil {
 		return r.Episode().Target, err
+	}
+	// A task can end "broken" without an error return (the outcome is in the
+	// episode): a step that did not do what it was asked must not look done
+	// to the task that called it.
+	if ep := r.Episode(); ep != nil && ep.Outcome != "" && ep.Outcome != executionengine.StatusCompleted {
+		return ep.Target, fmt.Errorf("%s", ep.Summary)
 	}
 	return r.Episode().Target, nil
 }
@@ -553,14 +566,15 @@ type RunnerDeps struct {
 	Model    string
 	Thinking string
 
-	Capture        func(ctx context.Context) (image.Image, error)
-	Cursor         func() (image.Point, bool)
-	Windows        func(ctx context.Context) (string, error)
-	Actuator       Actuator
-	MaxTime        time.Duration // the time budget of a task: rounds of trying stop here
-	NoSentinel     bool          // do not start background entropy probing (tests)
-	PreferTerminal bool          // run commands inside a terminal window when one is there (the request opened one for it)
-	Context        string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
+	Capture         func(ctx context.Context) (image.Image, error)
+	Cursor          func() (image.Point, bool)
+	Windows         func(ctx context.Context) (string, error)
+	Actuator        Actuator
+	MaxTime         time.Duration // the time budget of a task: rounds of trying stop here
+	NoSentinel      bool          // do not start background entropy probing (tests)
+	PreferTerminal  bool          // run commands inside a terminal window when one is there (the request opened one for it)
+	BehindTheScenes bool          // the request asked to work without showing it (in the background): skip the human-observer filter
+	Context         string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
 
 	PollBase          time.Duration        // first poll interval while verifying
 	PollMax           time.Duration        // largest poll interval
@@ -573,34 +587,36 @@ type RunnerDeps struct {
 
 // Runner drives one episode: resolve, observe, recognize, act, verify, learn.
 type Runner struct {
-	deps            RunnerDeps
-	ctx             context.Context // the task's context (steps wait on it)
-	lastDialogCheck time.Time       // the dialog guard looks at most every 1.5 s
-	lastActionAt    time.Time       // the engine's last action (screen changes right after it are expected)
-	s               *Space
-	ep              *Episode
-	seq             int
-	lastEmit        time.Time
-	failed          []Rect       // instances that already failed (skipped by later attempts)
-	recogRef        *Observation // frame the recognition of the current attempt used
-	rep             *Instance    // representative instance (icon/launcher) the current way acts on
-	lastLightAt     time.Time    // capture time of the last frame used by a light observation
-	bestChain       []*ChainItem
-	bestPost        float64
-	bestReason      string
-	before          []*Instance     // windows identified before the action of the current attempt
-	seen            []*Instance     // everything identified on the last full observation (the on-screen summary is a capped view of it)
-	raw             Actuator        // the actuator under the stepping guard (the guard itself uses it)
-	produced        map[string]bool // things already brought on screen by reaching for them
-	reached         map[string]bool // ways whose missing piece was already reached for once
-	plan            Plan            // the way of the current attempt
-	categoryTried   map[Rect]bool   // menu categories already opened for a representative (one try each)
-	parkedAt        image.Point     // where the pointer waits between actions (a quiet spot)
-	lastActed       Rect            // the thing last acted on: the pointer waits near it
-	typedRef        *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
-	actRef          *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
-	typedRect       Rect            // the terminal the command was typed in
-	x11Before       []x11Window     // the window manager's windows before the action of the current attempt
+	deps                   RunnerDeps
+	ctx                    context.Context // the task's context (steps wait on it)
+	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
+	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)
+	s                      *Space
+	ep                     *Episode
+	seq                    int
+	lastEmit               time.Time
+	failed                 []Rect       // instances that already failed (skipped by later attempts)
+	recogRef               *Observation // frame the recognition of the current attempt used
+	rep                    *Instance    // representative instance (icon/launcher) the current way acts on
+	lastLightAt            time.Time    // capture time of the last frame used by a light observation
+	bestChain              []*ChainItem
+	bestPost               float64
+	bestReason             string
+	before                 []*Instance     // windows identified before the action of the current attempt
+	seen                   []*Instance     // everything identified on the last full observation (the on-screen summary is a capped view of it)
+	raw                    Actuator        // the actuator under the stepping guard (the guard itself uses it)
+	produced               map[string]bool // things already brought on screen by reaching for them
+	reached                map[string]bool // ways whose missing piece was already reached for once
+	plan                   Plan            // the way of the current attempt
+	categoryTried          map[Rect]bool   // menu categories already opened for a representative (one try each)
+	parkedAt               image.Point     // where the pointer waits between actions (a quiet spot)
+	lastActed              Rect            // the thing last acted on: the pointer waits near it
+	typedRef               *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
+	actRef                 *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
+	typedRect              Rect            // the terminal the command was typed in
+	x11Before              []x11Window     // the window manager's windows before the action of the current attempt
+	termOwned              bool            // a terminal window this runner opened for visible commands: closed when done
+	lastSessionDialogCheck time.Time       // the session-dialog check runs at most once a second
 }
 
 // NewRunner creates a runner for one task.
@@ -741,6 +757,14 @@ func (r *Runner) Run(ctx context.Context) error {
 	// package manager puts it on the computer; it is then there to be opened.
 	if res.ActionID == "act.install" && r.s.graph.IsA(actOn, "program") {
 		return r.installProgram(ctx, res, actOn)
+	}
+	// Privacy: before a program that collects data (telemetry, AI features)
+	// is opened, what it sends home is turned off — the concept space knows
+	// the program's own way to do it. (A program that is not installed yet
+	// is hardened by the install, right after it lands.)
+	if res.ActionID == "act.open" && r.s.graph.IsA(actOn, "program") && actOn != "program" && r.anyCommandInstalled(actOn) {
+		r.protectPrivacy(ctx, actOn)
+		r.closeVisibleTerminal(ctx)
 	}
 	// Opening several instances ("open 3 calculators"): one after the other,
 	// each placed where it can be seen.
@@ -906,6 +930,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				nr.deps.Request, nr.deps.Context = st.request, st.request
 				if err := nr.Run(ctx); err != nil {
 					return r.fail(ctx, fmt.Sprintf("%s needs %s first, and that step did not succeed: %v", goal, st.request, err))
+				}
+				if nep := nr.Episode(); nep != nil && nep.Outcome != "" && nep.Outcome != executionengine.StatusCompleted {
+					return r.fail(ctx, fmt.Sprintf("%s needs %s first, and that step did not succeed: %s", goal, st.request, nep.Summary))
 				}
 				sleepCtx(ctx, 300*time.Millisecond)
 			}
@@ -1410,31 +1437,32 @@ func (r *Runner) usablePlans(all []Plan, res *Resolution, actOn string) []Plan {
 		}
 		out = append(out, p)
 	}
-	// A command that is installed here needs nothing found on screen first,
-	// so it leads over ways that still depend on a menu entry, a terminal or
-	// a run dialog appearing — but not over a way whose thing is already
-	// there: an icon on the desktop is opened directly, command as fallback.
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i].Command, out[j].Command
-		if a == b {
+	// A way that runs the program's own installed command needs nothing
+	// found on screen first, so it leads over everything that still depends
+	// on a menu, a launcher, an application finder or a dialog appearing —
+	// it is the way that works the same on any desktop. When no command is
+	// installed the ways that act on what is visible keep their order.
+	isDirectCommand := func(p Plan) bool {
+		if !p.Command || p.Target != "" {
 			return false
 		}
-		cmd, other := out[i], out[j]
-		if !a {
-			cmd, other = out[j], out[i]
+		for _, c := range r.commandsFor(res, p) {
+			f := strings.Fields(c)
+			if len(f) > 0 && !strings.HasPrefix(f[0], "{") && commandWorksCached(f[0]) {
+				return true
+			}
 		}
-		if len(r.commandsFor(res, cmd)) == 0 {
-			return false
+		return false
+	}
+	var direct, rest []Plan
+	for _, p := range out {
+		if isDirectCommand(p) {
+			direct = append(direct, p)
+		} else {
+			rest = append(rest, p)
 		}
-		req := other.Requires
-		if req == "" {
-			req = other.Target // a way that acts on something must find it first
-		}
-		if req == "" || req == res.ConceptID || req == actOn || r.onScreen(req) {
-			return false // the other way needs nothing found first: keep order
-		}
-		return a // the command leads; otherwise it stays behind
-	})
+	}
+	out = append(direct, rest...)
 	return out
 }
 

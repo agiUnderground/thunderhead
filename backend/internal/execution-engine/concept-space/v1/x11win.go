@@ -340,7 +340,14 @@ func sessionDialogIn(ws []x11Window) (x11Window, bool) {
 // dismissSessionDialog closes the session's modal dialog with Escape (its
 // Cancel) when one is on screen; it reports whether one was there.
 func (r *Runner) dismissSessionDialog(ctx context.Context) bool {
-	obs := r.observe(ctx, true)
+	// The window manager's list says whether a session dialog is open: no
+	// full look (all probers over the whole screen) is needed for it, and it
+	// is checked at most once a second (it is called before every action).
+	if time.Since(r.lastSessionDialogCheck) < time.Second {
+		return false
+	}
+	r.lastSessionDialogCheck = time.Now()
+	obs := r.observe(ctx, false)
 	if obs == nil {
 		return false
 	}
@@ -351,7 +358,7 @@ func (r *Runner) dismissSessionDialog(ctx context.Context) bool {
 	r.event("guard", "desktop.dialog", "x11.windows", fmt.Sprintf("the session's dialog is open at %v (%s): closed with Escape — it would swallow every action", w.rect(), w.Class))
 	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
 	sleepCtx(ctx, 600*time.Millisecond)
-	if again := r.observe(ctx, true); again != nil {
+	if again := r.observe(ctx, false); again != nil {
 		if _, still := sessionDialog(again); still {
 			r.event("guard", "desktop.dialog", "", "the session's dialog is still open after Escape")
 			return true
