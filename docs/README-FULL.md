@@ -1,150 +1,278 @@
-# useless-agent — Full Documentation
+# Thunderhead — Full Documentation
 
-**Why is it interesting?**  
+**Thunderhead** (formerly *useless-agent*) is an autonomous computer-use agent for `Linux + X11` that tries to move away from the idea that reasoning is only possible through LLMs. Its engine reasons with entropy, probability and a concept space built from raw pixels; it falls back to an LLM only for knowledge about concepts it does not have yet, or when it has a hard time understanding something. You give it a task in the web UI; it looks at the screen, acts on the desktop, verifies the result and asks for help only when it cannot resolve something.
 
-* Uses text-only LLMs.  
-* ~~Cheap: I spent about $4.57 playing with it for about 7 evenings.~~ only if you use cheap models.
-* ~~Single binary.~~ *(not happening anytime soon)*  
-* Easy to use: run the binary and copy the IP address.  
+**Why is it interesting?**
+
+* **Reasons without an LLM in the loop**: entropy, probability and a concept space drive recognition, planning and verification; an LLM is only a fallback for knowledge the engine lacks.
+* Reads the screen from raw pixels through a probabilistic **concept space** (geometric primitives, entropy, probers): no OCR, no Tesseract, no window-manager hints, no per-application integration.
+* When it does consult a model, a text-only LLM is enough — no vision model needed.
+* Runs on a headless `Linux + X11` display — Xvfb plus any desktop environment or window manager.
+* Full web UI: workspaces, multi-session, user-assist, inventory, disposable containers, session recording, kill switch, engine view.
 * No telemetry, no bullshit.
-* IPv4 & IPv6
+* IPv4 & IPv6.
 
-**:star: Would you like me to work more on this project? Please consider giving this repository a star!**  
+> [!NOTE]
+> It is super slow. Right now, speed is not a priority. If your only problem is speed, you have already won the agents game.
 
-> [!NOTE]  
-> It is super slow. Right now, speed is not a priority. If your only problem is speed, you have already won the agents game.  
+**Environment:** `Linux + X11` only. Any desktop environment or window manager on an X11 display works (a headless Xvfb display too).
 
-Currently supported llm providers:
-* `DeepSeek` (`deepseek`)
-* `Z.AI` (`zai`)
-* `Google Gemini` (`gemini`)
-* `OpenAI` (`openai`)
-* `Anthropic` (`anthropic`)
-* `Qwen.AI` (`qwen`)
-* `MiniMax` (`minimax`)
-* `Groq` (`groq`)
-* `OpenRouter` (`openrouter`) — models with the `:free` suffix are free
+> The project was renamed from *useless-agent*: the Go module (`useless-agent`), the Docker image names (`useless-agent-*`) and the database files (`useless-agent.db`) still use the old name.
 
-Currently supported models:
-* DeepSeek: `deepseek-flash`, `deepseek-v4-pro`
-* Z.AI: `glm-5.3`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.2`, `glm-4.7-flash`, `glm-4-flash`
-* Google Gemini: `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-4-neon`, `gemini-4-carbon`
-* OpenAI: `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`
-* Anthropic: `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`
-* Qwen.AI: `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`
-* MiniMax: `MiniMax-M3.1-Flash`, `MiniMax-M3`
-* Groq: `openai/gpt-oss-120b`, `moonshotai/kimi-k2-instruct`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`
-* OpenRouter (free): `z-ai/glm-5.3:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`, `nvidia/nemotron-3.5-super-vl:free`, `meta/muse-ember-1.1:free`, `nvidia/nemotron-3.5-lightning:free`, `google/gemma-4-31b-it:free`
+## Supported LLM providers and models
+
+LLMs are optional in Thunderhead: the Concept space engine resolves, plans and verifies locally and only falls back to a model for knowledge it is missing (see [How it works](#how-it-works-the-concept-space-engine)). When it does, any of these providers can be used:
+
+| Provider | ID | Models |
+| --- | --- | --- |
+| DeepSeek | `deepseek` | `deepseek-flash`, `deepseek-chat`, `deepseek-reasoner` |
+| Z.AI | `zai` | `glm-5.3`, `glm-5.3-flash`, `glm-4-flash` |
+| Google Gemini | `gemini` | `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-4-neon`, `gemini-4-carbon` |
+| OpenAI | `openai` | `gpt-6.2-sol`, `gpt-4o`, `o3-mini` |
+| Anthropic | `anthropic` | `claude-sonnet-5-5`, `claude-opus-4-6` |
+| Qwen.AI | `qwen` | `qwen4-max`, `qwen-vl-max`, `qwen3.8-flash` |
+| MiniMax | `minimax` | `MiniMax-M3.1-Flash`, `MiniMax-M3.1` |
+| Groq | `groq` | `openai/gpt-oss-120b`, `moonshotai/kimi-k2-instruct`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b` |
+| OpenRouter | `openrouter` | `z-ai/glm-5.3:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`, `nvidia/nemotron-3.5-super-vl:free`, `meta/muse-ember-1.1:free`, `nvidia/nemotron-3.5-lightning:free`, `google/gemma-4-31b-it:free` |
 
 Models tagged `FREE` in the model picker are free by their model ID only (OpenRouter `:free`). A model whose "free tier" merely depends on the account's billing or plan (the same model ID is billed on the paid tier, e.g. Gemini or Groq) is treated as a paid model and is not tagged. If a model is free for **your** account, tag it yourself with the `freeModels` array of its provider in `config.json`. The `models` and `freeModels` arrays in `config.json` **add to** the built-in catalog (they never replace it), so models added by updates always show up; custom models you list there simply come first. Star (☆) your favorite models in the picker to keep them at the top of the list; stars are saved per user.
 
-**Environment**: Only works on - `Linux + X11`. Any desktop environment or window manager on an X11 display works (a headless Xvfb display too).  
-
-# Features
+## Features
 
 ![](/assets/img/multi-session-feature.png)
-<p align="center">Multi-session</p>
+<p align="center">Multi-session <i>(screenshot from an older UI)</i></p>
 
 ![](/assets/img/user-assist-feature.png)
-<p align="center">User-assist</p>
+<p align="center">User-assist <i>(screenshot from an older UI)</i></p>
+
+* **Concept space engine** — the only execution engine (the old LLM-per-move *Default* engine is gone). It recognizes what is on the screen from raw pixels, learns from its own outcomes and can be taught; see [How it works](#how-it-works-the-concept-space-engine).
+* **Multi-session workspaces** — several sessions side by side, each connected to a server; tasks are queued per session. Workspaces, sessions and settings are persisted per user.
+* **User-assist** — send the engine additional guidance while a task is running, or take over the mouse cursor yourself (`Ctrl+U`).
+* **Inventory & disposable containers** — a saved list of servers to connect to. When running under Docker Compose, **+ Disposable container** starts a fresh copy of the backend — Xfce by default, KDE Plasma on request (built on demand the first time) — in about a second, listed as a `TEMP` row; **Destroy** removes the container, its volume and the row. See [DOCKER_README.md](../DOCKER_README.md#disposable-containers-inventory).
+* **Engine view** — session frames can show the engine's latest observation instead of the raw screenshot: every prober's evidence outlined and every recognized concept labeled, optionally with the pixels the probers read.
+* **Delta video stream (default)** — only changed 64×64 tiles are sent as JPEG over a WebSocket; unchanged frames cost nothing. A **Full / Delta** toggle next to the FPS selector switches back to full-screenshot polling. The FPS selector (default 15) is the capture/diff rate and is remembered per workspace.
+* **Question & answer** — the engine can answer questions about the screen ("what time does the clock show?", "how many windows are open?") and shows the answer on the screen in an auto-dismissing message box.
+* **Per-session recording** — the `Rec` button records the session stream at exactly the session's FPS; finished videos are saved as `data/artifacts/session-recording/<start-time>_<session-ip>.webm`.
+* **Kill switch** — cancels every queued and running task across all workspaces.
+* **Accounts & persistence** — local register/login; workspaces, inventory, preferences and task history live in SQLite (`data/useless-agent.db`), learned concepts in `data/concept-space.db`.
+* **Model picker** — providers, thinking levels, `FREE` badges and starred favorites.
+* **Versions in the UI** — the frontend and backend print `v<release>.<UTC build time>` under the chat header, so a live update is visible.
 
 For version history, see [CHANGELOG.md](../CHANGELOG.md).
 
-# Q&A
-* Can I put something like `http://127.0.0.1:11434/v1` into `API_BASE_URL=''` and use a model that I run locally? - Yes.
+## How it works: the Concept space engine
 
-# Demos
+Everything the engine knows is derived from raw pixels — no OCR, no window-manager hints, no per-app integration.
+
+* **Concepts** are the things the engine knows: a window, a desktop, a panel, a button, a digit, a calculator display, a color, … Each one has a description, parts, approximate geometry, an approximate entropy value and relations to other concepts.
+* **Probers** read pixels through a counted reader: they sample where a concept is most probable, refine candidates by probing their edges, and stop as soon as a sequential probability ratio test confirms or refutes them.
+* **Recognition** walks the probability-ordered requirement chain: a concept is identified when no hard requirement is unconfirmed and the posterior clears the threshold. Text is recognized as geometric letter forms confirmed by an entropy validator; the identity of a label is a learned pixel prototype, not a word.
+* **Sentinel** — a background goroutine probes the screen continuously, measures entropy per screen square and keeps concepts alive through time until an entropy spike forces revalidation.
+* **Acting** — requests are tokenized locally into an object concept and a goal ("close a menu" → `desktop.menu` + `act.close`). The engine performs no action specific to a concept: a goal is reached through `means` edges of the graph (tried most-probable first) and verified against `expect` edges within their time windows.
+* **LLM fallback (rare)** — a model is consulted only when the local tokenizer cannot map a request, or when the graph has no way and no knowledge to reach a goal. It is asked for the missing concepts and ways, which are added marked `trust: llm`, verified like any other way, and critical actions are never taken on its word. The engine runs without any provider credentials.
+* **Reaching what is not on screen** — through `icon —represents→ program` and the ways the graph offers (`act.open —means→ act.click`). When no representative of a program is known, the engine refuses to guess and asks you to open the target once; while the request is pending it watches and learns from your demonstration.
+* **Learning** — prober scores and concept weights are updated from runtime outcomes (and from your thumbs up/down on task cards); prototypes store what a label looks like.
+
+**Teaching.** Drag a box around a concept on the observation in the UI; or put PNG samples with a `labels.json` in `data/concept-space/samples/` (imported when the environment is first seen, or on demand); or use the CLI tools `go run ./cmd/concept-space-teach -samples <dir>` (`-capture <png>` saves the current screen to label).
+
+**Looking at what the detectors see.** Enable **Engine view** in Settings → Engine debug: session frames become the engine's observation with every prober's evidence outlined and recognized concepts labeled. For a close look at a region:
+
+```bash
+curl -s -X POST 'localhost:8080/concept-space/observe?concept=desktop.window' >/dev/null
+curl -s 'localhost:8080/concept-space/frame?overlay=1&crop=990,290,1740,360&scale=2' -o crop.png
+```
+
+`GET /concept-space/evidence[?concept=…&prober=…]` lists the raw evidence with the window list; `GET /concept-space/x11` is the window list alone; `go run ./cmd/concept-space-resolve "…"` shows how a request resolves (`PLANS=1` prints the ways, `CHAIN=<id>` prints what a concept is made of). The live state is served under `/concept-space/*` and shown in Settings → Execution engine.
+
+More details, the engine contract and how to add an engine: [backend/internal/execution-engine/README.md](../backend/internal/execution-engine/README.md).
+
+## Quick start (Docker)
+
+Requirements: Docker with Docker Compose.
+
+```bash
+docker compose up -d --build
+```
+
+* Backend: `http://localhost:8080`
+* Frontend: `http://localhost:3001`
+
+Open the frontend, register a local account, add the backend in **Inventory** (or click **+ Disposable container**), connect to it in a workspace and send a task in the chat.
+
+For disposable containers, live reload, DNS resolvers and build troubleshooting, see [DOCKER_README.md](../DOCKER_README.md). If a build hangs at "resolving provenance for metadata file", use `./build.sh` (or set `BUILDX_NO_DEFAULT_ATTESTATIONS=1`).
+
+> [!WARNING]
+> Docker is not a sufficient level of isolation and it is risky.
+
+## Standalone backend binary (no Docker)
+
+The backend is a single Go binary. Since OCR/Tesseract is gone, nothing extra is needed beyond Go and the X11 development headers (the input/screen libraries are used through CGO).
+
+### Build
+
+Prerequisites on the build machine (Ubuntu/Debian):
+
+```bash
+sudo apt install -y build-essential libx11-dev libxrandr-dev libxtst-dev libxi-dev
+```
+
+Install Go **1.27.4** (the version required by `backend/go.mod`, see https://go.dev/dl/).
+
+Then build from `backend/`:
+
+```bash
+cd backend
+go build -trimpath \
+  -ldflags="-s -w -X 'useless-agent/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)'" \
+  -o thunderhead ./cmd/server
+```
+
+The result is one executable, `backend/thunderhead`. The stamped build time is what `GET /api/version` reports and what the UI shows under the chat header.
+
+> The binary is not fully static: CGO links it against `libX11` and `libXtst` (present on any X11 system). Everything else — including the font — is embedded.
+
+### Runtime
+
+On the target machine you need an X11 display (a real session or `Xvfb` + any desktop/WM, see [Headless VM](#headless-vm)) and the X11 runtime libraries (`libx11-6`, `libxtst6`; installed together with X11). These CLI tools are optional but help the engine when present: `wmctrl`, `xdotool`, `xclip`, `x11-utils`, `x11-xserver-utils`.
+
+```bash
+./thunderhead \
+  -display=:2 \
+  -ip=127.0.0.1 -port=8080 \
+  -data-dir=./data
+```
+
+Flags (all optional):
+
+| Flag | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `-ip` | — | `127.0.0.1` | Bind address |
+| `-port` | — | `8080` | Listen port |
+| `-display` | — | `:0` | X11 display to control |
+| `-data-dir` | `DATA_DIR` | `./data` | Persistent data directory |
+| `-config` | `CONFIG_PATH` | `<data-dir>/config.json` | JSON configuration file |
+| `-session-logs` | — | `true` | Write session logs to `<data-dir>/logs` |
+| `-provider`, `-key`, `-model`, `-base-url` | — | — | Override provider credentials for one run |
+
+### Frontend
+
+The frontend is a separate static app:
+
+```bash
+cd frontend
+npm ci
+npm run build                 # static files in frontend/build
+npx vite preview --host 0.0.0.0 --port 3001
+```
+
+Serve `frontend/build` with any web server (the Docker image uses nginx). The UI talks to the backend at `VITE_API_URL` (default `http://localhost:8080`) for accounts, workspaces and inventory; individual sessions connect to the server IP you enter (the port comes from the same backend URL). To bake another default backend address in:
+
+```bash
+VITE_API_URL=http://192.168.1.10:8080 npm run build
+```
+
+## Headless VM
+
+Any desktop environment or window manager can run on a virtual X11 display; `assets/scripts` ships example systemd units for Xvfb and an XFCE session (`xfce4.service` is just one example session and can be replaced by the session of your choice).
+
+```bash
+sudo apt update && sudo apt install -y xvfb
+sudo systemctl enable --now xvfb.service
+```
+
+To run the example XFCE session from `assets/scripts`:
+
+```bash
+sudo apt install -y xfce4 xfce4-terminal galculator mousepad \
+  wmctrl xdotool xclip x11-utils x11-xserver-utils
+sudo apt remove -y xfce4-screensaver
+sudo systemctl enable --now xfce4.service
+```
+
+If you build the standalone backend binary, run it against that display (`-display=:1` for the example units) and open the frontend locally.
+
+## Configuration
+
+### `data/config.json`
+
+Configure multiple LLM providers and switch models in the UI:
+
+1. On first run inside the project directory (or via Docker Compose), the backend automatically creates `data/logs/`, `data/artifacts/` and a starter `data/config.json` (never overwriting existing data).
+2. Or copy [config.example.json](../config.example.json) to `data/config.json` and fill in your provider API keys.
+3. `--data-dir` / `DATA_DIR`, `--config` / `CONFIG_PATH` and `--session-logs` change where data lives.
+
+CLI flags (`--provider`, `--key`, `--model`, `--base-url`) remain supported and override `config.json` for the specified provider.
+
+### Data directory
+
+| Path | Contents |
+| --- | --- |
+| `config.json` | Providers, API keys, default model |
+| `useless-agent.db` | SQLite: users, workspaces, inventory, preferences |
+| `concept-space.db` | SQLite: learned concepts, weights, prototypes, prober scores |
+| `concept-space/samples/` | Teaching samples (PNG + `labels.json`) |
+| `logs/` | Session logs |
+| `artifacts/` | Task artifacts; recordings in `artifacts/session-recording/` |
+
+### Example run (standalone)
+
+```bash
+./thunderhead --provider=deepseek --base-url="https://api.deepseek.com/v1" \
+  --key=YOUR-API-KEY --model='deepseek-flash' \
+  --display=:1 --ip=127.0.0.1 --port=8080
+```
+
+The other provider base URLs are in [config.example.json](../config.example.json).
+
+## Using the UI
+
+1. **Register / log in** — accounts are local to the backend's SQLite database; there is no external auth.
+2. **Inventory** — add a server by its IP address (IPv4 or IPv6; the port is the backend port, by default `8080`). Quick-connect is also available from the workspace connection bar.
+3. **Workspaces** — create a workspace, connect a session to a server, and add as many sessions as you like (one server per session; the same IP cannot be connected twice at the same time). `Alt+W` toggles the zoomed-out workspace overview.
+4. **Run a task** — pick the engine (**Concept space**) and a model (with its thinking level, shown as `model · effort`) next to the chat, type the task and press `Enter`. Tasks run one at a time per session; further tasks are queued.
+5. **While it runs** — `Ctrl+U` toggles user-assist (send guidance or move the cursor yourself), the task card has cancel and feedback controls, and the **Kill switch** at the bottom of the Workspaces sidebar cancels every task in every workspace.
+6. **Streaming** — choose **Full** or **Delta** and the FPS next to the session toolbar; **Engine view** is in Settings → Engine debug.
+7. **Hotkeys** — `F` fullscreen the selected session, `M` maximize it, `S` settings, `C` focus chat, `T` maximize tasks, `Ctrl+U` user-assist, `Ctrl+L` clear chat input, `Ctrl+h/j/k/l` session navigation, `Space+H/L` switch settings tabs.
+
+### Secure tunnel to a remote server
+
+```bash
+ssh -p 22 -fN -o IPQoS=ef USERNAME@REMOTE-HOST-PUBLIC-IP -L 127.0.0.1:8080:127.0.0.1:8080
+```
+
+The video stream and everything else (except the LLM API queries) are not encrypted. If connecting to a remote machine, use an SSH tunnel or a private network. Streaming a full desktop at a high FPS is heavy on internet traffic — Delta mode is the default and sends only changed tiles.
+
+## Q&A
+
+* **Can I use a local model?** Yes. Set the provider's `baseUrl` in `config.json` (or pass `--base-url`) to any OpenAI-compatible endpoint, e.g. `http://127.0.0.1:11434/v1`.
+* **Does the engine need an LLM at all?** No — it can run without provider credentials. It resolves, plans and verifies locally and consults an LLM only as a fallback for knowledge it lacks or for requests it cannot map. If it does ask a model, a text-only one is enough — no vision model.
+* **Does it need Tesseract or any OCR package?** No. It was removed; text is read from pixels via geometric letter forms and entropy.
+* **Where does the name *useless-agent* still appear?** In the Go module path, Docker image names (`useless-agent-*`), the database files and some code paths.
+
+## Demos
+
+> [!NOTE]
+> These recordings are from the earlier *useless-agent* era — old UI and the removed LLM-per-move *Default* engine. They show what the agent can do, not how the current UI looks.
 
 `Prompt`: Open a web browser and go to deepseek.com
 
 https://github.com/user-attachments/assets/6299f1b5-3c2e-493e-b67a-145487e14ffa
 
-`Prompt`: Very detailed prompt to create a ping pong tcp client and server(neovim)
+`Prompt`: Very detailed prompt to create a ping pong tcp client and server (neovim)
 
 https://github.com/user-attachments/assets/370bdd7e-0955-4b1e-8e81-8ee3eb913e90
 
+## Todo list
 
-
-### How to build:
-
-**The easiest way:**
-```bash
-docker compose up --build
-```
-
-For more information, see [DOCKER_README.md](../DOCKER_README.md).
-
-> [!WARNING]
-> Docker is not a sufficient level of isolation and it is risky.
-
-**or manually:**
-* `git clone`
-* `cd useless-agent`
-* `go build`
-
-### How to prepare headless vm:
-Scripts - "assets/scripts". Any desktop environment or window manager can run on the virtual X11 display; `xfce4.service` is just one example session (XFCE) and can be replaced by the session of your choice.
-```bash
-sudo apt update && sudo add-apt-repository ppa:alex-p/tesseract-ocr5 && sudo apt install -y \
-  xvfb tesseract-ocr-eng tesseract-ocr libtesseract5 libleptonica-dev libtesseract-dev
-sudo systemctl enable --now xvfb.service
-```
-
-To run the example XFCE session from `assets/scripts` instead of your own desktop session:
-```bash
-sudo apt install -y xfce4 && sudo apt remove -y xfce4-screensaver
-sudo systemctl enable --now xfce4.service
-```
-
-### How to establish a secure tunnel between client and remote server:
-```bash
-ssh -p 22 -fN -o IPQoS=ef USERNAME@REMOTE-HOST-PUBLIC-IP -L 127.0.0.1:8080:127.0.0.1:8080
-```
-
-### How to use:
-`copy executable to the target machine`
-
-#### Configuration (`data/config.json`)
-You can configure multiple LLM providers and switch models from the UI using `data/config.json`:
-1. On first run inside the `useless-agent` directory (or via Docker Compose), the backend automatically creates `data/logs/`, `data/artifacts/`, and a starter `data/config.json` (without overwriting any existing data).
-2. Or copy [config.example.json](../config.example.json) to `data/config.json` and fill in your provider API keys.
-3. Optional flags / environment variables:
-   - `--data-dir` / `DATA_DIR` — persistent data directory (default: `./data`)
-   - `--config` / `CONFIG_PATH` — path to `config.json` (default: `<data-dir>/config.json`)
-   - `--session-logs` — enable/disable persistent session logs in `<data-dir>/logs` (default: `true`)
-
-CLI flags (`--provider`, `--key`, `--model`, `--base-url`) remain supported and override `config.json` for the specified provider.
-
-`start executable:`
-```bash
-./useless-agent --provider=deepseek --base-url="https://api.deepseek.com/v1" --key=YOUR-API-KEY --model='deepseek-flash' --display=:1 --ip=127.0.0.1 --port=8080
-./useless-agent --provider=zai --base-url="https://api.z.ai/api/paas/v4" --key="YOUR-API-KEY" --model='glm-5.3-flash' --display=:1 --ip=127.0.0.1 --port=8080
-./useless-agent --provider=gemini --base-url="https://generativelanguage.googleapis.com/v1beta/openai/" --key="YOUR-API-KEY" --model='gemini-4-neon' --display=:1 --ip=127.0.0.1 --port=8080
-./useless-agent --provider=openai --base-url="https://api.openai.com/v1" --key="YOUR-API-KEY" --model='gpt-6.2-sol' --display=:1 --ip=127.0.0.1 --port=8080
-./useless-agent --provider=anthropic --base-url="https://api.anthropic.com/v1/" --key="YOUR-API-KEY" --model='claude-sonnet-5-5' --display=:1 --ip=127.0.0.1 --port=8080
-./useless-agent --provider=qwen --base-url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1" --key="YOUR-API-KEY" --model='qwen4-max' --display=:1 --ip=127.0.0.1 --port=8080
-./useless-agent --provider=minimax --base-url="https://api.minimax.io/v1" --key="YOUR-API-KEY" --model='MiniMax-M3.1-Flash' --display=:1 --ip=127.0.0.1 --port=8080
-```
-`On client machine open main.html in the browser.`
-
-`Put target machine IP into the field "IP Address".`
-
-`Click "Connect".`
-
-`Give it some task, for example "Open web browser", put that prompt into the LLM Chat and press "Send".`
-
-> [!TIP]  
-> Like to burn money? Try more capable LLMs; using DeepSeek R1 instead of v3 would probably make the program more capable of doing nothing.
-
-### Todo list:  
-- [ ] ~~Build a single fully static binary.~~ 
+- [X] Standalone backend binary (no Tesseract; see [Standalone backend binary](#standalone-backend-binary-no-docker)).
 - [X] Add stats about burned tokens.
-- [ ] Allow LLM to spawn local 'thoughts', which would do/monitor something and then allow them to interrupt the main LOOP and to inject its results into the thinking loop.
-- [ ] Build a unified concept space for models that are capable of ingesting more data.
+- [X] Build a unified concept space (the **Concept space** engine, now the only engine).
+- [X] Allow intervention in the execution process and provide guidance/additional instructions (user-assist).
+- [ ] Allow LLM to spawn local 'thoughts', which would do/monitor something and then allow them to interrupt the main loop and inject their results into the thinking loop.
 - [ ] Pause task execution.
-- [X] Allow intervention in the execution process and provide guidance/additional instructions.
 
-**Problems & Ideas:**  
-* LLMs' context window/input size is so limiting; I want to shuffle in 100M million tokens at each iteration.  
-* How to do reliable OCR? Don’t do it at all. The idea was to find a single point where Linux renders fonts for the whole system and intercept it, to set something like an eBPF hook and get all text for free. `Turns out there is no single point of font rendering in Linux!` Each X11 client app is allowed to render fonts itself.  
-* How hard could it be to write a single function to recognize windows? They have unified patterns, right? `Wrong. Each window is allowed to draw its own header however they like.` I’m looking at you, Firefox.
+## Problems & Ideas
+
+* LLMs' context window/input size is so limiting; I want to shuffle in 100M tokens at each iteration.
+* How to do reliable OCR? Don't do it at all — text is read from pixels as geometric letter forms confirmed by an entropy validator. The original idea was to find a single point where Linux renders fonts for the whole system and intercept it, to set something like an eBPF hook and get all text for free. `Turns out there is no single point of font rendering in Linux!` Each X11 client app is allowed to render fonts itself.
+* How hard could it be to write a single function to recognize windows? They have unified patterns, right? `Wrong. Each window is allowed to draw its own header however they like.` I'm looking at you, Firefox.

@@ -298,10 +298,10 @@ docker build --no-cache -t useless-agent .
 ## Notes
 
 - The container includes Xvfb (X Virtual Framebuffer) and an XFCE4 desktop session; the application itself only needs Linux + X11, so any desktop environment or window manager works (XFCE is just what the image ships with)
-- Tesseract OCR is installed for text recognition capabilities
+- No OCR package is installed: text is read from raw pixels by the Concept space engine (the image ships Xvfb + XFCE and the X11 helpers the engine uses: `wmctrl`, `xdotool`, `x11-utils`, `x11-xserver-utils`)
 - The application runs on port 8080 inside the container
-- The Go binary is compiled during the build process and installed to `/app/useless-agent`
-- The container uses a simple startup script to manage Xvfb and XFCE processes
+- The Go binary is compiled during the build process and installed to `/app/main`
+- The container uses a simple startup script (`start.sh`) to manage Xvfb, the desktop session (XFCE by default, KDE when `DESKTOP=kde`) and the app
 - No special privileges are required to run this container
 
 ## Live reload (development)
