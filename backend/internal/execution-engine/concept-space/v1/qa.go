@@ -219,6 +219,8 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.goalAnswer(q)
 	case "memory":
 		text = r.memoryAnswer(q)
+	case "changes":
+		text = r.changesAnswer(q)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}
@@ -267,6 +269,13 @@ func (r *Runner) factAnswer(ctx context.Context, q *Question) string {
 		if value == "" {
 			continue
 		}
+		// Remember what was read: reading the same thing later with a
+		// different value creates a new revision of the fact (old → new,
+		// when, command), so the engine can answer what changed.
+		r.s.Memory().SetFactMeta("fact:"+q.About, q.About, value, 0.95, "command", 0, RevisionMeta{
+			Cause: "observed", Source: "command", Confidence: 0.95,
+			Reason: "read by `" + cmd + "`",
+		})
 		r.event("met", q.About, "", "the "+c.Name+" is "+value)
 		return fmt.Sprintf("The %s is %s.", c.Name, value)
 	}
@@ -585,6 +594,7 @@ var (
 	reAskGoals  = regexp.MustCompile(`(?i)\b(?:my|our|the|any|all)\s+(?:long[- ]term\s+|short[- ]term\s+|current\s+|active\s+|pending\s+)?goals?\b|\bwhat\s+(?:are|were)\s+(?:my|our|your)\s+(?:goals?|objectives?|plans?|tasks?)\b|\bwhat(?:'s|\s+is)\s+next\b|\bwhat\s+(?:should|do)\s+i\s+do\s+next\b|\bwhat\s+(?:am|was)\s+i\s+(?:working\s+(?:on|toward)|trying\s+to\s+do)\b|\b(?:show|list|tell)\s+me\s+(?:my|our|the)?\s*(?:goals?|objectives?|plans?)\b|\b(?:am|are)\s+(?:i|we)\s+making\s+progress\b|\bhow(?:'s|\s+is)\s+(?:my|the)\s+progress\b`)
 	reQuestionAbout = regexp.MustCompile(`(?i)\babout\s+(.+?)[?.!]*$`)
 	reRememberAbout = regexp.MustCompile(`(?i)\b(?:remember|remembered|recall)\s+(?:that\s+|about\s+)?(.+?)[?.!]*$`)
+	reAskChanges    = regexp.MustCompile(`(?i)\bwhat\s+(?:has\s+|have\s+|did\s+)?change(?:d|s)?\b|\bwhat(?:'s|\s+is)\s+new\b|\b(?:recent\s+)?changes\b|\bhistory\s+of\b|\bwhat\s+happened\s+to\b|\bprevious\s+(?:version|value|state)\b`)
 )
 
 // memoryQuestion reads a question about the goals or the memory of the user:
@@ -610,7 +620,56 @@ func memoryQuestion(t string) *Question {
 		}
 		return q
 	}
+	if reAskChanges.MatchString(t) {
+		q := &Question{Kind: "changes"}
+		if m := reQuestionAbout.FindStringSubmatch(t); m != nil {
+			q.Query = strings.TrimSpace(m[1])
+		} else if m := reRememberAbout.FindStringSubmatch(t); m != nil {
+			q.Query = strings.TrimSpace(m[1])
+		}
+		return q
+	}
 	return nil
+}
+
+// changesAnswer answers "what changed?" / "what changed about the background?"
+// from the revision history: the latest revisions of the concepts and working
+// memory, newest first, each with what changed and why.
+func (r *Runner) changesAnswer(q *Question) string {
+	query := strings.TrimSpace(q.Query)
+	// "what changed about the background?" names the thing without the article.
+	for _, prefix := range []string{"the ", "a ", "an ", "my ", "our "} {
+		if strings.HasPrefix(strings.ToLower(query), prefix) {
+			query = strings.TrimSpace(query[len(prefix):])
+			break
+		}
+	}
+	var revs []Revision
+	if query != "" {
+		revs = r.s.SearchRevisions(RevisionQuery{Contains: query, Desc: true, Limit: 5})
+		if len(revs) == 0 {
+			if c, ok := r.s.graph.Get(query); ok {
+				revs = r.s.ConceptHistory(c.ID)
+			}
+		}
+	} else {
+		revs = r.s.RecentRevisions(time.Time{}, 5)
+	}
+	if len(revs) == 0 {
+		if query != "" {
+			return fmt.Sprintf("I have no recorded changes about %s.", query)
+		}
+		return "Nothing has changed yet."
+	}
+	sort.SliceStable(revs, func(i, j int) bool { return revs[i].Seq > revs[j].Seq })
+	lines := make([]string, 0, 5)
+	for _, rev := range revs {
+		if len(lines) >= 5 {
+			break
+		}
+		lines = append(lines, DescribeRevision(rev))
+	}
+	return "Recent changes: " + strings.Join(lines, "; ") + "."
 }
 
 func looksAsked(t string) bool {

@@ -147,6 +147,23 @@ CREATE TABLE IF NOT EXISTS semantic_elements (
 	updated_at INTEGER NOT NULL,
 	json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS revisions (
+	seq INTEGER NOT NULL,
+	scope TEXT NOT NULL,
+	entity TEXT NOT NULL,
+	version INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	kind TEXT NOT NULL,
+	cause TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT '',
+	anomaly REAL NOT NULL DEFAULT 0,
+	confidence REAL NOT NULL DEFAULT 0,
+	json TEXT NOT NULL,
+	PRIMARY KEY (scope, entity, version)
+);
+CREATE INDEX IF NOT EXISTS revisions_seq_idx ON revisions(seq);
+CREATE INDEX IF NOT EXISTS revisions_at_idx ON revisions(at);
+CREATE INDEX IF NOT EXISTS revisions_anomaly_idx ON revisions(anomaly);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate concept space db: %w", err)
@@ -498,4 +515,143 @@ func (s *SQLiteStore) SaveSemanticElement(el SemanticElement) error {
 func (s *SQLiteStore) DeleteSemanticElement(key string) error {
 	_, err := s.db.Exec(`DELETE FROM semantic_elements WHERE key=?`, key)
 	return err
+}
+
+// ---- revision history (concepts and working-memory elements) ----------------
+
+// AppendRevisions stores a batch of revisions in one transaction. Revisions
+// are immutable; re-appending the same (scope, entity, version) replaces it
+// with identical content (idempotent retries after a crash).
+func (s *SQLiteStore) AppendRevisions(revs []Revision) error {
+	if len(revs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO revisions(seq,scope,entity,version,at,kind,cause,source,anomaly,confidence,json) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, rev := range revs {
+		raw, err := json.Marshal(rev)
+		if err != nil {
+			return err
+		}
+		if _, err := stmt.Exec(rev.Seq, rev.Scope, rev.Entity, rev.Version, rev.At.UnixNano(),
+			rev.Kind, rev.Cause, rev.Source, rev.Anomaly, rev.Confidence, string(raw)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// LoadRevisions returns the history of one entity, oldest first. With limit >
+// 0 only the newest limit revisions are returned (still oldest first).
+func (s *SQLiteStore) LoadRevisions(scope, entity string, limit int) ([]Revision, error) {
+	q := `SELECT json FROM revisions WHERE scope=? AND entity=? ORDER BY version DESC`
+	args := []any{scope, entity}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Revision
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var rev Revision
+		if err := json.Unmarshal([]byte(raw), &rev); err != nil {
+			continue
+		}
+		out = append(out, rev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	reverseRevisions(out)
+	return out, nil
+}
+
+// LoadRevisionsByScope returns every entity's history within one scope, oldest
+// first (for concepts: used at startup to replay learned knowledge onto the
+// freshly seeded graph).
+func (s *SQLiteStore) LoadRevisionsByScope(scope string, limit int) ([]Revision, error) {
+	q := `SELECT json FROM revisions WHERE scope=? ORDER BY seq ASC`
+	args := []any{scope}
+	if limit > 0 {
+		q = `SELECT json FROM (SELECT seq, json FROM revisions WHERE scope=? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Revision
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var rev Revision
+		if err := json.Unmarshal([]byte(raw), &rev); err != nil {
+			continue
+		}
+		out = append(out, rev)
+	}
+	return out, rows.Err()
+}
+
+// LoadRecentRevisions returns the newest revisions across all entities whose
+// timestamp is at or after since (zero = any), oldest first, up to limit.
+func (s *SQLiteStore) LoadRecentRevisions(since time.Time, limit int) ([]Revision, error) {
+	q := `SELECT json FROM revisions`
+	var args []any
+	if !since.IsZero() {
+		q += ` WHERE at >= ?`
+		args = append(args, since.UnixNano())
+	}
+	q += ` ORDER BY seq DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Revision
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var rev Revision
+		if err := json.Unmarshal([]byte(raw), &rev); err != nil {
+			continue
+		}
+		out = append(out, rev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	reverseRevisions(out)
+	return out, nil
+}
+
+func reverseRevisions(revs []Revision) {
+	for i, j := 0, len(revs)-1; i < j; i, j = i+1, j-1 {
+		revs[i], revs[j] = revs[j], revs[i]
+	}
 }

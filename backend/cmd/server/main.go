@@ -94,6 +94,7 @@ func main() {
 	mux.HandleFunc("/concept-space/frame", httpHandlers.ConceptSpaceFrameHandler)
 	mux.HandleFunc("/concept-space/goroutines", httpHandlers.ConceptSpaceGoroutinesHandler)
 	mux.HandleFunc("/concept-space/graph", httpHandlers.ConceptSpaceGraphHandler)
+	mux.HandleFunc("/concept-space/revisions", httpHandlers.ConceptSpaceRevisionsHandler)
 	mux.HandleFunc("/concept-space/observe", httpHandlers.ConceptSpaceObserveHandler)
 	mux.HandleFunc("/concept-space/teach", httpHandlers.ConceptSpaceTeachHandler)
 	mux.HandleFunc("/concept-space/teach/import", httpHandlers.ConceptSpaceTeachImportHandler)

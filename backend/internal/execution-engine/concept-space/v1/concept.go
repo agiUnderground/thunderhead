@@ -321,11 +321,9 @@ func (g *Graph) AddConcept(c *Concept) *Concept {
 	return c
 }
 
-// AddEdge adds a probabilistic relation; duplicate keys are ignored.
-func (g *Graph) AddEdge(from, to, relation string, p float64, meta map[string]any) *Edge {
-	// Ways written for a kind of target ("means" edges with a scope) are
-	// distinct from the generic way of the same goal, so the scope is part
-	// of the edge id.
+// edgeIDFor is the stable id of a relation: the scope, target and command
+// in the metadata make otherwise identical ways distinct.
+func edgeIDFor(from, to, relation string, meta map[string]any) string {
 	id := from + "|" + relation + ">" + to
 	if scope, ok := meta["scope"].(string); ok && scope != "" {
 		id += "@" + scope
@@ -338,6 +336,12 @@ func (g *Graph) AddEdge(from, to, relation string, p float64, meta map[string]an
 	if cmd, ok := meta["cmd"].(string); ok && relation == RelDoneBy {
 		id += ":" + cmd
 	}
+	return id
+}
+
+// AddEdge adds a probabilistic relation; duplicate keys are ignored.
+func (g *Graph) AddEdge(from, to, relation string, p float64, meta map[string]any) *Edge {
+	id := edgeIDFor(from, to, relation, meta)
 	e := &Edge{ID: id, From: from, To: to, Relation: relation, P: clamp01(p), Meta: meta}
 	if relation == RelHasPart || relation == RelLocated || relation == RelHasShape {
 		// Parts, locations and shapes usually enrich a concept rather than
@@ -392,6 +396,48 @@ func (g *Graph) RemoveEdge(from, to, relation string) {
 		}
 		g.in[to] = in
 	}
+}
+
+// removeEdgeByID drops a single edge by its id (a revert restoring the exact
+// structure a concept had at an earlier revision).
+func (g *Graph) removeEdgeByID(id string) bool {
+	var removed *Edge
+	for _, e := range g.edges {
+		if e.ID == id {
+			removed = e
+			break
+		}
+	}
+	if removed == nil {
+		return false
+	}
+	keep := func(e *Edge) bool { return e.ID != id }
+	filtered := g.edges[:0]
+	for _, e := range g.edges {
+		if keep(e) {
+			filtered = append(filtered, e)
+		}
+	}
+	g.edges = filtered
+	if list, ok := g.out[removed.From]; ok {
+		out := list[:0]
+		for _, e := range list {
+			if keep(e) {
+				out = append(out, e)
+			}
+		}
+		g.out[removed.From] = out
+	}
+	if list, ok := g.in[removed.To]; ok {
+		in := list[:0]
+		for _, e := range list {
+			if keep(e) {
+				in = append(in, e)
+			}
+		}
+		g.in[removed.To] = in
+	}
+	return true
 }
 
 func (g *Graph) Get(id string) (*Concept, bool) {

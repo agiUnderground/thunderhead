@@ -134,6 +134,7 @@ func (m *ConceptMemory) RememberElement(el SemanticElement) *SemanticElement {
 		el.Count = 1
 	}
 	if prev, ok := m.elements[el.Key]; ok {
+		oldValue, oldText := prev.Value, prev.Text
 		prev.Count++
 		prev.LastSeen = now
 		prev.UpdatedAt = now
@@ -154,6 +155,7 @@ func (m *ConceptMemory) RememberElement(el SemanticElement) *SemanticElement {
 		if el.Text != "" {
 			prev.Text = el.Text
 		}
+		m.recordElementRevisionLocked(prev, RevUpdated, oldValue, oldText)
 		if el.Tier == TierLong || prev.Tier == TierLong {
 			prev.Tier = TierLong
 			prev.ExpiresAt = time.Time{}
@@ -180,12 +182,50 @@ func (m *ConceptMemory) RememberElement(el SemanticElement) *SemanticElement {
 		m.elementDirty[cp.Key] = true
 		delete(m.elementRemoved, cp.Key)
 	}
+	m.recordElementRevisionLocked(&cp, RevCreated, nil, "")
 	m.pruneElementsLocked(now)
 	if kept, ok := m.elements[el.Key]; ok {
 		out := *kept
 		return &out
 	}
 	return nil
+}
+
+// recordElementRevisionLocked records the value/text change of a semantic
+// element (a preference, constraint, answer…), so the history of what the
+// user wanted or what the engine knew can be traversed and compared.
+func (m *ConceptMemory) recordElementRevisionLocked(el *SemanticElement, kind string, oldValue any, oldText string) {
+	if m.revs == nil || el == nil {
+		return
+	}
+	var changes []Change
+	if kind == RevCreated {
+		if el.Text != "" {
+			changes = append(changes, Change{Field: "text", New: el.Text})
+		}
+		if el.Value != nil {
+			changes = append(changes, Change{Field: "value", New: el.Value})
+		}
+	} else {
+		if !valuesEqual(oldValue, el.Value) {
+			changes = append(changes, Change{Field: "value", Old: oldValue, New: el.Value})
+		}
+		if oldText != el.Text {
+			changes = append(changes, Change{Field: "text", Old: oldText, New: el.Text})
+		}
+	}
+	if len(changes) == 0 {
+		return
+	}
+	m.revs.Record(Revision{
+		Scope: RevScopeElement, Entity: el.Key, Kind: kind,
+		Cause: el.Source, Source: el.Source, Confidence: el.Confidence,
+		Changes: changes,
+		Data: map[string]any{
+			"kind": el.Kind, "tier": el.Tier, "importance": el.Importance,
+			"count": el.Count, "conceptId": el.ConceptID,
+		},
+	})
 }
 
 // pruneElementsLocked drops expired elements and, above the cap, the least

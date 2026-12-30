@@ -144,6 +144,50 @@ candidate launcher or icon teaches the engine that this candidate is the
 target and that the window is the target's window. Candidates are raw
 prober evidence (dock items, icons), not only identified instances.
 
+### Versioning (revisions)
+
+Knowledge is not overwritten: concepts, their elements and working memory are
+versioned. Every concept attribute, core field and outgoing edge (its
+probability, metadata, addition or removal) recorded through the versioned
+methods (`SetConceptAttribute`, `SetConceptField`, `SetEdgeProbability`,
+`AddEdge`, `RemoveEdge`, `LearnConceptStructure`, `RevertConcept`, and the LLM
+`AddConcept`/`AddEdge` path) produces a new numbered revision of the concept
+with when, cause/source, reason, confidence, the old → new change and, for a
+structure that contradicts a high-probability expectation, an anomaly score
+and the missing elements with their expected probabilities. Working-memory
+facts (`SetFact`/`SetFactMeta`), semantic elements, tracked entities and the
+desktop background color (`background.color`, observed on screen) keep their
+own revisions too.
+
+The ledger (`RevisionLog`) is efficient: O(1) append, dedupe of identical
+consecutive revisions, coalescing of rapid same-kind updates (a dragged window
+or statistic), O(1) latest lookup, bounded in-memory history with the baseline
+snapshot pinned, per-entity histories loaded on demand from the `revisions`
+table, and batched writes on `Flush`. Revisions recorded in one run are
+replayed onto the seeded graph on the next open, so learned attributes,
+probability changes, added/removed relations and runtime-created concepts
+survive restarts.
+
+Traversal on `Space`:
+
+* `ConceptHistory(id)` / `FactHistory(key)` / `RevisionsFor(scope, entity)`
+* `RevisionAt(scope, entity, t)`, `RevisionVersion(scope, entity, v)`
+* `ConceptStateAt(id, t)` / `ConceptStateAtVersion(id, v)` /
+  `ConceptAttributeAt(id, key, t)` / `FactValueAt(key, t)`
+* `DiffRevisions(scope, entity, v1, v2)`
+* `RevertConcept(id, version, meta)` — roll a concept back to an earlier state,
+  recorded as a new `reverted` revision so nothing is lost
+* `SearchRevisions(RevisionQuery{...})`, `Anomalies(since, minScore, limit)`,
+  `ChangesSince(t, limit)`, `RecentRevisions(since, limit)`
+
+`GET /concept-space/revisions` exposes the same history:
+
+    curl -s 'localhost:8080/concept-space/revisions?scope=concept&entity=app.firefox&limit=20'
+    curl -s 'localhost:8080/concept-space/revisions?scope=concept&entity=app.firefox&version=3'
+    curl -s 'localhost:8080/concept-space/revisions?scope=concept&entity=app.firefox&from=2&to=3'
+    curl -s 'localhost:8080/concept-space/revisions?scope=fact&entity=background.color'
+    curl -s 'localhost:8080/concept-space/revisions?anomalies=1&minAnomaly=0.5'
+
 ## Looking at what the detectors see
 
 `GET /concept-space/frame?overlay=1` is the engine view: every prober's evidence

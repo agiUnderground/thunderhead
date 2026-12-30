@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -50,6 +51,9 @@ type Space struct {
 	statDirty  map[string]bool
 	prototypes map[string][]Prototype
 	vocab      map[string]bool
+
+	// The version ledger of concepts and working memory (shared with memory).
+	revisions *RevisionLog
 
 	frames   []*Observation
 	frameSeq int64
@@ -152,6 +156,11 @@ func Open(dbPath, env string) (*Space, error) {
 	return s, nil
 }
 
+// revisionRestoreLimit is how many recent revisions are loaded into memory
+// when a space opens. Older history stays in the store and is loaded on demand
+// (per entity) or merged into recent queries.
+const revisionRestoreLimit = 2000
+
 // NewSpace creates a space over a store, seeds the graph and loads
 // everything learned for the environment.
 func NewSpace(store Store, env string, cfg Config) (*Space, error) {
@@ -186,10 +195,12 @@ func NewSpace(store Store, env string, cfg Config) (*Space, error) {
 		dirty:      map[string]bool{},
 		statDirty:  map[string]bool{},
 		prototypes: map[string][]Prototype{},
+		revisions:  NewRevisionLog(),
 		memory:     NewConceptMemory(),
 		step:       &StepState{},
 		taughtRect: map[Rect]bool{},
 	}
+	s.memory.SetRevisionLog(s.revisions)
 	registerProbers(s)
 	if err := store.SaveCatalog(s.graph); err != nil {
 		return nil, fmt.Errorf("seed concept space: %w", err)
@@ -203,6 +214,22 @@ func NewSpace(store Store, env string, cfg Config) (*Space, error) {
 	if err := s.loadEnv(); err != nil {
 		return nil, err
 	}
+	// Restore revision history: all concept revisions (the engine reasons with
+	// concepts and there are few; they are replayed onto the seeded graph
+	// below) plus the recent working-memory history. Older revisions of any
+	// entity are loaded from the store on demand. Restored revisions are
+	// history, not new changes: they are not appended to the store again.
+	var restored []Revision
+	if revs, err := store.LoadRevisionsByScope(RevScopeConcept, 0); err == nil {
+		restored = append(restored, revs...)
+	}
+	if revs, err := store.LoadRecentRevisions(time.Time{}, revisionRestoreLimit); err == nil {
+		restored = append(restored, revs...)
+	}
+	if len(restored) > 0 {
+		s.revisions.Restore(restored)
+	}
+	s.applyConceptRevisionsOnLoad()
 	eps, err := store.ListEpisodes(50)
 	if err != nil {
 		return nil, err
@@ -805,10 +832,14 @@ func (s *Space) Reliability(e *Edge, evids []*Evidence) float64 {
 }
 
 // Learn records an outcome for an edge and the prober that confirmed it.
+// When the outcome moves the edge's effective probability enough to matter,
+// the source concept gets a new probability revision (with the successes and
+// failures that produced it), so the evolution of a belief can be traversed.
 func (s *Space) Learn(e *Edge, proberID string, success bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	oldP := s.edgeProb(e)
 	for _, key := range []string{e.ID, e.ID + "@" + proberID} {
 		l := s.learned[key]
 		if success {
@@ -820,6 +851,27 @@ func (s *Space) Learn(e *Edge, proberID string, success bool) {
 		s.learned[key] = l
 		s.dirty[key] = true
 	}
+	newP := s.edgeProb(e)
+	if math.Abs(newP-oldP) >= 0.005 {
+		if from, ok := s.graph.Get(e.From); ok {
+			s.ensureConceptBaselineLocked(from)
+			changes := []Change{{Field: "edges." + e.ID, Old: edgeStateValue(e, oldP), New: edgeStateValue(e, newP)}}
+			l := s.learned[e.ID]
+			outcome := "failure"
+			if success {
+				outcome = "success"
+			}
+			meta := RevisionMeta{
+				Cause: "learned", Source: proberID, Confidence: math.Abs(newP - oldP),
+				Reason: fmt.Sprintf("outcome %s: probability %.3f → %.3f", outcome, oldP, newP),
+				Data: map[string]any{
+					"successes": l.Successes, "failures": l.Failures,
+					"success": success, "prober": proberID,
+				},
+			}
+			s.revisions.Record(meta.toRevision(RevScopeConcept, e.From, RevProbability, changes))
+		}
+	}
 }
 
 // ObserveEnv updates the environment statistics from an observation: where
@@ -828,7 +880,6 @@ func (s *Space) Learn(e *Edge, proberID string, success bool) {
 // positive rates).
 func (s *Space) ObserveEnv(obs *Observation) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	a := s.config.EnvLearnRate
 	ema := func(key string, v float64) {
 		if old, ok := s.envStats[key]; ok {
@@ -842,11 +893,23 @@ func (s *Space) ObserveEnv(obs *Observation) {
 	// very likely a window, whatever the finer window probers say.
 	px := &Pixels{obs: obs, prober: "pixel.screen"}
 	est := px.RectEstimate(Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}, 64, 24)
+	var bgColor rgb
+	bgChanged := false
 	if est.Share >= 0.7 {
+		bgColor = quantizeRGB(est.Color)
 		if old, ok := s.envStats["desktop.color"]; ok {
 			s.envStats["desktop.color"] = old*0.7 + float64(packColor(est.Color))*0.3
+			// Compare what is on screen now with the last desktop color the
+			// environment statistics held: a real recoloring (not the EMA
+			// converging) is a new revision of the background in working
+			// memory.
+			oldRGB := rgb{uint8(int(old) >> 16), uint8(int(old) >> 8), uint8(int(old))}
+			if dist(oldRGB, est.Color) >= 48 {
+				bgChanged = true
+			}
 		} else {
 			s.envStats["desktop.color"] = float64(packColor(est.Color))
+			bgChanged = true
 		}
 		s.statDirty["desktop.color"] = true
 	}
@@ -899,6 +962,27 @@ func (s *Space) ObserveEnv(obs *Observation) {
 			}
 		}
 	}
+	s.mu.Unlock()
+	// A changed background color is a new revision of the background concept
+	// in working memory, with when, what changed and why (observed on screen).
+	if bgChanged {
+		hex := rgbHex(bgColor)
+		s.Memory().SetFactMeta("background.color", "background", hex, 0.9, "observation", 0, RevisionMeta{
+			Cause: "observed", Source: "screen", Confidence: 0.85,
+			Reason: "desktop background color observed: " + hex,
+		})
+	}
+}
+
+// quantizeRGB drops the lowest bits of each channel so sampling noise does not
+// masquerade as a color change.
+func quantizeRGB(c rgb) rgb {
+	return rgb{R: c.R &^ 7, G: c.G &^ 7, B: c.B &^ 7}
+}
+
+// rgbHex renders a color as "#rrggbb".
+func rgbHex(c rgb) string {
+	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 }
 
 // Flush persists learned weights, statistics and runtime scores.
@@ -923,6 +1007,7 @@ func (s *Space) Flush() error {
 	s.statDirty = map[string]bool{}
 	s.mu.Unlock()
 	elements, removedElements, goals, removedGoals := s.memory.DrainSemanticDirty()
+	revs := s.revisions.DrainDirty()
 	if s.store == nil {
 		return nil
 	}
@@ -945,6 +1030,13 @@ func (s *Space) Flush() error {
 	}
 	for _, g := range goals {
 		if err := s.store.SaveGoal(g); err != nil {
+			return err
+		}
+	}
+	// Revision history is not scoped to an environment: concepts are global
+	// and working-memory revisions carry their env in the fact itself.
+	if len(revs) > 0 {
+		if err := s.store.AppendRevisions(revs); err != nil {
 			return err
 		}
 	}

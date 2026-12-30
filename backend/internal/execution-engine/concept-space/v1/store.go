@@ -132,6 +132,15 @@ type Store interface {
 	SavePrototype(env string, pt Prototype) error
 	LoadPrototypes(env string) ([]Prototype, error)
 
+	// Revision history of concepts and working-memory elements: append-only,
+	// numbered per (scope, entity). AppendRevisions is called in batches on
+	// flush; LoadRevisions returns one entity's history oldest first (limit 0 =
+	// all); LoadRecentRevisions returns the newest revisions across entities.
+	AppendRevisions(revs []Revision) error
+	LoadRevisions(scope, entity string, limit int) ([]Revision, error)
+	LoadRevisionsByScope(scope string, limit int) ([]Revision, error)
+	LoadRecentRevisions(since time.Time, limit int) ([]Revision, error)
+
 	// User-level semantic memory: the goals the user works toward and the
 	// elements they asked to keep (preferences, constraints, names,
 	// remembered facts). Not scoped by environment: they belong to the user,

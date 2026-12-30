@@ -47,6 +47,7 @@ func ConceptSpaceStateHandler(w http.ResponseWriter, r *http.Request) {
 		"episodes":     s.RecentEpisodes(30),
 		"probers":      s.Registry().List(),
 		"conceptCount": s.Graph().ConceptCount(),
+		"revisions":    s.Revisions().Stats(),
 		"memory": map[string]interface{}{
 			"heapAllocMB": ms.HeapAlloc / 1048576, "heapSysMB": ms.HeapSys / 1048576, "sysMB": ms.Sys / 1048576,
 			"objects": ms.HeapObjects, "goroutines": runtime.NumGoroutine(), "framesKept": s.FramesKept(),
@@ -670,4 +671,123 @@ func x11Summary(obs *conceptspace.Observation) []map[string]any {
 		out = append(out, map[string]any{"title": w.Title, "class": w.Class, "rect": w.Rect, "minimized": w.Minimized})
 	}
 	return out
+}
+
+// ConceptSpaceRevisionsHandler handles GET /concept-space/revisions: the
+// version history of concepts and working-memory elements. Every concept
+// (its attributes and outgoing structure) and every fact/element of working
+// memory is versioned; the handler traverses it:
+//
+//	?scope=concept&entity=app.firefox&limit=50      history, newest first
+//	?scope=concept&entity=app.firefox&version=3     that revision and its state
+//	?scope=concept&entity=app.firefox&at=2026-…     the revision at a time
+//	?scope=concept&entity=app.firefox&from=2&to=4   what changed between versions
+//	?scope=fact&entity=background.color             working-memory fact history
+//	?anomalies=1&minAnomaly=0.5                     surprising structure changes
+func ConceptSpaceRevisionsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	s, ok := conceptSpace(w)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	scope := strings.TrimSpace(q.Get("scope"))
+	entity := strings.TrimSpace(q.Get("entity"))
+	parseTime := func(v string) time.Time {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return time.Time{}
+		}
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return t
+		}
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return time.Unix(n, 0)
+		}
+		return time.Time{}
+	}
+	if v := q.Get("version"); v != "" && scope != "" && entity != "" {
+		ver, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "version must be a number")
+			return
+		}
+		rev, found := s.RevisionVersion(scope, entity, ver)
+		body := map[string]interface{}{"scope": scope, "entity": entity, "version": ver, "found": found}
+		if found {
+			body["revision"] = rev
+			body["state"] = s.RevisionStateAt(scope, entity, rev.At)
+		}
+		writeJSON(w, http.StatusOK, body)
+		return
+	}
+	if v := q.Get("at"); v != "" && scope != "" && entity != "" {
+		at := parseTime(v)
+		if at.IsZero() {
+			writeJSONError(w, http.StatusBadRequest, "at must be RFC3339 or a unix timestamp")
+			return
+		}
+		rev, found := s.RevisionAt(scope, entity, at)
+		body := map[string]interface{}{"scope": scope, "entity": entity, "at": at, "found": found}
+		if found {
+			body["revision"] = rev
+			body["state"] = s.RevisionStateAt(scope, entity, at)
+		}
+		writeJSON(w, http.StatusOK, body)
+		return
+	}
+	if fs, ts := q.Get("from"), q.Get("to"); fs != "" && ts != "" {
+		if scope == "" || entity == "" {
+			writeJSONError(w, http.StatusBadRequest, "from/to need scope and entity")
+			return
+		}
+		v1, err1 := strconv.ParseInt(fs, 10, 64)
+		v2, err2 := strconv.ParseInt(ts, 10, 64)
+		if err1 != nil || err2 != nil {
+			writeJSONError(w, http.StatusBadRequest, "from and to must be version numbers")
+			return
+		}
+		body := map[string]interface{}{
+			"scope": scope, "entity": entity, "from": v1, "to": v2,
+			"changes": s.DiffRevisions(scope, entity, v1, v2),
+		}
+		if st, ok := s.Revisions().StateAtVersion(scope, entity, v1); ok {
+			body["stateFrom"] = st
+		}
+		if st, ok := s.Revisions().StateAtVersion(scope, entity, v2); ok {
+			body["stateTo"] = st
+		}
+		writeJSON(w, http.StatusOK, body)
+		return
+	}
+	limit := 50
+	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 && v <= 1000 {
+		limit = v
+	}
+	query := conceptspace.RevisionQuery{
+		Scope: scope, Entity: entity,
+		Kind: q.Get("kind"), Cause: q.Get("cause"), Source: q.Get("source"),
+		Contains: q.Get("contains"),
+		Since:    parseTime(q.Get("since")), Until: parseTime(q.Get("until")),
+		Desc:  q.Get("desc") != "0",
+		Limit: limit,
+	}
+	if q.Get("anomalies") == "1" || q.Get("minAnomaly") != "" {
+		if v, err := strconv.ParseFloat(q.Get("minAnomaly"), 64); err == nil {
+			query.MinAnomaly = v
+		} else {
+			query.MinAnomaly = 0.5
+		}
+	}
+	revs := s.SearchRevisions(query)
+	body := map[string]interface{}{
+		"revisions": revs, "count": len(revs), "stats": s.Revisions().Stats(),
+	}
+	if scope != "" && entity != "" && q.Get("state") == "1" {
+		body["state"] = s.RevisionStateAt(scope, entity, parseTime(q.Get("at")))
+	}
+	writeJSON(w, http.StatusOK, body)
 }
