@@ -199,5 +199,26 @@ gradient, a button, a label):
 
 `GET /concept-space/evidence[?concept=…&prober=…]` lists the raw evidence (before
 the background gate) with the window manager's window list; `GET /concept-space/x11`
+
+## Scenario corpus (live)
+
+Complex real-world tasks a person types — multi-step file manager, terminal,
+text editor, calculator, window management, memory/goals/constraints, undo and
+question scenarios — live in `concept-space/v1/testdata/prompts/scenarios.json`
+(`scenarios-*.json` adds per-area scenarios). Each scenario has optional
+`setup` shell commands, `steps` (requests) and `checks` on the outcome (a file
+or folder on disk, a window in the manager's list, the active window, a state
+or the task's answer). Run them against a live backend (a disposable container
+is best) with the `live` build tag:
+
+    TH_LIVE_URL=http://172.17.0.2:8080 TH_LIVE_CONTAINER=th-live-main \
+      go test -tags live -run TestLiveScenarios -v ./internal/execution-engine/concept-space/v1/
+    TH_LIVE_SCENARIOS=fm-create-folder,fm-create-rename ./test.sh ... (see scenarios_live_test.go)
+
+Every step saves a screenshot; `report.md` and `results.json` are written next
+to the run (`TH_LIVE_OUT`, default `testdata/results/live/scenarios-<time>`).
+`TH_LIVE_FAIL=1` makes a failed scenario fail the test. Look at the screenshots
+— the status text alone is not the ground truth.
+
 is that list alone. `go run ./cmd/concept-space-resolve "…"` shows how a request
 resolves (with `PLANS=1` the ways, `CHAIN=<id>` what a concept is made of).
