@@ -392,9 +392,9 @@ func seedTheWorld(g *Graph) {
 	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{
 		"action":   "act.install",
 		"requires": "distro.debian",
-		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends ca-certificates wget && " +
-			"({downloader} -fsSL -o /tmp/google-chrome.deb '" + chromeDeb + "' || wget -q -O /tmp/google-chrome.deb '" + chromeDeb + "') && " +
-			"DEBIAN_FRONTEND=noninteractive {installer} install -y /tmp/google-chrome.deb && rm -f /tmp/google-chrome.deb",
+		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends ca-certificates curl && " +
+			"curl -fsSL -o /tmp/g.deb " + chromeDeb + " && " +
+			"DEBIAN_FRONTEND=noninteractive {installer} install -y /tmp/g.deb && rm -f /tmp/g.deb",
 		"note": "the official Google Chrome .deb: Ubuntu's chromium-browser package is only a snap wrapper, this installs the real browser (with its dependencies) and /usr/bin/google-chrome on PATH",
 	})
 	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{

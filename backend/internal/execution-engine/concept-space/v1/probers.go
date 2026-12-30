@@ -3698,12 +3698,31 @@ func (p panelClockProber) Probe(ctx context.Context, obs *Observation, px *Pixel
 			}
 			clocky := false
 			if px != nil {
-				rd := readLine(px, readRect.Pad(2), scope.Space.words())
-				clocky = clockTimeIn(rd.Text)
-				if !clocky && readRect != r {
-					rd = readLine(px, r.Pad(2), scope.Space.words())
-					clocky = clockTimeIn(rd.Text)
+				vocab := map[string]bool{}
+				if scope.Space != nil {
+					vocab = scope.Space.words()
 				}
+				readsClock := func(box Rect) bool {
+					if box.W() < 12 || box.H() < 8 {
+						return false
+					}
+					if clockTimeIn(readLine(px, box.Pad(1), vocab).Text) {
+						return true
+					}
+					// The item may hold two lines (the time above the date):
+					// read each line of the item on its own.
+					bg := regionColor(px, box)
+					for _, band := range textBands(px, box, bg) {
+						if band.H() < 5 || band.H() > box.H() {
+							continue
+						}
+						if clockTimeIn(readLine(px, band.Pad(1), vocab).Text) {
+							return true
+						}
+					}
+					return false
+				}
+				clocky = readsClock(readRect) || (readRect != r && readsClock(r))
 			}
 			if !clocky {
 				continue

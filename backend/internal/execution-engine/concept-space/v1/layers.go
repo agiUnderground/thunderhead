@@ -468,7 +468,7 @@ func (m *LayerModel) OwnerForConcept(r Rect, conceptID string) *Layer {
 	cid := strings.ToLower(conceptID)
 	isMenu := cid == CMenu || cid == "desktop.context-menu" || cid == "desktop.dropdown" || cid == "desktop.applications-menu" || cid == "ui.window-menu" || cid == "desktop.menu-entry" || strings.Contains(cid, "menu") || strings.Contains(cid, "dropdown")
 	isIcon := cid == CIcon || strings.Contains(cid, "launcher")
-	isPanel := cid == CPanel || cid == "desktop.dock" || strings.Contains(cid, "panel-button")
+	isPanel := cid == CPanel || cid == "desktop.dock" || strings.Contains(cid, "panel-button") || cid == CApplicationsButton || strings.Contains(cid, "applications-button")
 	isDialog := cid == "desktop.dialog"
 	isWindow := cid == CWindow || cid == "desktop.window-header" || cid == "desktop.window-content" || cid == "fm.working-area" || strings.Contains(cid, "window-button") || strings.Contains(cid, "window-title") || strings.Contains(cid, "window-border")
 	cx, cy := r.Center()
@@ -719,9 +719,13 @@ func x11LayerKind(w x11Window) LayerKind {
 		return LayerPanel
 	case strings.Contains(t, "tooltip"), strings.Contains(t, "notification"):
 		return LayerTooltip
+	case strings.Contains(t, "menu"), strings.Contains(t, "popup"), strings.Contains(t, "dropdown"), strings.Contains(t, "combo"):
+		// A popup menu is a menu even when it is transient for its panel or
+		// its application (KDE's applet popups, a right-click menu).
+		return LayerMenu
 	case strings.Contains(t, "dialog"), strings.Contains(t, "utility"), w.Modal, w.TransientFor != 0:
 		return LayerDialog
-	case w.OverrideRedirect, strings.Contains(t, "menu"), strings.Contains(t, "popup"), strings.Contains(t, "dropdown"), strings.Contains(t, "combo"):
+	case w.OverrideRedirect:
 		return LayerMenu
 	default:
 		return LayerWindow

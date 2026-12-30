@@ -55,6 +55,29 @@ func (r *Runner) browserTabRects(ctx context.Context, obs *Observation, wr Rect)
 		return nil
 	}
 	_ = r.s.ensureEvidence(ctx, obs, "browser.tab", 0)
+	// The tab strip row, when the prober found it: only labels inside it
+	// count as tabs (a stray label elsewhere in the window is not a tab).
+	var bars []Rect
+	for _, b := range obs.Evidence("browser.tab-bar") {
+		if b.Conf >= 0.4 && !b.Rect.Empty() {
+			cx, cy := b.Rect.Center()
+			if wr.ContainsPoint(cx, cy) && b.Rect.Overlaps(wr) {
+				bars = append(bars, b.Rect)
+			}
+		}
+	}
+	inBars := func(r Rect) bool {
+		if len(bars) == 0 {
+			return true
+		}
+		cx, cy := r.Center()
+		for _, b := range bars {
+			if b.Pad(4).ContainsPoint(cx, cy) {
+				return true
+			}
+		}
+		return false
+	}
 	var out []Rect
 	seen := map[Rect]bool{}
 	for _, e := range obs.Evidence("browser.tab") {
@@ -62,7 +85,7 @@ func (r *Runner) browserTabRects(ctx context.Context, obs *Observation, wr Rect)
 			continue
 		}
 		cx, cy := e.Rect.Center()
-		if !wr.ContainsPoint(cx, cy) || !wr.ContainsRect(e.Rect) {
+		if !wr.ContainsPoint(cx, cy) || !wr.ContainsRect(e.Rect) || !inBars(e.Rect) {
 			continue
 		}
 		seen[e.Rect] = true

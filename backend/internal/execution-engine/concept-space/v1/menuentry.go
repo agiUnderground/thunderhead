@@ -65,9 +65,22 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	}
 	inst := r.menuEntryInstance(ctx, obs, res, actOn, menus)
 	if inst == nil {
-		if hover {
-			return false, nil
+		// No printed label was read inside the menu yet (a shell popup whose
+		// text no prober ran over): read the menu's lines from the pixels.
+		inst = r.menuEntryByReading(ctx, obs, res, actOn, menus)
+	}
+	if inst == nil {
+		if res.Params["menuEntry"] == true {
+			// The request names an entry of the open menu ("settings
+			// submenu") and the menu has no such entry: report it honestly,
+			// leaving the menu open — never click something else in it.
+			why := fmt.Sprintf("the open menu has no %s entry", res.ConceptName)
+			r.event("judge", res.ConceptID, "", why)
+			r.ep.Expectations = []*ExpectationState{{ConceptID: "desktop.menu-entry", ConceptName: res.ConceptName + " entry in the open menu", Relation: "menu-entry-present", MinMs: 0, MaxMs: 0, Status: "missed"}}
+			return true, r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", res.ConceptName, why))
 		}
+		// A hover over something that is not in the menu, or an "open"
+		// that may not be about the menu entry: the normal ways run.
 		return false, nil
 	}
 	entry := menuEntryRect(obs, inst.Rect, menus)
@@ -82,20 +95,36 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	return true, r.clickMenuEntry(ctx, res, actOn, inst, entry, pt)
 }
 
-// menuRectsOf lists the open menu rectangles of a frame (every menu-like
-// surface the menu prober sees).
+// menuRectsOf lists the open menu surfaces of a frame: what the menu prober
+// sees from the pixels, plus the popup/menu layers the layer model knows (an
+// X11 popup menu, a desktop shell's launcher window).
 func menuRectsOf(obs *Observation) []Rect {
 	if obs == nil {
 		return nil
 	}
 	var out []Rect
 	seen := map[Rect]bool{}
-	for _, e := range obs.Evidence(CMenu) {
-		if e == nil || e.Conf < 0.5 || seen[e.Rect] || e.Rect.W() < 40 || e.Rect.H() < 24 {
-			continue
+	add := func(r Rect, conf float64) {
+		if r.Empty() || conf < 0.5 || seen[r] || r.W() < 40 || r.H() < 24 {
+			return
 		}
-		seen[e.Rect] = true
-		out = append(out, e.Rect)
+		if int64(r.Area())*10 >= int64(obs.W)*int64(obs.H)*9 {
+			return // the whole screen is not a menu
+		}
+		seen[r] = true
+		out = append(out, r)
+	}
+	for _, e := range obs.Evidence(CMenu) {
+		if e != nil {
+			add(e.Rect, e.Conf)
+		}
+	}
+	if lm := obs.Layers(); lm != nil {
+		for _, l := range lm.Layers {
+			if l.Kind == LayerMenu || l.Kind == LayerContextMenu || l.Kind == LayerWindowMenu || l.Kind == LayerPopup {
+				add(l.Rect, l.Confidence)
+			}
+		}
 	}
 	return out
 }
@@ -130,6 +159,83 @@ func menuEntryRect(obs *Observation, label Rect, menus []Rect) Rect {
 		return label
 	}
 	return best
+}
+
+// menuEntryByReading reads the text lines of the open menu surfaces from the
+// pixels and finds the line naming the target ("Falkon", "Settings"): a shell
+// popup window (KDE's launcher) is not a window prober's scope, so its labels
+// are read here directly.
+func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *Resolution, actOn string, menus []Rect) *Instance {
+	if obs == nil || len(menus) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	ids := []string{}
+	for _, id := range []string{res.ConceptID, actOn, res.ActOn} {
+		if id == "" || id == "display" || id == "desktop" || containsString(ids, id) {
+			continue
+		}
+		if c, ok := r.s.graph.Get(id); !ok || c.Kind == KindAction {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	// The names the target is called by (name and aliases, lower case).
+	names := map[string][]string{}
+	for _, id := range ids {
+		c, ok := r.s.graph.Get(id)
+		if !ok {
+			continue
+		}
+		var list []string
+		for _, n := range append([]string{c.Name}, c.Aliases...) {
+			n = strings.ToLower(strings.TrimSpace(n))
+			if len([]rune(n)) >= 4 {
+				list = append(list, n)
+			}
+		}
+		names[id] = list
+	}
+	px := &Pixels{obs: obs, prober: "pixel.menu-entry"}
+	vocab := r.s.words()
+	for _, menu := range menus {
+		_, lines := px.TextLines(menu, 3)
+		for _, ln := range lines {
+			if ln.Rect.W() < 20 || ln.Rect.H() < 6 {
+				continue
+			}
+			rd := readLine(px, ln.Rect.Pad(2), vocab)
+			txt := strings.ToLower(strings.TrimSpace(rd.Text))
+			if txt == "" {
+				continue
+			}
+			words := wordSplit.FindAllString(txt, -1)
+			for _, id := range ids {
+				for _, name := range names[id] {
+					nw := wordSplit.FindAllString(name, -1)
+					match := false
+					if len(nw) == 1 {
+						for _, w := range words {
+							if w == nw[0] {
+								match = true
+								break
+							}
+						}
+					} else if len(nw) > 1 {
+						_, match = containsPhrase(words, nw)
+					}
+					if match {
+						c, _ := r.s.graph.Get(id)
+						return &Instance{ID: "menu-read:" + id, ConceptID: id, ConceptName: c.Name, Rect: ln.Rect,
+							Anchor: &Evidence{ConceptID: id, ProberID: "pixel.letters", Conf: 0.8, Rect: ln.Rect}, Posterior: 0.8, Identified: true, EvaluatedAt: time.Now()}
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // menuEntryInstance finds the named thing as an entry of an open menu: its

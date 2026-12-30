@@ -175,6 +175,34 @@ func TestMenuEntryClickClosingTheMenuFails(t *testing.T) {
 	}
 }
 
+// A menu open without the named entry: "settings submenu" fails honestly
+// (saying the menu has no Settings entry, leaving the menu open and clicking
+// nothing else in it).
+func TestMenuEntryMissingFromMenuFailsHonestly(t *testing.T) {
+	raw := crashPageTestFont(t)
+	img, _ := paintMenuScreen(t, raw, []string{"Falkon", "Help", "Terminal"})
+	s := newTestSpace(t)
+	act := &fakeActuator{}
+	rep := &fakeReporter{}
+	src := &frameSource{frames: []image.Image{img}}
+	act.advance = src.advance
+	windows := func(ctx context.Context) (string, error) { return `{"windows":[]}`, nil }
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "menu6", Request: "settings submenu", Reporter: rep, Actuator: act, NoSentinel: true,
+		Capture: src.capture, Windows: windows, PollBase: time.Millisecond, PollMax: 5 * time.Millisecond, RetryDelay: time.Millisecond, MaxTime: 6 * time.Second})
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("settings submenu: %v", err)
+	}
+	if rep.status != executionengine.StatusBroken {
+		t.Fatalf("status = %s (%s), want broken", rep.status, rep.message)
+	}
+	if !strings.Contains(strings.ToLower(rep.detail), "no settings entry") {
+		t.Fatalf("detail = %q, want the missing entry named", rep.detail)
+	}
+	if len(act.clicks) != 0 || len(act.keys) != 0 {
+		t.Fatalf("clicked/typed something in a menu without the entry: clicks=%v keys=%v", act.clicks, act.keys)
+	}
+}
+
 // "hover over settings" with the applications menu open: the pointer is
 // moved into the Settings entry and rests there; the menu stays open.
 func TestHoverMenuEntryKeepsTheMenuOpen(t *testing.T) {
