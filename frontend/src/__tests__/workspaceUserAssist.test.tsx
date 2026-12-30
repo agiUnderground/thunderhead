@@ -53,6 +53,27 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 beforeAll(() => {
+  const rect = (left: number, top: number, right: number, bottom: number) =>
+    ({
+      left,
+      top,
+      right,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.id === 'connectionSvg') return rect(0, 0, 1280, 800);
+    if (this.id === 'chatFieldset') return rect(10, 400, 310, 500);
+    if (this.classList.contains('main-content')) return rect(320, 0, 1280, 800);
+    if (this.classList.contains('session-container')) return rect(400, 100, 600, 500);
+    if (this.id === 'tasksContainer') return rect(0, 0, 280, 500);
+    if (this.getAttribute('data-task-id') === 't1') return rect(20, 120, 180, 180);
+    return rect(0, 0, 0, 0);
+  };
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -94,7 +115,12 @@ beforeAll(() => {
         return jsonResponse({ servers: [] });
       }
       if (url.includes('/execution-state')) {
-        return jsonResponse({ tasks: [] });
+        const host = new URL(url).hostname;
+        const tasks = workspaces
+          .flatMap((ws) => ws.tasks)
+          .filter((task) => task.sessionIp === host)
+          .map((task) => ({ ...task }));
+        return jsonResponse({ tasks });
       }
       return jsonResponse({ result: 'ok' });
     })
@@ -120,7 +146,11 @@ describe('workspace switching', () => {
     await waitFor(() =>
       expect(document.querySelector('.workspace-expanded-root')).not.toBeNull()
     );
-    const task = await screen.findByTestId('t1');
+    const task = await waitFor(() => {
+      const el = document.querySelector('[data-task-id="t1"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
     await user.click(task);
 
     // Activation: golden main connection + golden user-assist line.
@@ -131,11 +161,15 @@ describe('workspace switching', () => {
     expect(task.className).toContain('user-assist-task');
 
     // Switch away and back.
-    await user.click(screen.getByRole('button', { name: /Workspace Two/i }));
-    await waitFor(() => expect(screen.queryByTestId('t1')).toBeNull());
-    await user.click(screen.getByRole('button', { name: /Workspace One/i }));
+    await user.click(screen.getByText('Workspace Two'));
+    await waitFor(() => expect(document.querySelector('[data-task-id="t1"]')).toBeNull());
+    await user.click(screen.getByText('Workspace One'));
 
-    const restoredTask = await screen.findByTestId('t1');
+    const restoredTask = await waitFor(() => {
+      const el = document.querySelector('[data-task-id="t1"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
     await waitFor(() => {
       expect(restoredTask.className).toContain('user-assist-task');
       const paths = Array.from(document.querySelectorAll('#connectionSvg path'));
