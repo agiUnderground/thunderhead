@@ -25,6 +25,7 @@ const (
 	ElemAnswer      = "answer"
 	ElemFeedback    = "feedback"
 	ElemTask        = "task"
+	ElemRemembered  = "remembered" // a name → value fact the user asked to keep ("my project folder" → "/root/projects")
 )
 
 // Tiers of memory: how long an element is kept.
@@ -379,6 +380,37 @@ func (m *ConceptMemory) ElementsOfKind(kind string) []SemanticElement {
 		}
 		return out[i].LastSeen.After(out[j].LastSeen)
 	})
+	return out
+}
+
+// ConstraintsForAction returns the remembered constraints that forbid an
+// action: all of them, whether they name a concept or forbid the action
+// everywhere ("never close the terminal" and "never close anything"),
+// strongest first.
+func (m *ConceptMemory) ConstraintsForAction(actionID string) []SemanticElement {
+	if m == nil || actionID == "" {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := time.Now()
+	var out []SemanticElement
+	for _, el := range m.elements {
+		if el.Kind != ElemConstraint {
+			continue
+		}
+		if !el.ExpiresAt.IsZero() && now.After(el.ExpiresAt) {
+			continue
+		}
+		v, ok := el.Value.(map[string]any)
+		if !ok {
+			continue
+		}
+		if a, _ := v["actionId"].(string); a == actionID {
+			out = append(out, *el)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Importance > out[j].Importance })
 	return out
 }
 

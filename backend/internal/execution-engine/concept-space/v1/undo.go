@@ -156,7 +156,7 @@ func undoPrevious(ctx context.Context, task *executionengine.Task, deps *executi
 			done = append(done, st.why)
 			continue
 		}
-		if _, err := runOneInContext(ctx, task, &cdeps, s, st.request, i+1, len(steps), false, st.request, nil); err != nil {
+		if _, err := runOneUndo(ctx, task, &cdeps, s, st.request, i+1, len(steps), st.request); err != nil {
 			chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, fmt.Sprintf("undid %s; then could not %s (%s): %v", strings.Join(done, ", "), st.request, st.why, err))
 			return err
 		}

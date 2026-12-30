@@ -275,7 +275,12 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	programID := r.closeProgramScope(res)
 	var report []string
 	var unclosed []x11Window
+	blockedNotes := map[string]bool{} // constraint notes already reported
 	closed := 0
+	closeAction := "act.close"
+	if minimize {
+		closeAction = "act.minimize"
+	}
 	verb, verbFail := "closed", "be closed"
 	if minimize {
 		verb, verbFail = "minimized", "be minimized"
@@ -420,6 +425,35 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				break
 			}
 		}
+		// A remembered constraint ("never close the terminal window") keeps
+		// that window open: it is not acted on, the others still are, and the
+		// report says what was kept and why. It is taken out before the
+		// targets are folded together: a protected window that covers another
+		// (a maximized terminal with a calculator behind it) must not swallow
+		// the window behind it.
+		{
+			kept := targets[:0]
+			for _, t := range targets {
+				c, cname := r.constraintBlockingWindow(closeAction, obs, t)
+				if c == nil {
+					kept = append(kept, t)
+					continue
+				}
+				key := c.Key // one note per constraint, however many of its windows are on screen
+				if blockedNotes[key] {
+					continue
+				}
+				blockedNotes[key] = true
+				what := "the " + t.ConceptName
+				if cname != "" {
+					what = "the " + cname
+				}
+				note := fmt.Sprintf("kept %s open — you asked me not to %s it (%q)", what, strings.TrimPrefix(closeAction, "act."), c.Text)
+				r.event("judge", t.ConceptID, "", note)
+				report = append(report, note)
+			}
+			targets = kept
+		}
 		if count == 1 && where != "" && len(targets) > 1 {
 			// "the right one" names one window: if that one cannot be closed
 			// the task fails — another window is never closed in its place.
@@ -432,6 +466,30 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			// a new instance of the very program being closed.
 			if r.deps.Actuator != nil && !minimize && !(count > 0 && closed >= count) {
 				if mins := r.minimizedWindows(obs, programID, where); len(mins) > 0 {
+					// A constrained window stays open whether it is on screen or
+					// minimized.
+					open := mins[:0]
+					for _, w := range mins {
+						if c, cname := r.constraintBlockingX11Window(closeAction, w); c != nil {
+							key := c.Key
+							if !blockedNotes[key] {
+								blockedNotes[key] = true
+								what := "the " + res.ConceptName
+								if cname != "" {
+									what = "the " + cname
+								}
+								note := fmt.Sprintf("kept %s open — you asked me not to close it (%q)", what, c.Text)
+								r.event("judge", res.ConceptID, "", note)
+								report = append(report, note)
+							}
+							continue
+						}
+						open = append(open, w)
+					}
+					mins = open
+					if len(mins) == 0 {
+						break
+					}
 					if count > 0 && count-closed < len(mins) {
 						mins = mins[:count-closed]
 					}
@@ -516,14 +574,14 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		r.recogRef = obs // each thing's controls are looked for on the frame it was found on
 		{
 			var named []string
-			for _, t := range uniq {
+			for _, t := range targets {
 				src := "pixels"
 				if t.Anchor != nil {
 					src = t.Anchor.ProberID
 				}
 				named = append(named, fmt.Sprintf("%s %s via %s", t.ConceptID, fmtRect(t.Rect), src))
 			}
-			r.event("recognize", CWindow, "", fmt.Sprintf("round %d: %d thing(s) to act on (%s)", round, len(uniq), strings.Join(named, "; ")))
+			r.event("recognize", CWindow, "", fmt.Sprintf("round %d: %d thing(s) to act on (%s)", round, len(targets), strings.Join(named, "; ")))
 		}
 		for _, t := range targets {
 			if ctx.Err() != nil {
@@ -738,7 +796,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		}
 		// Check if any windows still remain; if none remain, we closed every open window.
 		if obs := r.observe(ctx, true); obs != nil {
-			left := r.remainingWindows(ctx, obs, res, programID, where)
+			left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction)
 			if left == 0 {
 				if closed == 0 {
 					if programID != "" {
@@ -754,7 +812,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	// Look once more: nothing the request targets (in the requested region) should remain.
 	// For one program only its own windows count: another program's windows are left open.
 	if obs := r.observe(ctx, true); obs != nil {
-		left := r.remainingWindows(ctx, obs, res, programID, where)
+		left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction)
 		if left > 0 {
 			notes := strings.Join(report, "; ")
 			if notes == "" {
@@ -1138,13 +1196,80 @@ func instanceMinimized(inst *Instance) bool {
 // window manager when it lists them, else from the pixels), otherwise every
 // window. Used to confirm a close: another program's window is not counted
 // when one program was asked for.
+// constraintBlockingWindow returns the remembered constraint that forbids an
+// action (act.close, act.minimize) on a window target, with the name of the
+// thing it protects ("terminal"), or nil. A constraint that names a program
+// blocks its windows (the window manager's class, instance or title names
+// the program); one that names no concept blocks every window.
+func (r *Runner) constraintBlockingWindow(actionID string, obs *Observation, t *Instance) (*SemanticElement, string) {
+	if r.deps.Undo || t == nil || r.s == nil || r.s.Memory() == nil {
+		return nil, ""
+	}
+	cons := r.s.Memory().ConstraintsForAction(actionID)
+	if len(cons) == 0 {
+		return nil, ""
+	}
+	var w x11Window
+	hasWin := false
+	if xw := r.x11WindowFor(obs, t); xw != nil {
+		w, hasWin = *xw, true
+	}
+	for i := range cons {
+		c := cons[i]
+		v, _ := c.Value.(map[string]any)
+		cid, _ := v["conceptId"].(string)
+		switch strings.ToLower(strings.TrimSpace(cid)) {
+		case "", "window", "desktop.window":
+			return &cons[i], ""
+		}
+		if strings.EqualFold(cid, t.ConceptID) {
+			return &cons[i], r.conceptName(cid)
+		}
+		if hasWin && r.windowNamesProgram(w, cid) {
+			return &cons[i], r.conceptName(cid)
+		}
+	}
+	return nil, ""
+}
+
+// constraintBlockingX11Window is constraintBlockingWindow for a window the
+// window manager listed (a minimized window has no pixel instance).
+func (r *Runner) constraintBlockingX11Window(actionID string, w x11Window) (*SemanticElement, string) {
+	if r.deps.Undo || r.s == nil || r.s.Memory() == nil {
+		return nil, ""
+	}
+	cons := r.s.Memory().ConstraintsForAction(actionID)
+	for i := range cons {
+		c := cons[i]
+		v, _ := c.Value.(map[string]any)
+		cid, _ := v["conceptId"].(string)
+		switch strings.ToLower(strings.TrimSpace(cid)) {
+		case "", "window", "desktop.window":
+			return &cons[i], ""
+		}
+		if r.windowNamesProgram(w, cid) {
+			return &cons[i], r.conceptName(cid)
+		}
+	}
+	return nil, ""
+}
+
 func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Resolution, programID, where string) int {
+	return r.remainingWindowsFor(ctx, obs, res, programID, where, "act.close")
+}
+
+func (r *Runner) remainingWindowsFor(ctx context.Context, obs *Observation, res *Resolution, programID, where, actionID string) int {
 	screen := obsRectSize(r)
 	ev := r.s.NewEvaluator(obs)
 	if programID != "" {
 		if wins := r.x11ProgramWindows(obs, programID); len(wins) > 0 {
 			var rem []x11Window
 			for _, w := range wins {
+				// A window a remembered constraint protects is not one left
+				// to close: it stays open by the user's own wish.
+				if c, _ := r.constraintBlockingX11Window(actionID, w); c != nil {
+					continue
+				}
 				if !w.Minimized && inScreenRegion(w.rect(), where, screen) {
 					rem = append(rem, w)
 				}
@@ -1172,6 +1297,9 @@ func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Re
 	if ws := x11WindowsOf(obs); len(ws) > 0 {
 		var rem []x11Window
 		for _, w := range ws {
+			if c, _ := r.constraintBlockingX11Window(actionID, w); c != nil {
+				continue
+			}
 			if w.app() && !w.Minimized && inScreenRegion(w.rect(), where, screen) {
 				rem = append(rem, w)
 			}
@@ -2314,8 +2442,11 @@ func uncoveredPoint(r Rect, all []x11Window, self uint32) (int, int, bool) {
 			}
 			wr := w.rect()
 			// The target's own window (found by the pixels, so without the
-			// window manager's id here) does not cover itself.
-			if wr.IoU(r) >= 0.5 || r.ContainsRect(wr) || wr.ContainsRect(r) {
+			// window manager's id here) does not cover itself. When the
+			// window manager's id is known the target is exactly `self`
+			// (skipped above), so any other window over it does cover it —
+			// even a maximized one that contains the whole rectangle.
+			if self == 0 && (wr.IoU(r) >= 0.5 || r.ContainsRect(wr) || wr.ContainsRect(r)) {
 				continue
 			}
 			if wr.ContainsPoint(x, y) {
@@ -2340,7 +2471,21 @@ func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
 		return false
 	}
 	for _, w := range x11WindowsOf(obs) {
-		if w.Active && w.rect().Overlaps(rct) {
+		if !w.Active {
+			continue
+		}
+		wr := w.rect()
+		if wr.IoU(rct) >= 0.5 {
+			return true
+		}
+		// A bigger window that contains the target is the window on top of
+		// it (a maximized terminal over a calculator), not the target: a
+		// click meant to focus the target focused the window covering it, and
+		// Alt+F4 would close that one instead.
+		if wr.ContainsRect(rct) && wr.Area() > rct.Area()*3/2 {
+			continue
+		}
+		if wr.Overlaps(rct) {
 			return true
 		}
 	}

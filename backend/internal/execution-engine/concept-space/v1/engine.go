@@ -51,6 +51,16 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	if err != nil {
 		return fmt.Errorf("open concept space: %w", err)
 	}
+	// Everything this task changed in memory (its goals and their progress,
+	// the facts and constraints it kept, what it learned) is written before
+	// the task ends: a restart right after it must not lose the outcome. Goals
+	// are completed after the last action's own flush, so without this a
+	// finished task came back "in-progress" from SQLite.
+	defer func() {
+		if err := s.Flush(); err != nil {
+			logf("flush after task: %v", err)
+		}
+	}()
 	// A crashed browser tab is restored as soon as it is seen, even when no
 	// task is running: the crash watcher looks at the screen while the engine
 	// is idle (a running task restores a crash page it meets itself).
@@ -66,20 +76,24 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		}
 		return nil
 	}
-	// A follow-up ("close it", "maximize", "make it bigger", "again") names
-	// no subject: it is what the previous request was about.
-	// A question is never completed with the previous subject: it asks about
-	// what it names ("which user is logged in?" is not about the last window).
-	if task.PreviousMessage != "" && task.PreviousMessage != request && parseQuestion(request, "", "") == nil {
-		if effective, ok := CompleteFollowupWith(s.graph, s.Memory(), request, task.PreviousMessage); ok {
-			logf("follow-up %q read as %q (subject from the previous request or memory)", request, effective)
-			request = effective
-		}
-	}
 	// The semantic reading of the message: what kind of message it is, the
 	// goals, preferences and constraints it states, what it refers to, and the
 	// appearance it describes (a soft prior for the visual probers).
 	frame := ParseSemantics(s.graph, request)
+	// A follow-up ("close it", "maximize", "make it bigger", "again") names
+	// no subject: it is what the previous request was about.
+	// A question is never completed with the previous subject: it asks about
+	// what it names ("which user is logged in?" is not about the last window).
+	// Nor is a statement that only keeps something ("remember that my
+	// favorite color is blue", "never close the terminal"): its "that" is not
+	// the previous window.
+	if task.PreviousMessage != "" && task.PreviousMessage != request && !semanticOnlyKind(frame) && parseQuestion(request, "", "") == nil {
+		if effective, ok := CompleteFollowupWith(s.graph, s.Memory(), request, task.PreviousMessage); ok {
+			logf("follow-up %q read as %q (subject from the previous request or memory)", request, effective)
+			request = effective
+			frame = ParseSemantics(s.graph, request)
+		}
+	}
 	// "continue"/"resume": pick up the next goal left undone. The resumed
 	// goal becomes the parent of this task's goal, so finishing the task
 	// finishes it.
@@ -109,6 +123,17 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// memory and answered: there is no desktop action in it.
 	if semanticOnlyKind(frame) {
 		return finishSemanticTask(s, task, deps, request, frame, "")
+	}
+	// A remembered name or place ("my project folder" → /root/projects) is put
+	// into the request before it is read, so the task acts on the real place
+	// the user named. A question is left as asked: it is answered from what
+	// was kept ("what is my favorite color?").
+	if frame.Kind != SemQuestion {
+		if expanded, ok := s.Memory().ExpandRemembered(request); ok {
+			logf("remembered name expanded in %q: %q", request, expanded)
+			request = expanded
+			frame = ParseSemantics(s.graph, request)
+		}
 	}
 	task.Subject = request
 	// A request that names several tasks ("open a menu and click settings")
@@ -392,6 +417,17 @@ func runOne(ctx context.Context, task *executionengine.Task, deps *executionengi
 // (what a user-assist follow-up during the clause is about). hints is the
 // appearance the request described, handed to the visual probers.
 func runOneInContext(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string, hints *VisualHints) (*Resolution, error) {
+	return runOnePart(ctx, task, deps, s, request, index, total, inTerminal, contextOf, hints, false)
+}
+
+// runOneUndo runs one inverse step of an undo: it is the user's own explicit
+// request to take the action back, so a remembered constraint does not block
+// it.
+func runOneUndo(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, contextOf string) (*Resolution, error) {
+	return runOnePart(ctx, task, deps, s, request, index, total, false, contextOf, nil, true)
+}
+
+func runOnePart(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string, hints *VisualHints, undo bool) (*Resolution, error) {
 	r := NewRunner(RunnerDeps{
 		Space:           s,
 		TaskID:          task.ID,
@@ -399,6 +435,7 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 		Context:         contextOf,
 		PreferTerminal:  inTerminal,
 		BehindTheScenes: behindTheScenes(contextOf),
+		Undo:            undo,
 		Hints:           hints,
 		Reporter:        deps.Reporter,
 		LLM:             deps.LLM,
@@ -745,6 +782,7 @@ type RunnerDeps struct {
 	NoSentinel      bool          // do not start background entropy probing (tests)
 	PreferTerminal  bool          // run commands inside a terminal window when one is there (the request opened one for it)
 	BehindTheScenes bool          // the request asked to work without showing it (in the background): skip the human-observer filter
+	Undo            bool          // the step is the inverse of an action the user asked to take back: done as asked, even against a standing constraint
 	Context         string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
 	Hints           *VisualHints  // the appearance the request described ("a little blue rectangle"): a soft prior for the visual probers
 
@@ -870,6 +908,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.ep.Semantics != nil {
 		r.s.Memory().ApplySemantics(r.ep.Semantics, r.deps.TaskID, r.ep.ID)
 	}
+	// A question about what the engine did or about what the user asked it
+	// to keep ("what did you do?", "what is my favorite color?", "when is my
+	// meeting?") is answered from the task memory and the semantic memory,
+	// never by looking at the screen for an action to take.
+	if text, ok := r.memoryRecallAnswer(); ok {
+		return r.answerFromMemory(ctx, text)
+	}
 	r.setPhase(PhaseResolve)
 	r.subtask(1, "Resolve request → target concept", true, nil)
 	res := r.resolve(ctx)
@@ -925,8 +970,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	res.ActOn = actOn
 	// A remembered constraint ("never close the terminal") is kept: a request
-	// that would break it is refused before anything is tried.
-	if blocked := r.s.Memory().ConstraintBlocks(res.ActionID, actOn); blocked != nil {
+	// that would break it is refused before anything is tried. An explicit
+	// undo ("undo that" right after the action) is the user asking for the
+	// inverse, so it is done as asked.
+	if blocked := r.s.Memory().ConstraintBlocks(res.ActionID, actOn); blocked != nil && !r.deps.Undo {
 		why := fmt.Sprintf("not done: it would break what you asked me to keep (%q)", blocked.Text)
 		r.event("judge", res.ConceptID, "", why)
 		return r.fail(ctx, why)
@@ -1464,15 +1511,18 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				ok, att := r.actAndVerify(ctx, res, plan, inst, attempt)
 				r.rep = nil
+				// The window manager's application windows after the action:
+				// undo compares them with the ones before it to know what was
+				// opened or closed (the attempt is copied into the episode, so
+				// it is filled before it is appended).
+				if f := r.s.LatestFrame(); f != nil {
+					att.WindowsAfter = appWindowIDs(x11WindowsOf(f))
+				}
 				ep.Attempts = append(ep.Attempts, att)
 				// Between actions the pointer waits on a quiet spot: over a button
 				// or a workspace cell its pixels were in what the probers read.
 				if !cursorExpectation(ep.Expectations) && hostPointer(r.raw) {
 					r.parkCursor(ctx)
-				}
-
-				if f := r.s.LatestFrame(); f != nil {
-					att.WindowsAfter = appWindowIDs(x11WindowsOf(f))
 				}
 				r.setPhase(PhaseLearn)
 				r.subtask(5, "Learn from the outcome", true, nil)
@@ -2941,10 +2991,6 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	} else if t, _ := res.Params["text"].(string); t != "" {
 		att.Text = t
 	}
-	att.WindowsBefore = appWindowIDs(r.x11Before)
-	if f := r.s.LatestFrame(); f != nil {
-		att.WindowID = windowActedOn(f, inst.Rect)
-	}
 	cx, cy := inst.Rect.Center()
 	targetRect := inst.Rect
 	sub := (*Instance)(nil)
@@ -2953,7 +2999,12 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	r.x11Before = nil
 	if f := r.s.LatestFrame(); f != nil {
 		r.x11Before = x11WindowsOf(f)
+		att.WindowID = windowActedOn(f, inst.Rect)
 	}
+	// The window manager's application windows just before the action: undo
+	// compares them with the ones after it to know what the action opened or
+	// closed.
+	att.WindowsBefore = appWindowIDs(r.x11Before)
 	if r.rep != nil && plan.Target != "" {
 		// The way acts on the representative (icon/launcher) of the target.
 		// A target found inside what represents it (a menu entry naming the
