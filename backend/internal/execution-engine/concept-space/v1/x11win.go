@@ -155,8 +155,7 @@ func (r *Runner) programKindNames(conceptID string) []string {
 // names ("Terminal - root@host: ~" / "xfce4-terminal" for the terminal). The
 // pixels are not always sure what a window is; the window manager is.
 func (r *Runner) x11ProgramWindows(obs *Observation, conceptID string) []x11Window {
-	names := r.programKindNames(conceptID)
-	if len(names) == 0 {
+	if len(r.programKindNames(conceptID)) == 0 {
 		return nil
 	}
 	var out []x11Window
@@ -164,12 +163,8 @@ func (r *Runner) x11ProgramWindows(obs *Observation, conceptID string) []x11Wind
 		if !w.app() {
 			continue
 		}
-		hay := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
-		for _, n := range names {
-			if strings.Contains(hay, n) {
-				out = append(out, w)
-				break
-			}
+		if r.windowNamesProgram(w, conceptID) {
+			out = append(out, w)
 		}
 	}
 	return out
@@ -277,11 +272,27 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 	return out, nil
 }
 
-// programNamedBy returns the program concept a window is named after (its
-// title, class or instance name contains one of the concept's names), the
-// most specific match first; "" when none.
+// programNamedBy returns the program concept a window is named after, the
+// most specific match first; "" when none. The window manager's WM_CLASS
+// (class, instance) names the program; the title is read only when the
+// class and instance name no program at all (a browser page titled after
+// Thunar is still the browser's window).
 func programNamedBy(g *Graph, w x11Window) string {
-	hay := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
+	if c := programNamedByIdentity(g, w); c != "" {
+		return c
+	}
+	return programNamedIn(g, strings.ToLower(w.Title))
+}
+
+// programNamedByIdentity returns the program concept named by the window's
+// WM_CLASS class or instance; "" when none.
+func programNamedByIdentity(g *Graph, w x11Window) string {
+	return programNamedIn(g, strings.ToLower(w.Class+" "+w.Instance))
+}
+
+// programNamedIn returns the program concept one of whose names (name or
+// alias) appears in hay, the longest match first; "" when none.
+func programNamedIn(g *Graph, hay string) string {
 	best, bestLen := "", 0
 	for _, c := range g.Concepts() {
 		if c.ID == "program" || !g.IsA(c.ID, "program") {
