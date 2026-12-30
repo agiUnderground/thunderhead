@@ -91,11 +91,12 @@ func (li *lineInk) at(x, y int) int {
 // ink reports whether the pixel is ink at a threshold.
 func (li *lineInk) ink(x, y, thr int) bool { return li.at(x, y) > thr }
 
-// measureLine derives the metrics of a text line from its row ink profile:
-// the x-height band is the longest run of rows carrying most of the ink.
+// measureLine derives the vertical metrics of a text line from the boxes of
+// its glyph columns: the 25th percentile of glyph heights is the body
+// (x-height) band, the 75th is the ascender/capital band, and the most
+// common bottom row is the baseline. This is robust to wide digit bars and
+// to lines where ascenders outnumber body letters.
 func measureLine(li *lineInk, line Rect) lineMetrics {
-	// The ink threshold is relative to the tone of the text: the darkest
-	// (or lightest) color in the line is its ink; anti-aliased edges are not.
 	tone := 0
 	for y := line.Y0; y < line.Y1; y++ {
 		for x := line.X0; x < line.X1; x++ {
@@ -103,55 +104,159 @@ func measureLine(li *lineInk, line Rect) lineMetrics {
 		}
 	}
 	thr, segThr := 30, max(40, min(110, tone*3/10))
-	rows := make([]int, line.H())
-	for y := line.Y0; y < line.Y1; y++ {
-		for x := line.X0 + line.W()/4; x < line.X1; x++ {
-			if li.ink(x, y, thr) {
-				rows[y-line.Y0]++
+	w := line.W()
+	// Columns that carry ink on most rows are a frame/border, not text — but
+	// a tight single-glyph label is not wide enough to have a frame: its own
+	// vertical stem can span most rows, and treating it as a border would
+	// collapse the x-height estimate.
+	colBorder := make([]bool, w)
+	if w > max(24, line.H()*2) {
+		for x := 0; x < w; x++ {
+			n := 0
+			for y := line.Y0; y < line.Y1; y++ {
+				if li.ink(line.X0+x, y, segThr) {
+					n++
+				}
 			}
+			// A frame column runs the whole band: it is inked at the first
+			// and last row and almost everywhere between. A letter or digit
+			// stem stops at the ascender/baseline (a bold display 0's side
+			// reaches most rows, not all of them).
+			colBorder[x] = n*100 >= line.H()*92 && li.ink(line.X0+x, line.Y0, segThr) && li.ink(line.X0+x, line.Y1-1, segThr)
 		}
 	}
-	peak := 0
-	for i, v := range rows {
-		if v >= line.W()*6/10 { // a separator line spans the band
-			rows[i] = 0
+	// Horizontal runs of ink-bearing columns: each is a glyph or a kerned
+	// pair. Their tight vertical extents give the line's height statistics.
+	type run struct{ x0, x1, y0, y1 int }
+	var runs []run
+	for x := 0; x < w; {
+		if colBorder[x] {
+			x++
 			continue
 		}
-		peak = max(peak, v)
-	}
-	lo, hi, run := 0, 0, -1
-	for i, v := range rows {
-		if float64(v) >= float64(peak)*0.35 {
-			if run < 0 {
-				run = i
+		has := false
+		for y := line.Y0; y < line.Y1; y++ {
+			if li.ink(line.X0+x, y, segThr) {
+				has = true
+				break
 			}
-		} else if run >= 0 {
-			if i-run > hi-lo {
-				lo, hi = run, i
+		}
+		if !has {
+			x++
+			continue
+		}
+		x0 := x
+		for x < w && !colBorder[x] {
+			ok := false
+			for y := line.Y0; y < line.Y1; y++ {
+				if li.ink(line.X0+x, y, segThr) {
+					ok = true
+					break
+				}
 			}
-			run = -1
+			if !ok {
+				break
+			}
+			x++
+		}
+		x1 := x
+		y0, y1 := line.Y1, -1
+		for yy := line.Y0; yy < line.Y1; yy++ {
+			for xx := x0; xx < x1; xx++ {
+				if li.ink(line.X0+xx, yy, thr) {
+					y0 = min(y0, yy)
+					y1 = max(y1, yy+1)
+					break
+				}
+			}
+		}
+		if y1 > y0 && !(x1-x0 >= w*4/5 && y1-y0 <= max(3, line.H()/10)) {
+			runs = append(runs, run{x0, x1, y0, y1})
 		}
 	}
-	if run >= 0 && len(rows)-run > hi-lo {
-		lo, hi = run, len(rows)
+	if len(runs) == 0 {
+		// Degenerate box: use the whole rect as the x-height band.
+		z := lineMetrics{XTop: line.Y0, Base: max(line.Y0, line.Y1-1), AscTop: line.Y0, DescBot: max(line.Y0, line.Y1-1), XH: max(3, line.H()), thr: thr, segThr: segThr}
+		return z
 	}
-	if hi <= lo {
-		lo, hi = 0, max(1, len(rows))
+	maxHeight := 0
+	for _, r := range runs {
+		maxHeight = max(maxHeight, r.y1-r.y0)
 	}
-	m := lineMetrics{XTop: line.Y0 + lo, Base: line.Y0 + hi - 1}
-	m.AscTop, m.DescBot = m.XTop, m.Base
-	for i := lo - 1; i >= 0; i-- {
-		if rows[i] > 0 {
-			m.AscTop = line.Y0 + i
+	heights := make([]int, 0, len(runs))
+	bottoms := make([]int, 0, len(runs))
+	maxBottom := line.Y0
+	for _, r := range runs {
+		h := r.y1 - r.y0
+		// Punctuation and a minus sign are much shorter than letters/digits;
+		// they must not drag the x-height percentile down (a line "-42"
+		// would otherwise think its x-height is the dash's 3 px).
+		if h >= 1 && h*2 >= maxHeight {
+			heights = append(heights, h)
+		}
+		bottoms = append(bottoms, r.y1-1)
+		maxBottom = max(maxBottom, r.y1-1)
+	}
+	if len(heights) == 0 {
+		for _, r := range runs {
+			if h := r.y1 - r.y0; h >= 1 {
+				heights = append(heights, h)
+			}
 		}
 	}
-	for i := hi; i < len(rows); i++ {
-		if rows[i] > 0 {
-			m.DescBot = line.Y0 + i
+	sort.Ints(heights)
+	pct := func(q float64) int {
+		if len(heights) == 0 {
+			return 3
+		}
+		i := int(math.Round(q * float64(len(heights)-1)))
+		if i < 0 {
+			i = 0
+		} else if i >= len(heights) {
+			i = len(heights) - 1
+		}
+		return heights[i]
+	}
+	xh := pct(0.20)
+	ascH := pct(0.75)
+	if ascH < xh {
+		ascH = xh
+	}
+	if xh < 3 {
+		xh = 3
+	}
+	if ascH < xh {
+		ascH = xh
+	}
+	// The baseline is the most common bottom row (descenders are a minority).
+	counts := map[int]int{}
+	for _, b := range bottoms {
+		counts[b]++
+	}
+	base, bestN := line.Y0, 0
+	for b, n := range counts {
+		if n > bestN || n == bestN && b > base {
+			base, bestN = b, n
 		}
 	}
-	m.XH = max(3, m.Base-m.XTop+1)
-	m.thr, m.segThr = thr, segThr
+	if base < line.Y0 {
+		base = line.Y1 - 1
+	}
+	m := lineMetrics{
+		XTop:    max(line.Y0, base-xh+1),
+		Base:    min(line.Y1-1, base),
+		AscTop:  max(line.Y0, base-ascH+1),
+		DescBot: min(line.Y1-1, maxBottom),
+		XH:      xh,
+		thr:     thr,
+		segThr:  segThr,
+	}
+	if m.AscTop > m.XTop {
+		m.AscTop = m.XTop
+	}
+	if m.DescBot < m.Base {
+		m.DescBot = m.Base
+	}
 	return m
 }
 
@@ -169,6 +274,7 @@ type glyph struct {
 	stems    int   // full-height vertical strokes in the body
 	joins    []int // columns carrying only the arch rows (letter joins of a merged box)
 	bmp      []bool
+	mask     []bool // optional glyph ownership mask (aligned to raw box)
 	bw, bh   int
 	holes    []hole
 	px       *Pixels
@@ -580,79 +686,398 @@ var lowerDesc = map[rune][]formProbe{
 	'y': {N(), D(0.1, 0.1, 0.5, 0.6), V(0.85, 0.1, 1.3), P(0.3, 1.25, true), P(0.15, 0.85, false)},
 }
 
-// segmentGlyphs splits a text line into letter boxes: columns without ink
-// separate letters; a dot above a narrow stem belongs to the letter below
-// it; an icon at the left of the line is not a letter; a box that holds
-// two touching letters is split only at an (almost) empty column.
-func segmentGlyphs(li *lineInk, line Rect, m lineMetrics) []Rect {
-	col := make([]int, line.W())
-	for i := range col {
-		for y := m.AscTop; y <= m.DescBot; y++ {
-			if li.ink(line.X0+i, y, m.segThr) {
-				col[i]++
+// inkComp is one connected component of a line's ink at the segmentation
+// threshold.
+type inkComp struct {
+	box  Rect
+	area int
+	topW int // width of the ink in the component's top quarter
+	midW int // width of the ink in the middle third (a stem stays narrow)
+}
+
+// glyphSeg is one segmented glyph: its box and the mask of pixels that belong
+// to it (the mask keeps a kerned neighbour's ink out of the shape model).
+type glyphSeg struct {
+	rect Rect
+	mask []bool
+}
+
+// segmentInk splits a box into glyph boxes from its connected ink
+// components. Connectivity is measured at the segmentation threshold (so
+// anti-aliased bridges do not glue letters together); each component then
+// grows a halo of low-threshold anti-aliased pixels before its box is taken.
+// A detached dot above a narrow stem (i/j/!) and the stacked pieces of
+// '=' / ':' / ';' are merged into one glyph.
+func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
+	box = box.Clamp(li.X0+li.W, li.Y0+li.H)
+	w, h := box.W(), box.H()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	// Frame columns at the extreme sides of a wide line are not glyphs. A
+	// frame line runs the whole band height; a letter stem that happens to
+	// stand at the line's edge (the F of "File") stops at the baseline and
+	// leaves the band's end rows empty.
+	edgeFrame := make([]bool, w)
+	if w > max(24, h*2) {
+		for x := 0; x < w; x++ {
+			if x > 4 && x < w-5 {
+				continue
 			}
+			n := 0
+			for y := 0; y < h; y++ {
+				if li.ink(box.X0+x, box.Y0+y, m.segThr) {
+					n++
+				}
+			}
+			edgeFrame[x] = n*100 >= h*92 && li.ink(box.X0+x, box.Y0, m.segThr) && li.ink(box.X0+x, box.Y1-1, m.segThr)
 		}
 	}
-	var boxes []Rect
-	start := -1
-	flush := func(x0, x1 int) {
-		if x0 < 0 || x1-x0+1 < 1 {
-			return
+	core := make([]bool, w*h)
+	low := make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if edgeFrame[x] {
+				continue
+			}
+			core[y*w+x] = li.ink(box.X0+x, box.Y0+y, m.segThr)
+			low[y*w+x] = li.ink(box.X0+x, box.Y0+y, m.thr)
 		}
-		y0, y1 := m.DescBot+1, m.AscTop-1
-		for y := m.AscTop - 1; y <= m.DescBot+1; y++ {
-			for x := x0; x <= x1; x++ {
-				if li.ink(x, y, m.thr) {
-					y0 = min(y0, y)
-					y1 = max(y1, y)
-					break
+	}
+	// Connected core components (8-connected).
+	compID := make([]int32, w*h) // 1..N
+	var comps []inkComp
+	stack := make([]int, 0, 64)
+	for i := 0; i < len(core); i++ {
+		if !core[i] || compID[i] != 0 {
+			continue
+		}
+		id := int32(len(comps) + 1)
+		stack = stack[:0]
+		stack = append(stack, i)
+		compID[i] = id
+		b := Rect{X0: w, Y0: h}
+		area := 0
+		for len(stack) > 0 {
+			p := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			area++
+			px, py := p%w, p/w
+			b.X0, b.Y0 = min(b.X0, px), min(b.Y0, py)
+			b.X1, b.Y1 = max(b.X1, px+1), max(b.Y1, py+1)
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					x, y := px+dx, py+dy
+					if x < 0 || y < 0 || x >= w || y >= h {
+						continue
+					}
+					q := y*w + x
+					if core[q] && compID[q] == 0 {
+						compID[q] = id
+						stack = append(stack, q)
+					}
 				}
 			}
 		}
-		if y1 < y0 {
-			return
-		}
-		boxes = append(boxes, Rect{X0: x0, Y0: y0, X1: x1 + 1, Y1: y1 + 1})
-	}
-	for i, c := range col {
-		if c > 0 {
-			if start < 0 {
-				start = i
+		// Width of the top quarter: a monospaced i has a narrow stem with
+		// wide serifs at the bottom, while a bowl letter is wide throughout.
+		topW := 0
+		topRows := max(1, (b.H()+3)/4)
+		for y := b.Y0; y < min(b.Y1, b.Y0+topRows); y++ {
+			x0, x1 := w, 0
+			for x := b.X0; x < b.X1; x++ {
+				if compID[y*w+x] == id {
+					x0, x1 = min(x0, x), max(x1, x+1)
+				}
 			}
-		} else if start >= 0 {
-			flush(line.X0+start, line.X0+i-1)
-			start = -1
+			if x1 > x0 {
+				topW = max(topW, x1-x0)
+			}
+		}
+		midW := 0
+		midRows := max(1, b.H()/3)
+		midY0 := b.Y0 + (b.H()-midRows)/2
+		for y := midY0; y < min(b.Y1, midY0+midRows); y++ {
+			x0, x1 := w, 0
+			for x := b.X0; x < b.X1; x++ {
+				if compID[y*w+x] == id {
+					x0, x1 = min(x0, x), max(x1, x+1)
+				}
+			}
+			if x1 > x0 {
+				midW = max(midW, x1-x0)
+			}
+		}
+		comps = append(comps, inkComp{box: Rect{X0: box.X0 + b.X0, Y0: box.Y0 + b.Y0, X1: box.X0 + b.X1, Y1: box.Y0 + b.Y1}, area: area, topW: topW, midW: midW})
+	}
+	if len(comps) == 0 {
+		return nil
+	}
+	// Union components that are pieces of one glyph.
+	parent := make([]int, len(comps))
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[rb] = ra
 		}
 	}
-	if start >= 0 {
-		flush(line.X0+start, line.X0+len(col)-1)
+	for i := 0; i < len(comps); i++ {
+		for j := i + 1; j < len(comps); j++ {
+			if sameGlyphComponents(comps[i], comps[j], m.XH) {
+				union(i, j)
+			}
+		}
 	}
-	// A dot above a stem (i, j): a small box entirely above the band, with
-	// the stem box right below it, is one letter.
-	var merged []Rect
-	for i := 0; i < len(boxes); i++ {
-		b := boxes[i]
-		if i+1 < len(boxes) {
-			n := boxes[i+1]
-			smallHigh := b.H() <= max(2, m.XH/3) && b.Y1 <= m.XTop && n.Y0 >= m.XTop-1 && min(b.X1, n.X1)-max(b.X0, n.X0) >= 1
-			if smallHigh {
-				merged = append(merged, Rect{X0: min(b.X0, n.X0), Y0: b.Y0, X1: max(b.X1, n.X1), Y1: n.Y1})
-				i++
+	// Assign each core component a compact group id.
+	groupOfComp := make([]int32, len(comps))
+	byRoot := map[int]int32{}
+	var groupArea []int
+	for i := range comps {
+		r := find(i)
+		gid, ok := byRoot[r]
+		if !ok {
+			gid = int32(len(groupArea) + 1)
+			byRoot[r] = gid
+			groupArea = append(groupArea, 0)
+		}
+		groupOfComp[i] = gid
+		groupArea[gid-1] += comps[i].area
+	}
+	// Filter isolated single-pixel noise when the box also holds real glyphs
+	// (a stray antialiased tip of a neighbouring letter after a cut). A
+	// single pixel on the baseline or above the x-height is a mark — a
+	// period at 12 px is one strong pixel and its anti-aliased neighbours —
+	// and is kept; its halo grows it into the full dot.
+	groupY := make([]int, len(groupArea))
+	for i := range groupY {
+		groupY[i] = -1
+	}
+	for i := range comps {
+		gid := groupOfComp[i] - 1
+		if groupY[gid] < 0 || comps[i].box.Y1-1 > groupY[gid] {
+			groupY[gid] = comps[i].box.Y1 - 1
+		}
+	}
+	keepGroup := make([]bool, len(groupArea)+1)
+	for gid := 1; gid <= len(groupArea); gid++ {
+		keepGroup[gid] = groupArea[gid-1] >= 2
+		if groupArea[gid-1] == 1 && (groupY[gid-1] <= m.XTop || groupY[gid-1] >= m.Base-1) {
+			keepGroup[gid] = true
+		}
+	}
+	if len(groupArea) == 1 && groupArea[0] > 0 {
+		keepGroup[1] = true // a lone dot/period is still a glyph
+	}
+	// Owner map in the box's coordinate frame: core pixels first, then grow
+	// into low-threshold anti-aliased pixels reachable from exactly one group.
+	owner := make([]int32, w*h)
+	for i, id := range compID {
+		if id != 0 {
+			gid := groupOfComp[id-1]
+			if keepGroup[gid] {
+				owner[i] = gid
+			}
+		}
+	}
+	for pass := 0; pass < 2; pass++ {
+		next := append([]int32(nil), owner...)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				i := y*w + x
+				if owner[i] != 0 || !low[i] {
+					continue
+				}
+				var one int32
+				conflict := false
+				for dy := -1; dy <= 1; dy++ {
+					for dx := -1; dx <= 1; dx++ {
+						xx, yy := x+dx, y+dy
+						if xx < 0 || yy < 0 || xx >= w || yy >= h {
+							continue
+						}
+						o := owner[yy*w+xx]
+						if o == 0 {
+							continue
+						}
+						if one == 0 {
+							one = o
+						} else if one != o {
+							conflict = true
+						}
+					}
+				}
+				if one != 0 && !conflict {
+					next[i] = one
+				}
+			}
+		}
+		owner = next
+	}
+	// Final boxes from every pixel owned by a group.
+	boxes := make(map[int32]Rect, len(groupArea))
+	for i, gid := range owner {
+		if gid == 0 {
+			continue
+		}
+		x, y := i%w, i/w
+		b := boxes[gid]
+		if b.Empty() && b.X0 == 0 && b.X1 == 0 {
+			b = Rect{X0: x, Y0: y, X1: x + 1, Y1: y + 1}
+		} else {
+			b.X0, b.Y0 = min(b.X0, x), min(b.Y0, y)
+			b.X1, b.Y1 = max(b.X1, x+1), max(b.Y1, y+1)
+		}
+		boxes[gid] = b
+	}
+	// Build each group's ownership mask inside its own final box.
+	segByGID := make(map[int32]glyphSeg, len(boxes))
+	for gid, b := range boxes {
+		mask := make([]bool, b.W()*b.H())
+		for i, ownerID := range owner {
+			if ownerID != gid {
+				continue
+			}
+			x, y := i%w, i/w
+			mask[(y-b.Y0)*b.W()+(x-b.X0)] = true
+		}
+		segByGID[gid] = glyphSeg{
+			rect: Rect{X0: box.X0 + b.X0, Y0: box.Y0 + b.Y0, X1: box.X0 + b.X1, Y1: box.Y0 + b.Y1},
+			mask: mask,
+		}
+	}
+	out := make([]glyphSeg, 0, len(segByGID))
+	for _, s := range segByGID {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].rect.X0 != out[j].rect.X0 {
+			return out[i].rect.X0 < out[j].rect.X0
+		}
+		return out[i].rect.Y0 < out[j].rect.Y0
+	})
+	return out
+}
+
+// sameGlyphComponents reports whether two ink components are parts of one
+// glyph (a dot above i/j, the two bars of '=', the dots of ':' or a quote).
+// Side-by-side kerned letters are not merged: their boxes overlap in x but
+// their vertical extents overlap as well.
+func sameGlyphComponents(a, b inkComp, xh int) bool {
+	ra, rb := a.box, b.box
+	if ra.Empty() || rb.Empty() {
+		return false
+	}
+	// A component almost wholly inside another's bounding box is part of
+	// that glyph: the dot/slash inside a monospaced zero, an inner mark.
+	if inter := ra.Intersection(rb); !inter.Empty() {
+		minArea := min(ra.Area(), rb.Area())
+		if minArea > 0 && inter.Area()*10 >= minArea*8 {
+			return true
+		}
+	}
+	xov := min(ra.X1, rb.X1) - max(ra.X0, rb.X0)
+	yov := min(ra.Y1, rb.Y1) - max(ra.Y0, rb.Y0)
+	// Two small dots side by side: a double quote.
+	if xov <= 0 && yov > 0 {
+		gap := max(ra.X0, rb.X0) - min(ra.X1, rb.X1)
+		if gap >= 0 && gap <= max(1, xh/3) &&
+			ra.W() <= max(3, xh/2) && rb.W() <= max(3, xh/2) &&
+			ra.H() <= max(3, xh/2) && rb.H() <= max(3, xh/2) &&
+			abs64(ra.Y0-rb.Y0) <= 2 && abs64(ra.Y1-rb.Y1) <= 2 &&
+			ra.W()+rb.W()+gap <= max(3, xh*4/5) {
+			return true
+		}
+		// A tiny detached arm/serif beside the top of a larger glyph (an r's
+		// terminal split off by the threshold) belongs to that glyph. A
+		// baseline comma/period sits low and is not merged.
+		small, big := ra, rb
+		if rb.Area() > ra.Area() {
+			small, big = rb, ra
+		}
+		if gap >= 0 && gap <= 1 && small.W() <= max(2, xh/2) && small.H() <= max(3, xh/2) &&
+			small.Y0 >= big.Y0-1 && small.Y1 <= big.Y1+1 &&
+			(small.Y0+small.Y1)/2 <= big.Y0+big.H()/2+1 &&
+			big.W() >= small.W() && big.H() >= small.H()*2 {
+			return true
+		}
+		return false
+	}
+	if xov <= 0 {
+		return false
+	}
+	// Vertically stacked pieces only (dot + stem, equals bars, colon dots).
+	if yov > 1 || -yov > max(3, xh/2) {
+		return false
+	}
+	minW, maxW := min(ra.W(), rb.W()), max(ra.W(), rb.W())
+	if xov*10 < minW*6 {
+		return false
+	}
+	main, other := a, b
+	if b.box.Area() > a.box.Area() {
+		main, other = b, a
+	}
+	// A narrow main glyph (i/l/!/?/j) may carry a detached dot; or two
+	// pieces of similar width stacked closely (equals, colon, semicolon).
+	similarWidth := minW*10 >= maxW*6
+	narrowMain := main.box.W()*5 <= main.box.H()*3
+	stemLike := main.topW <= max(2, main.box.H()/2) && main.midW <= max(2, main.box.H()/3)
+	if narrowMain || stemLike {
+		return true
+	}
+	if similarWidth && main.box.H() <= max(3, xh*4/5) && other.box.H() <= max(3, xh*4/5) {
+		return true
+	}
+	return false
+}
+
+// segmentGlyphs splits a text line into letter boxes from its connected ink
+// components and their anti-aliased halos.
+func segmentGlyphs(li *lineInk, line Rect, m lineMetrics) []Rect {
+	segs := segmentInk(li, line, m)
+	out := make([]Rect, 0, len(segs))
+	for _, s := range segs {
+		out = append(out, s.rect)
+	}
+	return out
+}
+
+// refineBox re-segments a sub-box into its own glyph components. It is used
+// after a cut inside a touching pair: pixels of the other letter that sit in
+// the same rectangle are rejected instead of polluting this glyph's shape.
+func (lr *lineReader) refineBox(box Rect) []Rect {
+	segs := segmentInk(lr.li, box, lr.m)
+	out := make([]Rect, 0, len(segs))
+	for _, s := range segs {
+		if len(segs) > 1 && (s.rect.X0 <= box.X0 || s.rect.X1 >= box.X1) {
+			// A one-pixel piece on the sub-box's edge is the tip of the
+			// neighbouring glyph that the cut left behind, not part of
+			// this glyph.
+			area := 0
+			for _, b := range s.mask {
+				if b {
+					area++
+				}
+			}
+			if area <= 2 {
 				continue
 			}
 		}
-		merged = append(merged, b)
+		lr.setMask(s.rect, s.mask)
+		out = append(out, s.rect)
 	}
-	boxes = merged
-	// An icon at the left of the line (taller than the text, apart from it)
-	// is not a letter; neither is a narrow mark at the far right (an arrow).
-	if len(boxes) > 1 && boxes[0].X0 <= line.X0+line.W()*15/100 && boxes[0].H() >= int(1.3*float64(m.XH)) && boxes[1].X0-boxes[0].X1 >= int(0.4*float64(m.XH)) {
-		boxes = boxes[1:]
-	}
-	if len(boxes) > 1 && boxes[len(boxes)-1].X1 >= line.X1-1 && boxes[len(boxes)-1].W() <= int(0.6*float64(m.XH)) {
-		boxes = boxes[:len(boxes)-1]
-	}
-	return boxes
+	return out
 }
 
 // classify decides the letter's class (body, tall, descending, dotted) from
@@ -876,8 +1301,8 @@ func (g *glyph) score() glyphScores {
 			}
 		}
 		gs.best, gs.conf = '?', 0
-		for ch, v := range gs.s {
-			if v > gs.conf {
+		for _, ch := range letterAlphabet {
+			if v := gs.s[ch]; v > gs.conf {
 				gs.best, gs.conf = ch, v
 			}
 		}
@@ -893,101 +1318,289 @@ type glyphItem struct {
 	raw       Rect
 }
 
-// alternatives lists the ways a line can be cut into letters. A box with
-// four or more full-height strokes holds two letters that touch (an m has
-// three); it may be cut at one of its joins or thin columns, and the
-// reading decides.
+// alternatives lists the ways a line can be cut into letters. A box that
+// holds two touching letters (wider than a letter, several stems, or a join
+// column) is split at the valley where the glyph model gains the most; the
+// halves are refined into their own ink components and recursively split if
+// they still hold more than one letter. The unsplit line is kept as a
+// fallback for the line-level likelihood to choose.
 func (lr *lineReader) alternatives(boxes []Rect) [][]Rect {
-	alts := [][]Rect{boxes}
-	amb := 0
-	for _, it := range lr.items(boxes) {
-		b := it.raw
-		g := it.g
-		// A box wider than a letter of its x-height may hold two letters that
-		// touch (a proportional font sets "Fa" with no blank column between
-		// them): it is tried for a cut at its thin columns, and the reading
-		// decides. A box of letter width with no joins is one letter.
-		if (g.stems < 4 && float64(b.W()) < 1.4*float64(lr.m.XH)) || (len(g.joins) == 0 && g.stems < 3 && float64(b.W()) < 1.4*float64(lr.m.XH)) {
+	if len(boxes) == 0 {
+		return [][]Rect{boxes}
+	}
+	var refined []Rect
+	for _, b := range boxes {
+		refined = append(refined, lr.refineGlyphBox(b, 5)...)
+	}
+	out := [][]Rect{refined}
+	if len(refined) != len(boxes) {
+		out = append(out, append([]Rect(nil), boxes...))
+	}
+	return out
+}
+
+// refineGlyphBox splits one box into glyphs. A box that is wider than a
+// letter, has several stems/joins or is unreadable is partitioned by dynamic
+// programming over candidate column valleys: the best sequence of
+// single-glyph segments wins, not the best one-cut-at-a-time guess. This is
+// what separates three or four touching small letters (or a whole narrow
+// monospaced word merged by anti-aliasing).
+func (lr *lineReader) refineGlyphBox(b Rect, depth int) []Rect {
+	if depth <= 0 || !lr.maySplit(b) {
+		return []Rect{b}
+	}
+	bounds := lr.boundaries(b)
+	n := len(bounds)
+	if n < 3 {
+		return []Rect{b}
+	}
+	type dpState struct {
+		score float64
+		prev  int
+		boxes []Rect
+		ok    bool
+	}
+	dp := make([]dpState, n)
+	dp[0] = dpState{score: 0, prev: -1, ok: true}
+	unsplitScore := lr.boxesLogScore([]Rect{b})
+	maxW := 1.35 * float64(lr.m.XH)
+	// A one-pixel sliver can never be a letter: a cut that leaves one is a
+	// cut through a glyph (the V of "View" loses its left edge as a
+	// quotation mark).
+	minW := max(2, int(0.20*float64(lr.m.XH)))
+	for j := 1; j < n; j++ {
+		dp[j].score = math.Inf(-1)
+		for i := j - 1; i >= 0; i-- {
+			if !dp[i].ok {
+				continue
+			}
+			w := bounds[j] - bounds[i]
+			if w < minW || float64(w) > maxW {
+				continue
+			}
+			sub := Rect{X0: b.X0 + bounds[i], Y0: b.Y0, X1: b.X0 + bounds[j], Y1: b.Y1}
+			rb := lr.refineBox(sub)
+			if len(rb) != 1 {
+				continue // this segment still holds more than one component
+			}
+			sc := lr.boxesLogScore(rb)
+			cand := dp[i].score + sc
+			if cand > dp[j].score {
+				dp[j] = dpState{score: cand, prev: i, boxes: rb, ok: true}
+			}
+		}
+	}
+	if !dp[n-1].ok {
+		return []Rect{b}
+	}
+	var out []Rect
+	for j := n - 1; j > 0; j = dp[j].prev {
+		out = append(out, dp[j].boxes...)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	if len(out) < 2 {
+		return []Rect{b}
+	}
+	force := float64(b.W()) > 1.35*float64(lr.m.XH)
+	if !force && dp[n-1].score <= unsplitScore {
+		return []Rect{b}
+	}
+	// If a chosen segment is still wide (the boundary list missed a cut),
+	// refine it recursively.
+	var final []Rect
+	for _, r := range out {
+		if float64(r.W()) > 1.35*float64(lr.m.XH) && depth > 1 {
+			final = append(final, lr.refineGlyphBox(r, depth-1)...)
+		} else {
+			final = append(final, r)
+		}
+	}
+	return final
+}
+
+// maySplit reports whether a box is a candidate for partitioning.
+func (lr *lineReader) maySplit(b Rect) bool {
+	items := lr.items([]Rect{b})
+	if len(items) == 0 || items[0].g.Rect.W() <= 0 {
+		return false
+	}
+	it := items[0]
+	g := it.g
+	xh := float64(lr.m.XH)
+	force := float64(b.W()) > 1.35*xh
+	wideLetter := (it.s.best == 'm' || it.s.best == 'w' || it.s.best == 'M' || it.s.best == 'W') && it.s.conf >= 0.80
+	if strings.ContainsRune("=+-×÷*/%_~^", it.s.best) && it.s.conf >= 0.70 && float64(b.H()) <= 0.65*xh {
+		return false // a short wide operator is one glyph, not several letters
+	}
+	if force && wideLetter && it.s.conf >= 0.90 {
+		force = false
+	}
+	if !force && wideLetter {
+		return false
+	}
+	if !force && float64(b.W()) < 0.65*xh {
+		return false // no two glyphs fit in a sliver narrower than a letter
+	}
+	if !force && float64(b.W()) < 0.70*xh && len(g.joins) == 0 && g.stems < 4 {
+		return false
+	}
+	if !force && len(g.joins) == 0 && g.stems < 4 && float64(b.W()) < 1.15*xh {
+		if it.s.conf >= 0.35 && float64(b.W()) < 0.85*xh {
+			return false
+		}
+		if it.s.conf >= 0.45 {
+			// A box that already reads as one glyph at its own width is
+			// not split on a thin column alone: an o's top and bottom are
+			// thin, and cutting there gives a confident C + ).
+			return false
+		}
+	}
+	return true
+}
+
+// bestSplit is kept as a small helper for the debugging tools.
+func (lr *lineReader) bestSplit(b Rect) ([]Rect, bool) {
+	out := lr.refineGlyphBox(b, 5)
+	if len(out) > 1 {
+		return out, true
+	}
+	return nil, false
+}
+
+// boundaries returns sorted candidate cut positions (relative to b.X0),
+// including both ends.
+func (lr *lineReader) boundaries(b Rect) []int {
+	it := lr.items([]Rect{b})
+	if len(it) == 0 {
+		return nil
+	}
+	seen := map[int]bool{0: true, b.W(): true}
+	var out []int
+	add := func(x int) {
+		if x > 0 && x < b.W() && !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	for _, c := range lr.cutCandidates(b, it[0].g) {
+		add(c)
+	}
+	if float64(b.W()) > 1.20*float64(lr.m.XH) {
+		add(b.W() / 4)
+		add(b.W() / 3)
+		add(b.W() / 2)
+		add(2 * b.W() / 3)
+		add(3 * b.W() / 4)
+	}
+	sort.Ints(out)
+	all := append([]int{0}, out...)
+	all = append(all, b.W())
+	return all
+}
+
+// cutCandidates finds the plausible cuts of a possibly-merged letter box:
+// the valleys of its full-height ink column profile, its join columns and
+// thin columns. Candidates are ranked by the ink at the cut boundary.
+func (lr *lineReader) cutCandidates(b Rect, g glyph) []int {
+	w := b.W()
+	if w < 4 {
+		return nil
+	}
+	counts := make([]int, w)
+	for x := 0; x < w; x++ {
+		for y := b.Y0; y < b.Y1; y++ {
+			if lr.li.ink(b.X0+x, y, lr.m.thr) {
+				counts[x]++
+			}
+		}
+	}
+	seen := map[int]bool{}
+	var cands []int
+	add := func(c int) {
+		if c >= 1 && c < w && !seen[c] {
+			seen[c] = true
+			cands = append(cands, c)
+		}
+	}
+	for i := 0; i < len(g.joins); i++ {
+		j := i
+		for j+1 < len(g.joins) && g.joins[j+1] == g.joins[j]+1 {
+			j++
+		}
+		add(g.joins[j] + 1)
+		i = j
+	}
+	for x := 1; x < w-1; x++ {
+		if counts[x] <= counts[x-1] && counts[x] <= counts[x+1] && (counts[x] < counts[x-1] || counts[x] < counts[x+1]) {
+			add(x)
+			add(x + 1)
+		}
+	}
+	thin := max(1, lr.m.XH/4)
+	for x := 1; x < w-1; x++ {
+		if counts[x] <= thin {
+			add(x)
+			add(x + 1)
+		}
+	}
+	// A box far wider than any single glyph holds several letters: include
+	// evenly spaced cuts so a run of touching small letters is not stuck.
+	if w > lr.m.XH*3/2 {
+		add(w / 4)
+		add(w / 2)
+		add(3 * w / 4)
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		ci := counts[cands[i]-1] + counts[cands[i]]
+		cj := counts[cands[j]-1] + counts[cands[j]]
+		if ci != cj {
+			return ci < cj
+		}
+		return abs64(cands[i]*2-w) < abs64(cands[j]*2-w)
+	})
+	if len(cands) > 10 {
+		cands = cands[:10]
+	}
+	return cands
+}
+
+// boxesLogScore is the joint log-likelihood of reading given boxes as
+// glyphs (with a small cost per glyph, so a needless split does not win by
+// inventing an extra low-probability glyph). It is the local objective used
+// while choosing cuts.
+func (lr *lineReader) boxesLogScore(boxes []Rect) float64 {
+	items := lr.items(boxes)
+	if len(items) == 0 {
+		return -1e9
+	}
+	score := 0.0
+	for _, it := range items {
+		if it.g.Rect.W() <= 0 {
 			continue
 		}
-		if amb++; amb > 3 {
-			break
+		p := clamp(it.s.conf, 1e-4, 1)
+		if !it.s.byMask {
+			p *= 0.3
 		}
-		m := lr.m
-		var cands []int
-		seen := map[int]bool{}
-		add := func(c int) {
-			if c >= 2 && b.W()-c >= 3 && !seen[c] && len(cands) < 4 {
-				seen[c] = true
-				cands = append(cands, c)
-			}
+		score += math.Log(p) - 0.12
+		if float64(it.raw.W()) > 1.45*float64(lr.m.XH) && !wideShortSign(it) {
+			score -= 12 // a single glyph is never this wide; force a split
 		}
-		// Each run of join columns is one place where two letters touch; the
-		// cut goes where the run ends and the next stroke begins.
-		for i := 0; i < len(g.joins); i++ {
-			j := i
-			for j+1 < len(g.joins) && g.joins[j+1] == g.joins[j]+1 {
-				j++
-			}
-			add(g.joins[j] + 1)
-			i = j
-		}
-		counts := make([]int, b.W())
-		for x := range counts {
-			for y := m.XTop + 1; y <= m.Base; y++ {
-				if lr.li.ink(b.X0+x, y, m.thr) {
-					counts[x]++
-				}
-			}
-		}
-		// Thin columns of the body (a tail touching a neighbour)…
-		for x := b.W() / 5; x < b.W()*4/5; x++ {
-			if counts[x] <= 2 && counts[x] > 0 {
-				add(x)
-			}
-		}
-		// …and, for letters joined at the baseline or the shoulder (no thin
-		// column at all), the local minima of the column profile.
-		if len(cands) == 0 {
-			maxc := 0
-			for _, c := range counts {
-				maxc = max(maxc, c)
-			}
-			var mins []int
-			for x := b.W() / 5; x < b.W()*4/5; x++ {
-				if counts[x] <= counts[x-1] && counts[x] <= counts[x+1] && counts[x] <= maxc*3/4 && (counts[x] < counts[x-1] || counts[x] < counts[x+1]) {
-					mins = append(mins, x)
-				}
-			}
-			sort.SliceStable(mins, func(i, j int) bool { return abs64(mins[i]-b.W()/2) < abs64(mins[j]-b.W()/2) })
-			for _, x := range mins {
-				add(x)
-			}
-		}
-		if debugLetters {
-			logf("alt box %d..%d stems=%d joins=%v cands=%v", b.X0, b.X1, g.stems, g.joins, cands)
-		}
-		var next [][]Rect
-		for _, alt := range alts {
-			next = append(next, alt)
-			for i, x := range alt {
-				if x != b {
-					continue
-				}
-				for _, c := range cands {
-					cut := x.X0 + c
-					left := Rect{X0: x.X0, Y0: x.Y0, X1: cut, Y1: x.Y1}
-					right := Rect{X0: cut, Y0: x.Y0, X1: x.X1, Y1: x.Y1}
-					out := append([]Rect{}, alt[:i]...)
-					out = append(out, left, right)
-					out = append(out, alt[i+1:]...)
-					next = append(next, out)
-				}
-			}
-		}
-		alts = next
 	}
-	return alts
+	return score
+}
+
+// wideShortSign reports a glyph read as a wide, short sign (=, ×, ÷): an
+// equals key is wider than its own tiny height (3 × its height), which is no
+// sign that it holds several letters.
+func wideShortSign(it glyphItem) bool {
+	if it.s.conf < 0.5 || !strings.ContainsRune("=+-×÷*/%_~^", it.s.best) {
+		return false
+	}
+	h := float64(max(1, it.raw.H()))
+	return float64(it.raw.W()) <= 2.4*h
 }
 
 // lineReader scores the letter boxes of one line, remembering each box.
@@ -998,6 +1611,25 @@ type lineReader struct {
 	bg     rgb
 	digits bool               // where digits are expected (a number pad): small glyphs are read by their masks
 	cache  map[Rect]glyphItem // by raw box
+	masks  map[Rect][]bool    // glyph ownership masks by box
+}
+
+// setMask stores the pixel-ownership mask for a segmented glyph.
+func (lr *lineReader) setMask(r Rect, mask []bool) {
+	if lr.masks == nil {
+		lr.masks = map[Rect][]bool{}
+	}
+	lr.masks[r] = mask
+	if lr.cache != nil {
+		delete(lr.cache, r)
+	}
+}
+
+func (lr *lineReader) maskFor(r Rect) []bool {
+	if lr.masks == nil {
+		return nil
+	}
+	return lr.masks[r]
 }
 
 // items scores the letter boxes, remembering each box; the items keep the
@@ -1008,9 +1640,12 @@ func (lr *lineReader) items(boxes []Rect) []glyphItem {
 	for _, b := range boxes {
 		it, ok := lr.cache[b]
 		if !ok {
-			g := glyph{Rect: b, raw: b, m: lr.m}
+			g := glyph{Rect: b, raw: b, m: lr.m, mask: lr.maskFor(b)}
 			g.classify(lr.px, lr.li, lr.bg)
-			if g.Rect.H() < int(0.5*float64(lr.m.XH)) || g.Rect.W() < 1 || g.Rect.Y1 <= g.Rect.Y0 {
+			// Tiny marks (a decimal point, a comma) are glyphs too: a
+			// 12 px period is two pixels tall. Only a zero-size box is
+			// dropped.
+			if g.Rect.H() < 1 || g.Rect.W() < 1 || g.Rect.Y1 <= g.Rect.Y0 {
 				it = glyphItem{g: g, s: glyphScores{best: ' ', s: map[rune]float64{}}, raw: b}
 				it.g.Rect = Rect{} // skipped
 			} else {
@@ -1033,66 +1668,43 @@ func (lr *lineReader) items(boxes []Rect) []glyphItem {
 }
 
 // readWords assembles the words of a line from letter boxes: letters closer
-// than a third of the x-height belong to one word; a word the concept space
-// knows is preferred when its letters explain the boxes as well as the
-// best letters do (l / I / 1, rn / m are alike at a small size).
+// than a fraction of the x-height belong to one word; glyph posteriors decide
+// numeric vs letter context; a word the concept space knows is preferred when
+// its letters explain the boxes nearly as well as the raw reading.
 func readWords(items []glyphItem, m lineMetrics, vocab map[string]bool) (string, float64) {
 	words := groupWords(items, m)
+	// Is the line title-cased (menu entries: "File Edit View Calculator")?
+	// The first glyph of each word tells: when most words start with a
+	// capital reading that outweighs the lowercase one, an ambiguous first
+	// glyph (the C/c of "Calculator" at 11 px) takes its capital reading.
+	capStart, lowerStart := 0, 0
+	for _, w := range words {
+		if len(w) == 0 {
+			continue
+		}
+		pUp, pLo := 0.0, 0.0
+		for r, p := range w[0].s.s {
+			if isASCIICaseUpper(r) {
+				pUp = max(pUp, p)
+			} else if isASCIICaseLower(r) {
+				pLo = max(pLo, p)
+			}
+		}
+		if pUp >= 0.25 && pUp > pLo {
+			capStart++
+		} else if pLo > 0 {
+			lowerStart++
+		}
+	}
+	titleHint := capStart >= 2 && capStart >= lowerStart*2
 	var out []string
 	total, weight, known := 0.0, 0, 0
 	for _, w := range words {
-		raw := []rune{}
-		sum := 0.0
-		lower := 0
-		for _, it := range w {
-			raw = append(raw, it.s.best)
-			sum += it.s.conf
-			if it.s.best >= 'a' && it.s.best <= 'z' {
-				lower++
-			}
-		}
-		// In a lowercase word a bare stroke is an l, not an I or a 1.
-		if lower >= 2 {
-			for i := range raw {
-				it := w[i]
-				if (raw[i] == 'I' || raw[i] == '1') && it.s.s['l'] >= it.s.conf-0.2 {
-					raw[i] = 'l'
-				}
-			}
-		}
-		rawConf := sum / float64(len(w))
-		text, score := string(raw), rawConf
-		if len(vocab) > 0 && !vocab[strings.ToLower(text)] {
-			// A word the concept space knows is preferred when its letters
-			// explain the boxes nearly as well as the raw reading does: the
-			// raw confidence says how well each glyph fits its own best
-			// letter, and two letters alike at a small size (l/I, c/e) fit
-			// almost equally — the word decides.
-			best, bestScore := "", rawConf-0.12
-			for word := range vocab {
-				runes := []rune(word)
-				if len(runes) == 0 || strings.ContainsAny(word, " ") || abs64(len(runes)-len(w)) > 1 {
-					continue
-				}
-				sc := alignScore(w, runes)
-				// Equal scores (two words of the same letters, "child" and
-				// "Child"): the first by word order, never the map's.
-				if sc > bestScore && sc >= 0.5 || sc == bestScore && sc >= 0.5 && word < best {
-					best, bestScore = word, sc
-				}
-			}
-			if best != "" {
-				text, score = best, bestScore+0.05
-			}
-		} else if len(vocab) > 0 && vocab[strings.ToLower(text)] {
-			score += 0.05
-		}
+		text, conf, isKnown := decodeWordIn(w, vocab, titleHint)
 		out = append(out, text)
-		// A word counts by its letters; a word the concept space knows is
-		// what the reader is after.
-		total += score * float64(len(w))
-		weight += len(w)
-		if vocab[strings.ToLower(text)] {
+		total += conf * float64(max(1, len(w)))
+		weight += max(1, len(w))
+		if isKnown {
 			known++
 		}
 	}
@@ -1102,11 +1714,359 @@ func readWords(items []glyphItem, m lineMetrics, vocab map[string]bool) (string,
 	return strings.Join(out, " "), total/float64(weight) + 0.05*float64(known)
 }
 
+// glyphProb returns a glyph's posterior for a rune, falling back to the
+// single best reading when the map is absent.
+func glyphProb(it glyphItem, r rune) float64 {
+	if it.s.s != nil {
+		if p := it.s.s[r]; p > 0 {
+			return p
+		}
+	}
+	if it.s.best == r {
+		return it.s.conf
+	}
+	return 0
+}
+
+func isASCIIDigit(r rune) bool { return r >= '0' && r <= '9' }
+func isASCIILetter(r rune) bool {
+	return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'
+}
+func isASCIICaseUpper(r rune) bool { return r >= 'A' && r <= 'Z' }
+func isASCIICaseLower(r rune) bool { return r >= 'a' && r <= 'z' }
+
+const numericRunes = "0123456789.,:+-/%()*×÷−="
+const wordPunct = ".,;:!?'\""
+
+// decodeWord turns one word's glyph boxes into text. It first decides whether
+// the token is numeric (a number, time or calculation) or a word, then lets
+// case context resolve the classic shape ties (I/l/1, O/0, S/5, B/8) before
+// consulting the vocabulary.
+func decodeWord(w []glyphItem, vocab map[string]bool) (string, float64, bool) {
+	return decodeWordIn(w, vocab, false)
+}
+
+// decodeWordIn is decodeWord with the line's case context: titleHint says
+// the line capitalizes its words.
+func decodeWordIn(w []glyphItem, vocab map[string]bool, titleHint bool) (string, float64, bool) {
+	_ = vocab
+	digitVal, letVal := 0.0, 0.0
+	for _, it := range w {
+		numMax, letMax := 0.0, 0.0
+		for r, p := range it.s.s {
+			if strings.ContainsRune(numericRunes, r) {
+				numMax = math.Max(numMax, p)
+			}
+			if isASCIILetter(r) {
+				letMax = math.Max(letMax, p)
+			}
+		}
+		if it.s.s == nil {
+			if strings.ContainsRune(numericRunes, it.s.best) {
+				numMax = it.s.conf
+			}
+			if isASCIILetter(it.s.best) {
+				letMax = it.s.conf
+			}
+		}
+		digitVal += numMax
+		letVal += letMax
+	}
+	// A single glyph that reads as a digit is a number in a numeric line; a
+	// token whose digit posteriors dominate is a numeric token. Punctuation
+	// such as '-' and ':' counts on the numeric side.
+	numeric := digitVal > letVal*1.15 && digitVal > 0.45*float64(len(w))
+	if len(w) == 1 && isASCIIDigit(w[0].s.best) && w[0].s.conf >= 0.5 {
+		numeric = true
+	}
+	raw := make([]rune, 0, len(w))
+	confSum := 0.0
+	wordLen := len(w)
+	maxH := 1
+	for _, it := range w {
+		r := it.raw
+		if r.Empty() {
+			r = it.g.Rect
+		}
+		maxH = max(maxH, r.H())
+	}
+	for _, it := range w {
+		confSum += it.s.conf
+		if numeric {
+			// Full-height glyphs inside a number are digits or operators; a
+			// period/comma is always a short mark, and a colon is a narrow
+			// stack of dots, not a wide digit.
+			box := it.raw
+			if box.Empty() {
+				box = it.g.Rect
+			}
+			h, w := box.H(), max(1, box.W())
+			// A glyph is "tall" only inside a multi-glyph number and
+			// relative to the line's x-height; a lone decimal point is the
+			// whole word and is never tall just because it is the maxH.
+			_ = maxH
+			tall := wordLen > 1 && h*100 >= max(1, it.g.m.XH)*70
+			narrow := w*100 <= h*45
+			bestR, bestP := rune(0), -1.0
+			for _, r := range numericRunes {
+				p := glyphProb(it, r)
+				if p <= 0 {
+					continue
+				}
+				if tall && (r == '.' || r == ',') {
+					continue
+				}
+				if r == ':' && tall && !narrow {
+					continue
+				}
+				if p > bestP {
+					bestR, bestP = r, p
+				}
+			}
+			if bestR == 0 {
+				bestR = it.s.best
+			}
+			raw = append(raw, bestR)
+			continue
+		}
+		// Letter context: when the glyph's top reading is a digit or sign
+		// but a letter explains it nearly as well, prefer the letter; the
+		// same applies to case-ambiguous bars (I / l / 1).
+		bestR, bestP := it.s.best, it.s.conf
+		if bestR == 0 && it.s.s != nil {
+			for _, r := range letterAlphabet {
+				if p := glyphProb(it, r); p > bestP {
+					bestR, bestP = r, p
+				}
+			}
+		}
+		if !numeric && letVal > digitVal*1.1 && !isASCIILetter(bestR) && !isASCIICasePunct(bestR) {
+			br, bp := bestR, bestP
+			for _, r := range letterAlphabet {
+				if !isASCIILetter(r) {
+					continue
+				}
+				p := glyphProb(it, r)
+				if p > bp*0.28 && p > 0 && (br == bestR || p > glyphProb(it, br)) {
+					br, bp = r, p
+				}
+			}
+			if isASCIILetter(br) {
+				bestR = br
+			}
+		}
+		raw = append(raw, bestR)
+	}
+	if titleHint && len(raw) > 0 && len(w) > 0 {
+		// A title-cased line capitalizes its words: an ambiguous first glyph
+		// (the C/c of "Calculator" at 11 px) takes its capital reading when
+		// the capital shape is a real candidate of the same glyph.
+		if lr := raw[0]; isASCIICaseLower(lr) {
+			up := lr - ('a' - 'A')
+			if p := glyphProb(w[0], up); p > 0 && p >= 0.25 && p >= 0.30*w[0].s.conf {
+				raw[0] = up
+			}
+		}
+	}
+	// Word case context: the letters after the first vote for the word's
+	// case with their posteriors. In a lowercase word an ambiguous bar or
+	// ring that reads as a capital (l/I/1, o/O/0, s/S/5) is its lowercase
+	// form; in an all-caps word the reverse. The first letter is left to
+	// the title-case hint: "File" and "System" start with a capital.
+	loScore, upScore := 0.0, 0.0
+	for i, it := range w {
+		if i == 0 {
+			continue
+		}
+		pLo, pUp := 0.0, 0.0
+		for r, p := range it.s.s {
+			if isASCIICaseLower(r) {
+				pLo = max(pLo, p)
+			} else if isASCIICaseUpper(r) {
+				pUp = max(pUp, p)
+			}
+		}
+		loScore += pLo
+		upScore += pUp
+	}
+	for i, it := range w {
+		if numeric || i >= len(raw) {
+			continue
+		}
+		br := raw[i]
+		if loScore >= 1.5*upScore+0.5 {
+			if i == 0 && (br == 'I' || br == '1') {
+				// A lowercase word starting with an unadorned bar is an l,
+				// not the pronoun I (the bar's shape is l's in a lowercase
+				// word: "lazy" at 14 px reads I/l as the same bar).
+				if p := glyphProb(it, 'l'); p > 0 && p >= 0.10*it.s.conf {
+					raw[i] = 'l'
+					br = 'l'
+				}
+			}
+			if isASCIICaseUpper(br) && i > 0 {
+				lo := br + ('a' - 'A')
+				bestLo, bestP := lo, glyphProb(it, lo)
+				if br == 'I' {
+					if p := glyphProb(it, 'l'); p > bestP {
+						bestLo, bestP = 'l', p
+					}
+				}
+				if bestP >= 0.10*it.s.conf {
+					raw[i] = bestLo
+					br = bestLo
+				}
+			}
+			if br == '1' {
+				if p := glyphProb(it, 'l'); p > 0 && p >= 0.10*it.s.conf {
+					raw[i] = 'l'
+					br = 'l'
+				}
+			}
+			for _, pair := range [][2]rune{{'0', 'o'}, {'O', 'o'}, {'5', 's'}, {'8', 'b'}, {'2', 'z'}, {'6', 'g'}} {
+				if br == pair[0] {
+					if p := glyphProb(it, pair[1]); p >= 0.28*it.s.conf {
+						raw[i] = pair[1]
+					}
+				}
+			}
+		} else if upScore >= 4*loScore && upScore >= 1.0 {
+			if isASCIICaseLower(br) && i > 0 {
+				up := br - ('a' - 'A')
+				bestUp, bestP := up, glyphProb(it, up)
+				if br == 'l' {
+					if p := glyphProb(it, 'I'); p > bestP {
+						bestUp, bestP = 'I', p
+					}
+				}
+				if bestP >= 0.28*it.s.conf {
+					raw[i] = bestUp
+					br = bestUp
+				}
+			}
+			if br == '1' {
+				if p := glyphProb(it, 'I'); p >= 0.28*it.s.conf {
+					raw[i] = 'I'
+					br = 'I'
+				}
+			}
+			for _, pair := range [][2]rune{{'0', 'O'}, {'o', 'O'}, {'5', 'S'}, {'8', 'B'}, {'2', 'Z'}, {'6', 'G'}} {
+				if br == pair[0] {
+					if p := glyphProb(it, pair[1]); p >= 0.28*it.s.conf {
+						raw[i] = pair[1]
+					}
+				}
+			}
+		}
+	}
+	rawText := string(raw)
+	rawConf := confSum / float64(len(w))
+	// Keep trailing/leading sentence punctuation out of the vocabulary word
+	// so a known word can still be matched without losing the punctuation.
+	core, prefix, suffix := splitWordPunct(rawText)
+	if numeric {
+		return rawText, rawConf, false
+	}
+	if len(vocab) > 0 {
+		lowerCore := strings.ToLower(core)
+		if vocab[lowerCore] {
+			// The word is known: normalize a misread internal capital (a
+			// title like "galCulator" → "galculator"), preserving deliberate
+			// all-caps or title case.
+			return matchWordCase(lowerCore, core), rawConf + 0.05, true
+		}
+		// Try a vocabulary word of the same or nearly the same length. The
+		// word may explain an ambiguous casing/shape (l/I, rn/m) but must not
+		// overwrite a confident unknown reading.
+		best, bestScore := "", rawConf-0.16
+		for word := range vocab {
+			runes := []rune(word)
+			if len(runes) == 0 || strings.ContainsAny(word, " ") || abs64(len(runes)-len(w)) > 1 {
+				continue
+			}
+			sc := alignScore(w, runes)
+			if sc >= bestScore && sc >= 0.45 {
+				if sc > bestScore || best == "" || word < best {
+					best, bestScore = word, sc
+				}
+			}
+		}
+		if best != "" {
+			out := matchWordCase(best, core)
+			return prefix + out + suffix, bestScore + 0.05, true
+		}
+	}
+	return rawText, rawConf, false
+}
+
+// isASCIICasePunct reports whether a rune is punctuation that can sit in a
+// word without making it numeric.
+func isASCIICasePunct(r rune) bool {
+	return strings.ContainsRune(wordPunct, r) || r == '-' || r == '/'
+}
+
+// splitWordPunct separates leading/trailing sentence punctuation from the
+// letters of a word.
+func splitWordPunct(s string) (core, prefix, suffix string) {
+	rs := []rune(s)
+	i, j := 0, len(rs)
+	for i < j && strings.ContainsRune("\"'([", rs[i]) {
+		i++
+	}
+	for j > i && strings.ContainsRune(".,;:!?'\")]", rs[j-1]) {
+		j--
+	}
+	return string(rs[i:j]), string(rs[:i]), string(rs[j:])
+}
+
+// matchWordCase copies the case pattern of the raw word onto a vocabulary
+// word (title case for "File", upper case for "FILE", lower otherwise).
+func matchWordCase(word, raw string) string {
+	rs := []rune(raw)
+	upper, lower := 0, 0
+	firstUpper, seenLetter := false, false
+	for _, r := range rs {
+		if r >= 'A' && r <= 'Z' {
+			if !seenLetter {
+				firstUpper = true
+				seenLetter = true
+			}
+			upper++
+		} else if r >= 'a' && r <= 'z' {
+			seenLetter = true
+			lower++
+		}
+	}
+	wr := []rune(word)
+	if upper >= 2 && lower == 0 {
+		for i := range wr {
+			if wr[i] >= 'a' && wr[i] <= 'z' {
+				wr[i] -= 'a' - 'A'
+			}
+		}
+	} else if firstUpper && lower > 0 && len(wr) > 0 {
+		if wr[0] >= 'a' && wr[0] <= 'z' {
+			wr[0] -= 'a' - 'A'
+		}
+		for i := 1; i < len(wr); i++ {
+			if wr[i] >= 'A' && wr[i] <= 'Z' {
+				wr[i] += 'a' - 'A'
+			}
+		}
+	}
+	return string(wr)
+}
+
 // letterScore is a glyph's score for a letter either way round: a label's
 // "Failed" and the vocabulary's "failed" are one word.
 func letterScore(sc map[rune]float64, r rune) float64 {
-	if v, ok := sc[r]; ok && v > 0 {
-		return v
+	// A vocabulary token is lowercase ("File" is the word "file"): compare
+	// the glyph against either case and take the better reading. Both cases
+	// usually carry some probability, so returning the first one found would
+	// hide a confident capital ("C" scored by its small lowercase share).
+	best := 0.0
+	if v, ok := sc[r]; ok && v > best {
+		best = v
 	}
 	alt := r
 	switch {
@@ -1116,11 +2076,11 @@ func letterScore(sc map[rune]float64, r rune) float64 {
 		alt = r + ('a' - 'A')
 	}
 	if alt != r {
-		if v, ok := sc[alt]; ok && v > 0 {
-			return v
+		if v, ok := sc[alt]; ok && v > best {
+			best = v
 		}
 	}
-	return 0
+	return best
 }
 
 // alignScore is the normalized score of reading the letter boxes as the
@@ -1163,7 +2123,7 @@ type reading struct {
 }
 
 // readLine reads a text line: metrics, segmentation into letters (the
-// cut that reads best), geometric scoring of each letter.
+// cut that reads best), glyph posteriors and word decoding.
 func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 	line = line.Clamp(px.obs.W, px.obs.H)
 	bg := lineBackground(px, line)
@@ -1173,9 +2133,16 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 	li := newLineInk(px, grown, bg)
 	line = expandLine(li, line)
 	m := measureLine(li, line)
-	lr := &lineReader{px: px, li: li, m: m, bg: bg, digits: px.digits, cache: map[Rect]glyphItem{}}
+	lr := &lineReader{px: px, li: li, m: m, bg: bg, digits: px.digits, cache: map[Rect]glyphItem{}, masks: map[Rect][]bool{}}
+	segs := segmentInk(li, line, m)
+	segsBoxes := make([]Rect, 0, len(segs))
+	for _, sg := range segs {
+		lr.setMask(sg.rect, sg.mask)
+		segsBoxes = append(segsBoxes, sg.rect)
+	}
 	best := reading{Score: -1}
-	for _, boxes := range lr.alternatives(segmentGlyphs(li, line, m)) {
+	bestLL := math.Inf(-1)
+	for _, boxes := range lr.alternatives(segsBoxes) {
 		items := lr.items(boxes)
 		text, score := readWords(items, m, vocab)
 		if px.digits {
@@ -1183,9 +2150,39 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 			// its glyphs as read (the vocabulary would turn an "8" into a word).
 			raw := make([]rune, 0, len(items))
 			for _, it := range items {
-				if it.g.Rect.W() > 0 && it.s.best != 0 {
-					raw = append(raw, it.s.best)
+				if it.g.Rect.W() <= 0 || it.s.best == 0 {
+					continue
 				}
+				br := it.s.best
+				if px.digitsOnly {
+					// A numeric display contains no letters: choose the best
+					// digit/sign candidate however long the number is.
+					bestR, bestP := rune(0), 0.0
+					for _, rr := range digitAlphabet {
+						if p := glyphProb(it, rr); p > bestP {
+							bestR, bestP = rr, p
+						}
+					}
+					if bestR != 0 && bestP >= 0.03 {
+						br = bestR
+					}
+				} else if len(items) == 1 {
+					// A lone key glyph has no word context: in a calculator
+					// the oval of a '0' or the bar of a '1' is that digit.
+					// Digits are the likely alphabet here, so the best digit
+					// reading wins unless a letter explains the shape much
+					// better (a lone "C" stays C: its digit share is tiny).
+					bestR, bestP := rune(0), 0.0
+					for _, rr := range digitAlphabet {
+						if p := glyphProb(it, rr); p > bestP {
+							bestR, bestP = rr, p
+						}
+					}
+					if bestR != 0 && bestP > 0 && (bestR == br || bestP*12 >= it.s.conf) {
+						br = bestR
+					}
+				}
+				raw = append(raw, br)
 			}
 			text = string(raw)
 			// Where digits are expected, a label is one glyph or a few: the
@@ -1197,7 +2194,7 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 				if it.g.Rect.W() > 0 {
 					c := it.s.conf
 					if !it.s.byMask {
-						c *= 0.3 // a glyph the masks could not read is a poor cut, whatever the forms say
+						c *= 0.3
 					}
 					sum += c
 					n++
@@ -1207,7 +2204,27 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 				score = sum / float64(n)
 			}
 		}
-		if score > best.Score {
+		ll := lr.boxesLogScore(boxes)
+		// Score the actual classified items (boxesLogScore uses the same
+		// cache, but this also catches an item the model dropped).
+		if len(items) > 0 {
+			ll = 0
+			for _, it := range items {
+				if it.g.Rect.W() <= 0 {
+					continue
+				}
+				p := clamp(it.s.conf, 1e-4, 1)
+				if !it.s.byMask {
+					p *= 0.3
+				}
+				ll += math.Log(p) - 0.12
+				if float64(it.raw.W()) > 1.45*float64(m.XH) && !wideShortSign(it) {
+					ll -= 12
+				}
+			}
+		}
+		if ll > bestLL || bestLL == math.Inf(-1) {
+			bestLL = ll
 			best = reading{Text: text, Score: score, Words: groupWords(items, m)}
 		}
 	}
@@ -1216,16 +2233,136 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 }
 
 // groupWords groups letter boxes into words by the gaps between them.
+// monospacedItems reports whether glyph centres fall on a regular cell grid
+// (a monospaced font): the median centre-to-centre distance is at least the
+// x-height and its absolute deviation is at most one pixel, with most gaps
+// at the cell pitch or twice it (a space cell).
+func monospacedItems(items []glyphItem, xh int) bool {
+	if len(items) < 8 || xh <= 0 {
+		return false
+	}
+	ds := make([]float64, 0, len(items)-1)
+	for i := 1; i < len(items); i++ {
+		c0 := float64(items[i-1].raw.X0+items[i-1].raw.X1) / 2
+		c1 := float64(items[i].raw.X0+items[i].raw.X1) / 2
+		if c1 > c0 {
+			ds = append(ds, c1-c0)
+		}
+	}
+	if len(ds) < 7 {
+		return false
+	}
+	sorted := append([]float64(nil), ds...)
+	sort.Float64s(sorted)
+	med := sorted[len(sorted)/2]
+	// Digits are tabular (one cell each) even in proportional fonts, so a
+	// line of digits has a cell grid too: the x-height check is skipped —
+	// the grid itself is the evidence.
+	if med < 3 {
+		return false
+	}
+	// A cell grid: the centre-to-centre step is one cell (or two, across a
+	// space) and stays within a pixel of it. A proportional line's steps
+	// scatter with the letters' own widths.
+	// In a monospaced font every glyph's ink fits inside the cell; a
+	// proportional font's wide letters (m, w) outgrow the median advance.
+	maxW := 0.0
+	for _, it := range items {
+		maxW = math.Max(maxW, float64(it.raw.W()))
+	}
+	if maxW > med+2 {
+		return false
+	}
+	tol := math.Max(1.5, med*0.16)
+	devs := make([]float64, len(ds))
+	regular := 0
+	for i, d := range ds {
+		dev := math.Abs(d - med)
+		if alt := math.Abs(d - 2*med); alt < dev {
+			dev = alt
+		}
+		devs[i] = dev
+		if dev <= tol {
+			regular++
+		}
+	}
+	if regular*100 < len(ds)*85 {
+		return false
+	}
+	sort.Float64s(devs)
+	if devs[len(devs)/2] > math.Max(0.75, med/12) {
+		return false
+	}
+	return true
+}
+
+// groupWords groups letter boxes into words by the gaps between them.
 func groupWords(items []glyphItem, m lineMetrics) [][]glyphItem {
 	var words [][]glyphItem
+	prevBest := rune(0)
+	xh := float64(m.XH)
+	base := wordGapThreshold(items, m)
 	for _, it := range items {
-		if len(words) > 0 && it.gapBefore < int(0.45*float64(m.XH)) {
+		thresh := base
+		if len(words) > 0 {
+			// A narrow descender (j) curves left into the space before it:
+			// its ink starts at its advance origin, so the gap before it is
+			// a couple of pixels narrower than a space between round letters.
+			if it.g.desc && float64(it.g.Rect.W()) <= 0.55*float64(m.XH) {
+				thresh = math.Max(1, thresh-2)
+			}
+			if strings.ContainsRune(".,;:!?'\"", it.s.best) {
+				// Punctuation's sidebearing can be wider than a letter gap;
+				// a mark still belongs to the word it follows.
+				thresh = max(thresh, 0.65*xh)
+			}
+			// Digits have narrow ink inside a wider advance: keep adjacent
+			// digits and digits after a decimal/thousands mark in one token.
+			if isASCIIDigit(it.s.best) && (isASCIIDigit(prevBest) || strings.ContainsRune(".,-:/", prevBest)) {
+				thresh = max(thresh, 0.65*xh)
+			}
+			// A decimal point, comma, hyphen or colon after a digit belongs
+			// to the number.
+			if isASCIIDigit(prevBest) && strings.ContainsRune(".,-:/", it.s.best) {
+				thresh = max(thresh, 0.65*xh)
+			}
+		}
+		if len(words) > 0 && float64(it.gapBefore) < thresh {
 			words[len(words)-1] = append(words[len(words)-1], it)
 		} else {
 			words = append(words, []glyphItem{it})
 		}
+		prevBest = it.s.best
 	}
 	return words
+}
+
+// wordGapThreshold is the gap that separates letters from words in one line.
+// Gaps come in two populations — letter gaps set by the sidebearings and
+// word gaps set by a space — so the split is found in the line's own gaps
+// rather than assumed from the x-height: a 12 px font's space is 3 px and a
+// 24 px font's 8, and a narrow letter like j has almost no left sidebearing.
+func wordGapThreshold(items []glyphItem, m lineMetrics) float64 {
+	xh := float64(m.XH)
+	if monospacedItems(items, m.XH) {
+		// Monospaced glyphs sit in wider cells with larger sidebearings (an
+		// i or j can stand 6 px from its neighbour at 24 px); a space is a
+		// whole cell wider still.
+		return 0.58 * xh
+	}
+	// In a line of digits, capitals and operators (a calculator expression,
+	// a number) the measured band is the cap-height, not the x-height, so
+	// the space is a smaller share of it.
+	lower := 0
+	for _, it := range items {
+		if isASCIICaseLower(it.s.best) {
+			lower++
+		}
+	}
+	if lower*4 <= len(items) {
+		xh *= 0.72
+	}
+	return 0.35 * xh
 }
 
 // expandLine grows a text line's rect vertically to the text's full
@@ -1246,10 +2383,14 @@ func expandLine(li *lineInk, line Rect) Rect {
 		}
 		colInk[x] = n
 	}
-	border := func(x int) bool { return colInk[x-line.X0]*100 >= max(1, line.H())*80 }
+	findBorder := line.W() > max(24, line.H()*2)
+	border := func(x int) bool {
+		return findBorder && colInk[x-line.X0]*100 >= max(1, line.H())*80 &&
+			li.ink(x, line.Y0, 30) && li.ink(x, line.Y1-1, 30)
+	}
 	ink := func(y int) int {
 		n := 0
-		for x := line.X0 + line.W()/4; x < line.X1; x += 1 {
+		for x := line.X0; x < line.X1; x++ {
 			if !border(x) && li.ink(x, y, 30) {
 				n++
 			}
@@ -1258,7 +2399,7 @@ func expandLine(li *lineInk, line Rect) Rect {
 	}
 	y0, y1 := line.Y0, line.Y1
 	for k := 1; k <= 10 && y0-k >= 0; k++ {
-		if ink(y0-k) >= 2 {
+		if ink(y0-k) >= 1 {
 			y0 -= k
 			k = 0
 		} else {
@@ -1266,7 +2407,7 @@ func expandLine(li *lineInk, line Rect) Rect {
 		}
 	}
 	for k := 1; k <= 10; k++ {
-		if ink(y1+k-1) >= 2 {
+		if ink(y1+k-1) >= 1 {
 			y1 += k
 			k = 0
 		} else {
@@ -1277,11 +2418,12 @@ func expandLine(li *lineInk, line Rect) Rect {
 }
 
 // lineBackground is the color the text is written on: the dominant color
-// of the line's right part (the left may hold an icon or a border), sampled
-// on a fixed grid — the same line always reads the same background (a
-// random sample made the same glyph read differently from run to run).
+// around the line, sampled on a fixed grid. The box is padded a little so a
+// tight one-glyph label (a decimal point, an equals sign) still has real
+// background samples instead of picking its own ink as the background.
 func lineBackground(px *Pixels, line Rect) rgb {
-	r := Rect{X0: line.X0 + line.W()/4, Y0: line.Y0, X1: line.X1, Y1: line.Y1}.Clamp(px.obs.W, px.obs.H)
+	pad := max(2, min(6, line.H()/3))
+	r := line.Pad(pad).Clamp(px.obs.W, px.obs.H)
 	if r.Area() == 0 {
 		r = line.Clamp(px.obs.W, px.obs.H)
 	}

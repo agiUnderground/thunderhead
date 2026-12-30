@@ -10,10 +10,11 @@ import (
 // counted per prober so the UI can show how much of the screen was actually
 // probed; probers never touch the frame buffer directly.
 type Pixels struct {
-	obs    *Observation
-	prober string
-	reads  int
-	digits bool // the read happens where digits are expected (a number pad, a calculator): small glyphs are read by their masks
+	obs        *Observation
+	prober     string
+	reads      int
+	digits     bool // the read happens where digits are expected (a number pad, a calculator): small glyphs are read by their masks
+	digitsOnly bool // a numeric display: every glyph is one of the digit/operator symbols
 }
 
 // At returns the color at (x,y); reads outside the frame are black.
