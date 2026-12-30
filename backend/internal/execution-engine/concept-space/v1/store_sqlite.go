@@ -131,6 +131,22 @@ CREATE TABLE IF NOT EXISTS prototypes (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (env, concept_id, created_at)
 );
+CREATE TABLE IF NOT EXISTS goals (
+	id TEXT PRIMARY KEY,
+	kind TEXT NOT NULL,
+	status TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS goals_status_idx ON goals(status);
+CREATE TABLE IF NOT EXISTS semantic_elements (
+	key TEXT PRIMARY KEY,
+	kind TEXT NOT NULL,
+	tier TEXT NOT NULL,
+	importance REAL NOT NULL,
+	updated_at INTEGER NOT NULL,
+	json TEXT NOT NULL
+);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate concept space db: %w", err)
@@ -399,4 +415,87 @@ func (s *SQLiteStore) LoadPrototypes(env string) ([]Prototype, error) {
 		out = append(out, pt)
 	}
 	return out, rows.Err()
+}
+
+// ---- user-level semantic memory (goals and elements) --------------------------
+
+// LoadGoals returns every stored goal. A row that no longer parses is
+// skipped: one bad goal must not keep the memory from loading.
+func (s *SQLiteStore) LoadGoals() ([]Goal, error) {
+	rows, err := s.db.Query(`SELECT json FROM goals ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Goal
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var g Goal
+		if err := json.Unmarshal([]byte(raw), &g); err != nil || g.ID == "" {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// SaveGoal upserts one goal.
+func (s *SQLiteStore) SaveGoal(g Goal) error {
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO goals(id,kind,status,updated_at,json) VALUES(?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, status=excluded.status, updated_at=excluded.updated_at, json=excluded.json`,
+		g.ID, g.Kind, g.Status, g.UpdatedAt.UnixNano(), string(raw))
+	return err
+}
+
+// DeleteGoal forgets one goal.
+func (s *SQLiteStore) DeleteGoal(id string) error {
+	_, err := s.db.Exec(`DELETE FROM goals WHERE id=?`, id)
+	return err
+}
+
+// LoadSemanticElements returns every stored semantic element.
+func (s *SQLiteStore) LoadSemanticElements() ([]SemanticElement, error) {
+	rows, err := s.db.Query(`SELECT json FROM semantic_elements ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SemanticElement
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var el SemanticElement
+		if err := json.Unmarshal([]byte(raw), &el); err != nil || el.Key == "" {
+			continue
+		}
+		out = append(out, el)
+	}
+	return out, rows.Err()
+}
+
+// SaveSemanticElement upserts one semantic element.
+func (s *SQLiteStore) SaveSemanticElement(el SemanticElement) error {
+	raw, err := json.Marshal(el)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO semantic_elements(key,kind,tier,importance,updated_at,json) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(key) DO UPDATE SET kind=excluded.kind, tier=excluded.tier, importance=excluded.importance, updated_at=excluded.updated_at, json=excluded.json`,
+		el.Key, el.Kind, el.Tier, el.Importance, el.UpdatedAt.UnixNano(), string(raw))
+	return err
+}
+
+// DeleteSemanticElement forgets one semantic element.
+func (s *SQLiteStore) DeleteSemanticElement(key string) error {
+	_, err := s.db.Exec(`DELETE FROM semantic_elements WHERE key=?`, key)
+	return err
 }

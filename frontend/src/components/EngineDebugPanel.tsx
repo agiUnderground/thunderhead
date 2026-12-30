@@ -258,7 +258,7 @@ const VerdictBtns: React.FC<{ busy: boolean; index: number; on: (i: number, ok: 
 
 const MemoryLine: React.FC<{ memory?: CSMemoryView }> = ({ memory }) => (
   <div>
-    <span className="cs-muted">memory</span> {memory ? `${memory.entities.filter(e => e.state === 'present').length} present · ${memory.facts.length} facts · ${memory.timeline.length} events` : '—'}
+    <span className="cs-muted">memory</span> {memory ? `${memory.entities.filter(e => e.state === 'present').length} present · ${memory.facts.length} facts · ${memory.timeline.length} events${memory.goals.length > 0 ? ` · ${memory.goals.length} goals` : ''}${memory.elements.length > 0 ? ` · ${memory.elements.length} remembered` : ''}` : '—'}
     {memory && memory.timeline.length > 0 && <span className="cs-muted"> · last: {memory.timeline[memory.timeline.length - 1].summary}</span>}
   </div>
 );

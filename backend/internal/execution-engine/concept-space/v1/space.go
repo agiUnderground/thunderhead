@@ -87,6 +87,11 @@ type Space struct {
 	memory          *ConceptMemory
 	llmBackoffUntil time.Time
 	llmLastErr      string
+
+	// The appearance the current task described ("the little blue
+	// rectangle"): a soft prior the visual probers consult, nil when the task
+	// described nothing visual. Atomic so probers read it without the lock.
+	hints atomic.Pointer[VisualHints]
 }
 
 var defaultSpace struct {
@@ -183,6 +188,12 @@ func NewSpace(store Store, env string, cfg Config) (*Space, error) {
 	if err := store.SaveCatalog(s.graph); err != nil {
 		return nil, fmt.Errorf("seed concept space: %w", err)
 	}
+	// What the user asked to keep (goals, preferences, constraints,
+	// remembered facts) is user-level, not per environment: it comes back
+	// with the space whatever its screen size.
+	if err := s.loadSemanticMemory(); err != nil {
+		return nil, err
+	}
 	if err := s.loadEnv(); err != nil {
 		return nil, err
 	}
@@ -207,6 +218,34 @@ func (s *Space) EntropyAreas() []HighEntropyRegion {
 	defer s.mu.RUnlock()
 	return append([]HighEntropyRegion(nil), s.entropyAreas...)
 }
+
+// loadSemanticMemory loads the durable semantic memory (goals and the
+// elements the user asked to keep) back into working memory.
+func (s *Space) loadSemanticMemory() error {
+	elements, err := s.store.LoadSemanticElements()
+	if err != nil {
+		return err
+	}
+	goals, err := s.store.LoadGoals()
+	if err != nil {
+		return err
+	}
+	s.memory.RestoreSemantic(elements, goals)
+	return nil
+}
+
+// SetVisualHints installs the appearance the current task described ("the
+// little blue rectangle"); nil (or empty) clears it.
+func (s *Space) SetVisualHints(h *VisualHints) {
+	if h == nil || h.Empty() {
+		s.hints.Store(nil)
+		return
+	}
+	s.hints.Store(h)
+}
+
+// VisualHints returns the appearance the current task described, or nil.
+func (s *Space) VisualHints() *VisualHints { return s.hints.Load() }
 
 // loadEnv loads learned weights, statistics, scores and prototypes for the environment.
 func (s *Space) loadEnv() error {
@@ -616,6 +655,12 @@ func (s *Space) runProber(ctx context.Context, p Prober, obs *Observation, scope
 		if (strings.HasPrefix(e.ConceptID, "desktop.button-digit-") || e.ConceptID == "desktop.number-pad" || e.ConceptID == "desktop.display-area") && inPanel(obs, e.Rect) {
 			continue
 		}
+		// What the user said the thing looks like (shape, color family, size)
+		// is a soft prior: it orders candidates and nudges a confidence, never
+		// makes a thing appear the prober did not find.
+		if hints := s.VisualHints(); hints != nil {
+			applyHintsToEvidence(obs, px, e, hints)
+		}
 		e.LatencyMs = float64(latency.Microseconds()) / 1000
 		obs.Add(e)
 	}
@@ -870,7 +915,33 @@ func (s *Space) Flush() error {
 	s.dirty = map[string]bool{}
 	s.statDirty = map[string]bool{}
 	s.mu.Unlock()
-	if s.store == nil || env == "" {
+	elements, removedElements, goals, removedGoals := s.memory.DrainSemanticDirty()
+	if s.store == nil {
+		return nil
+	}
+	// Semantic memory (goals, preferences, constraints, remembered things) is
+	// user-level, not per environment: it is written whatever the env.
+	for _, key := range removedElements {
+		if err := s.store.DeleteSemanticElement(key); err != nil {
+			return err
+		}
+	}
+	for _, el := range elements {
+		if err := s.store.SaveSemanticElement(el); err != nil {
+			return err
+		}
+	}
+	for _, id := range removedGoals {
+		if err := s.store.DeleteGoal(id); err != nil {
+			return err
+		}
+	}
+	for _, g := range goals {
+		if err := s.store.SaveGoal(g); err != nil {
+			return err
+		}
+	}
+	if env == "" {
 		return nil
 	}
 	upserts, removed := s.memory.DrainDirty()

@@ -56,9 +56,11 @@ type WorldEvent struct {
 // MemoryView is the compact JSON snapshot of working memory and world timeline
 // exposed to the UI and API.
 type MemoryView struct {
-	Entities []TrackedConcept `json:"entities"`
-	Facts    []MemoryFact     `json:"facts"`
-	Timeline []WorldEvent     `json:"timeline"`
+	Entities []TrackedConcept  `json:"entities"`
+	Facts    []MemoryFact      `json:"facts"`
+	Timeline []WorldEvent      `json:"timeline"`
+	Goals    []Goal            `json:"goals,omitempty"`
+	Elements []SemanticElement `json:"elements,omitempty"`
 }
 
 // ConceptMemory holds the engine's live working memory of concepts, facts, and
@@ -76,17 +78,33 @@ type ConceptMemory struct {
 	lastActionAt  time.Time
 	maxEntities   int
 	maxTimeline   int
+
+	// Semantic memory: what the user asked to keep (goals, preferences,
+	// constraints, names, answers) and the goal tree, ranked by importance.
+	elements       map[string]*SemanticElement
+	elementDirty   map[string]bool
+	elementRemoved map[string]bool
+	goals          map[string]*Goal
+	goalDirty      map[string]bool
+	goalRemoved    map[string]bool
+	nextGoalID     int64
 }
 
 // NewConceptMemory creates a bounded working memory for a Space.
 func NewConceptMemory() *ConceptMemory {
 	return &ConceptMemory{
-		entities:    map[string]*TrackedConcept{},
-		facts:       map[string]MemoryFact{},
-		factDirty:   map[string]bool{},
-		factRemoved: map[string]bool{},
-		maxEntities: 64,
-		maxTimeline: 4000, // the whole session's world timeline; the UI shows a window of it
+		entities:       map[string]*TrackedConcept{},
+		facts:          map[string]MemoryFact{},
+		factDirty:      map[string]bool{},
+		factRemoved:    map[string]bool{},
+		elements:       map[string]*SemanticElement{},
+		elementDirty:   map[string]bool{},
+		elementRemoved: map[string]bool{},
+		goals:          map[string]*Goal{},
+		goalDirty:      map[string]bool{},
+		goalRemoved:    map[string]bool{},
+		maxEntities:    64,
+		maxTimeline:    4000, // the whole session's world timeline; the UI shows a window of it
 	}
 }
 
@@ -457,7 +475,43 @@ func (m *ConceptMemory) Snapshot() *MemoryView {
 	}
 	tlCopy := make([]WorldEvent, len(tl))
 	copy(tlCopy, tl)
-	return &MemoryView{Entities: ents, Facts: facts, Timeline: tlCopy}
+
+	goals := make([]Goal, 0, len(m.goals))
+	for _, g := range m.goals {
+		if !g.ExpiresAt.IsZero() && now.After(g.ExpiresAt) && g.Kind != GoalLongTerm {
+			continue
+		}
+		goals = append(goals, *g)
+	}
+	sort.SliceStable(goals, func(i, j int) bool {
+		if ri, rj := goalRank(goals[i].Status), goalRank(goals[j].Status); ri != rj {
+			return ri < rj
+		}
+		if goals[i].Importance != goals[j].Importance {
+			return goals[i].Importance > goals[j].Importance
+		}
+		return goals[i].UpdatedAt.After(goals[j].UpdatedAt)
+	})
+	if len(goals) > 32 {
+		goals = goals[:32]
+	}
+	elems := make([]SemanticElement, 0, len(m.elements))
+	for _, el := range m.elements {
+		if !el.ExpiresAt.IsZero() && now.After(el.ExpiresAt) {
+			continue
+		}
+		elems = append(elems, *el)
+	}
+	sort.SliceStable(elems, func(i, j int) bool {
+		if elems[i].Importance != elems[j].Importance {
+			return elems[i].Importance > elems[j].Importance
+		}
+		return elems[i].LastSeen.After(elems[j].LastSeen)
+	})
+	if len(elems) > 32 {
+		elems = elems[:32]
+	}
+	return &MemoryView{Entities: ents, Facts: facts, Timeline: tlCopy, Goals: goals, Elements: elems}
 }
 
 func (m *ConceptMemory) recentActionCauseLocked(at time.Time) int64 {

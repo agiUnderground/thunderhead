@@ -120,4 +120,34 @@ describe('ConceptSpacePanel', () => {
     expect(screen.getByText('env.de')).toBeTruthy();
     expect(screen.getByText(/open terminal confirmed/)).toBeTruthy();
   });
+
+  it('shows the goal tree, semantic memory and the semantic reading', () => {
+    const withMemory = normalizeSnapshot({
+      engine: { name: 'Concept space' }, phase: 'idle',
+      memory: {
+        goals: [
+          { id: 'goal-1', kind: 'long-term', title: 'organize my files', status: 'in-progress', importance: 0.8, progress: 0.5 },
+          { id: 'goal-2', kind: 'short-term', title: 'update the system', status: 'waiting', importance: 0.6, progress: 0 }
+        ],
+        elements: [
+          { key: 'constraint:terminal', kind: 'constraint', text: 'never close the terminal', importance: 0.92, confidence: 0.9, source: 'user', tier: 'long-term', count: 1 },
+          { key: 'preference:firefox', kind: 'preference', text: 'I prefer Firefox', importance: 0.85, confidence: 0.9, source: 'user', tier: 'long-term', count: 2 }
+        ]
+      },
+      task: {
+        id: 'ep-2', taskId: 't2', request: 'click on the file system icon, it looks like little blue rectangle', phase: 'done', outcome: 'completed', summary: 'clicked',
+        startedAt: '2026-12-15T22:00:00Z', updatedAt: '2026-12-15T22:00:02Z', attempts: [], expectations: [], onScreen: [], instances: [], chain: [], timeline: [],
+        target: { conceptId: 'desktop.icon', conceptName: 'icon', actionId: 'act.click', actionName: 'click', by: 'local', confidence: 0.9 },
+        semantics: { text: 'click on the file system icon, it looks like little blue rectangle', kind: 'command', visual: { shapes: [{ shape: 'rectangle' }], colors: [{ family: 'blue', word: 'blue' }], sizes: [{ size: 'small' }], approx: true, qualified: true } }
+      }
+    });
+    render(<ConceptSpacePanel sessionId="s1" sessionIp="10.0.0.1" isOpen snapshot={withMemory} episodes={[]} busy={false} onObserve={() => {}} />);
+    expect(screen.getByText(/2 goals · 2 remembered/)).toBeTruthy();
+    expect(screen.getByText('semantic reading')).toBeTruthy();
+    expect(screen.getByText('≈ small blue rectangle')).toBeTruthy();
+    expect(screen.getByText('organize my files')).toBeTruthy();
+    expect(screen.getByText('update the system')).toBeTruthy();
+    expect(screen.getByText('never close the terminal')).toBeTruthy();
+    expect(screen.getByText(/prefer Firefox/)).toBeTruthy();
+  });
 });

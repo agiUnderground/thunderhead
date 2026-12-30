@@ -16,6 +16,7 @@ import {
   CSRect,
   CSProber,
   CSSnapshot,
+  CSVisualHints,
   conceptColor,
   describePlan,
   fmtAge,
@@ -476,6 +477,29 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
             ) : (
               <div className="cs-muted">Send a task with the Concept space engine selected, e.g. “open applications menu”. The request is tokenized locally into an object concept and a goal (action); no LLM is needed.</div>
             )}
+            {task?.semantics && (
+              <div className="cs-semantics">
+                <div className="cs-label">semantic reading</div>
+                <div className="cs-tokens">
+                  <span className="cs-token">{task.semantics.kind}</span>
+                  {visualSummary(task.semantics.visual) && (
+                    <span className="cs-token" title="approximate appearance the request described (a soft prior for the visual probers)">{visualSummary(task.semantics.visual)}</span>
+                  )}
+                  {(task.semantics.goals ?? []).slice(0, 4).map((g, i) => (
+                    <span key={`sem-goal:${i}`} className="cs-token">goal: {g.text}</span>
+                  ))}
+                  {(task.semantics.preferences ?? []).slice(0, 3).map((pref, i) => (
+                    <span key={`sem-pref:${i}`} className="cs-token">prefers: {pref.value ?? pref.text}</span>
+                  ))}
+                  {(task.semantics.constraints ?? []).slice(0, 3).map((c, i) => (
+                    <span key={`sem-con:${i}`} className="cs-token">constraint: {c.text}</span>
+                  ))}
+                  {(task.semantics.refs ?? []).slice(0, 3).map((ref, i) => (
+                    <span key={`sem-ref:${i}`} className="cs-token">ref: {ref.text}</span>
+                  ))}
+                </div>
+              </div>
+            )}
             {task && task.outcome && <div className={`cs-outcome ${STATUS_CLASS[task.outcome] ?? ''}`}>{task.outcome}: {task.summary}</div>}
             {unknownRepresentative && (
               <div className="cs-teach-cta">
@@ -826,14 +850,48 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
 
           {/* ---- Working Concept Memory & World Timeline -------------------- */}
           <Section
-            title="Concept memory & timeline"
-            meta={snapshot?.memory ? `${snapshot.memory.entities.filter(e => e.state === 'present').length} present · ${snapshot.memory.facts.length} facts · ${snapshot.memory.timeline.length} events` : 'empty'}
+            title="Concept memory, goals & timeline"
+            meta={snapshot?.memory
+              ? `${snapshot.memory.entities.filter(e => e.state === 'present').length} present · ${snapshot.memory.facts.length} facts · ${snapshot.memory.timeline.length} events${snapshot.memory.goals.length > 0 ? ` · ${snapshot.memory.goals.length} goals` : ''}${snapshot.memory.elements.length > 0 ? ` · ${snapshot.memory.elements.length} remembered` : ''}`
+              : 'empty'}
             defaultOpen={false}
           >
-            {!snapshot?.memory || (snapshot.memory.entities.length === 0 && snapshot.memory.facts.length === 0 && snapshot.memory.timeline.length === 0) ? (
-              <div className="cs-muted">Tracked symbolic concepts, session facts (installed apps, opened programs, created folders, search results), and causally-linked screen transitions appear here without storing full images.</div>
+            {!snapshot?.memory || (snapshot.memory.entities.length === 0 && snapshot.memory.facts.length === 0 && snapshot.memory.timeline.length === 0 && snapshot.memory.goals.length === 0 && snapshot.memory.elements.length === 0) ? (
+              <div className="cs-muted">Tracked symbolic concepts, session facts (installed apps, opened programs, created folders, search results), the goal tree (long-term goals, tasks and their subgoals), remembered semantic elements (preferences, constraints, names) and causally-linked screen transitions appear here without storing full images.</div>
             ) : (
               <>
+                {snapshot.memory.goals.length > 0 && (
+                  <>
+                    <div className="cs-label">goals ({snapshot.memory.goals.length})</div>
+                    <table className="cs-table">
+                      <thead><tr><th>status</th><th>kind</th><th>goal</th><th>progress</th></tr></thead>
+                      <tbody>
+                        {snapshot.memory.goals.slice(0, 12).map(g => (
+                          <tr key={g.id}>
+                            <td><span className={`cs-tag ${g.status === 'met' ? 'is-ok' : g.status === 'failed' || g.status === 'abandoned' ? 'is-bad' : 'is-muted'}`}>{g.status}</span></td>
+                            <td>{g.kind}{g.recurring ? ' ↻' : ''}</td>
+                            <td title={g.command ?? g.title}>{g.title}</td>
+                            <td className="cs-num">{Math.round((g.progress ?? 0) * 100)}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+                {snapshot.memory.elements.length > 0 && (
+                  <>
+                    <div className="cs-label">semantic memory ({snapshot.memory.elements.length})</div>
+                    <ul className="cs-edges">
+                      {snapshot.memory.elements.slice(0, 16).map(el => (
+                        <li key={el.key}>
+                          <span className={`cs-tag ${el.tier === 'long-term' ? 'is-ok' : 'is-muted'}`}>{el.kind}</span>{' '}
+                          <span>{el.text}</span>
+                          <span className="cs-muted"> p {fmtP(el.importance)} · {el.tier}{el.count > 1 ? ` · ${el.count}×` : ''}{el.conceptId ? ` · ${shortConcept(el.conceptId)}` : ''}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
                 {snapshot.memory.entities.length > 0 && (
                   <>
                     <div className="cs-label">tracked concepts ({snapshot.memory.entities.length})</div>
@@ -907,6 +965,23 @@ const ConceptSpacePanel: React.FC<ConceptSpacePanelProps> = ({ sessionId, sessio
       </div>
     </div>
   );
+};
+
+/** visualSummary writes the approximate appearance a request described
+ *  ("≈ small blue rectangle in the top-left") in a few words. */
+const visualSummary = (v?: CSVisualHints): string => {
+  if (!v) return '';
+  const parts = [
+    ...(v.sizes ?? []).map(s => s.size),
+    ...(v.colors ?? []).map(c => c.word ?? c.family),
+    ...(v.shapes ?? []).map(s => s.shape)
+  ].filter(Boolean);
+  if (parts.length === 0) return '';
+  let text = parts.join(' ');
+  if (v.approx || v.qualified) text = `≈ ${text}`;
+  if (v.region) text += ` in the ${v.region}`;
+  if (v.container) text += ` of the ${v.container}`;
+  return text;
 };
 
 const EdgeList: React.FC<{ label: string; edges: CSEdge[]; pick: (id: string) => void; dir: 'to' | 'from' }> = ({ label, edges, pick, dir }) =>

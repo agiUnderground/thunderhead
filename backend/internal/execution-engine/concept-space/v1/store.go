@@ -131,4 +131,15 @@ type Store interface {
 	// Learned pixel prototypes of concepts.
 	SavePrototype(env string, pt Prototype) error
 	LoadPrototypes(env string) ([]Prototype, error)
+
+	// User-level semantic memory: the goals the user works toward and the
+	// elements they asked to keep (preferences, constraints, names,
+	// remembered facts). Not scoped by environment: they belong to the user,
+	// not to a screen size.
+	LoadGoals() ([]Goal, error)
+	SaveGoal(g Goal) error
+	DeleteGoal(id string) error
+	LoadSemanticElements() ([]SemanticElement, error)
+	SaveSemanticElement(el SemanticElement) error
+	DeleteSemanticElement(key string) error
 }

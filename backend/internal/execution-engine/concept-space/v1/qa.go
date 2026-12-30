@@ -25,8 +25,10 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind  string `json:"kind"`  // time | count | exists | where | what | fact
+	Kind  string `json:"kind"`  // time | count | exists | where | what | fact | goal | memory
 	About string `json:"about"` // concept the question is about ("" = the desktop)
+	Text  string `json:"text,omitempty"`  // the question as asked
+	Query string `json:"query,omitempty"` // what it asks about, when it names something
 }
 
 // factQuestions names the fact a question asks for by its words: a concept of
@@ -63,6 +65,22 @@ var (
 // parseQuestion tells whether a request is a question and what it asks.
 func parseQuestion(text string, conceptID, conceptName string) *Question {
 	t := strings.ToLower(strings.TrimSpace(text))
+	// Questions about goals and memory ("what are my goals?", "what did I
+	// ask you to remember?", "what was I doing?") are answered from the
+	// semantic memory, not from the screen.
+	if q := memoryQuestion(t); q != nil {
+		q.Text = strings.TrimSpace(text)
+		q.About = ""
+		return q
+	}
+	// "do the same for firefox" starts with "do" but is a command, not a
+	// question: only "do you/i/we/they ..." asks.
+	if strings.HasPrefix(t, "do ") && !strings.HasPrefix(t, "do you") && !strings.HasPrefix(t, "do i") && !strings.HasPrefix(t, "do we") && !strings.HasPrefix(t, "do they") && !strings.HasPrefix(t, "do it") {
+		return nil
+	}
+	if reRefSameFor.MatchString(t) || isResumeRequest(t) {
+		return nil
+	}
 	// "show me the terminal" is a command; "tell me the time" is a question:
 	// the ambiguous openers ask only when information words follow.
 	if !strings.HasSuffix(t, "?") && ambiguousOpener.MatchString(t) && !timeWords.MatchString(t) && !countWords.MatchString(t) && !existsWords.MatchString(t) && !whatWords.MatchString(t) {
@@ -197,12 +215,19 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.whereAnswer(ctx, res, q)
 	case "fact":
 		text = r.factAnswer(ctx, q)
+	case "goal":
+		text = r.goalAnswer(q)
+	case "memory":
+		text = r.memoryAnswer(q)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}
 	if text == "" {
 		return r.fail(ctx, fmt.Sprintf("the question is understood (%s%s) but the concept space knows no way to find the answer yet", q.Kind, aboutSuffix(r, q.About)))
 	}
+	// The exchange itself is kept: "what did I just ask?" has an answer.
+	r.s.Memory().RememberElement(SemanticElement{Kind: ElemQuestion, Key: "last.question", Text: r.deps.Request, Importance: 0.4, Confidence: 0.9, Source: "user", Tier: TierShort, TaskIDs: []string{r.deps.TaskID}})
+	r.s.Memory().RememberElement(SemanticElement{Kind: ElemAnswer, Key: "last.answer", Text: text, Importance: 0.5, Confidence: 0.9, Source: "engine", Tier: TierShort, TaskIDs: []string{r.deps.TaskID}})
 	if shown := r.say(ctx, text); shown != "" {
 		text += " (" + shown + ")"
 	}
@@ -550,4 +575,131 @@ func (HostActuator) Read(ctx context.Context, command string) (string, error) {
 		return "", fmt.Errorf("%s: %v: %s", command, err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
+}
+
+
+// ---- questions about goals and memory ------------------------------------------
+
+var (
+	reAskMemory = regexp.MustCompile(`(?i)\b(?:do|did)\s+you\s+(?:remember|recall|know|keep)\b|\bwhat\s+(?:do|did)\s+you\s+(?:remember|recall|know)\b|\bwhat\s+did\s+i\s+(?:ask|tell)\s+you\b|\bwhat\s+(?:is|was)\s+in\s+(?:your\s+|the\s+)?memory\b|\bwhat\s+was\s+i\s+doing\b|\bwhat\s+am\s+i\s+doing\b|\bwhat\s+did\s+i\s+just\s+do\b|\bwhat\s+was\s+(?:my|the)\s+last\s+(?:task|request|command|goal|action|question)\b|\bwhere\s+was\s+i\b|\bwhat\s+(?:have|did)\s+you\s+(?:remembered|stored|kept)\b`)
+	reAskGoals  = regexp.MustCompile(`(?i)\b(?:my|our|the|any|all)\s+(?:long[- ]term\s+|short[- ]term\s+|current\s+|active\s+|pending\s+)?goals?\b|\bwhat\s+(?:are|were)\s+(?:my|our|your)\s+(?:goals?|objectives?|plans?|tasks?)\b|\bwhat(?:'s|\s+is)\s+next\b|\bwhat\s+(?:should|do)\s+i\s+do\s+next\b|\bwhat\s+(?:am|was)\s+i\s+(?:working\s+(?:on|toward)|trying\s+to\s+do)\b|\b(?:show|list|tell)\s+me\s+(?:my|our|the)?\s*(?:goals?|objectives?|plans?)\b|\b(?:am|are)\s+(?:i|we)\s+making\s+progress\b|\bhow(?:'s|\s+is)\s+(?:my|the)\s+progress\b`)
+	reQuestionAbout = regexp.MustCompile(`(?i)\babout\s+(.+?)[?.!]*$`)
+	reRememberAbout = regexp.MustCompile(`(?i)\b(?:remember|remembered|recall)\s+(?:that\s+|about\s+)?(.+?)[?.!]*$`)
+)
+
+// memoryQuestion reads a question about the goals or the memory of the user:
+// what they are working toward, what they asked to remember, what they were
+// doing. It asks only when the message is shaped like a question.
+func memoryQuestion(t string) *Question {
+	if !looksAsked(t) {
+		return nil
+	}
+	if reAskMemory.MatchString(t) {
+		q := &Question{Kind: "memory"}
+		if m := reQuestionAbout.FindStringSubmatch(t); m != nil {
+			q.Query = strings.TrimSpace(m[1])
+		} else if m := reRememberAbout.FindStringSubmatch(t); m != nil {
+			q.Query = strings.TrimSpace(m[1])
+		}
+		return q
+	}
+	if reAskGoals.MatchString(t) {
+		q := &Question{Kind: "goal"}
+		if strings.Contains(t, "next") || strings.Contains(t, "progress") {
+			q.Query = "next"
+		}
+		return q
+	}
+	return nil
+}
+
+func looksAsked(t string) bool {
+	return strings.HasSuffix(strings.TrimSpace(t), "?") || questionStart.MatchString(t) || ambiguousOpener.MatchString(t)
+}
+
+// goalAnswer answers "what are my goals?" / "what's next?" from the goal
+// tree: long-term goals with their progress, then what is still in play.
+func (r *Runner) goalAnswer(q *Question) string {
+	m := r.s.Memory()
+	if q != nil && strings.Contains(strings.ToLower(q.Query), "next") {
+		if g := m.ResumableGoal(r.s.graph); g != nil {
+			return "Next: " + g.Title + "."
+		}
+	}
+	return goalSummaryText(m)
+}
+
+// memoryAnswer answers what the engine remembers: the last task it did or
+// what the user asked to keep (and what it recalls about a named thing).
+func (r *Runner) memoryAnswer(q *Question) string {
+	m := r.s.Memory()
+	low := strings.ToLower(q.Text)
+	if low == "" {
+		low = strings.ToLower(q.Query)
+	}
+	for _, w := range []string{"doing", "just do", "last task", "last request", "last action", "last command", "last goal", "last question", "where was i"} {
+		if !strings.Contains(low, w) {
+			continue
+		}
+		el, ok := m.RecentElement("last.task")
+		if !ok {
+			return "No task is remembered yet."
+		}
+		summary := ""
+		if v, ok := el.Value.(map[string]any); ok {
+			if s, ok := v["summary"].(string); ok {
+				summary = s
+			}
+		}
+		if summary != "" {
+			return fmt.Sprintf("The last task was %q — %s.", el.Text, summary)
+		}
+		return "The last task was " + el.Text + "."
+	}
+	if about := strings.TrimSpace(q.Query); about != "" {
+		if el, ok := m.RecentElement("last.answer"); ok && strings.Contains(strings.ToLower(el.Text), strings.ToLower(about)) {
+			return el.Text
+		}
+		els := m.RecallElements(about, 5)
+		if len(els) == 0 {
+			return fmt.Sprintf("I do not remember anything about %s.", about)
+		}
+		return "I remember: " + summarizeElements(els) + "."
+	}
+	var els []SemanticElement
+	for _, kind := range []string{ElemInstruction, ElemPreference, ElemConstraint, ElemGoal} {
+		els = append(els, m.ElementsOfKind(kind)...)
+	}
+	sort.SliceStable(els, func(i, j int) bool {
+		if els[i].Importance != els[j].Importance {
+			return els[i].Importance > els[j].Importance
+		}
+		return els[i].LastSeen.After(els[j].LastSeen)
+	})
+	if len(els) == 0 {
+		if gs := m.ShortTermGoals(); len(gs) > 0 {
+			return goalSummaryText(m)
+		}
+		return "I do not remember anything yet."
+	}
+	return "I remember: " + summarizeElements(els) + "."
+}
+
+// summarizeElements renders remembered elements as a short list (at most five,
+// deduplicated by text).
+func summarizeElements(els []SemanticElement) string {
+	var items []string
+	seen := map[string]bool{}
+	for _, el := range els {
+		if len(items) >= 5 {
+			break
+		}
+		t := strings.TrimSpace(el.Text)
+		if t == "" || seen[strings.ToLower(t)] {
+			continue
+		}
+		seen[strings.ToLower(t)] = true
+		items = append(items, t)
+	}
+	return strings.Join(items, "; ")
 }

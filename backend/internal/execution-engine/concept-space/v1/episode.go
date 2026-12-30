@@ -42,9 +42,10 @@ type Resolution struct {
 	Confidence  float64        `json:"confidence"`
 	Tokens      []string       `json:"tokens,omitempty"`
 	Reason      string         `json:"reason,omitempty"`
-	Params      map[string]any `json:"params,omitempty"`   // key, mods, text named by the request
-	ActOn       string         `json:"actOn,omitempty"`    // concept acted on when it differs from the named one
-	Question    *Question      `json:"question,omitempty"` // the request asks for information, not a change
+	Params      map[string]any  `json:"params,omitempty"`   // key, mods, text named by the request
+	ActOn       string          `json:"actOn,omitempty"`    // concept acted on when it differs from the named one
+	Question    *Question       `json:"question,omitempty"` // the request asks for information, not a change
+	Semantics   *SemanticFrame  `json:"semantics,omitempty"` // the semantic reading of the request
 }
 
 // Attempt is one try of acting on a recognized instance and verifying the
@@ -129,6 +130,7 @@ type Episode struct {
 	Frame        *FrameInfo          `json:"frame,omitempty"`
 	Timeline     []TimelineEvent     `json:"timeline"`
 	LLMRequests  int                 `json:"llmRequests"`
+	Semantics    *SemanticFrame      `json:"semantics,omitempty"` // how the request was read
 }
 
 // ScoreView is a compact prober score.

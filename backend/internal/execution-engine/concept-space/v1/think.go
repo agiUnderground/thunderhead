@@ -817,6 +817,28 @@ Reply with JSON only:
  "ways":[{"goal":"%s","primitive":"act.click|act.key|act.type|act.run|act.drag|act.move|act.scroll|act.double-click|act.right-click","params":{"target":"<optional concept id>","key":"<optional>","cmd":"<optional command>"},"p":0.0,"note":"why"}]}
 Only ways made of the primitives; params only those shown; at most 4 ways; p is your estimate of how often it works on Linux.`,
 		res.ActionName, res.ConceptName, strings.Join(kinds, "/"), strings.Join(prims, ", "), res.ActionID)
+	// What the user asked to keep (goals, preferences, constraints) and how
+	// this request read semantically go in the prompt, so outside knowledge
+	// is asked for in the light of the user's intent.
+	if memCtx := r.s.Memory().SemanticContext(6); memCtx != "" {
+		prompt = "What the user wants remembered (goals, preferences, constraints):\n" + memCtx + "\n" + prompt
+	}
+	if f := r.ep.Semantics; f != nil {
+		semCtx := "The request reads as a " + f.Kind
+		if f.Roles.Target != "" {
+			semCtx += "; target: " + f.Roles.Target
+		}
+		if f.Intent != nil && f.Intent.ActionName != "" {
+			semCtx += "; action: " + f.Intent.ActionName
+		}
+		if len(f.Goals) > 0 {
+			semCtx += "; goal phrase: " + f.Goals[0].Text
+		}
+		if f.Visual != nil && !f.Visual.Empty() {
+			semCtx += "; appearance: " + f.Visual.Summary()
+		}
+		prompt = semCtx + ".\n" + prompt
+	}
 	req := &llm.ChatCompletionRequest{Model: model, Messages: []llm.Message{
 		{Role: llm.RoleSystem, Content: "You answer with JSON only."},
 		{Role: llm.RoleUser, Content: prompt},

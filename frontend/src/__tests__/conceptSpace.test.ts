@@ -191,6 +191,38 @@ describe('concept space helpers', () => {
     expect(conceptColor('unknown-kind')).toBe('#b0b8c4');
   });
 
+  it('normalizes goals, semantic elements and the semantic reading', () => {
+    const s = normalizeSnapshot({
+      memory: {
+        goals: [{ id: 'goal-1', kind: 'long-term', title: 'organize my files', status: 'in-progress', importance: 0.8, progress: 0.5, recurring: true, taskIds: ['t1'] }],
+        elements: [{ key: 'preference:firefox', kind: 'preference', text: 'I prefer Firefox', importance: 0.85, confidence: 0.9, source: 'user', tier: 'long-term', count: 2, lastSeen: '2026-12-15T22:00:00Z', updatedAt: '2026-12-15T22:00:00Z' }]
+      },
+      task: {
+        request: 'click the file system icon', semantics: {
+          text: 'click the file system icon', kind: 'command',
+          visual: { shapes: [{ shape: 'rectangle' }], colors: [{ family: 'blue', word: 'blue' }], sizes: [{ size: 'small' }], approx: true, qualified: true },
+          refs: [{ text: 'it', kind: 'pronoun' }],
+          constraints: [{ text: 'never close the terminal', kind: 'prohibition' }]
+        }
+      }
+    });
+    expect(s.memory?.goals).toHaveLength(1);
+    expect(s.memory?.goals[0].title).toBe('organize my files');
+    expect(s.memory?.goals[0].recurring).toBe(true);
+    expect(s.memory?.goals[0].taskIds).toEqual(['t1']);
+    expect(s.memory?.elements[0].tier).toBe('long-term');
+    expect(s.memory?.elements[0].count).toBe(2);
+    expect(s.task?.semantics?.kind).toBe('command');
+    expect(s.task?.semantics?.visual?.colors?.[0].family).toBe('blue');
+    expect(s.task?.semantics?.visual?.approx).toBe(true);
+    expect(s.task?.semantics?.constraints?.[0].text).toBe('never close the terminal');
+    // An older snapshot without goals/elements/semantics still normalizes.
+    const old = normalizeSnapshot({ memory: { entities: [] } });
+    expect(old.memory?.goals).toEqual([]);
+    expect(old.memory?.elements).toEqual([]);
+    expect(old.task?.semantics).toBeUndefined();
+  });
+
   it('sorts probers by pixel reads', () => {
     const probers = snapshot.probers;
     const sorted = sortProbersByReads(probers, snapshot.frame?.readsByProber);

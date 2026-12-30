@@ -137,6 +137,7 @@ export interface CSEpisode {
   frame?: CSFrame;
   timeline: CSTimelineEvent[];
   llmRequests: number;
+  semantics?: CSSemantics;
 }
 
 export interface CSFrame {
@@ -237,10 +238,74 @@ export interface CSWorldEvent {
   durationMs?: number;
 }
 
+export interface CSGoal {
+  id: string;
+  kind: string; // long-term | task | short-term | subgoal | step
+  parentId?: string;
+  title: string;
+  description?: string;
+  command?: string;
+  conceptId?: string;
+  actionId?: string;
+  status: string;
+  priority?: number;
+  importance: number;
+  progress: number;
+  recurring?: boolean;
+  horizon?: string;
+  taskIds?: string[];
+  evidence?: string[];
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+  source?: string;
+}
+
+export interface CSSemanticElement {
+  key: string;
+  kind: string; // goal | preference | constraint | instruction | value | fact | referent | question | answer | task
+  text: string;
+  conceptId?: string;
+  importance: number;
+  confidence: number;
+  source: string;
+  tier: string; // working | short-term | long-term
+  count: number;
+  lastSeen: string;
+  updatedAt: string;
+}
+
+export interface CSVisualHints {
+  shapes?: { shape: string; word?: string; conf?: number }[];
+  colors?: { family: string; modifier?: string; word?: string; conf?: number }[];
+  sizes?: { size: string; word?: string; conf?: number }[];
+  region?: string;
+  container?: string;
+  approx?: boolean;
+  qualified?: boolean;
+  words?: string;
+}
+
+/** The semantic reading of a request: what kind of message it was, the
+ *  approximate appearance it described, the goals, preferences and
+ *  constraints it stated, and what it referred to. */
+export interface CSSemantics {
+  text: string;
+  kind: string; // command | question | goal | preference | constraint | remember | feedback | follow-up | chat
+  visual?: CSVisualHints;
+  goals?: { text: string; kind: string; recurring?: boolean; stated?: boolean }[];
+  preferences?: { text: string; kind: string; value?: string; alternative?: string }[];
+  constraints?: { text: string; kind: string; actionId?: string; conceptId?: string }[];
+  refs?: { text: string; kind: string; conceptId?: string; hint?: string }[];
+  importance?: number;
+}
+
 export interface CSMemoryView {
   entities: CSTrackedConcept[];
   facts: CSMemoryFact[];
   timeline: CSWorldEvent[];
+  goals: CSGoal[];
+  elements: CSSemanticElement[];
 }
 
 /** Investigation (step mode): where the engine is paused. */
@@ -428,6 +493,30 @@ const normalizeFrame = (f: any): CSFrame | undefined =>
     readsByProber: f?.readsByProber && typeof f.readsByProber === 'object' ? (f.readsByProber as Record<string, number>) : undefined
   } : undefined;
 
+const normalizeSemantics = (s: any): CSSemantics | undefined => {
+  if (!s || typeof s !== 'object') return undefined;
+  const v = s.visual;
+  return {
+    text: str(s.text),
+    kind: str(s.kind, 'chat'),
+    visual: v && typeof v === 'object' ? {
+      shapes: list<any>(v.shapes).map(x => ({ shape: str(x?.shape), word: x?.word ? String(x.word) : undefined, conf: x?.conf != null ? num(x.conf) : undefined })),
+      colors: list<any>(v.colors).map(x => ({ family: str(x?.family), modifier: x?.modifier ? String(x.modifier) : undefined, word: x?.word ? String(x.word) : undefined, conf: x?.conf != null ? num(x.conf) : undefined })),
+      sizes: list<any>(v.sizes).map(x => ({ size: str(x?.size), word: x?.word ? String(x.word) : undefined, conf: x?.conf != null ? num(x.conf) : undefined })),
+      region: v.region ? String(v.region) : undefined,
+      container: v.container ? String(v.container) : undefined,
+      approx: !!v.approx,
+      qualified: !!v.qualified,
+      words: v.words ? String(v.words) : undefined
+    } : undefined,
+    goals: list<any>(s.goals).map(g => ({ text: str(g?.text), kind: str(g?.kind), recurring: !!g?.recurring, stated: !!g?.stated })),
+    preferences: list<any>(s.preferences).map(x => ({ text: str(x?.text), kind: str(x?.kind), value: x?.value ? String(x.value) : undefined, alternative: x?.alternative ? String(x.alternative) : undefined })),
+    constraints: list<any>(s.constraints).map(x => ({ text: str(x?.text), kind: str(x?.kind), actionId: x?.actionId ? String(x.actionId) : undefined, conceptId: x?.conceptId ? String(x.conceptId) : undefined })),
+    refs: list<any>(s.refs).map(x => ({ text: str(x?.text), kind: str(x?.kind), conceptId: x?.conceptId ? String(x.conceptId) : undefined, hint: x?.hint ? String(x.hint) : undefined })),
+    importance: s.importance != null ? num(s.importance) : undefined
+  };
+};
+
 const normalizeEpisode = (e: any): CSEpisode => ({
   id: str(e?.id),
   taskId: str(e?.taskId),
@@ -490,7 +579,8 @@ const normalizeEpisode = (e: any): CSEpisode => ({
     expectMaxMs: t?.expectMaxMs != null ? num(t.expectMaxMs) : undefined,
     actualMs: t?.actualMs != null ? num(t.actualMs) : undefined
   })),
-  llmRequests: num(e?.llmRequests)
+  llmRequests: num(e?.llmRequests),
+  semantics: normalizeSemantics(e?.semantics)
 });
 
 const normalizeEntropy = (e: any): CSEntropy | undefined =>
@@ -595,6 +685,41 @@ const normalizeMemory = (m: any): CSMemoryView | undefined => {
       summary: str(ev?.summary),
       causeSeq: ev?.causeSeq != null ? num(ev.causeSeq) : undefined,
       durationMs: ev?.durationMs != null ? num(ev.durationMs) : undefined
+    })),
+    goals: list<any>(m.goals).map(g => ({
+      id: str(g?.id),
+      kind: str(g?.kind),
+      parentId: g?.parentId ? String(g.parentId) : undefined,
+      title: str(g?.title),
+      description: g?.description ? String(g.description) : undefined,
+      command: g?.command ? String(g.command) : undefined,
+      conceptId: g?.conceptId ? String(g.conceptId) : undefined,
+      actionId: g?.actionId ? String(g.actionId) : undefined,
+      status: str(g?.status),
+      priority: g?.priority != null ? num(g.priority) : undefined,
+      importance: num(g?.importance),
+      progress: num(g?.progress),
+      recurring: !!g?.recurring,
+      horizon: g?.horizon ? String(g.horizon) : undefined,
+      taskIds: list<string>(g?.taskIds),
+      evidence: list<string>(g?.evidence),
+      createdAt: str(g?.createdAt),
+      updatedAt: str(g?.updatedAt),
+      completedAt: g?.completedAt ? str(g.completedAt) : undefined,
+      source: g?.source ? String(g.source) : undefined
+    })),
+    elements: list<any>(m.elements).map(el => ({
+      key: str(el?.key),
+      kind: str(el?.kind),
+      text: str(el?.text),
+      conceptId: el?.conceptId ? String(el.conceptId) : undefined,
+      importance: num(el?.importance),
+      confidence: num(el?.confidence),
+      source: str(el?.source),
+      tier: str(el?.tier),
+      count: num(el?.count, 1),
+      lastSeen: str(el?.lastSeen),
+      updatedAt: str(el?.updatedAt)
     }))
   };
 };
