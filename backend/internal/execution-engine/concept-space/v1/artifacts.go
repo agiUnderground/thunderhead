@@ -107,6 +107,13 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 	if path == "" || res.ActionID != "act.open" {
 		return false, nil
 	}
+	// Only a folder an earlier step made ("the unpacked folder", "there") is
+	// an artifact: opening a folder the request names ("open the Downloads
+	// folder in the file manager") is the file manager's own step, which
+	// expands the path and verifies the window.
+	if !r.isArtifactFolder(path) {
+		return false, nil
+	}
 	if strings.Contains(low, "folder") || strings.Contains(low, "directory") || strings.Contains(low, "files") || strings.Contains(low, "there") {
 		return true, r.showFolder(ctx, path)
 	}
@@ -157,11 +164,20 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("unpacked %s into %s", base, folder))
 }
 
+// isArtifactFolder reports whether a folder path is one an earlier step made
+// ("the unpacked folder"): only that is shown as an artifact, never a folder
+// the request names itself ("open the Downloads folder in the file manager").
+func (r *Runner) isArtifactFolder(path string) bool {
+	artifact := r.artifactPath("last.extracted")
+	return artifact != "" && filepath.Clean(expandPath(path)) == filepath.Clean(expandPath(artifact))
+}
+
 // showFolder shows a folder in the file manager (opened at it, or the path
 // typed into its location bar), the way a person opens a folder, verifies
 // from its title and location bar that it really shows it, and reports the
 // files it shows.
 func (r *Runner) showFolder(ctx context.Context, path string) error {
+	path = expandPath(path)
 	fm, _, err := r.ensureFileManagerAt(ctx, path)
 	if err != nil {
 		return r.fail(ctx, err.Error())

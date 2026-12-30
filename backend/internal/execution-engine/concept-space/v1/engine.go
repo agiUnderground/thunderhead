@@ -1125,6 +1125,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		if r.closingBrowserTab(res, actOn) {
 			return r.closeBrowserTab(ctx, res)
 		}
+	case "act.switch-window":
+		return r.switchToWindow(ctx, res, actOn)
 	case "act.switch-workspace":
 		return r.switchWorkspace(ctx, res)
 	case "act.minimize":
@@ -3318,7 +3320,7 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			// A way that opens a field with a key (Ctrl+Shift+N), then types:
 			// ensure the target window has keyboard focus before sending the key!
 			r.ensureFocused(ctx, inst)
-			if k, m, ok := normalizeKey(key); ok {
+			if k, m, ok := normalizeKey(strings.TrimPrefix(key, "+")); ok {
 				actErr = r.deps.Actuator.TapKey(ctx, k, m)
 			} else {
 				actErr = fmt.Errorf("unknown key %q", key)
@@ -3344,9 +3346,12 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	case "act.key":
 		key, _ := params["key"].(string)
 		var mods []string
-		if k, m, ok := normalizeKey(key); ok && len(m) > 0 {
-			// A way may name a combination ("ctrl+q", "alt+f4").
+		if k, m, ok := normalizeKey(key); ok {
+			// A way may name a combination ("ctrl+q", "alt+f4") or a bare key
+			// ("delete"; older data may spell it "+delete").
 			key, mods = k, m
+		} else {
+			key = strings.TrimPrefix(key, "+")
 		}
 		if key == "" {
 			key, _ = res.Params["key"].(string)

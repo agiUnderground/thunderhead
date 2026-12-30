@@ -46,6 +46,9 @@ func init() {
 // normalizeKey turns a token into a key and its modifiers ("ctrl+c" → c with
 // ctrl). Single letters and digits are keys themselves.
 func normalizeKey(tok string) (key string, mods []string, ok bool) {
+	// A way written with no modifiers may carry a bare leading "+"
+	// ("+delete"): the key is the word after it.
+	tok = strings.TrimPrefix(strings.TrimSpace(tok), "+")
 	parts := strings.Split(tok, "+")
 	for i, p := range parts {
 		k, found := keyNames[p]
@@ -335,6 +338,56 @@ func containsPhrase(tokens, phrase []string) (int, bool) {
 	return -1, false
 }
 
+// pathLiteralRe matches a path written out in a request ("/root/a.txt",
+// "~/notes", "./x", "../y").
+var pathLiteralRe = regexp.MustCompile(`(?:^|[\s(])((?:~\/|\.\.?\/|\/)[^\s,;)]+)`)
+
+// aliasSurfaceMatch reports whether an alias's own words are exactly the words
+// written at at: an alias written plural ("files") that only matches a
+// singular word ("file") after lemmatizing is not a surface match.
+func aliasSurfaceMatch(rawTokens []string, at int, aliasWords []string) bool {
+	if at < 0 || len(aliasWords) == 0 || at+len(aliasWords) > len(rawTokens) {
+		return false
+	}
+	for j, w := range aliasWords {
+		if rawTokens[at+j] != w {
+			return false
+		}
+	}
+	return true
+}
+
+// pathIsKnownFolder reports whether a literal path is one a folder concept
+// stands for ("/etc" for dir.etc, "~/Downloads" for place.downloads).
+func pathIsKnownFolder(g *Graph, p string) bool {
+	p = strings.TrimRight(strings.TrimSpace(p), "/")
+	if p == "" {
+		return false
+	}
+	for _, c := range g.Concepts() {
+		if c.Attributes == nil {
+			continue
+		}
+		if cp, ok := c.Attributes["path"].(string); ok && cp != "" && strings.TrimRight(cp, "/") == p {
+			return true
+		}
+	}
+	return false
+}
+
+// maskPaths hides literal paths from concept matching: the path's words are
+// not the concepts they spell. A path a folder concept stands for keeps its
+// words, so "/etc" still names dir.etc.
+func maskPaths(g *Graph, text string) string {
+	return pathLiteralRe.ReplaceAllStringFunc(text, func(m string) string {
+		trimmed := strings.TrimSpace(m)
+		if pathIsKnownFolder(g, trimmed) {
+			return m
+		}
+		return " "
+	})
+}
+
 // cornerForms are how a corner of the screen is said.
 var cornerForms = map[string][]string{
 	"top-left":     {"top left", "top-left", "upper left", "upper-left", "left top"},
@@ -588,6 +641,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 		matchText = matchText[:loc[0]] + tail
 	}
+	// A literal path names a place on disk, not the concepts its words happen
+	// to spell ("root" in /root/greeting.txt is not the root directory, "notes"
+	// not the Notes app, "txt" not a text file): the path's words are hidden
+	// from object matching and kept as the path parameter. A path that is a
+	// folder the space knows ("/etc", "~/Downloads") still names that folder.
+	matchText = maskPaths(g, matchText)
 	tokens := Tokenize(matchText)
 	if len(tokens) == 0 {
 		tokens = Tokenize(text)
@@ -595,10 +654,23 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if len(tokens) == 0 {
 		return nil
 	}
+	rawTokens := append([]string(nil), tokens...) // the words as written (before lemmatizing)
 
 	vocab := vocabulary(g)
 	for i, w := range tokens {
 		tokens[i] = lemmatize(w, vocab)
+	}
+	// A request to read a file's contents ("show me the contents of
+	// /root/greeting.txt", "cat notes.txt") is reading THAT file: the file is
+	// the target and its path the parameter, whatever the other words would
+	// otherwise resolve to (the file manager's listing of a folder).
+	if q := fileAskQuestion(text); q != nil {
+		res := &Resolution{ConceptID: "file", ConceptName: "file", ActionID: "act.read", ActionName: "read",
+			Confidence: 0.9, Tokens: tokens, Params: map[string]any{}, Reason: "read the file's contents", ActOn: "file", Question: q}
+		if p := strings.TrimSpace(q.Query); p != "" {
+			res.Params["path"] = p
+		}
+		return withSemantics(g, text, res)
 	}
 	// A misspelled word the vocabulary does not know ("mneu", "temirnal") is
 	// read as the word it was one slip away from, when that word is
@@ -698,6 +770,7 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		phrase []string
 		at     int
 		route  float64 // context score when the alias is shared
+		exact  bool    // the alias matched the words as written, not only lemmatized
 	}
 	var matches []match
 	for _, c := range g.Concepts() {
@@ -718,13 +791,19 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				if len(phrase) == 1 && inAction(at) && !(actionID == "act.close-tab" && phrase[0] == "tab") {
 					continue
 				}
+				// "create a new folder": the words of the creation verb ("new
+				// folder", "new file") are the verb, not the button sharing the
+				// same name.
+				if actionID == "act.create" && actionAt >= 0 && at >= actionAt && at+len(phrase) <= actionAt+len(actionPhrase) {
+					continue
+				}
 				// A side word of a destination ("to the right") is where the
 				// thing goes, not the thing: "rights" is not the object of "move it
 				// to the right".
 				if (actionID == "act.move" || actionID == "act.drag" || actionID == "act.resize") && len(phrase) == 1 && sideWord(phrase[0]) {
 					continue
 				}
-				matches = append(matches, match{c: c, phrase: phrase, at: at})
+				matches = append(matches, match{c: c, phrase: phrase, at: at, exact: aliasSurfaceMatch(rawTokens, at, Tokenize(alias))})
 			}
 		}
 	}
@@ -820,6 +899,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		sort.SliceStable(matches, func(i, j int) bool {
 			if len(matches[i].phrase) != len(matches[j].phrase) {
 				return len(matches[i].phrase) > len(matches[j].phrase)
+			}
+			// Of two names found at the same word, the one written as it is
+			// beats one only folded onto the word by lemmatizing: "file" names
+			// the file, not the file manager (whose alias is "files").
+			if matches[i].at == matches[j].at && matches[i].c.ID != matches[j].c.ID && matches[i].exact != matches[j].exact {
+				return matches[i].exact
 			}
 			if matches[i].at == matches[j].at && matches[i].c.ID != matches[j].c.ID && matches[i].route != matches[j].route {
 				return matches[i].route > matches[j].route
@@ -951,6 +1036,18 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if actionID == "act.close" && target != nil && (target.ID == "browser.tab" || g.IsA(target.ID, "browser.tab") || (target.ID == "desktop.tab" && tabCtx)) {
 		if c, ok := g.Get("act.close-tab"); ok {
 			actionID, actionName = c.ID, c.Name
+		}
+	}
+	// "switch to the terminal window", "focus the file manager": going to
+	// another open window is the window switcher's act.switch-window on the
+	// thing named (its window), not "enabling" it — "switch on" folds to the
+	// same word "switch".
+	if target != nil && containsAnyToken(tokens, "switch", "focus", "activate", "bring") &&
+		(actionID == "act.enable" || actionID == "act.select" || actionID == "act.click" || actionID == "") &&
+		(g.IsA(target.ID, "program") || target.ID == CWindow || target.ID == "desktop.window" || namedPart == CWindow) {
+		if c, ok := g.Get("act.switch-window"); ok {
+			actionID, actionName = c.ID, c.Name
+			reasonOverride = fmt.Sprintf("switch to the %s window", target.Name)
 		}
 	}
 
@@ -1146,6 +1243,10 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if actionID == "act.type" {
 		if q := QuotedText(text); q != "" {
 			params["text"] = q
+		} else if m := reTypeColon.FindStringSubmatch(text); m != nil {
+			// "type: buy milk and eggs": what follows the colon is the text.
+			params["text"] = strings.TrimSpace(m[1])
+			params["typed"] = true
 		} else if len(leftovers) > 0 {
 			params["text"] = strings.Join(leftovers, " ")
 		}
@@ -1162,6 +1263,52 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		// "create a new folder" should not treat "new" as an unknown leftover.
 		if target == nil && containsAnyToken(tokens, "folder", "dir", "directory", "mkdir") {
 			if c, ok := g.Get("folder"); ok {
+				target = c
+			}
+		}
+		if target == nil && containsAnyToken(tokens, "file", "mkfile", "touch") {
+			if c, ok := g.Get("file"); ok {
+				target = c
+			}
+		}
+	}
+	// A path written out in the request ("delete the file /root/junk.txt",
+	// "open /root/shopping.txt in a text editor", "copy /root/a.txt to
+	// /root/backup/") names what the action is about, not a concept.
+	if p, _ := params["path"].(string); p == "" && fileObjectAction(actionID) {
+		if lit := literalPath(text); lit != "" {
+			params["path"] = lit
+		} else if ep := extractPath(text); ep != "" {
+			params["path"] = ep
+		}
+	}
+	// A file named in the request ("delete the file junk.txt", "save the
+	// file notes.txt"): its name is the thing the action is about when no
+	// path was written.
+	if _, hasName := params["name"]; !hasName && actionID != "" && actionID != "act.type" {
+		if p, _ := params["path"].(string); p == "" && containsAnyToken(tokens, "file", "files", "document", "documents") {
+			if name := fileNameIn(text); name != "" {
+				params["name"] = name
+			}
+		}
+	}
+	// Where a file is put ("rename /root/a.txt to /root/b.txt", "copy
+	// /root/a.txt to /root/backup/"): the path after to/into/as.
+	if actionID == "act.rename" || actionID == "act.move" || actionID == "act.copy" || actionID == "act.save" || actionID == "act.save-as" {
+		if m := reToPath.FindStringSubmatch(text); m != nil {
+			params["to"] = strings.TrimRight(m[1], ".,;:")
+		}
+	}
+	// A path literal with a file action names the thing when no other object
+	// was named ("copy /root/keep.txt to /root/backup/", "go to /tmp/tht123"):
+	// the file it names, or the folder it names when it has no extension.
+	if target == nil && actionID != "" && actionID != "act.type" {
+		if p, _ := params["path"].(string); p != "" {
+			targetID := "file"
+			if pathLooksLikeDir(p) {
+				targetID = "folder"
+			}
+			if c, ok := g.Get(targetID); ok {
 				target = c
 			}
 		}
@@ -1354,6 +1501,24 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 	res := &Resolution{ConceptID: target.ID, ConceptName: target.Name, ActionID: actionID, ActionName: actionName, Confidence: conf, Tokens: tokens, Reason: reason, Params: params, ActOn: actOn}
 	res.Question = parseQuestion(text, target.ID, target.Name)
+	// A request to read a file's contents ("show me the contents of
+	// /root/greeting.txt", "cat notes.txt") is reading THAT file: the file is
+	// the target and its path the parameter, whatever the words would
+	// otherwise resolve to (the file manager's listing).
+	if res.Question != nil && res.Question.Kind == "file" {
+		if c, ok := g.Get("file"); ok {
+			res.ConceptID, res.ConceptName = c.ID, c.Name
+		}
+		res.ActionID, res.ActionName = "act.read", "read"
+		res.ActOn = res.ConceptID
+		res.Reason = "read the file's contents"
+		if res.Params == nil {
+			res.Params = map[string]any{}
+		}
+		if p := strings.TrimSpace(res.Question.Query); p != "" {
+			res.Params["path"] = p
+		}
+	}
 	if fixed := resizeAdjective(g, res, text); fixed != nil {
 		return withSemantics(g, text, fixed)
 	}
@@ -1494,17 +1659,22 @@ func workspaceAction(g *Graph, res *Resolution, text string) *Resolution {
 func providerOf(g *Graph, c *Concept, actionID string) *Concept {
 	var best *Concept
 	bestP := 0.0
+	bestAffords := false
 	for _, e := range g.In(c.ID, RelShows) {
 		p, ok := g.Get(e.From)
 		if !ok || !p.Taskable {
 			continue
 		}
 		clickFamily := actionID == "act.click" || actionID == "act.double-click" || actionID == "act.right-click"
-		if actionID != "" && !g.IsA(p.ID, c.ID) && !affords(g, p.ID, actionID) && !hasMeans(g, actionID, p.ID) && !(clickFamily && (affords(g, p.ID, "act.click") || affords(g, p.ID, "act.open"))) {
+		own := affords(g, p.ID, actionID)
+		if actionID != "" && !g.IsA(p.ID, c.ID) && !own && !hasMeans(g, actionID, p.ID) && !(clickFamily && (affords(g, p.ID, "act.click") || affords(g, p.ID, "act.open"))) {
 			continue
 		}
-		if best == nil || e.P > bestP {
-			best, bestP = p, e.P
+		// A program that affords the action itself is the provider over one
+		// that only reaches it through a generic means (a file manager shows
+		// files best, but the text editor is what affords saving them).
+		if best == nil || (own && !bestAffords) || (own == bestAffords && e.P > bestP) {
+			best, bestP, bestAffords = p, e.P, own
 		}
 	}
 	return best
@@ -1643,10 +1813,12 @@ func ResolveWithLLMContext(ctx context.Context, llmAccess interface {
 
 var (
 	reNamedPhrase  = regexp.MustCompile(`(?i)\b(?:with\s+(?:the\s+)?name|named|called|name)\s+(.+)`)
-	reTrailingPath = regexp.MustCompile(`(?i)\s+\b(?:in|inside|under|at|on)\s+(?:the\s+)?(?:file\s*system|filesystem|root|home|desktop|downloads|documents|pictures|music|videos|[~/\.][^\s]*).*$`)
+	reTrailingPath = regexp.MustCompile(`(?i)\s+\b(?:in|inside|into|under|at|on)\s+(?:(?:the|my|your|our|a|an)\s+)?(?:file\s*system|filesystem|root|home|desktop|downloads|documents|pictures|music|videos|[~/\.][^\s]*|(?:[a-z0-9_-]+\s+){0,2}(?:folder|directory|dir))\b.*$`)
 	reDirectCreate = regexp.MustCompile(`(?i)\b(?:folder|directory|dir|mkdir|file|mkfile|touch)\s+(?:(?:called|named)\s+)?([A-Za-z0-9_.\-\/]+)`)
-	reExplicitPath = regexp.MustCompile(`(?i)\b(?:in|inside|under|at|on)\s+(?:the\s+)?((?:~\/|\/|\.\.?\/)[^\s,;]+|file\s*system|filesystem|root|home(?:\s+folder|\s+dir(?:ectory)?)?|desktop|downloads|documents|pictures|music|videos)\b`)
+	reExplicitPath = regexp.MustCompile(`(?i)\b(?:in|inside|into|under|at|on)\s+(?:(?:the|my|your|our|a|an)\s+)?((?:~\/|\/|\.\.?\/)[^\s,;]+|file\s*system|filesystem|root|home(?:\s+folder|\s+dir(?:ectory)?)?|desktop|downloads|documents|pictures|music|videos)\b`)
 	reFindPrefix   = regexp.MustCompile(`(?i)^.*?\b(?:find|search\s+for|search|locate|look\s+for|where\s+is)\s+`)
+	reToPath       = regexp.MustCompile(`(?i)\b(?:to|into|onto|as)\s+((?:~\/|\.\.?\/|\/)[^\s,;]+)`)
+	reTypeColon    = regexp.MustCompile(`(?i)^\s*type\s*:\s*(.+)$`)
 )
 
 var numberWords = map[string]int{
@@ -1712,6 +1884,61 @@ func extractCreateName(text string) string {
 	return ""
 }
 
+// pathLooksLikeDir reports whether a written path names a folder: it ends in
+// a slash or its last part has no extension ("/tmp/tht123", "/root/backup/").
+func pathLooksLikeDir(p string) bool {
+	p = strings.TrimSpace(p)
+	if strings.HasSuffix(p, "/") {
+		return true
+	}
+	base := p
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		base = p[i+1:]
+	}
+	return base == "" || !strings.Contains(base, ".")
+}
+
+// fileObjectAction reports whether a verb acts on a file or a folder, so a
+// path written in the request is that thing's path: opening, creating,
+// deleting, renaming, copying, searching, saving, reading.
+func fileObjectAction(actionID string) bool {
+	switch actionID {
+	case "act.open", "act.create", "act.delete", "act.rename", "act.copy", "act.move",
+		"act.save", "act.save-as", "act.find", "act.search", "act.list", "act.cd", "act.extract", "act.compress":
+		return true
+	case "act.type", "act.run":
+		return false
+	}
+	return false
+}
+
+// reFileName matches a file name written out ("junk.txt", "notes_v2.md").
+var reFileName = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]+\.[A-Za-z0-9]{1,6})\b`)
+
+// fileNameIn returns the file name written in the request ("junk.txt"),
+// ignoring website addresses ("example.com").
+func fileNameIn(text string) string {
+	if _, _, ok := siteDomainIn(text); ok {
+		return ""
+	}
+	m := reFileName.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	switch strings.ToLower(filepathExt(m[1])) {
+	case "com", "org", "net", "io", "dev", "edu", "gov", "co":
+		return ""
+	}
+	return m[1]
+}
+
+func filepathExt(name string) string {
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		return name[i+1:]
+	}
+	return ""
+}
+
 // extractPath extracts a filesystem path or standard directory mentioned after
 // in/inside/under/at/on.
 func extractPath(text string) string {
@@ -1760,6 +1987,7 @@ func extractSearchQuery(text string) string {
 		"a": true, "an": true, "the": true, "for": true, "file": true, "files": true,
 		"folder": true, "folders": true, "dir": true, "directory": true, "directories": true,
 		"something": true, "anything": true, "named": true, "called": true, "with": true, "name": true, "my": true,
+		"all": true, "every": true, "any": true,
 	}
 	fields := strings.Fields(rest)
 	start := 0
@@ -1769,7 +1997,23 @@ func extractSearchQuery(text string) string {
 	if start >= len(fields) {
 		return ""
 	}
-	return strings.TrimSpace(strings.Trim(strings.Join(fields[start:], " "), `"'.,;:`))
+	query := strings.TrimSpace(strings.Trim(strings.Join(fields[start:], " "), `"'.,;:`))
+	// "all .txt files", "*.txt files", "plain text files": what is searched
+	// for is the pattern, not the phrase around it.
+	low := strings.ToLower(query)
+	namedFiles := strings.HasSuffix(low, " files") || strings.HasSuffix(low, " file")
+	for _, suffix := range []string{" files", " file"} {
+		low = strings.TrimSuffix(low, suffix)
+	}
+	switch {
+	case strings.HasPrefix(low, ".") && !strings.ContainsAny(low[1:], "/. "):
+		query = "*" + low
+	case low == "text" || low == "plain text" || low == "txt":
+		query = "*.txt"
+	case namedFiles && !strings.ContainsAny(low, " *?"):
+		query = low
+	}
+	return query
 }
 
 // extractUnknownProgram extracts the raw name of an app/program when the user

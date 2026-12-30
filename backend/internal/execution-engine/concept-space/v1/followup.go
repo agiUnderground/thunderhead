@@ -1,6 +1,7 @@
 package conceptspace
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -186,6 +187,58 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 	return effective, true
 }
 
+var (
+	reCalcRef  = regexp.MustCompile(`(?i)\b(result|answer|total|number|value|it|that)\b`)
+	reCalcNum  = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+	reCalcAdd  = regexp.MustCompile(`(?i)\b(add|plus)\b`)
+	reCalcSub  = regexp.MustCompile(`(?i)\b(subtract|minus|take|less)\b`)
+	reCalcMul  = regexp.MustCompile(`(?i)\b(multiply|multiplied|times)\b`)
+	reCalcDiv  = regexp.MustCompile(`(?i)\b(divide|divided|over)\b`)
+	reCalcLast = regexp.MustCompile(`(?i)\b(clear|reset|all clear)\b`)
+)
+
+// calcFollowup reads a calculation that continues from the result of the one
+// before ("then add 6 to the result", "multiply the result by 2") into the
+// calculation itself ("compute 12 + 6"): the last value the calculator showed
+// is the starting number.
+func calcFollowup(mem *ConceptMemory, request string) (string, bool) {
+	if mem == nil {
+		return "", false
+	}
+	low := strings.ToLower(strings.TrimSpace(request))
+	if low == "" || reCalcLast.MatchString(low) || !reCalcRef.MatchString(low) {
+		return "", false
+	}
+	op := ""
+	switch {
+	case reCalcAdd.MatchString(low):
+		op = "+"
+	case reCalcSub.MatchString(low):
+		op = "-"
+	case reCalcMul.MatchString(low):
+		op = "*"
+	case reCalcDiv.MatchString(low):
+		op = "/"
+	}
+	if op == "" {
+		return "", false
+	}
+	num := reCalcNum.FindString(low)
+	if num == "" {
+		return "", false
+	}
+	f, ok := mem.GetFact("last.calc")
+	if !ok {
+		return "", false
+	}
+	last, _ := f.Value.(string)
+	last = strings.TrimSpace(last)
+	if last == "" {
+		return "", false
+	}
+	return fmt.Sprintf("compute %s %s %s", last, op, num), true
+}
+
 // prevRequest is what the previous request asked for: the action word, the
 // target it named and where it was.
 type prevRequest struct {
@@ -230,6 +283,11 @@ func CompleteFollowupWith(g *Graph, mem *ConceptMemory, request, previous string
 	request = strings.TrimSpace(request)
 	if request == "" {
 		return request, false
+	}
+	// "then add 6 to the result": the calculation before it is the starting
+	// value ("compute 12 + 6").
+	if eff, ok := calcFollowup(mem, request); ok {
+		return eff, true
 	}
 	if eff, ok := CompleteFollowup(g, request, previous); ok {
 		return eff, true

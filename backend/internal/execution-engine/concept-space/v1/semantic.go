@@ -1296,6 +1296,15 @@ func semanticRoles(g *Graph, text string, tokens []SemToken, res *Resolution) Se
 			}
 		}
 	}
+	// A place phrase the request names ("create a folder called work in your
+	// home folder", "save the file to Documents") is the destination when
+	// something is put there — not only a corner of the screen.
+	if r.Destination == "" && r.Path != "" && res != nil {
+		switch res.ActionID {
+		case "act.create", "act.move", "act.copy", "act.save", "act.save-as", "act.rename", "act.download", "act.extract":
+			r.Destination = r.Path
+		}
+	}
 	if m := reRoleSource.FindStringSubmatch(text); m != nil {
 		r.Source = cleanRolePhrase(m[1])
 	}

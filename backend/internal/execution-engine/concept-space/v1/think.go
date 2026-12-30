@@ -36,6 +36,12 @@ func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) b
 		if thing == "display" {
 			return false
 		}
+		// Opening a named thing ("open /root/shopping.txt in a text editor")
+		// is not done because the program is already open: the file named
+		// has to be opened in it, so the program is run with the path.
+		if p, _ := res.Params["path"].(string); p != "" {
+			return false
+		}
 		// A program is open when the window manager lists one of its windows
 		// on screen — its title, class or instance names it, or names a kind
 		// of it — whatever the pixels make of its parts: a calculator's (or
@@ -1947,6 +1953,72 @@ func (r *Runner) findInFilesystem(ctx context.Context, res *Resolution) error {
 // showTime handles requests to show the current time or open the panel clock:
 // clicks the recognized panel clock applet if present on screen (opening the
 // desktop's clock/calendar popup) and always reports the current local time.
+// switchToWindow brings the window of the program a request names ("switch
+// to the terminal window") to the front: the window manager is asked to
+// activate it (wmctrl/xdotool), and the window manager's own list is read to
+// confirm the window is the active one.
+func (r *Runner) switchToWindow(ctx context.Context, res *Resolution, actOn string) error {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return r.cancel(ctx)
+	}
+	var cands []x11Window
+	for _, w := range r.x11ProgramWindows(obs, actOn) {
+		if w.Width > 60 && w.Height > 40 {
+			cands = append(cands, w)
+		}
+	}
+	if len(cands) == 0 && (actOn == CWindow || actOn == "desktop" || actOn == "display" || actOn == "") {
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && w.Width > 60 && w.Height > 40 {
+				cands = append(cands, w)
+			}
+		}
+	}
+	if len(cands) == 0 {
+		return r.fail(ctx, fmt.Sprintf("no window of the %s is on screen to switch to", res.ConceptName))
+	}
+	// The frontmost window of the program (highest stacking rank).
+	sort.SliceStable(cands, func(i, j int) bool { return tagRank(cands[i].StackRank) > tagRank(cands[j].StackRank) })
+	w := cands[0]
+	r.event("act", actOn, "", fmt.Sprintf("switch to the %s window (%q): the window manager activates it", res.ConceptName, w.Title))
+	r.subtask(3, fmt.Sprintf("Switch to the %s window", res.ConceptName), true, nil)
+	if r.deps.Actuator == nil {
+		return r.fail(ctx, "no way to switch windows here")
+	}
+	_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID))
+	deadline := time.Now().Add(4 * time.Second)
+	active := false
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		sleepCtx(ctx, 200*time.Millisecond)
+		o := r.observe(ctx, false)
+		if o == nil {
+			continue
+		}
+		for _, cw := range x11WindowsOf(o) {
+			if cw.ID == w.ID && cw.Active {
+				active = true
+				break
+			}
+		}
+		if !active {
+			for _, cw := range r.x11ProgramWindows(o, actOn) {
+				if cw.Active {
+					active = true
+					break
+				}
+			}
+		}
+		if active {
+			break
+		}
+	}
+	if !active {
+		return r.fail(ctx, fmt.Sprintf("the %s window could not be made the active window", res.ConceptName))
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to the %s window (%s)", res.ConceptName, w.Title))
+}
+
 // switchWorkspace goes to another virtual desktop: "another"/"next" is the
 // one after the current (round the end), "previous" the one before, a
 // number names it (1-based). The window manager is told which desktop to

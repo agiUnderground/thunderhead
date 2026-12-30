@@ -434,7 +434,11 @@ func seedMoreOfTheWorld(g *Graph) {
 		}
 		add(k.id, k.name, k.note, KindAction, aliases(al...))
 		e(k.id, "action", RelIsA, 1.0, nil)
-		meta := map[string]any{"key": k.mods + "+" + k.key, "note": k.note}
+		keySpec := k.key
+		if k.mods != "" {
+			keySpec = k.mods + "+" + k.key
+		}
+		meta := map[string]any{"key": keySpec, "note": k.note}
 		if k.scope != "" {
 			meta["scope"] = k.scope
 		}
