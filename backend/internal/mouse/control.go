@@ -43,32 +43,34 @@ func GetCursorPositionJSON() (string, error) {
 	return string(jsonData), nil
 }
 
+// mouseButton normalizes the button query parameter to the two buttons the
+// session view controls (anything else is the left button).
+func mouseButton(raw string) string {
+	if raw == "right" {
+		return "right"
+	}
+	return "left"
+}
+
+// withMouseLock serializes robotgo calls. All requests share robotgo's one X11
+// connection; letting a press/release race a move can lose ordering or wedge
+// the connection, after which the cursor silently stops responding.
+func withMouseLock(fn func() error) error {
+	mouseMutex.Lock()
+	defer mouseMutex.Unlock()
+	return fn()
+}
+
 // MouseInputHandler handles mouse input HTTP requests
 func MouseInputHandler(w http.ResponseWriter, r *http.Request) {
-	var x int
-	var y int
+	x, _ := strconv.Atoi(r.URL.Query().Get("x"))
+	y, _ := strconv.Atoi(r.URL.Query().Get("y"))
 
-	x, _ = strconv.Atoi(r.URL.Query().Get("x"))
-	y, _ = strconv.Atoi(r.URL.Query().Get("y"))
-
-	mouseMutex.Lock()
-	func() {
-		defer mouseMutex.Unlock()
-		robotgo.MoveSmoothRelative(x, y)
-	}()
-
-	var response []map[string]interface{}
-	response = append(response, map[string]interface{}{
-		"result": "ok",
-	})
-
-	jsonBytes, err := json.Marshal(response)
-	if err != nil {
-		http.Error(w, "Failed to encode JSON", http.StatusInternalServerError)
+	if err := withMouseLock(func() error { return robotgo.MoveSmoothRelative(x, y) }); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(jsonBytes)
+	writeOK(w)
 }
 
 // MouseMoveHandler moves the cursor to an absolute position of the screen
@@ -76,33 +78,29 @@ func MouseInputHandler(w http.ResponseWriter, r *http.Request) {
 func MouseMoveHandler(w http.ResponseWriter, r *http.Request) {
 	x, _ := strconv.Atoi(r.URL.Query().Get("x"))
 	y, _ := strconv.Atoi(r.URL.Query().Get("y"))
-	mouseMutex.Lock()
-	robotgo.Move(x, y)
-	mouseMutex.Unlock()
+	if err := withMouseLock(func() error { return robotgo.Move(x, y) }); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeOK(w)
 }
 
 // MouseClickHandler clicks at the current cursor position; button is left
 // (default) or right.
 func MouseClickHandler(w http.ResponseWriter, r *http.Request) {
-	button := r.URL.Query().Get("button")
-	if button != "right" {
-		button = "left"
+	button := mouseButton(r.URL.Query().Get("button"))
+	if err := withMouseLock(func() error { return robotgo.Click(button) }); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
-	mouseMutex.Lock()
-	robotgo.Click(button)
-	mouseMutex.Unlock()
 	writeOK(w)
 }
 
 // MousePressHandler presses a mouse button at the current cursor position
 // (button: left | right; default left). The cursor was already moved there.
 func MousePressHandler(w http.ResponseWriter, r *http.Request) {
-	button := r.URL.Query().Get("button")
-	if button == "" {
-		button = "left"
-	}
-	if err := robotgo.Toggle(button, "down"); err != nil {
+	button := mouseButton(r.URL.Query().Get("button"))
+	if err := withMouseLock(func() error { return robotgo.Toggle(button, "down") }); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -111,11 +109,8 @@ func MousePressHandler(w http.ResponseWriter, r *http.Request) {
 
 // MouseReleaseHandler releases the pressed mouse button.
 func MouseReleaseHandler(w http.ResponseWriter, r *http.Request) {
-	button := r.URL.Query().Get("button")
-	if button == "" {
-		button = "left"
-	}
-	if err := robotgo.Toggle(button, "up"); err != nil {
+	button := mouseButton(r.URL.Query().Get("button"))
+	if err := withMouseLock(func() error { return robotgo.Toggle(button, "up") }); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -129,12 +124,12 @@ func MouseReleaseHandler(w http.ResponseWriter, r *http.Request) {
 // spin the wheel hundreds of clicks.
 func MouseScrollHandler(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	x, y := 0, 0
+	moveFirst := false
 	if xs, ys := q.Get("x"), q.Get("y"); xs != "" && ys != "" {
-		x, _ := strconv.Atoi(xs)
-		y, _ := strconv.Atoi(ys)
-		mouseMutex.Lock()
-		robotgo.Move(x, y)
-		mouseMutex.Unlock()
+		x, _ = strconv.Atoi(xs)
+		y, _ = strconv.Atoi(ys)
+		moveFirst = true
 	}
 	clamp := func(n int) int {
 		if n > 10 {
@@ -147,8 +142,15 @@ func MouseScrollHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	dy := clamp(atoiDefault(q.Get("dy"), 0))
 	dx := clamp(atoiDefault(q.Get("dx"), 0))
+
 	mouseMutex.Lock()
 	defer mouseMutex.Unlock()
+	if moveFirst {
+		if err := robotgo.Move(x, y); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	if dy != 0 {
 		// robotgo's Scroll: negative y is the wheel down (X11 button 5).
 		if err := robotgo.Scroll(0, -dy); err != nil {
@@ -183,6 +185,7 @@ func writeOK(w http.ResponseWriter) {
 		http.Error(w, "Failed to encode JSON", http.StatusInternalServerError)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(jsonBytes)
 }

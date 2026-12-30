@@ -35,6 +35,32 @@ interface Task {
 
 type FrameSurface = HTMLImageElement | HTMLCanvasElement;
 
+type CursorButton = 'left' | 'right';
+
+type CursorCommand =
+  | { kind: 'press'; x: number; y: number; button: CursorButton }
+  | { kind: 'release'; x?: number; y?: number; button: CursorButton };
+
+// Natural (screen) size of the element showing the session: the image in
+// full-screenshot mode, the canvas in delta mode.
+const surfaceSize = (el: FrameSurface) =>
+  el instanceof HTMLCanvasElement
+    ? { width: el.width, height: el.height }
+    : { width: el.naturalWidth || el.width, height: el.naturalHeight || el.height };
+
+// A point of the image in the session's screen pixels (the image is scaled).
+const sessionPoint = (el: FrameSurface, clientX: number, clientY: number) => {
+  const r = el.getBoundingClientRect();
+  const { width, height } = surfaceSize(el);
+  if (!width || !height || r.width === 0 || r.height === 0) return null;
+  // The engine view frame is full resolution, so image pixels are screen
+  // pixels; the browser only scales it for display.
+  return {
+    x: Math.min(width - 1, Math.max(0, Math.round(((clientX - r.left) / r.width) * width))),
+    y: Math.min(height - 1, Math.max(0, Math.round(((clientY - r.top) / r.height) * height))),
+  };
+};
+
 interface SessionContainerProps {
   session: Session;
   isSelected: boolean;
@@ -91,115 +117,204 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const [cursorUnsupported, setCursorUnsupported] = useState(false);
   const cursorLastSend = useRef(0);
   const cursorPending = useRef<{ x: number; y: number } | null>(null);
+  // At most one mouse request is in flight at a time. Movements are
+  // coalesced to the newest point: a slow session must never accumulate a
+  // queue of stale moves (which fills the browser's per-host connections
+  // and makes the cursor stop following the pointer).
+  const cursorBusy = useRef(false);
+  const cursorCommands = useRef<CursorCommand[]>([]);
+  const cursorMoveTimer = useRef<number | null>(null);
+  const pumpCursorRef = useRef<() => void>(() => undefined);
+  // Set synchronously on pointer down (before the move/press requests are
+  // sent), so a quick pointer up still queues the matching release.
+  const dragButtonRef = useRef<CursorButton | null>(null);
 
-  // Natural (screen) size of the element showing the session: the image in
-  // full-screenshot mode, the canvas in delta mode.
-  const surfaceSize = (el: FrameSurface) =>
-    el instanceof HTMLCanvasElement
-      ? { width: el.width, height: el.height }
-      : { width: el.naturalWidth || el.width, height: el.naturalHeight || el.height };
-
-  // A point of the image in the session's screen pixels (the image is scaled).
-  const sessionPoint = (e: React.MouseEvent<FrameSurface>) => {
-    const el = e.currentTarget;
-    const r = el.getBoundingClientRect();
-    const { width, height } = surfaceSize(el);
-    if (!width || !height || r.width === 0 || r.height === 0) return null;
-    // The engine view frame is full resolution, so image pixels are screen
-    // pixels; the browser only scales it for display.
-    return {
-      x: Math.min(width - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * width))),
-      y: Math.min(height - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * height))),
-    };
-  };
-  const sendCursorPosition = useCallback(
-    (x: number, y: number) => {
-      fetch(CONFIG.getHttpUrl(session.ip, `mouse-move?x=${x}&y=${y}`))
-        .then((r) => {
-          // A session server from an older image has no absolute move.
-          if (r.status === 404) setCursorUnsupported(true);
-          return r.text();
-        })
-        .catch(() => undefined);
+  const sendMouse = useCallback(
+    (path: string, opts?: { keepalive?: boolean }) => {
+      return fetch(CONFIG.getHttpUrl(session.ip, path), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+        ...(opts?.keepalive ? { keepalive: true } : {}),
+      }).then(async (r) => {
+        // Drain every response so the connection can be reused. A session
+        // server from an older image has no absolute move.
+        const body = await r.text().catch(() => '');
+        if (r.status === 404) {
+          setCursorUnsupported(true);
+          return;
+        }
+        if (!r.ok) {
+          throw new Error(`Cursor request failed (${r.status}): ${body}`);
+        }
+      });
     },
     [session.ip],
   );
 
-  const handleCursorMove = (e: React.MouseEvent<FrameSurface>) => {
-    if (!cursorControl) return;
-    const p = sessionPoint(e);
-    if (!p) return;
-    // At most one position every 40 ms; the last one is kept and sent next.
-    if (performance.now() - cursorLastSend.current >= 40) {
-      cursorLastSend.current = performance.now();
-      sendCursorPosition(p.x, p.y);
+  const pumpCursor = useCallback(() => {
+    if (cursorBusy.current) return;
+
+    // Press/release must run in order and ahead of ordinary moves, so a
+    // click/release is never stranded behind queued pointer movements.
+    const command = cursorCommands.current.shift();
+    if (command) {
+      cursorBusy.current = true;
+      if (command.kind === 'press' || command.x !== undefined) {
+        cursorLastSend.current = performance.now();
+      }
+      const run =
+        command.kind === 'press'
+          ? sendMouse(`mouse-move?x=${command.x}&y=${command.y}`).then(() =>
+              sendMouse(`mouse-press?button=${command.button}`),
+            )
+          : command.x !== undefined && command.y !== undefined
+            ? sendMouse(`mouse-move?x=${command.x}&y=${command.y}`).then(() =>
+                sendMouse(`mouse-release?button=${command.button}`, { keepalive: true }),
+              )
+            : sendMouse(`mouse-release?button=${command.button}`, { keepalive: true });
+      run
+        .catch(() => undefined)
+        .finally(() => {
+          cursorBusy.current = false;
+          pumpCursorRef.current();
+        });
       return;
     }
-    cursorPending.current = p;
-    setTimeout(() => {
-      const q = cursorPending.current;
-      if (!q || performance.now() - cursorLastSend.current < 40) return;
-      cursorPending.current = null;
-      cursorLastSend.current = performance.now();
-      sendCursorPosition(q.x, q.y);
-    }, 45);
-  };
-  const dragButtonRef = useRef<'left' | 'right' | null>(null);
 
-  // A drag is press at down, moves while held, release at up — the throttle
-  // in handleCursorMove already streams the intermediate positions.
-  const handleCursorDown = async (e: React.MouseEvent<FrameSurface>) => {
+    const position = cursorPending.current;
+    if (!position) return;
+    const wait = 40 - (performance.now() - cursorLastSend.current);
+    if (wait > 0) {
+      if (cursorMoveTimer.current === null) {
+        cursorMoveTimer.current = window.setTimeout(() => {
+          cursorMoveTimer.current = null;
+          pumpCursorRef.current();
+        }, wait);
+      }
+      return;
+    }
+
+    cursorPending.current = null;
+    cursorLastSend.current = performance.now();
+    cursorBusy.current = true;
+    sendMouse(`mouse-move?x=${position.x}&y=${position.y}`)
+      .catch(() => undefined)
+      .finally(() => {
+        cursorBusy.current = false;
+        pumpCursorRef.current();
+      });
+  }, [sendMouse]);
+
+  useEffect(() => {
+    pumpCursorRef.current = pumpCursor;
+  }, [pumpCursor]);
+
+  const handleCursorMove = (e: React.PointerEvent<FrameSurface>) => {
     if (!cursorControl) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const button: 'left' | 'right' = e.button === 2 ? 'right' : 'left';
-    const p = sessionPoint(e);
+    const p = sessionPoint(e.currentTarget, e.clientX, e.clientY);
     if (!p) return;
+    cursorPending.current = p;
+    pumpCursor();
+  };
+
+  const clearPendingCursorMove = useCallback(() => {
     cursorPending.current = null;
-    cursorLastSend.current = performance.now();
-    try {
-      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-move?x=${p.x}&y=${p.y}`));
-      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-press?button=${button}`));
-      dragButtonRef.current = button;
-    } catch (error) {
-      console.error(`Error pressing ${button} button on ${session.ip}:`, error);
+    if (cursorMoveTimer.current !== null) {
+      window.clearTimeout(cursorMoveTimer.current);
+      cursorMoveTimer.current = null;
     }
-  };
-  const handleCursorUp = async (e: React.MouseEvent<FrameSurface>) => {
-    const button = dragButtonRef.current;
-    if (!button) return;
-    dragButtonRef.current = null;
+  }, []);
+
+  const finishCursorPress = useCallback(
+    (e?: React.PointerEvent<FrameSurface>) => {
+      const button = dragButtonRef.current;
+      if (!button) return;
+      dragButtonRef.current = null;
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      clearPendingCursorMove();
+      const p = e ? sessionPoint(e.currentTarget, e.clientX, e.clientY) : null;
+      cursorCommands.current.push(p ? { kind: 'release', x: p.x, y: p.y, button } : { kind: 'release', button });
+      pumpCursor();
+    },
+    [clearPendingCursorMove, pumpCursor],
+  );
+
+  // A drag is press at down, coalesced moves while held, release at up.
+  // Pointer capture keeps the release coming even when the pointer leaves
+  // the session image; blur/cancel/disable paths release too, so the remote
+  // button can never stay stuck down.
+  const handleCursorDown = (e: React.PointerEvent<FrameSurface>) => {
+    if (!cursorControl) return;
+    if (e.button !== 0 && e.button !== 2) return;
+    if (dragButtonRef.current) return;
     e.preventDefault();
     e.stopPropagation();
-    const p = sessionPoint(e);
-    try {
-      if (p) await fetch(CONFIG.getHttpUrl(session.ip, `mouse-move?x=${p.x}&y=${p.y}`));
-      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-release?button=${button}`));
-    } catch (error) {
-      console.error(`Error releasing ${button} button on ${session.ip}:`, error);
-    }
-  };
-  const handleCursorClick = async (e: React.MouseEvent<FrameSurface>, button: 'left' | 'right') => {
-    e.preventDefault();
-    e.stopPropagation();
-    const p = sessionPoint(e);
+    const p = sessionPoint(e.currentTarget, e.clientX, e.clientY);
     if (!p) return;
-    cursorPending.current = null;
-    cursorLastSend.current = performance.now();
+    const button: CursorButton = e.button === 2 ? 'right' : 'left';
+    dragButtonRef.current = button;
+    clearPendingCursorMove();
     try {
-      // The pointer is placed first, then clicked: one after the other.
-      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-move?x=${p.x}&y=${p.y}`));
-      await fetch(CONFIG.getHttpUrl(session.ip, `mouse-click?button=${button}`));
-    } catch (error) {
-      console.error(`Error sending ${button} click to ${session.ip}:`, error);
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer capture unavailable: the window pointerup fallback releases */
     }
+    cursorCommands.current.push({ kind: 'press', x: p.x, y: p.y, button });
+    pumpCursor();
   };
+
+  const handleCursorUp = (e: React.PointerEvent<FrameSurface>) => {
+    if (!dragButtonRef.current) return;
+    finishCursorPress(e);
+  };
+
+  const handleCursorCancel = (e: React.PointerEvent<FrameSurface>) => {
+    if (!dragButtonRef.current) return;
+    finishCursorPress(e);
+  };
+
+  const handleLostPointerCapture = () => {
+    finishCursorPress();
+  };
+
+  // Turning cursor control off (or leaving the session/window) must release
+  // a held remote button and drop any queued move.
+  useEffect(() => {
+    if (!cursorControl) return;
+    const release = () => finishCursorPress();
+    const onVisibility = () => {
+      if (document.hidden) release();
+    };
+    window.addEventListener('blur', release);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', release);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      document.removeEventListener('visibilitychange', onVisibility);
+      release();
+    };
+  }, [cursorControl, finishCursorPress]);
+
+  useEffect(() => {
+    if (cursorControl) return;
+    clearPendingCursorMove();
+  }, [cursorControl, clearPendingCursorMove]);
+
   const [recordingElapsedMs, setRecordingElapsedMs] = useState(0);
   const [recordingSaved, setRecordingSaved] = useState(false);
   const [recordingError, setRecordingError] = useState<string | null>(null);
   const sessionRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // At most one screenshot poll in flight: a slow session must not build a
+  // backlog that fills the browser's connections and starves cursor control.
+  const imageFetchInFlightRef = useRef(false);
   const placeholderRef = useRef<HTMLDivElement>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
   const deltaWsRef = useRef<WebSocket | null>(null);
@@ -506,6 +621,8 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
   // Fetch image for a specific session (matching original JavaScript)
   const fetchSessionImage = async (endpoint: string) => {
+    if (imageFetchInFlightRef.current) return;
+    imageFetchInFlightRef.current = true;
     try {
       const response = await fetch(CONFIG.getHttpUrl(session.ip, sessionFrameEndpoint(endpoint, selectedFps)));
       if (!response.ok) throw new Error(`Failed to fetch ${endpoint} from ${session.ip}`);
@@ -536,6 +653,8 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     } catch (error) {
       console.error(`Error fetching image from ${session.ip}:`, error);
       setShowImage(false);
+    } finally {
+      imageFetchInFlightRef.current = false;
     }
   };
 
@@ -923,9 +1042,11 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
             alt={`Video stream from ${session.ip}`}
             draggable={false}
             onDoubleClick={cursorControl ? undefined : handleFullscreen}
-            onMouseMove={handleCursorMove}
-            onMouseDown={cursorControl ? handleCursorDown : undefined}
-            onMouseUp={cursorControl ? handleCursorUp : undefined}
+            onPointerMove={handleCursorMove}
+            onPointerDown={cursorControl ? handleCursorDown : undefined}
+            onPointerUp={cursorControl ? handleCursorUp : undefined}
+            onPointerCancel={cursorControl ? handleCursorCancel : undefined}
+            onLostPointerCapture={cursorControl ? handleLostPointerCapture : undefined}
             onContextMenu={cursorControl ? (e) => e.preventDefault() : undefined}
             onLoad={handleImageLoad}
           />
@@ -936,9 +1057,11 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
             className={`screenshot-canvas ${showCanvas ? '' : 'hidden'} ${cursorControl ? 'cursor-controlled' : ''}`}
             aria-label={`Video stream from ${session.ip}`}
             onDoubleClick={cursorControl ? undefined : handleFullscreen}
-            onMouseMove={handleCursorMove}
-            onMouseDown={cursorControl ? handleCursorDown : undefined}
-            onMouseUp={cursorControl ? handleCursorUp : undefined}
+            onPointerMove={handleCursorMove}
+            onPointerDown={cursorControl ? handleCursorDown : undefined}
+            onPointerUp={cursorControl ? handleCursorUp : undefined}
+            onPointerCancel={cursorControl ? handleCursorCancel : undefined}
+            onLostPointerCapture={cursorControl ? handleLostPointerCapture : undefined}
             onContextMenu={cursorControl ? (e) => e.preventDefault() : undefined}
           />
           

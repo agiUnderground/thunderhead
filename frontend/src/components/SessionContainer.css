@@ -327,6 +327,7 @@
 
 .screenshot-img.cursor-controlled {
   cursor: crosshair;
+  touch-action: none;
 }
 
 .rec-btn.recording {
@@ -478,6 +479,7 @@
 
 .screenshot-canvas.cursor-controlled {
   cursor: crosshair;
+  touch-action: none;
 }
 
 .screenshot-canvas.hidden {
