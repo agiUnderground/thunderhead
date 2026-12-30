@@ -1074,10 +1074,12 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
 			c.ID = "desktop." + c.ID
 		}
 		nc := &Concept{ID: c.ID, Name: c.Name, Description: c.Description, Kind: KindDesktop, Aliases: append([]string{strings.ToLower(c.Name)}, c.Aliases...), Taskable: true}
-		g.AddConcept(nc)
+		r.s.AddConcept(nc, RevisionMeta{Cause: "llm", Source: "llm", Confidence: 0.6, Reason: "concept suggested by the LLM for " + res.ActionName})
 		if c.IsA != "" {
 			if _, ok := g.Get(c.IsA); ok {
-				g.AddEdge(c.ID, c.IsA, RelIsA, 0.6, map[string]any{"trust": "llm"})
+				if _, _, err := r.s.AddEdge(c.ID, c.IsA, RelIsA, 0.6, map[string]any{"trust": "llm"}, RevisionMeta{Cause: "llm", Source: "llm", Confidence: 0.6, Reason: "kind suggested by the LLM"}); err != nil {
+					g.AddEdge(c.ID, c.IsA, RelIsA, 0.6, map[string]any{"trust": "llm"})
+				}
 			}
 		}
 		added++
@@ -1106,7 +1108,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
 		if s, ok := meta["scope"].(string); !ok || s == "" {
 			meta["scope"] = "program"
 		}
-		g.AddEdge(w.Goal, w.Primitive, RelMeans, clamp(w.P, 0.05, 0.6), meta)
+		if _, _, err := r.s.AddEdge(w.Goal, w.Primitive, RelMeans, clamp(w.P, 0.05, 0.6), meta, RevisionMeta{Cause: "llm", Source: "llm", Confidence: 0.6, Reason: w.Note}); err != nil {
+			g.AddEdge(w.Goal, w.Primitive, RelMeans, clamp(w.P, 0.05, 0.6), meta)
+		}
 		added++
 	}
 	r.event("ask", res.ConceptID, "llm", fmt.Sprintf("asked outside about %s: %d concept(s) and way(s) added, to be verified", res.ActionName, added))

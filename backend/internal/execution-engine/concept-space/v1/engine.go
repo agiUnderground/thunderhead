@@ -4616,6 +4616,9 @@ type ConceptDetail struct {
 	Anchors      []string    `json:"anchors"`
 	Instances    []*Instance `json:"instances"`
 	Salient      bool        `json:"salient"`
+	// Versioning: how many revisions the concept has and its newest one.
+	Revisions int64     `json:"revisions,omitempty"`
+	LatestRev *Revision `json:"latestRevision,omitempty"`
 }
 
 func (s *Space) edgeView(e *Edge) *EdgeView {
@@ -4702,6 +4705,12 @@ func (s *Space) ConceptDetail(conceptID string) *ConceptDetail {
 		return nil
 	}
 	d := &ConceptDetail{Concept: c, Anchors: s.graph.AnchorConcepts(conceptID), Salient: c.Salient, Instances: []*Instance{}}
+	if s.revisions != nil {
+		d.Revisions = s.revisions.Count(RevScopeConcept, conceptID)
+		if rev, ok := s.revisions.Latest(RevScopeConcept, conceptID); ok {
+			d.LatestRev = &rev
+		}
+	}
 	for _, e := range s.graph.Out(conceptID, "") {
 		d.Out = append(d.Out, s.edgeView(e))
 	}

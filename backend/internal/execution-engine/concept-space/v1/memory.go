@@ -79,6 +79,10 @@ type ConceptMemory struct {
 	maxEntities   int
 	maxTimeline   int
 
+	// Version ledger shared with the space: every fact and tracked entity
+	// keeps its history here (bounded in memory, persisted on flush).
+	revs *RevisionLog
+
 	// Semantic memory: what the user asked to keep (goals, preferences,
 	// constraints, names, answers) and the goal tree, ranked by importance.
 	elements       map[string]*SemanticElement
@@ -105,7 +109,25 @@ func NewConceptMemory() *ConceptMemory {
 		goalRemoved:    map[string]bool{},
 		maxEntities:    64,
 		maxTimeline:    4000, // the whole session's world timeline; the UI shows a window of it
+		revs:           NewRevisionLog(),
 	}
+}
+
+// SetRevisionLog shares a revision ledger with the space. The ledger is set
+// once at construction time, before the memory is used concurrently.
+func (m *ConceptMemory) SetRevisionLog(l *RevisionLog) {
+	if m == nil || l == nil {
+		return
+	}
+	m.revs = l
+}
+
+// Revisions returns the revision ledger of the working memory.
+func (m *ConceptMemory) Revisions() *RevisionLog {
+	if m == nil {
+		return nil
+	}
+	return m.revs
 }
 
 // SyncObservation updates tracked concept entities from a full observation's
@@ -168,6 +190,7 @@ func (m *ConceptMemory) SyncObservation(at time.Time, instances []*Instance, g *
 			moved := dx > 18 || dy > 18
 			resized := dw > 24 || dh > 24
 
+			prevRect := best.Rect
 			best.PrevRect = best.Rect
 			best.Rect = inst.Rect
 			best.Posterior = round(inst.Posterior, 3)
@@ -182,6 +205,10 @@ func (m *ConceptMemory) SyncObservation(at time.Time, instances []*Instance, g *
 					EntityID: best.ID, Rect: &rc, CauseSeq: cause,
 					Summary: fmt.Sprintf("%s reappeared at (%d,%d)", best.ConceptName, rc.X0, rc.Y0),
 				})
+				m.recordEntityRevisionLocked(best, at, RevState, []Change{
+					{Field: "state", Old: "gone", New: "present"},
+					{Field: "rect", Old: prevRect, New: inst.Rect},
+				}, 0)
 			} else if resized {
 				best.LastChanged = at
 				rc := inst.Rect
@@ -190,6 +217,7 @@ func (m *ConceptMemory) SyncObservation(at time.Time, instances []*Instance, g *
 					EntityID: best.ID, Rect: &rc, CauseSeq: cause,
 					Summary: fmt.Sprintf("%s resized to %dx%d", best.ConceptName, rc.W(), rc.H()),
 				})
+				m.recordEntityRevisionLocked(best, at, RevState, []Change{{Field: "rect", Old: prevRect, New: inst.Rect}}, 750*time.Millisecond)
 			} else if moved {
 				best.LastChanged = at
 				rc := inst.Rect
@@ -198,6 +226,7 @@ func (m *ConceptMemory) SyncObservation(at time.Time, instances []*Instance, g *
 					EntityID: best.ID, Rect: &rc, CauseSeq: cause,
 					Summary: fmt.Sprintf("%s moved to (%d,%d)", best.ConceptName, rc.X0, rc.Y0),
 				})
+				m.recordEntityRevisionLocked(best, at, RevState, []Change{{Field: "rect", Old: prevRect, New: inst.Rect}}, 750*time.Millisecond)
 			}
 			continue
 		}
@@ -225,6 +254,11 @@ func (m *ConceptMemory) SyncObservation(at time.Time, instances []*Instance, g *
 			EntityID: ent.ID, Rect: &rc, CauseSeq: cause,
 			Summary: fmt.Sprintf("%s appeared at (%d,%d %dx%d)", ent.ConceptName, rc.X0, rc.Y0, rc.W(), rc.H()),
 		})
+		m.recordEntityRevisionLocked(ent, at, RevCreated, []Change{
+			{Field: "conceptId", New: ent.ConceptID},
+			{Field: "rect", New: inst.Rect},
+			{Field: "state", New: "present"},
+		}, 0)
 	}
 
 	// Mark previously present entities not seen in this full observation as gone.
@@ -238,6 +272,7 @@ func (m *ConceptMemory) SyncObservation(at time.Time, instances []*Instance, g *
 				EntityID: ent.ID, Rect: &rc, CauseSeq: cause,
 				Summary: fmt.Sprintf("%s gone (was at %d,%d)", ent.ConceptName, rc.X0, rc.Y0),
 			})
+			m.recordEntityRevisionLocked(ent, at, RevState, []Change{{Field: "state", Old: "present", New: "gone"}}, 0)
 		}
 	}
 	m.pruneEntitiesLocked()
@@ -279,7 +314,14 @@ func (m *ConceptMemory) RecordEvent(kind, conceptID, conceptName, summary string
 }
 
 // SetFact stores or updates a lightweight symbolic fact in working memory.
+// A changed value creates a new revision of the fact (old → new, when, why).
 func (m *ConceptMemory) SetFact(key, conceptID string, value any, conf float64, source string, ttl time.Duration) {
+	m.SetFactMeta(key, conceptID, value, conf, source, ttl, RevisionMeta{})
+}
+
+// SetFactMeta is SetFact with revision metadata: the cause, source, reason
+// and any extra data recorded with the new version of the fact.
+func (m *ConceptMemory) SetFactMeta(key, conceptID string, value any, conf float64, source string, ttl time.Duration, meta RevisionMeta) {
 	if m == nil || key == "" {
 		return
 	}
@@ -304,12 +346,14 @@ func (m *ConceptMemory) SetFact(key, conceptID string, value any, conf float64, 
 		m.factDirty[key] = true
 		delete(m.factRemoved, key)
 	}
-	if !existed || fmt.Sprint(prev.Value) != fmt.Sprint(value) {
+	changed := !existed || !valuesEqual(prev.Value, value)
+	if changed {
 		m.appendEventLocked(WorldEvent{
 			At: now, Kind: "fact", ConceptID: conceptID,
 			Summary: fmt.Sprintf("%s = %v", key, value),
 		})
 	}
+	m.recordFactRevisionLocked(prev, existed, fact, ttl, meta)
 	if len(m.facts) > 128 {
 		// Drop oldest fact.
 		var oldKey string
@@ -320,6 +364,79 @@ func (m *ConceptMemory) SetFact(key, conceptID string, value any, conf float64, 
 			}
 		}
 		m.deleteFactLocked(oldKey)
+	}
+}
+
+// recordFactRevisionLocked appends a revision when a fact appears or its
+// value/concept changes. Unchanged re-writes (the common case on hot paths
+// like focused.rect or installed:…) cost a comparison and nothing else.
+func (m *ConceptMemory) recordFactRevisionLocked(prev MemoryFact, existed bool, fact MemoryFact, ttl time.Duration, meta RevisionMeta) {
+	if m.revs == nil {
+		return
+	}
+	conceptChanged := existed && prev.ConceptID != fact.ConceptID
+	if existed && valuesEqual(prev.Value, fact.Value) && !conceptChanged {
+		return
+	}
+	data := cloneAnyMap(meta.Data)
+	if data == nil {
+		data = map[string]any{}
+	}
+	data["conceptId"] = fact.ConceptID
+	data["source"] = fact.Source
+	data["confidence"] = fact.Confidence
+	if ttl > 0 {
+		data["ttlMs"] = ttl.Milliseconds()
+	}
+	if seq := m.recentActionCauseLocked(fact.UpdatedAt); seq > 0 {
+		data["actionSeq"] = seq
+	}
+	m2 := meta
+	if m2.Cause == "" {
+		m2.Cause = fact.Source
+	}
+	if m2.Source == "" {
+		m2.Source = fact.Source
+	}
+	if m2.Confidence == 0 {
+		m2.Confidence = fact.Confidence
+	}
+	if !existed {
+		m2.Data = data
+		m.revs.Record(m2.toRevision(RevScopeFact, fact.Key, RevCreated, []Change{{Field: "value", New: fact.Value}}))
+		return
+	}
+	data["previousSource"] = prev.Source
+	data["previousConfidence"] = prev.Confidence
+	m2.Data = data
+	var changes []Change
+	if !valuesEqual(prev.Value, fact.Value) {
+		changes = append(changes, Change{Field: "value", Old: prev.Value, New: fact.Value})
+	}
+	if conceptChanged {
+		changes = append(changes, Change{Field: "conceptId", Old: prev.ConceptID, New: fact.ConceptID})
+	}
+	m.revs.Record(m2.toRevision(RevScopeFact, fact.Key, RevValue, changes))
+}
+
+// recordEntityRevisionLocked versions a tracked entity when it appears, moves,
+// resizes or disappears. Rapid moves are coalesced into one revision.
+func (m *ConceptMemory) recordEntityRevisionLocked(ent *TrackedConcept, at time.Time, kind string, changes []Change, coalesce time.Duration) {
+	if m.revs == nil || ent == nil || len(changes) == 0 {
+		return
+	}
+	rev := Revision{
+		Scope: RevScopeEntity, Entity: ent.ID, Kind: kind, At: at,
+		Cause: "observation", Source: "screen", Confidence: 0.9,
+		Changes: changes,
+		Data: map[string]any{
+			"conceptId": ent.ConceptID, "name": ent.ConceptName,
+		},
+	}
+	if coalesce > 0 {
+		m.revs.RecordCoalesced(rev, coalesce)
+	} else {
+		m.revs.Record(rev)
 	}
 }
 
