@@ -874,10 +874,93 @@ func (p panelProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sc
 			continue
 		}
 		conf := round(clamp(0.4+0.6*uniformity, 0, 0.98), 2)
+		if stripInWindowChecked(ctx, obs, px, scope, rect) {
+			continue // a window touching the screen edge (its title bar), not a panel
+		}
 		out = append(out, &Evidence{ConceptID: "desktop.panel", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
 			Details: map[string]any{"shape": "rectangle", "shapeConf": conf, "edge": edge.name, "height": rect.H(), "width": rect.W(), "uniformity": round(uniformity, 3), "color": hexColor(bg)}})
 	}
-	return append(out, p.partialStrips(obs, px, out, scope)...), nil
+	return append(out, p.partialStrips(ctx, obs, px, out, scope)...), nil
+}
+
+// stripInWindowChecked reports whether a strip along the screen edge is part
+// of a window: the window manager's list of application windows is consulted
+// first, then — when there is no WM list (a screenshot) — the pixels below
+// the strip (a window's content lies under its title bar; a dock sits on the
+// desktop background).
+func stripInWindowChecked(ctx context.Context, obs *Observation, px *Pixels, scope Scope, r Rect) bool {
+	if stripInWindow(obs, r) {
+		return true
+	}
+	if px == nil || obs == nil || r.Empty() {
+		return false
+	}
+	// Only a strip along the top edge can be the top of a window (its content
+	// continues below the strip): a bottom panel has the screen edge under it.
+	if r.Y0 > 4 {
+		return false
+	}
+	desktop := desktopColor(px, scope)
+	y := min(obs.H-1, r.Y1+12)
+	if y <= r.Y1+4 {
+		return false
+	}
+	hits, n := 0, 0
+	for i := 0; i < 16; i++ {
+		x := r.X0 + (2*i+1)*max(1, r.W())/32
+		if x < 0 || x >= obs.W {
+			continue
+		}
+		n++
+		if dist(px.At(x, y), desktop) > 40 {
+			hits++
+		}
+	}
+	// The strip sits on window content (not on the desktop): it is a window's
+	// own title bar / top band, not a panel.
+	return n > 0 && hits*10 >= n*6
+}
+
+// stripInWindow reports whether a strip along the screen edge is really part
+// of a window: a window that touches the screen edge (its title bar or body
+// along the top/bottom of the screen) is not a panel or a dock. The window
+// manager's list of application windows is consulted first, then the window
+// headers the pixel probers read when they belong to a window.
+func stripInWindow(obs *Observation, r Rect) bool {
+	if obs == nil || r.Empty() {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized {
+			continue
+		}
+		wr := w.rect()
+		if wr.Overlaps(r) && wr.Intersection(r).Area()*10 >= r.Area()*6 {
+			return true // an application window covers most of the strip
+		}
+	}
+	var wins []Rect
+	for _, w := range obs.Evidence(CWindow) {
+		if w != nil && w.Conf >= 0.5 && !w.Rect.Empty() {
+			wins = append(wins, w.Rect)
+		}
+	}
+	for _, h := range obs.Evidence("desktop.window-header") {
+		if h == nil || h.Conf < 0.5 {
+			continue
+		}
+		if h.Rect.Intersection(r).Area()*10 < r.Area()*5 {
+			continue
+		}
+		// A header lying inside a window the probers found is that window's
+		// own strip (a panel's band is not inside a window).
+		for _, wr := range wins {
+			if wr.ContainsRect(h.Rect) || wr.Pad(8).Overlaps(h.Rect) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // partialStrips finds strips along the top and bottom edges that do not span
@@ -885,7 +968,7 @@ func (p panelProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sc
 // differs from the desktop background, extending inward like a panel. Docks
 // are full of icons, so a row counts as part of the strip when a fifth of it
 // keeps the strip's color.
-func (p panelProber) partialStrips(obs *Observation, px *Pixels, found []*Evidence, scope Scope) []*Evidence {
+func (p panelProber) partialStrips(ctx context.Context, obs *Observation, px *Pixels, found []*Evidence, scope Scope) []*Evidence {
 	desktop := desktopColor(px, scope)
 	const sampleStep = 8
 	var out []*Evidence
@@ -982,6 +1065,9 @@ func (p panelProber) partialStrips(obs *Observation, px *Pixels, found []*Eviden
 				continue
 			}
 			conf := round(clamp(0.45+0.5*uniformity, 0, 0.95), 2)
+			if stripInWindowChecked(ctx, obs, px, scope, rect) {
+				continue // a window's strip along the edge (a title bar at the top), not a dock
+			}
 			out = append(out, &Evidence{ConceptID: "desktop.panel", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
 				Details: map[string]any{"shape": "rectangle", "shapeConf": round(0.5+uniformity/2, 2), "edge": edge.name, "partial": true, "height": rect.H(), "width": rect.W(), "uniformity": round(uniformity, 3), "color": hexColor(rn.color)}})
 		}
@@ -1677,7 +1763,7 @@ func (p regionsProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 			out = append(out, &Evidence{ConceptID: "desktop.window", ProberID: p.ID(), Conf: round(0.3*score, 2), Rect: r, At: time.Now(),
 				Details: map[string]any{"shape": "rectangle", "shapeConf": 0.9, "color": hexColor(c.color), "source": "uniform region"}})
 		}
-		if (r.Y1 >= obs.H-1 || r.Y0 <= 0) && r.W() >= 80 && r.W() <= obs.W*6/10 && r.H() >= 16 && r.H() <= 160 {
+		if (r.Y1 >= obs.H-1 || r.Y0 <= 0) && r.W() >= 80 && r.W() <= obs.W*6/10 && r.H() >= 16 && r.H() <= 160 && !stripInWindowChecked(ctx, obs, px, scope, r) {
 			out = append(out, &Evidence{ConceptID: "desktop.panel", ProberID: p.ID(), Conf: round(0.35+0.4*score, 2), Rect: r, At: time.Now(),
 				Details: map[string]any{"shape": "rectangle", "shapeConf": round(0.5+score/2, 2), "color": hexColor(c.color), "edge": "framed-strip"}})
 		}
@@ -3669,6 +3755,14 @@ func (p panelClockProber) Probe(ctx context.Context, obs *Observation, px *Pixel
 	for _, pn := range panels {
 		pr := pn.Rect.Clamp(obs.W, obs.H)
 		if pr.W() < max(200, obs.W/2) || pr.H() < 14 || pr.H() > obs.H/6 {
+			continue
+		}
+		// A panel is a strip along a screen edge (a window's title bar at the
+		// top of the screen is not a panel).
+		if pr.Y0 > 4 && pr.Y1 < obs.H-4 && pr.X0 > 4 && pr.X1 < obs.W-4 {
+			continue
+		}
+		if stripInWindow(obs, pr) {
 			continue
 		}
 		realPanels = append(realPanels, pr)

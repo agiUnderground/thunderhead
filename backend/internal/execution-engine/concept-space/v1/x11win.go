@@ -65,7 +65,14 @@ func x11WindowsOf(obs *Observation) []x11Window {
 			xw.Opacity, xw.OpacityKnown = *w.Opacity, true
 		}
 		if w.Desktop != nil {
-			xw.Desktop = *w.Desktop
+			// X11's "all desktops" is 0xFFFFFFFF (the engine's own snapshot
+			// uses -1): a sticky window (a panel, a launcher popup) belongs to
+			// every desktop and must not be skipped as another desktop's.
+			d := *w.Desktop
+			if d < 0 || d >= 0x7FFFFFFF {
+				d = -1
+			}
+			xw.Desktop = d
 		}
 		if xw.Instance == "" {
 			xw.Instance = w.Name
@@ -75,6 +82,18 @@ func x11WindowsOf(obs *Observation) []x11Window {
 		}
 		if xw.Width == 0 && w.Size.Width > 0 {
 			xw.X, xw.Y, xw.Width, xw.Height = w.Position.X, w.Position.Y, w.Size.Width, w.Size.Height
+		}
+		for _, st := range w.State {
+			u := strings.ToUpper(st)
+			if strings.Contains(u, "ABOVE") {
+				xw.Above = true
+			}
+			if strings.Contains(u, "BELOW") {
+				xw.Below = true
+			}
+			if strings.Contains(u, "FULLSCREEN") {
+				xw.Fullscreen = true
+			}
 		}
 		if (w.Visible != nil && !*w.Visible) || x11HiddenState(w.State) {
 			xw.Minimized = true

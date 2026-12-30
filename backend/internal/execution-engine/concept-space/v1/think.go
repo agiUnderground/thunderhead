@@ -1840,6 +1840,53 @@ func (r *Runner) workspaceNow(ctx context.Context, target, n int) bool {
 	return false
 }
 
+// panelClockOnPanel finds the panel clock and confirms it is on a real panel:
+// the clock whose text was read as a time (pixel.panel-clock), or a clock
+// instance lying on a full-width panel along a screen edge. A clock-like
+// proposal inside a window's title bar (pixel.synth from a window strip) is
+// not the panel clock.
+func (r *Runner) panelClockOnPanel(ctx context.Context, obs *Observation) *Instance {
+	if obs == nil {
+		return nil
+	}
+	var panels []Rect
+	for _, pn := range obs.Evidence("desktop.panel") {
+		pr := pn.Rect.Clamp(obs.W, obs.H)
+		if pr.W() < max(200, obs.W/2) || pr.H() < 14 || pr.H() > obs.H/6 || stripInWindow(obs, pr) {
+			continue
+		}
+		if pr.Y0 > 4 && pr.Y1 < obs.H-4 && pr.X0 > 4 && pr.X1 < obs.W-4 {
+			continue
+		}
+		panels = append(panels, pr)
+	}
+	onPanel := func(inst *Instance) bool {
+		if inst == nil {
+			return false
+		}
+		cx, cy := inst.Rect.Center()
+		for _, p := range panels {
+			if p.Pad(6).ContainsPoint(cx, cy) {
+				return true
+			}
+		}
+		return false
+	}
+	var best *Instance
+	for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, "de.panel-clock", 12) {
+		if !inst.Identified || inst.Anchor == nil {
+			continue
+		}
+		if inst.Anchor.ProberID == "pixel.panel-clock" && (len(panels) == 0 || onPanel(inst)) {
+			return inst
+		}
+		if onPanel(inst) && (best == nil || inst.Posterior > best.Posterior) {
+			best = inst
+		}
+	}
+	return best
+}
+
 func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 	now := time.Now()
 	formatted := now.Format("15:04:05 MST (Mon, 02 Jan 2006)")
@@ -1868,7 +1915,7 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 		}
 		return report()
 	}
-	clk := r.recognize(ctx, "de.panel-clock")
+	clk := r.panelClockOnPanel(ctx, obs)
 	if clk == nil || r.deps.Actuator == nil {
 		if strict {
 			return r.fail(ctx, "open clock did not succeed: the panel clock could not be confirmed on the panel (no panel item reads a clock time)")

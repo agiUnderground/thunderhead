@@ -620,7 +620,16 @@ func buildLayerModel(o *Observation, withPrev bool, depth int) *LayerModel {
 			StackRank: w.StackRank, Source: "x11", Confidence: 0.95,
 			Opaque: !(w.OpacityKnown && w.Opacity < 0.98),
 		}
-		if w.StackRank > 0 {
+		if kind == LayerPanel && !w.Below {
+			// A panel sits above the windows and dialogs on the desktop (a
+			// maximized window's work area ends at the panel; the panel is
+			// never covered by it). Menus, tooltips and the cursor open above
+			// the panel. The panel window manager rect may include a shadow
+			// reaching past the work area: cut it to the work area edge so the
+			// visible panel band is the layer.
+			l.Rect = trimPanelToWorkArea(o, l.Rect)
+			l.order = 8500 + x11Idx
+		} else if w.StackRank > 0 {
 			l.order = 1000 + w.StackRank*10
 		} else {
 			switch {
@@ -761,7 +770,7 @@ func layerSemanticOrder(k LayerKind, idx int) int {
 	case LayerIcon:
 		base = 100
 	case LayerPanel:
-		base = 300
+		base = 8500 // a panel is above the windows, below menus/dialogs' overlays
 	case LayerWindow:
 		base = 500
 	case LayerDialog:
@@ -774,6 +783,33 @@ func layerSemanticOrder(k LayerKind, idx int) int {
 		base = 10000
 	}
 	return base + idx
+}
+
+// trimPanelToWorkArea cuts a panel layer to the work area edge: the window
+// manager's panel window can include a shadow band reaching into the work
+// area (KDE: panel y=1024..1080 with _NET_WORKAREA 0,0,1920,1040); a window
+// maximized to the work area must not "cover" the panel band.
+func trimPanelToWorkArea(o *Observation, r Rect) Rect {
+	wa, ok := x11WorkArea(o)
+	if !ok || wa.Empty() || r.Empty() {
+		return r
+	}
+	out := r
+	// Bottom panel (its bottom at the screen's bottom): its top is the work
+	// area's bottom edge when the rect reaches up past it.
+	if out.Y1 >= o.H-2 && out.Y0 < wa.Y1 && wa.Y1 < out.Y1 && out.Y0 >= wa.Y1-60 {
+		out.Y0 = wa.Y1
+	} else if out.Y0 <= 2 && out.Y1 > wa.Y0 && wa.Y0 > out.Y0 && out.Y1 <= wa.Y0+60 {
+		out.Y1 = wa.Y0 // top panel
+	} else if out.X1 >= o.W-2 && out.X0 < wa.X1 && wa.X1 < out.X1 && out.X0 >= wa.X1-60 {
+		out.X0 = wa.X1 // right panel
+	} else if out.X0 <= 2 && out.X1 > wa.X0 && wa.X0 > out.X0 && out.X1 <= wa.X0+60 {
+		out.X1 = wa.X0 // left panel
+	}
+	if out.Empty() {
+		return r
+	}
+	return out
 }
 
 func layerKindPriority(k LayerKind) int {
