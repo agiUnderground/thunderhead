@@ -1145,6 +1145,7 @@ func seedDesktopWorld(g *Graph) {
 		{"state.closed", "closed", "no longer shown"}, {"state.focused", "focused", "receiving keyboard input"},
 		{"state.selected", "selected", "marked for the next action"}, {"state.hovered", "hovered", "under the cursor"},
 		{"state.pressed", "pressed", "held down by a mouse button"},
+		{"state.crashed", "crashed", "a program or page that stopped working: its process died"},
 	}
 	for _, st := range states {
 		add(st.id, st.name, st.desc, KindAbstract, hidden(), aliases(st.name))

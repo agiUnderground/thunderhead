@@ -133,7 +133,6 @@ func seedBrowserAndWeb(g *Graph) {
 	e("browser.tab", "browser.tab-loading", RelHasState, 0.3, nil)
 	e("browser.tab", "browser.tab-unresponsive", RelHasState, 0.11, nil)
 	e("browser.tab", "browser.tab-crashed", RelHasState, 0.07, nil)
-	e("browser.tab", "browser.tab-crashed", RelHasState, 0.07, nil)
 	e("browser.tab", "browser.tab-muted", RelHasState, 0.1, nil)
 
 	addc("browser.tab-title", "tab title", "the label of a tab: the title of the page it shows", KindDesktop)
@@ -181,28 +180,86 @@ func seedBrowserAndWeb(g *Graph) {
 	e("browser.unresponsive-close-button", "browser.tab", RelExpect, 0.8, map[string]any{"after": []string{"act.click"}, "gone": true, "minMs": 100, "maxMs": 2500})
 
 	// A crashed tab: the page's process died. The browser shows its crash page
-	// — a sad-face icon and a short message ("Aw, Snap!", "Gah. Your tab just
-	// crashed.", "Something went wrong while displaying this webpage.") with a
-	// Reload button. The tab is still open; the page is gone.
+	// — a sad-face icon and a short message ("Gah. Your tab just crashed.",
+	// "Aw, Snap!", "Something went wrong while displaying this webpage.") with
+	// a Restore/Restore This Tab (or Reload) button and a Close Tab button. The
+	// tab is still open; the page is gone.
+	// The words on the crash page name it (the letter reader reads the heading,
+	// the message and the button labels), so the page and its parts carry the
+	// letter prober and are looked for on every full look: the engine sees a
+	// crashed tab and its Restore button instead of an unknown white page.
 	addc("browser.tab-crashed", "crashed tab", "a tab whose page crashed: the crash page with a sad face and a Reload button", KindAbstract,
-		aliases("tab crash", "crashed page", "page crashed", "tab has crashed", "tab crashed"))
+		aliases("tab crash", "crashed page", "page crashed", "tab has crashed", "tab crashed",
+			"your tab just crashed", "tab just crashed", "gah your tab just crashed"), probes("pixel.letters"), salient())
 	e("browser.tab-crashed", "web.state.failed", RelIsA, 0.95, nil)
 	part("browser.tab-crashed", "browser.crash-page", "", 0.95, nil)
 	addc("browser.crash-page", "tab crash page", "the page a crashed tab shows: a sad face, a short message and a Reload button", KindDesktop,
-		aliases("crash page", "aw snap", "page crash message", "tab crash message"))
+		aliases("crash page", "aw snap", "page crash message", "tab crash message",
+			"tab crash reporter", "your tab just crashed", "tab just crashed", "gah your tab just crashed"), probes("pixel.letters"), salient())
 	e("browser.crash-page", "web.error-page", RelIsA, 0.9, nil)
 	e("browser.crash-page", "browser.crash-message", RelHasPart, 0.95, map[string]any{"optional": true})
 	e("browser.crash-page", "browser.crash-reload-button", RelHasPart, 0.95, map[string]any{"optional": true})
+	e("browser.crash-page", "browser.crash-close-button", RelHasPart, 0.9, map[string]any{"optional": true})
 	e("browser.crash-page", "web.state.crashed", RelHasState, 0.95, nil)
 	e("browser.crash-page", "act.refresh", RelAffords, 0.8, nil)
-	addc("browser.crash-message", "crash message", "the short message of a crash page (\"Aw, Snap!\" and the like)", KindDesktop)
+	addc("browser.crash-message", "crash message", "the short message of a crash page (\"Aw, Snap!\", \"Gah. Your tab just crashed.\")", KindDesktop,
+		aliases("crash message", "your tab just crashed", "tab just crashed", "gah your tab just crashed"), probes("pixel.letters"), salient())
 	e("browser.crash-message", CLabel, RelIsA, 0.9, nil)
-	addc("browser.crash-reload-button", "crash reload button", "the Reload button on a crashed tab's page: loads the page again", KindDesktop,
-		aliases("reload crashed tab", "restore tab button", "reload page button on the crash page"))
+	addc("browser.crash-reload-button", "crash reload button", "the Reload / Restore button on a crashed tab's page: loads the page again", KindDesktop,
+		aliases("reload crashed tab", "restore tab button", "reload page button on the crash page",
+			"restore this tab", "restore tab", "reload this tab",
+			"restore this", "restore this page", "reload this page"), probes("pixel.letters"), salient())
 	e("browser.crash-reload-button", "desktop.button", RelIsA, 0.9, nil)
 	e("browser.crash-reload-button", "act.click", RelAffords, 0.95, nil)
 	e("browser.crash-reload-button", "act.refresh", RelAffords, 0.9, nil)
 	e("browser.crash-reload-button", "web-page", RelExpect, 0.8, map[string]any{"after": []string{"act.click"}, "minMs": 200, "maxMs": 10000, "spatial": "content-changed"})
+	addc("browser.crash-close-button", "crash close button", "the Close Tab button on a crashed tab's page: closes the crashed tab", KindDesktop,
+		aliases("close crashed tab", "close tab button", "close tab on the crash page"), probes("pixel.letters"), salient())
+	e("browser.crash-close-button", "desktop.button", RelIsA, 0.9, nil)
+	e("browser.crash-close-button", "act.click", RelAffords, 0.95, nil)
+	e("browser.crash-close-button", "browser.tab", RelExpect, 0.8, map[string]any{"after": []string{"act.click"}, "gone": true, "minMs": 100, "maxMs": 2500})
+
+	// ---- Anything can crash, a browser in particular ---------------------------
+	// Every program can die while it runs (its process ends abnormally); a
+	// browser, with a process per tab, crashes in particular. What a crash
+	// shows is the program's own crash dialog/window (report, restart, close)
+	// — Firefox's crash reporter is one — or, for a tab, the crash page above.
+	// The concept space expects a crash dialog/window from a program that
+	// crashed; the expectation only says what may appear, it never makes a
+	// regular action fail.
+	addc("crash-dialog", "crash dialog", "the window a program shows when it crashes: it says the program stopped unexpectedly and offers to report the crash, restart the program or close it", KindDesktop,
+		aliases("crash dialog", "crash window", "crash reporter", "crash reporter window", "crash report dialog",
+			"application crashed", "program crashed", "has stopped working", "stopped unexpectedly"))
+	e("crash-dialog", "desktop.dialog", RelIsA, 0.95, nil)
+	e("crash-dialog", "desktop.window", RelIsA, 0.85, nil)
+	e("crash-dialog", "desktop.error-dialog", RelIsA, 0.7, nil)
+	e("crash-dialog", "state.crashed", RelHasState, 0.95, nil)
+	e("crash-dialog", "crash-dialog-message", RelHasPart, 0.95, map[string]any{"optional": true})
+	e("crash-dialog", "crash-report-button", RelHasPart, 0.8, map[string]any{"optional": true})
+	e("crash-dialog", "crash-restart-button", RelHasPart, 0.8, map[string]any{"optional": true})
+	e("crash-dialog", "act.close", RelAffords, 0.85, nil)
+	addc("crash-dialog-message", "crash dialog message", "the short message of a crash dialog: the program stopped working", KindDesktop)
+	e("crash-dialog-message", CLabel, RelIsA, 0.9, nil)
+	addc("crash-report-button", "crash report button", "the button of a crash dialog that sends a crash report", KindDesktop,
+		aliases("report crash", "send crash report", "report a crash"))
+	e("crash-report-button", "desktop.button", RelIsA, 0.9, nil)
+	e("crash-report-button", "act.click", RelAffords, 0.95, nil)
+	addc("crash-restart-button", "crash restart button", "the button of a crash dialog that starts the program again", KindDesktop,
+		aliases("restart program", "restart application", "reopen program"))
+	e("crash-restart-button", "desktop.button", RelIsA, 0.9, nil)
+	e("crash-restart-button", "act.click", RelAffords, 0.95, nil)
+	e("crash-restart-button", "desktop.window", RelExpect, 0.7, map[string]any{"after": []string{"act.click"}, "minMs": 300, "maxMs": 10000})
+
+	// Knowledge that every program can crash and that a crashed program shows
+	// a crash dialog/window; a browser especially (a crash reporter window or
+	// its tab's crash page).
+	e("program", "state.crashed", RelHasState, 0.06, map[string]any{"note": "any program can stop working: its process dies"})
+	e("program", "crash-dialog", RelExpect, 0.1, map[string]any{"note": "a program that crashed shows a crash dialog/window (report, restart or close)"})
+	e("desktop.web-browser", "state.crashed", RelHasState, 0.15, nil)
+	e("desktop.web-browser", "crash-dialog", RelExpect, 0.2, map[string]any{"note": "a browser that crashes shows its crash reporter window"})
+	e("desktop.web-browser", "browser.crash-page", RelExpect, 0.2, map[string]any{"note": "a crashed tab shows the browser's crash page instead of the page"})
+	e("app.firefox", "crash-dialog", RelExpect, 0.25, map[string]any{"note": "Mozilla's crash reporter: restart or quit Firefox"})
+	e("app.chromium", "crash-dialog", RelExpect, 0.2, map[string]any{"note": "Chromium's crash window: \"Aw, Snap!\""})
 
 	// ---- The navigation toolbar -----------------------------------------------
 	addc("browser.nav-toolbar", "browser toolbar", "the row of navigation controls in a browser: back, forward, reload, the address bar, the menu", KindDesktop)
@@ -630,6 +687,28 @@ func seedBrowserAndWeb(g *Graph) {
 	e("web.url", "web.page", RelRepresents, 0.9, nil)
 	e("web.url", "net.dns", RelRequires, 0.9, map[string]any{"optional": true, "note": "the host name is turned into an address"})
 	e("web.url", "browser.url-bar", RelLocated, 0.8, map[string]any{"of": "browser.url-bar"})
+
+	// A site is what a domain names and what a browser opens: "kernel.org" is
+	// the site kernel.org — its domain is its address, its pages are what it
+	// is made of. A request that names a website address ("go to kernel.org")
+	// names this.
+	addc("web.site", "website", "a site on the web, named by its domain (kernel.org): its pages are shown in the browser", KindSoftware, taskable(),
+		aliases("website address", "web site address", "site address", "website name", "site name", "web domain", "website domain", "site domain"))
+	e("web.site", "information", RelIsA, 0.85, nil)
+	e("web.site", "web.domain", RelHasPart, 0.95, map[string]any{"optional": true, "note": "the site's address is its domain name"})
+	e("web.site", "web.page", RelHasPart, 0.9, map[string]any{"optional": true, "count": -1, "note": "a site is its pages"})
+	e("web.site", "web.url", RelRequires, 0.9, map[string]any{"optional": true, "note": "a site is reached by its address"})
+	e("web.site", "net.dns", RelRequires, 0.8, map[string]any{"optional": true})
+	e("web.site", "desktop.web-browser", RelRequires, 0.9, map[string]any{"optional": true, "note": "a site is opened in a browser"})
+	e("web.site", "act.open", RelAffords, 0.9, nil)
+	e("web.site", "browser.tab", RelExpect, 0.7, map[string]any{"after": []string{"act.open"}, "minMs": 200, "maxMs": 15000, "spatial": "content-changed", "note": "the browser shows the site in its tab"})
+	e("desktop.web-browser", "web.site", RelShows, 0.9, nil)
+	e("browser.url-bar", "web.site", RelShows, 0.7, nil)
+	// The way to open a site: the browser's own command with the address
+	// ("firefox https://kernel.org", "xdg-open https://kernel.org"). A
+	// browser that is already running opens the address in its window.
+	e("act.open", "act.run", RelMeans, 0.65, map[string]any{"scope": "web.site", "host": true, "command": true, "note": "open the site's address in the browser"})
+	e("web.site", "command", RelDoneBy, 0.8, map[string]any{"cmd": "{browser} {url}"})
 
 	addc("net.scheme", "URL scheme", "the first part of a URL: https, http, file, about, chrome…", KindAbstract,
 		aliases("url scheme", "uri scheme", "protocol scheme", "scheme of a url"))

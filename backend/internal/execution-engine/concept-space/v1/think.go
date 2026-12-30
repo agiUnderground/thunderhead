@@ -1613,12 +1613,8 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 			return r.installProgram(ctx, &subRes, sub)
 		}
 	}
-	cmds := r.commandsFor(&Resolution{ConceptID: actOn, ActOn: actOn, ActionID: "act.install", ConceptName: res.ConceptName}, Plan{Command: true})
-	var notes []string
-	for _, raw := range cmds {
-		if !strings.Contains(raw, "{installer}") {
-			continue // ways to start it, not to install it
-		}
+	ways, notes := r.installWays(actOn, res)
+	for _, raw := range ways {
 		cmd, err := r.fillCommand(res, raw)
 		if err != nil {
 			notes = append(notes, err.Error())
@@ -1657,6 +1653,104 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		notes = append(notes, "no way to install it is known for this computer")
 	}
 	return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", res.ConceptName, strings.Join(notes, "; ")))
+}
+
+// installWays lists the ways that install a program: the package manager's
+// packages and the program's own release archive, in the order the concept
+// space ranks them. The distribution's own package of a program that is
+// distributed as a snap (Ubuntu's firefox) is only a wrapper: apt installs
+// the snap and provides no program of its own, and the archive install that
+// would follow is what really puts the program on the computer. The package
+// manager is not sent to install the wrapper at all — one install path, the
+// program's own archive.
+func (r *Runner) installWays(actOn string, res *Resolution) (ways []string, notes []string) {
+	cmds := r.commandsFor(&Resolution{ConceptID: actOn, ActOn: actOn, ActionID: "act.install", ConceptName: res.ConceptName}, Plan{Command: true})
+	var installs []string
+	for _, raw := range cmds {
+		if strings.Contains(raw, "{installer}") {
+			installs = append(installs, raw)
+		}
+	}
+	ways, skipped := filterSnapStubInstalls(installs, launchPackage(r, actOn), snapStubPackage)
+	for _, raw := range skipped {
+		msg := fmt.Sprintf("the distribution's package (\"%s\") is only a snap wrapper: skipped — the program's own archive installs it", raw)
+		r.event("plan", actOn, "", msg)
+		r.s.Memory().RecordEvent("plan", actOn, res.ConceptName, msg, 0)
+		notes = append(notes, "the distribution's package is only a snap wrapper")
+	}
+	return ways, notes
+}
+
+// filterSnapStubInstalls leaves out the package manager's install of a
+// program's distribution package when that package is only a snap wrapper
+// (isStub reports it): installing the wrapper is wasted work — in a container
+// no snapd runs — and the program's own release archive is the install.
+func filterSnapStubInstalls(ways []string, pkg string, isStub func(string) bool) (kept, skipped []string) {
+	for _, w := range ways {
+		if pkg != "" && isStub != nil && installCommandForPackage(w) && isStub(pkg) {
+			skipped = append(skipped, w)
+			continue
+		}
+		kept = append(kept, w)
+	}
+	return kept, skipped
+}
+
+// installCommandForPackage reports whether an install way is the package
+// manager installing the program's own package by name ("{installer} install
+// -y {name}") — as opposed to the program's own release archive, which names
+// its download and unpack steps instead.
+func installCommandForPackage(raw string) bool {
+	return strings.Contains(raw, "{installer}") && strings.Contains(raw, "{name}")
+}
+
+// snapStubPackage reports whether the distribution's package named pkg is
+// only a wrapper that installs a snap: Ubuntu's "firefox" package is a
+// transitional package that installs the Firefox snap (it Pre-Depends on
+// snapd, its version is 1:1snap1-…, its description says it installs the
+// snap) and provides no program of its own. In a container no snapd runs, so
+// installing the package with apt is wasted work that is immediately
+// followed by installing the program's own release archive.
+func snapStubPackage(pkg string) bool {
+	if pkg == "" || !toolAvailable("apt-cache") {
+		return false
+	}
+	out, err := exec.Command("apt-cache", "show", pkg).Output()
+	if err != nil || len(out) == 0 {
+		return false
+	}
+	return aptShowIsSnapStub(string(out))
+}
+
+// aptShowIsSnapStub reads `apt-cache show` output for a package and reports
+// whether it is a snap wrapper: it depends on snapd (Pre-Depends/Depends), its
+// version carries "snap" (1:1snap1-0ubuntu2), or its description says it
+// installs a snap.
+func aptShowIsSnapStub(show string) bool {
+	for _, para := range strings.Split(show, "\n\n") {
+		low := strings.ToLower(para)
+		if !strings.Contains(low, "package:") {
+			continue
+		}
+		for _, line := range strings.Split(low, "\n") {
+			line = strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(line, "pre-depends:"), strings.HasPrefix(line, "depends:"):
+				if strings.Contains(line, "snapd") {
+					return true
+				}
+			case strings.HasPrefix(line, "version:"):
+				if strings.Contains(line, "snap") {
+					return true
+				}
+			case strings.HasPrefix(line, "description"):
+				if strings.Contains(line, "snap") && (strings.Contains(line, "install") || strings.Contains(line, "transitional")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // behindTheScenes reports whether the request explicitly asks to work without
@@ -2140,4 +2234,96 @@ func (r *Runner) openMany(ctx context.Context, res *Resolution, actOn string, n 
 		return r.fail(ctx, fmt.Sprintf("opened %d of %d %s instance(s) (%d window(s) of it now)", opened, n, res.ConceptName, total))
 	}
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("opened %d %s instance(s) (%d window(s) of it were open before)", opened, res.ConceptName, before))
+}
+
+// ---- The human-observer stage of opening a program ------------------------------
+
+// keepOpenedWindow reports whether the request asked for the window a program
+// opens to stay the size it opens at: a person maximizes a window they opened
+// (a browser especially), but not when asked not to.
+func keepOpenedWindow(request string) bool {
+	l := strings.ToLower(request)
+	for _, s := range []string{
+		"without maximizing", "without maximising", "without maximizing it", "without maximising it",
+		"don't maximize", "do not maximize", "dont maximize", "don't maximis", "do not maximis", "dont maximis",
+		"no maximize", "not maximized", "not maximised", "unmaximized", "unmaximised",
+		"without fullscreen", "without full screen", "not fullscreen", "not full screen",
+		"don't fullscreen", "do not fullscreen", "don't make it fullscreen", "don't make it full screen",
+		"keep it small", "keep the window small", "leave it small", "leave the window small",
+		"keep it as it is", "keep the window as it is", "keep it as opened", "leave it as it is",
+	} {
+		if strings.Contains(l, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// maximizeOpenedWindow is the human-observer stage of opening a program: a
+// person who opens a program makes its window fill the screen so that it can
+// be used — a browser especially, whose page is read at the full width. The
+// window manager's own maximize button is pressed, as a person would click
+// it, and the window manager's state confirms the window is maximized. A
+// window that is already maximized is left alone; a request that asks for the
+// window to stay as it is ("without maximizing", "don't maximize it") is
+// obeyed; a request that asked to work behind the scenes skips the stage as
+// it skips the rest of the human-observer filter.
+func (r *Runner) maximizeOpenedWindow(ctx context.Context, res *Resolution) {
+	if r.deps.BehindTheScenes || r.deps.Actuator == nil || ctx.Err() != nil || res == nil || !r.s.graph.IsA(res.ActOn, "program") {
+		return
+	}
+	request := r.deps.Request
+	if r.deps.Context != "" {
+		request += " " + r.deps.Context
+	}
+	if keepOpenedWindow(request) {
+		r.event("judge", res.ActOn, "", "human-observer stage: the window is left as it was opened — the request asked not to maximize it")
+		return
+	}
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return
+	}
+	// The window the program just opened, as the window manager lists it.
+	var win *x11Window
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 || w.Maximized || w.Shaded {
+			continue
+		}
+		if !r.windowNamesProgram(w, res.ActOn) || r.windowExistedBefore(w) {
+			continue
+		}
+		ww := w
+		win = &ww
+		break
+	}
+	if win == nil {
+		return
+	}
+	wr := win.rect()
+	within := Rect{X0: wr.X0, Y0: wr.Y0 - 24, X1: wr.X1, Y1: wr.Y0 + 80}.Clamp(obs.W, obs.H)
+	btn := r.s.findInside(ctx, obs, "desktop.window-button.maximize", within)
+	if btn == nil {
+		r.event("explore", res.ActOn, "", fmt.Sprintf("human-observer stage: the %s window shows no maximize button; it is left the size it opened at", res.ConceptName))
+		return
+	}
+	cx, cy := btn.Rect.Center()
+	r.event("act", res.ActOn, "pixel.header-buttons", fmt.Sprintf("human-observer stage: maximize the %s window at (%d,%d), as a person would", res.ConceptName, cx, cy))
+	if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+		return
+	}
+	for i := 0; i < 12 && ctx.Err() == nil; i++ {
+		sleepCtx(ctx, 200*time.Millisecond)
+		after := r.observe(ctx, false)
+		if after == nil {
+			return
+		}
+		for _, w := range x11WindowsOf(after) {
+			if w.ID == win.ID && w.Maximized {
+				r.event("met", res.ActOn, "x11.windows", fmt.Sprintf("human-observer stage: the %s window fills the screen (maximized)", res.ConceptName))
+				return
+			}
+		}
+	}
+	r.event("missed", res.ActOn, "", "human-observer stage: the window is not reported maximized after its maximize button was clicked")
 }

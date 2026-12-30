@@ -92,6 +92,12 @@ type Space struct {
 	// rectangle"): a soft prior the visual probers consult, nil when the task
 	// described nothing visual. Atomic so probers read it without the lock.
 	hints atomic.Pointer[VisualHints]
+
+	// tasksActive counts the tasks running now (a task restores a crash page
+	// it meets itself; the idle crash watcher stays out of its way).
+	tasksActive atomic.Int32
+	crashMu     sync.Mutex
+	crashWatch  *crashWatch
 }
 
 var defaultSpace struct {
@@ -367,6 +373,7 @@ func (s *Space) RecordLLMFailure(err error) {
 // Close flushes and closes the store.
 func (s *Space) Close() error {
 	_ = s.Flush()
+	s.StopCrashWatch()
 	if sent := s.sentinel; sent != nil {
 		sent.stop()
 		s.sentinel = nil

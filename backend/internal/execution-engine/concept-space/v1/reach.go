@@ -566,6 +566,34 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		}
 		cmd = strings.ReplaceAll(cmd, "{name}", name)
 	}
+	// A website address: the domain as given and the full address (with its
+	// scheme — https when none was written: a browser opens a bare domain
+	// over the web).
+	if strings.Contains(cmd, "{url}") || strings.Contains(cmd, "{domain}") {
+		url, _ := res.Params["url"].(string)
+		domain, _ := res.Params["domain"].(string)
+		if url == "" {
+			url = domain
+		}
+		if domain == "" {
+			domain = url
+		}
+		if u := strings.TrimSpace(url); u != "" {
+			if !strings.Contains(u, "://") {
+				u = "https://" + u
+			}
+			if strings.ContainsAny(u, "\"'`$;&|<> \t") {
+				return "", fmt.Errorf("not a usable website address: %q", u)
+			}
+			cmd = strings.ReplaceAll(cmd, "{url}", u)
+		}
+		if d := strings.TrimSpace(domain); d != "" {
+			if strings.ContainsAny(d, "\"'`$;&|<> \t/") {
+				return "", fmt.Errorf("not a usable domain name: %q", d)
+			}
+			cmd = strings.ReplaceAll(cmd, "{domain}", d)
+		}
+	}
 	if value, ok := res.Params["value"].(string); ok && value != "" {
 		if c, ok := r.s.graph.Get(value); ok && c.Attributes != nil {
 			if hex, _ := c.Attributes["rgb"].(string); hex != "" {

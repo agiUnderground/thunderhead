@@ -605,6 +605,16 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		tokens = fixed
 	}
 
+	// A website address in the request names the site ("go to kernel.org",
+	// "open example.com", "download from kernel.org"): the words its address
+	// is made of are not other concepts ("kernel" in "kernel.org" is not the
+	// Linux kernel), so the domain is read before any alias is matched.
+	if domain, url, ok := siteDomainIn(text); ok {
+		if res := siteResolution(g, text, domain, url, tokens, rc); res != nil {
+			return res
+		}
+	}
+
 	// Goal first: the longest action alias phrase in the request. Knowing the
 	// action span prevents single-word action verbs ("open", "find", "scroll")
 	// from accidentally matching unrelated objects whose aliases collapse to
@@ -2076,4 +2086,87 @@ func isAlphaWord(w string) bool {
 		}
 	}
 	return true
+}
+
+// ---- Websites: domains as values --------------------------------------------
+
+// reSiteDomain matches a website address written in a request: a host name
+// with a top-level domain ("kernel.org", "www.example.com/path",
+// "https://example.com").
+var reSiteDomain = regexp.MustCompile(`(?i)(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?:/[^\s,;]*)?`)
+
+// domainFileExt are endings that look like a top-level domain but name a
+// file ("notes.md", "config.json", "image.png"): the word before them is a
+// file name, not a website address.
+var domainFileExt = map[string]bool{
+	"txt": true, "md": true, "json": true, "xml": true, "yaml": true, "yml": true, "toml": true, "ini": true, "cfg": true, "conf": true, "log": true,
+	"html": true, "htm": true, "css": true, "js": true, "ts": true, "jsx": true, "tsx": true, "go": true, "py": true, "rb": true, "rs": true,
+	"c": true, "h": true, "cpp": true, "hpp": true, "java": true, "php": true, "sh": true, "bash": true, "zsh": true,
+	"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "webp": true, "bmp": true, "ico": true,
+	"pdf": true, "doc": true, "docx": true, "xls": true, "xlsx": true, "ppt": true, "pptx": true, "odt": true, "ods": true, "odp": true, "csv": true,
+	"zip": true, "tar": true, "gz": true, "bz2": true, "xz": true, "7z": true, "rar": true, "iso": true, "deb": true, "rpm": true, "apk": true, "dmg": true, "exe": true, "msi": true,
+	"mp3": true, "wav": true, "ogg": true, "flac": true, "mp4": true, "mkv": true, "avi": true, "mov": true, "webm": true,
+}
+
+// siteDomainIn returns the first website address in the text: its host (the
+// domain, "kernel.org") and the address as written ("https://kernel.org/x").
+// A word before a file ending ("notes.md") is a file name, not a site.
+func siteDomainIn(text string) (domain, url string, ok bool) {
+	for _, loc := range reSiteDomain.FindAllStringIndex(text, -1) {
+		raw := text[loc[0]:loc[1]]
+		host := raw
+		if i := strings.Index(host, "://"); i >= 0 {
+			host = host[i+3:]
+		}
+		if i := strings.IndexAny(host, "/?#"); i >= 0 {
+			host = host[:i]
+		}
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		labels := strings.Split(host, ".")
+		if len(labels) < 2 {
+			continue
+		}
+		tld := labels[len(labels)-1]
+		if len(tld) < 2 || domainFileExt[tld] {
+			continue
+		}
+		return host, raw, true
+	}
+	return "", "", false
+}
+
+// siteResolution maps a request that names a website address to the site:
+// the domain is the object (web.site) and the action is what the request asks
+// of it — open it in the browser ("go to", "visit", "open", "browse to"), or
+// download from it. When a browser is open now the request is bound to that
+// browser (the current context): the site is opened in the browser that is
+// already there instead of starting another one.
+func siteResolution(g *Graph, text, domain, url string, tokens []string, rc ResolveContext) *Resolution {
+	c, ok := g.Get("web.site")
+	if !ok {
+		return nil
+	}
+	// The clause that names the address decides what is asked of the site:
+	// "go to kernel.org and download ..." opens the site; "download from
+	// kernel.org" downloads from it.
+	clause := text
+	for _, c := range Clauses(text) {
+		if d, _, ok := siteDomainIn(c); ok && d == domain {
+			clause = c
+			break
+		}
+	}
+	actionID, actionName, conf := "act.open", "open", 0.9
+	reason := fmt.Sprintf("website address %q", domain)
+	if a, ok := g.Get("act.download"); ok && containsAnyToken(Tokenize(clause), "download", "downloading", "fetch") {
+		actionID, actionName, conf = a.ID, a.Name, 0.85
+		reason += "; the site is where the download comes from"
+	}
+	params := map[string]any{"domain": domain, "url": url}
+	if rc.OnScreen != nil && rc.OnScreen("desktop.web-browser") {
+		params["context"] = "desktop.web-browser"
+		reason += "; in the browser open now (current context)"
+	}
+	return &Resolution{ConceptID: c.ID, ConceptName: c.Name, ActionID: actionID, ActionName: actionName, Confidence: conf,
+		Tokens: tokens, Reason: reason, Params: params, ActOn: c.ID}
 }

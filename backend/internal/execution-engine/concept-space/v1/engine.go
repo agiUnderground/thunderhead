@@ -51,6 +51,10 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	if err != nil {
 		return fmt.Errorf("open concept space: %w", err)
 	}
+	// A crashed browser tab is restored as soon as it is seen, even when no
+	// task is running: the crash watcher looks at the screen while the engine
+	// is idle (a running task restores a crash page it meets itself).
+	s.StartCrashWatch(deps.Session.CaptureScreenshot, deps.Session.WindowsJSON, HostActuator{})
 	request := strings.TrimSpace(task.Message)
 	// "undo" takes the previous task back: its actions are inverted.
 	if isUndo(request) && task.PreviousTaskID != "" {
@@ -763,6 +767,8 @@ func (r *Runner) Episode() *Episode { return r.ep }
 func (r *Runner) Run(ctx context.Context) error {
 	ep := r.ep
 	r.ctx = ctx
+	r.s.tasksActive.Add(1)
+	defer r.s.tasksActive.Add(-1)
 	if r.deps.Capture != nil && !r.deps.NoSentinel {
 		r.s.StartSentinel(r.deps.Capture, DefaultSentinelConfig())
 	}
@@ -776,6 +782,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.ep.Semantics == nil {
 		r.ep.Semantics = ParseSemantics(r.s.graph, r.deps.Request)
 	}
+	// A request that works in the browser ("go to kernel.org") is connected
+	// to the browser that is open now: the open browser is the current
+	// context the request belongs to.
+	r.bindSemanticContext(r.ep.Semantics)
 	if r.deps.Hints != nil && !r.deps.Hints.Empty() {
 		r.s.SetVisualHints(r.deps.Hints)
 	} else if r.ep.Semantics != nil && r.ep.Semantics.Visual != nil {
@@ -992,7 +1002,8 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.setPhase(PhaseObserve)
 	// A first full observation: what exists on screen decides which ways can
 	// be used (a way needing a terminal needs a terminal on screen).
-	if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
+	obs0 := r.observe(ctx, true)
+	if obs0 == nil && ctx.Err() != nil {
 		return r.cancel(ctx)
 	}
 	// A message from the user while the task runs steers it.
@@ -1001,6 +1012,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	r.unlockIfLocked(ctx)
 	r.dismissSessionDialog(ctx)
+	// A browser tab that crashed shows its crash page ("Gah. Your tab just
+	// crashed.") with a Restore This Tab button: a person restores it before
+	// going on, and so does the engine.
+	r.recoverCrashedTab(ctx, obs0)
 	// Backward-chain from target goal to current observed state: rank plans by
 	// expected utility (probability / approx cost + risk, accounting for what
 	// is already on screen and which commands are installed locally).
@@ -1089,9 +1104,13 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.bestPost = 0
 			notes = nil
 			r.subtask(2, fmt.Sprintf("Try again (round %d): observe screen and recognize %s", round+1, res.ConceptName), true, nil)
-			if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
+			obsR := r.observe(ctx, true)
+			if obsR == nil && ctx.Err() != nil {
 				return r.cancel(ctx)
 			}
+			// The screen is put back in order: a browser tab may have crashed
+			// meanwhile, and is restored before the ways are tried again.
+			r.recoverCrashedTab(ctx, obsR)
 			r.unlockIfLocked(ctx)
 		}
 		attempt := 0
@@ -1273,6 +1292,12 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.subtask(5, fmt.Sprintf("Learned from %s outcome", att.Outcome), false, nil)
 				if ok {
 					r.learnPatterns(res, plan, inst, rep, ep.Expectations)
+					// The human-observer stage of a program's opening: the
+					// window is made to fill the screen the way a person does
+					// it — unless the request asked to leave it as it is.
+					if res.ActionID == "act.open" {
+						r.maximizeOpenedWindow(ctx, res)
+					}
 					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s, %s confirmed after %s", ep.Request, r.describePlan(plan), r.expectedName(), r.actualDur()))
 				}
 				if ctx.Err() != nil {
@@ -3101,6 +3126,18 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 						}
 					}
 				}
+			}
+			// An expectation has to be something the screen can confirm: a
+			// concept with no prober at all (a response, a request — what
+			// passes between a client and a server) has no pixels of its own,
+			// so waiting for it always misses while the window the action
+			// opened is right there on screen ("open a browser" failed with
+			// "response not confirmed" although Firefox was open). Only what
+			// can be seen is awaited.
+			if state.Relation == "" && !state.Gone && state.ConceptID != "change" && state.ConceptID != "time" &&
+				len(r.s.graph.AnchorConcepts(state.ConceptID)) == 0 {
+				r.event("expect", state.ConceptID, "", fmt.Sprintf("%s is not something the screen shows (no prober): not awaited", state.ConceptName))
+				continue
 			}
 			out = append(out, state)
 		}
