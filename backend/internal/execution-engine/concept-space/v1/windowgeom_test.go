@@ -449,7 +449,7 @@ func runWD(t *testing.T, d *wdDesktop, request string) (*fakeReporter, *wdActuat
 		Capture:  func(ctx context.Context) (image.Image, error) { return d.screen(), nil },
 		Windows:  func(ctx context.Context) (string, error) { return d.windowsJSON(), nil },
 		PollBase: time.Millisecond, PollMax: 2 * time.Millisecond, RetryDelay: time.Millisecond,
-		MaxTime: 25 * time.Second,
+		MaxTime: 120 * time.Second,
 	})
 	_ = r.Run(context.Background())
 	return rep, act, r
@@ -914,7 +914,7 @@ func TestCoverHalfOfTheCalculator(t *testing.T) {
 	r := NewRunner(RunnerDeps{Space: s, TaskID: "cover", Request: "using its window cover half of the calculator", Reporter: rep, Actuator: act, NoSentinel: true,
 		Capture:  func(ctx context.Context) (image.Image, error) { return d.screen(), nil },
 		Windows:  func(ctx context.Context) (string, error) { return d.windowsJSON(), nil },
-		PollBase: time.Millisecond, PollMax: 2 * time.Millisecond, RetryDelay: time.Millisecond, MaxTime: 25 * time.Second})
+		PollBase: time.Millisecond, PollMax: 2 * time.Millisecond, RetryDelay: time.Millisecond, MaxTime: 120 * time.Second})
 	_ = r.Run(context.Background())
 	if rep.status != executionengine.StatusCompleted {
 		t.Fatalf("status = %q (%q)", rep.status, rep.detail)

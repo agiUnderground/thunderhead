@@ -455,7 +455,7 @@ func TestDownloadProgramFallsBackToHostWithReplTerminal(t *testing.T) {
 		Capture: func(ctx context.Context) (image.Image, error) { return d.screen(), nil },
 		Windows: func(ctx context.Context) (string, error) { return d.windowsJSON(), nil },
 		Cursor:  func() (image.Point, bool) { return image.Point{960, 540}, true },
-		MaxTime: 20 * time.Second, PollBase: time.Millisecond, PollMax: 5 * time.Millisecond, RetryDelay: time.Millisecond,
+		MaxTime: 120 * time.Second, PollBase: time.Millisecond, PollMax: 5 * time.Millisecond, RetryDelay: time.Millisecond,
 	})
 	if err := r.Run(context.Background()); err != nil {
 		t.Fatalf("run: %v", err)

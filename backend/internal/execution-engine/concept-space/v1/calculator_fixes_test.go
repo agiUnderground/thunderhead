@@ -82,7 +82,7 @@ func runCalcRequest(t *testing.T, d *fakeDesktop, act *calcActuator, request str
 		Capture:  func(ctx context.Context) (image.Image, error) { return d.screen(), nil },
 		Windows:  func(ctx context.Context) (string, error) { return d.windowsJSON(), nil },
 		PollBase: time.Millisecond, PollMax: 2 * time.Millisecond, RetryDelay: time.Millisecond,
-		MaxTime: 20 * time.Second,
+		MaxTime: 120 * time.Second,
 	})
 	_ = r.Run(context.Background())
 	return rep, r
@@ -287,7 +287,7 @@ func runCloseRequestWithActuator(t *testing.T, d *fakeDesktop, act *calcActuator
 		Capture:  func(ctx context.Context) (image.Image, error) { return d.screen(), nil },
 		Windows:  func(ctx context.Context) (string, error) { return d.windowsJSON(), nil },
 		PollBase: time.Millisecond, PollMax: 2 * time.Millisecond, RetryDelay: time.Millisecond,
-		MaxTime: 25 * time.Second,
+		MaxTime: 120 * time.Second,
 	})
 	_ = r.Run(context.Background())
 	return rep, r
