@@ -113,7 +113,12 @@ beforeAll(() => {
         return jsonResponse({ disposableContainers: false });
       }
       if (url.includes('/execution-state')) {
-        return jsonResponse({ tasks: [] });
+        const host = new URL(url).hostname;
+        const tasks = workspaces
+          .flatMap((ws) => ws.tasks)
+          .filter((task) => task.sessionIp === host)
+          .map((task) => ({ ...task }));
+        return jsonResponse({ tasks });
       }
       if (url.includes('/task-cancel')) {
         const taskId = new URL(url).searchParams.get('taskId') || '';
