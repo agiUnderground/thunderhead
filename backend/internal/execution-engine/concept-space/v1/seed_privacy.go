@@ -10,11 +10,16 @@ package conceptspace
 // background", "without a terminal") skips the visible way.
 
 // firefoxPrivacyPolicies is Firefox's own policy file: the telemetry, studies,
-// sponsored content, new-tab widgets and AI features turned off and locked,
-// DuckDuckGo the search engine, and "restore previous session" on startup. The policies named
-// first are the documented ones; the rest are prefs set through the
-// Preferences policy (the telemetry prefs that Firefox refuses for stability
-// reasons are left to DisableTelemetry, which covers them).
+// crash-report submission, sponsored content, new-tab widgets and AI features
+// turned off and locked, DuckDuckGo the search engine, and "restore previous
+// session" on startup. The policies named first are the documented ones; the
+// rest are prefs set through the Preferences policy (the telemetry prefs that
+// Firefox refuses for stability reasons are left to DisableTelemetry, which
+// covers them). Crash reports have a documented CrashReportsSubmit policy,
+// but it exists only in Firefox Enterprise (154+): in the Firefox release
+// tree that is installed here an unknown policy is a policy error, so the
+// prefs it would set — plus the hang, on-demand and SSL error report
+// switches — are set directly.
 const firefoxPrivacyPolicies = `{"policies":{` +
 	`"DisableTelemetry":true,` +
 	`"DisableFirefoxStudies":true,` +
@@ -45,6 +50,15 @@ const firefoxPrivacyPolicies = `{"policies":{` +
 	`"browser.tabs.groups.smart.enabled":{"Value":false,"Status":"locked"},` +
 	`"browser.shopping.experience2023.enabled":{"Value":false,"Status":"locked"},` +
 	`"datareporting.policy.dataSubmissionEnabled":{"Value":false,"Status":"locked"},` +
+	`"browser.crashReports.unsubmittedCheck.enabled":{"Value":false,"Status":"locked"},` +
+	`"browser.crashReports.unsubmittedCheck.autoSubmit2":{"Value":false,"Status":"locked"},` +
+	`"browser.crashReports.requestedNeverShowAgain":{"Value":true,"Status":"locked"},` +
+	`"browser.crashReports.onDemand":{"Value":false,"Status":"locked"},` +
+	`"browser.tabs.crashReporting.sendReport":{"Value":false,"Status":"locked"},` +
+	`"browser.tabs.crashReporting.includeURL":{"Value":false,"Status":"locked"},` +
+	`"dom.ipc.reportProcessHangs":{"Value":false,"Status":"locked"},` +
+	`"dom.reporting.crash.enabled":{"Value":false,"Status":"locked"},` +
+	`"security.ssl.errorReporting.enabled":{"Value":false,"Status":"locked"},` +
 	`"browser.ping-centre.telemetry":{"Value":false,"Status":"locked"},` +
 	`"browser.discovery.enabled":{"Value":false,"Status":"locked"},` +
 	`"browser.send_pings":{"Value":false,"Status":"locked"},` +
@@ -183,6 +197,6 @@ func seedPrivacy(g *Graph) {
 		"action":  "act.protect-privacy",
 		"cmd":     firefoxPrivacyCmd,
 		"content": firefoxPrivacyPolicies,
-		"note":    "write Firefox's policy file: telemetry, studies, sponsored content, new-tab widgets and AI features off and locked, DuckDuckGo the search engine, and restore the previous tabs and windows on startup",
+		"note":    "write Firefox's policy file: telemetry, studies, crash reports, sponsored content, new-tab widgets and AI features off and locked, DuckDuckGo the search engine, and restore the previous tabs and windows on startup",
 	})
 }
