@@ -5,6 +5,7 @@ import (
 
 	"encoding/json"
 	"fmt"
+	"image"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -34,6 +35,39 @@ func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) b
 		thing := res.ConceptID
 		if thing == "display" {
 			return false
+		}
+		// A program is open when the window manager lists one of its windows
+		// on screen — its title, class or instance names it, or names a kind
+		// of it — whatever the pixels make of its parts: a calculator's (or
+		// another small utility's) window need not look like its taught
+		// parts, and the same program can be named by a twin concept
+		// (app.calculator / desktop.calculator). The window manager's word is
+		// exact and cheap to ask, so it is asked before any pixel look; asking
+		// it late (only after recognizing the program by its pixels) let a
+		// second "open calculator" start another instance every time.
+		if r.s.graph.IsA(thing, "program") && thing != "program" {
+			obs := r.observe(ctx, true)
+			if obs == nil {
+				return false
+			}
+			open := 0
+			for _, w := range x11WindowsOf(obs) {
+				if !w.app() || w.Minimized {
+					continue
+				}
+				if r.windowNamesProgram(w, thing) {
+					open++
+					continue
+				}
+				if named := programNamedBy(r.s.graph, w); named != "" && (named == thing || r.s.graph.IsA(named, thing)) {
+					open++
+				}
+			}
+			if open == 0 {
+				return false
+			}
+			r.event("judge", thing, "x11.windows", fmt.Sprintf("%s is on screen already (%d window(s))", res.ConceptName, open))
+			return true
 		}
 		inst := r.recognize(ctx, thing)
 		if inst == nil {
@@ -393,17 +427,34 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			break
 		}
 		// One thing once: a window seen as a window and as a dialog is one.
+		// Two windows the window manager lists with different ids are two
+		// windows however exactly they lie on one another (instances of one
+		// program opened at the same place): they are never folded into one.
+		// The window manager's own record of it is preferred over a pixel
+		// guess (it carries the id and the whole frame).
+		isX11 := func(i *Instance) bool { return i != nil && i.Anchor != nil && i.Anchor.ProberID == "x11.windows" }
 		var uniq []*Instance
 		for _, t := range targets {
-			dup := false
-			for _, u := range uniq {
+			dup := -1
+			tid := x11WindowIDOf(t)
+			for i, u := range uniq {
+				uid := x11WindowIDOf(u)
+				if tid != 0 && uid != 0 {
+					if tid == uid {
+						dup = i
+						break
+					}
+					continue
+				}
 				if u.Rect.IoU(t.Rect) >= 0.5 || u.Rect.ContainsRect(t.Rect) || t.Rect.ContainsRect(u.Rect) {
-					dup = true
+					dup = i
 					break
 				}
 			}
-			if !dup {
+			if dup < 0 {
 				uniq = append(uniq, t)
+			} else if isX11(t) && !isX11(uniq[dup]) {
+				uniq[dup] = t
 			}
 		}
 		targets = uniq
@@ -432,14 +483,36 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 			ways := r.s.Plans(goal, t.ConceptID)
 			done := false
+			coveredByOther := false
 			if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" && !minimize {
+				selfID, _ := t.Anchor.Details["id"].(uint32)
+				all := x11WindowsOf(obs)
+				// Stacked instances of one program lie at the same place: a
+				// click at the close button closes whichever is on top, so
+				// the window manager closes this one by its id — exactly
+				// this window and no other.
+				if stackedX11Window(t.Rect, all, selfID) && r.deps.Actuator != nil {
+					if w, found := x11WindowByID(all, selfID); found {
+						r.event("act", t.ConceptID, "x11.windows", fmt.Sprintf("%s at (%d,%d): closing it by its window id 0x%x through the window manager (other windows lie at the same place)", t.ConceptName, t.Rect.X0, t.Rect.Y0, selfID))
+						gone, left := r.closeMinimized(ctx, []x11Window{w})
+						if gone > 0 && len(left) == 0 {
+							closed++
+							report = append(report, fmt.Sprintf("%s at (%d,%d) closed through the window manager (by id 0x%x)", t.ConceptName, t.Rect.X0, t.Rect.Y0, selfID))
+							done = true
+						} else {
+							report = append(report, fmt.Sprintf("%s at (%d,%d) could not be closed through the window manager (id 0x%x)", t.ConceptName, t.Rect.X0, t.Rect.Y0, selfID))
+						}
+					}
+				}
 				// A window exactly as the window manager lists it: a click on
 				// its close button would need the pixels to find it under the
 				// windows above; a point of it that no other listed window
 				// covers focuses it, and Alt+F4 closes the focused window.
-				selfID, _ := t.Anchor.Details["id"].(uint32)
-				px, py, uncovered := uncoveredPoint(t.Rect, x11WindowsOf(obs), selfID)
-				if uncovered && count == 1 && where != "" {
+				px, py, uncovered := uncoveredPoint(t.Rect, all, selfID)
+				onScreen := t.Rect.Intersection(Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H})
+				if done {
+					// closed above through the window manager by its id
+				} else if uncovered && count == 1 && where != "" && onScreen.Area()*10 >= t.Rect.Area()*6 {
 					r.event("act", t.ConceptID, "x11.windows", fmt.Sprintf("focus the window at (%d,%d) — a point no other window covers — and close it with Alt+F4", px, py))
 					_ = r.deps.Actuator.Click(ctx, px, py)
 					sleepCtx(ctx, 150*time.Millisecond)
@@ -453,17 +526,24 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						report = append(report, fmt.Sprintf("%s at (%d,%d) closed (focused where uncovered, Alt+F4)", t.ConceptName, t.Rect.X0, t.Rect.Y0))
 						done = true
 					}
-				} else if !uncovered {
-					// The named window is wholly under another: nothing else is
-					// closed in its place (its own buttons are under there too).
-					report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
-					break
+				} else if !uncovered && onScreen.Area()*10 >= t.Rect.Area()*6 {
+					if count == 1 && where != "" {
+						// The named window is wholly under another: nothing else is
+						// closed in its place (its own buttons are under there too).
+						report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+						break
+					}
+					// "close all": a covered window is still open — it is closed
+					// through the window manager by its id below, without a
+					// click that would land on the window covering it.
+					coveredByOther = true
 				}
-				// Otherwise (a window not named by its place): its own controls —
-				// the ways below.
+				// Otherwise (a window not named by its place, or one mostly off
+				// screen): its own controls — the ways below, then focus/Alt+F4
+				// and the window manager's own close.
 			}
 			for _, way := range ways {
-				if done {
+				if done || coveredByOther {
 					break // already closed above (Alt+F4 on the focused window): one thing once
 				}
 				// Keys go to whatever has focus: with several things open, a
@@ -483,27 +563,43 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 				_ = att
 			}
-			// Fallback for a headerless/CSD window whose close button wasn't found:
-			// click inside the window's top bar to focus it, then send Alt+F4.
-			if !done && !minimize && t.ConceptID == CWindow && r.deps.Actuator != nil && r.windowFocused(ctx, t.Rect) {
-				fx := t.Rect.X0 + max(20, t.Rect.W()/3)
-				fy := t.Rect.Y0 + min(14, max(4, t.Rect.H()/10))
-				_ = r.deps.Actuator.Click(ctx, fx, fy)
-				sleepCtx(ctx, 120*time.Millisecond)
-				if !r.windowFocused(ctx, t.Rect) {
-					// Alt+F4 goes to whatever has focus: with the target not
-					// focused it would close another window — or, on an empty
-					// desktop, open the session's log out dialog.
-					report = append(report, fmt.Sprintf("%s at (%d,%d) could not be focused for Alt+F4; skipped", t.ConceptName, t.Rect.X0, t.Rect.Y0))
-					break
+			// Fallback for a window whose close button was not found (an
+			// unfocused window whose controls are not drawn, a window mostly
+			// or wholly off screen, a headerless/CSD window): click a safe
+			// point of its frame to focus it (an unfocused window cannot be
+			// closed by a key until it has the focus), verify the focus went
+			// there, send Alt+F4; and when it cannot be focused or is off the
+			// screen, close it through the window manager by its id — the
+			// window manager knows every window it lists.
+			if !done && !minimize && (t.ConceptID == CWindow || t.ConceptID == "desktop.dialog") && r.deps.Actuator != nil {
+				var wid uint32
+				if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" {
+					wid, _ = t.Anchor.Details["id"].(uint32)
 				}
-				keyWay := Plan{Goal: goal, Primitive: "act.key", Params: map[string]any{"key": "alt+f4"}, P: 0.5, Scope: CWindow}
-				r.plan = keyWay
-				ok, _ := r.actAndVerify(ctx, &Resolution{ConceptID: t.ConceptID, ConceptName: t.ConceptName, ActionID: goal, ActionName: shortName(goal), ActOn: t.ConceptID, Params: map[string]any{}}, keyWay, t, 0)
-				if ok {
-					closed++
-					report = append(report, fmt.Sprintf("%s at (%d,%d) closed via focus+Alt+F4", t.ConceptName, t.Rect.X0, t.Rect.Y0))
-					done = true
+				if wid == 0 && obs != nil {
+					if w := r.x11WindowFor(obs, t); w != nil {
+						wid = w.ID
+					}
+				}
+				if pt, ok := r.safeFocusPoint(t.Rect); ok && !coveredByOther {
+					_ = r.deps.Actuator.Click(ctx, pt.X, pt.Y)
+					sleepCtx(ctx, 150*time.Millisecond)
+					if r.windowFocused(ctx, t.Rect) {
+						keyWay := Plan{Goal: goal, Primitive: "act.key", Params: map[string]any{"key": "alt+f4"}, P: 0.5, Scope: CWindow}
+						r.plan = keyWay
+						if ok, _ := r.actAndVerify(ctx, &Resolution{ConceptID: t.ConceptID, ConceptName: t.ConceptName, ActionID: goal, ActionName: shortName(goal), ActOn: t.ConceptID, Params: map[string]any{}}, keyWay, t, 0); ok {
+							closed++
+							report = append(report, fmt.Sprintf("%s at (%d,%d) closed via focus+Alt+F4", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+							done = true
+						}
+					}
+				}
+				if !done && wid != 0 {
+					if r.closeWindowByID(ctx, wid) {
+						closed++
+						report = append(report, fmt.Sprintf("%s at (%d,%d) closed through the window manager (id %d)", t.ConceptName, t.Rect.X0, t.Rect.Y0, wid))
+						done = true
+					}
 				}
 			}
 			if !done {
@@ -627,6 +723,25 @@ func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
 	return false
 }
 
+// programWindowCountNow counts the windows of the program (or of its kind)
+// the window manager lists on screen now, after one more look.
+func (r *Runner) programWindowCountNow(ctx context.Context, conceptID string) int {
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return 0
+	}
+	n := 0
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if r.windowNamesProgram(w, conceptID) {
+			n++
+		}
+	}
+	return n
+}
+
 // visibleProgramWindows are the program's windows on screen (not minimized).
 func (r *Runner) visibleProgramWindows(obs *Observation, conceptID string) []x11Window {
 	var out []x11Window
@@ -727,8 +842,41 @@ func (r *Runner) programInstances(ctx context.Context, obs *Observation, concept
 		return nil
 	}
 	ev := r.s.NewEvaluator(obs)
+	if conceptID == CWindow {
+		out := ev.Evaluate(ctx, CWindow, maxAnchors)
+		// Every application window the window manager lists is a window with
+		// its whole frame (also the one the pixels cannot make out): it stands
+		// beside what the pixels proposed.
+		seen := map[uint32]bool{}
+		for _, w := range x11WindowsOf(obs) {
+			if !w.app() || w.Minimized || w.Width <= 20 || w.Height <= 20 || seen[w.ID] {
+				continue
+			}
+			seen[w.ID] = true
+			out = append(out, x11Instance(w))
+		}
+		return out
+	}
 	if isProgramConcept(r.s.graph, conceptID) {
-		return ev.EvaluateDirect(ctx, conceptID, maxAnchors)
+		out := ev.EvaluateDirect(ctx, conceptID, maxAnchors)
+		// The window manager lists the program's windows with the window's
+		// whole frame. An instance recognized from a word on it (its title
+		// text, a menu line, a taskbar label) is only a fragment of that
+		// window: what moves, resizes or tiles a window must act on the
+		// window itself, so the window manager's window stands beside it.
+		name := conceptID
+		if c, ok := r.s.graph.Get(conceptID); ok && c.Name != "" {
+			name = c.Name
+		}
+		seen := map[uint32]bool{}
+		for _, w := range r.x11ProgramWindows(obs, conceptID) {
+			if w.Minimized || w.Width <= 0 || w.Height <= 0 || seen[w.ID] {
+				continue
+			}
+			seen[w.ID] = true
+			out = append(out, x11ProgramInstance(w, conceptID, name))
+		}
+		return out
 	}
 	return ev.Evaluate(ctx, conceptID, maxAnchors)
 }
@@ -845,7 +993,7 @@ func (r *Runner) closeMinimized(ctx context.Context, ws []x11Window) (int, []x11
 			continue
 		}
 		ids[w.ID] = true
-		r.event("act", "", "x11.windows", fmt.Sprintf("close the minimized window %q (id %d) through the window manager", w.Title, w.ID))
+		r.event("act", "", "x11.windows", fmt.Sprintf("close the window %q (id %d) through the window manager", w.Title, w.ID))
 		cmd := fmt.Sprintf("wmctrl -i -c 0x%x 2>/dev/null || xdotool windowclose %d", w.ID, w.ID)
 		_ = r.deps.Actuator.RunSync(ctx, cmd)
 	}
@@ -1598,21 +1746,153 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 	now := time.Now()
 	formatted := now.Format("15:04:05 MST (Mon, 02 Jan 2006)")
 	r.s.Memory().SetFact("current.time", "de.panel-clock", formatted, 1.0, "probe", 15*time.Second)
+	report := func() error {
+		r.event("met", "de.panel-clock", "env.clock", "current time: "+formatted)
+		r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted, 0)
+		return r.finish("completed", fmt.Sprintf("current time: %s", formatted))
+	}
+	// "show time" / "what time is it": the time is the answer — nothing is
+	// clicked. "open clock" (and "show time on the panel") opens the panel
+	// clock's popup; "open clock" must actually open it or fail honestly.
+	openPopup := res.ActionID != "act.ask" && (res.ConceptID == "de.panel-clock" || (res.ConceptID == "fn.show-time" && containsAnyToken(res.Tokens, "panel", "clock")))
+	if !openPopup {
+		return report()
+	}
+	strict := res.ConceptID == "de.panel-clock"
+	r.setPhase(PhaseObserve)
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		if ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+		if strict {
+			return r.fail(ctx, "open clock did not succeed: the screen could not be captured")
+		}
+		return report()
+	}
+	clk := r.recognize(ctx, "de.panel-clock")
+	if clk == nil || r.deps.Actuator == nil {
+		if strict {
+			return r.fail(ctx, "open clock did not succeed: the panel clock could not be confirmed on the panel (no panel item reads a clock time)")
+		}
+		r.event("judge", "de.panel-clock", "", "the panel clock could not be confirmed; the time is reported without clicking")
+		return report()
+	}
+	menusBefore := menuRectsOf(obs)
+	winsBefore := map[uint32]bool{}
+	for _, w := range x11WindowsOf(obs) {
+		winsBefore[w.ID] = true
+	}
+	screen := obsRectSize(r)
+	cx, cy := clk.Rect.Center()
+	r.setPhase(PhaseAct)
+	_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
+	sleepCtx(ctx, 100*time.Millisecond)
+	if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+		if strict {
+			return r.fail(ctx, fmt.Sprintf("open clock did not succeed: the panel clock at (%d,%d) could not be clicked: %v", cx, cy, err))
+		}
+		r.event("judge", "de.panel-clock", "", fmt.Sprintf("the panel clock at (%d,%d) could not be clicked: %v", cx, cy, err))
+		return report()
+	}
+	r.event("act", "de.panel-clock", "pixel.panel-clock", fmt.Sprintf("clicked panel clock at (%d,%d)", cx, cy))
+	r.s.Memory().RecordAction("de.panel-clock", "clock", fmt.Sprintf("click panel clock at (%d,%d)", cx, cy))
+	r.ep.Attempts = append(r.ep.Attempts, Attempt{Index: 1, Rect: clk.Rect, ActionID: "act.click", At: time.Now(), PlanEdge: "human:panel-clock", Goal: "act.open", ConceptID: "de.panel-clock"})
 
-	if obs := r.observe(ctx, true); obs != nil && r.deps.Actuator != nil {
-		if clk := r.recognize(ctx, "de.panel-clock"); clk != nil {
-			cx, cy := clk.Rect.Center()
-			r.s.Memory().RecordAction("de.panel-clock", "clock", fmt.Sprintf("click panel clock at (%d,%d)", cx, cy))
-			if err := r.deps.Actuator.Click(ctx, cx, cy); err == nil {
-				r.event("act", "de.panel-clock", "pixel.panel-clock", fmt.Sprintf("clicked panel clock at (%d,%d)", cx, cy))
-				r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted, 0)
-				return r.finish("completed", fmt.Sprintf("current time: %s (opened panel clock at %d,%d)", formatted, cx, cy))
+	exp := &ExpectationState{ConceptID: "desktop.popup", ConceptName: "clock popup", Relation: "clock-popup", MinMs: 150, MaxMs: 2500, Status: "waiting"}
+	r.ep.Expectations = []*ExpectationState{exp}
+	r.event("expect", "desktop.popup", "", "the clock's popup/calendar opens near the clock in 0.2–2.5s", exp.MinMs, exp.MaxMs, 0)
+	r.setPhase(PhaseVerify)
+	r.subtask(4, "Verify the clock popup opened (not a menu)", true, nil)
+	actStart := time.Now()
+	deadline := actStart.Add(2500 * time.Millisecond)
+	// The area around the clock where its popup opens: above a bottom panel,
+	// below a top one.
+	area := Rect{X0: max(0, clk.Rect.X0-360), X1: min(screen.X1, clk.Rect.X1+360)}
+	if cy < screen.H()/2 {
+		area.Y0, area.Y1 = clk.Rect.Y0-4, min(screen.Y1, clk.Rect.Y1+520)
+	} else {
+		area.Y0, area.Y1 = max(0, clk.Rect.Y0-520), min(screen.Y1, clk.Rect.Y1+4)
+	}
+	for ctx.Err() == nil {
+		sleepCtx(ctx, 200*time.Millisecond)
+		o := r.observe(ctx, true)
+		if o == nil {
+			break
+		}
+		// A new window near the clock / a small dialog (a calendar window).
+		for _, w := range x11WindowsOf(o) {
+			if !w.app() || w.Minimized || w.Title == "" || winsBefore[w.ID] || w.Width < 60 || w.Height < 40 {
+				continue
 			}
+			wr := w.rect()
+			if r.windowNamesProgram(w, "de.appfinder") || programNamedBy(r.s.graph, w) == "de.appfinder" {
+				continue // the application finder is not the clock
+			}
+			if !wr.Overlaps(area) && (wr.W() > screen.W()*3/4 || wr.H() > screen.H()*3/4) {
+				continue // a full-size window opened elsewhere is not the clock popup
+			}
+			exp.Status = "met"
+			exp.ActualMs = time.Since(actStart).Milliseconds()
+			exp.Posterior = 0.9
+			r.event("met", "desktop.popup", "x11.windows", fmt.Sprintf("the clock's popup window opened: %q", w.Title), exp.MinMs, exp.MaxMs, exp.ActualMs)
+			r.subtask(4, fmt.Sprintf("Clock popup opened (%q)", w.Title), false, nil)
+			r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted+"; popup "+w.Title, exp.ActualMs)
+			return r.finish("completed", fmt.Sprintf("current time: %s (opened the panel clock popup %q at %d,%d)", formatted, w.Title, cx, cy))
+		}
+		// A menu-like surface near the clock is the clock's popup (a panel
+		// applet's popup is a menu-shaped surface).
+		menusNow := menuRectsOf(o)
+		for _, m := range menusNow {
+			if overlapsAny(m, menusBefore) {
+				continue // a menu that was already open
+			}
+			if m.Overlaps(area) || m.Overlaps(clk.Rect) {
+				exp.Status = "met"
+				exp.ActualMs = time.Since(actStart).Milliseconds()
+				exp.Posterior = 0.85
+				r.event("met", "desktop.popup", "pixel.menu", fmt.Sprintf("the clock popup opened next to the clock at %v", m), exp.MinMs, exp.MaxMs, exp.ActualMs)
+				r.subtask(4, "Clock popup opened next to the clock", false, nil)
+				r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted+"; popup at the clock", exp.ActualMs)
+				return r.finish("completed", fmt.Sprintf("current time: %s (opened the panel clock popup at %d,%d)", formatted, cx, cy))
+			}
+			// A menu that opened somewhere else (the applications menu at the
+			// other end of the panel): the click hit the wrong panel item.
+			r.event("judge", "de.panel-clock", "", fmt.Sprintf("the click at (%d,%d) opened a menu at %v, not the clock popup", cx, cy, m))
+			_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+			sleepCtx(ctx, 200*time.Millisecond)
+			exp.Status = "missed"
+			if strict {
+				return r.fail(ctx, fmt.Sprintf("open clock did not succeed: the click at (%d,%d) opened a menu, not the clock popup — the panel clock was not where it was clicked", cx, cy))
+			}
+			r.event("judge", "de.panel-clock", "", "the click opened a menu, not the clock popup; the clock popup is not opened")
+			return report()
+		}
+		// A client-side popup drawn by the panel over the wallpaper: the
+		// pixels around the clock changed substantially.
+		if regionChanged(o, obs, area) {
+			exp.Status = "met"
+			exp.ActualMs = time.Since(actStart).Milliseconds()
+			exp.Posterior = 0.8
+			r.event("met", "desktop.popup", "pixel.verify", fmt.Sprintf("a popup was drawn next to the panel clock at (%d,%d)", cx, cy), exp.MinMs, exp.MaxMs, exp.ActualMs)
+			r.subtask(4, "Clock popup drawn next to the clock", false, nil)
+			r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted+"; popup drawn at the clock", exp.ActualMs)
+			return r.finish("completed", fmt.Sprintf("current time: %s (opened the panel clock popup at %d,%d)", formatted, cx, cy))
+		}
+		if time.Now().After(deadline) {
+			break
 		}
 	}
-	r.event("met", "de.panel-clock", "env.clock", "current time: "+formatted)
-	r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted, 0)
-	return r.finish("completed", fmt.Sprintf("current time: %s", formatted))
+	if ctx.Err() != nil {
+		return r.cancel(ctx)
+	}
+	exp.Status = "missed"
+	exp.ActualMs = time.Since(actStart).Milliseconds()
+	r.event("missed", "desktop.popup", "", fmt.Sprintf("no clock popup appeared after clicking (%d,%d)", cx, cy), exp.MinMs, exp.MaxMs, exp.ActualMs)
+	if strict {
+		return r.fail(ctx, fmt.Sprintf("open clock did not succeed: clicking the panel clock at (%d,%d) opened no clock popup", cx, cy))
+	}
+	return report()
 }
 
 // reconcileWithX11 splits pixel window targets that span several of the
@@ -1627,7 +1907,11 @@ func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Re
 	}
 	var apps []x11Window
 	for _, w := range xw {
-		if !w.app() || w.Minimized || w.Width <= 100 || w.Height <= 60 || w.Title == "" {
+		// Every application window the window manager lists is a window —
+		// including one mostly or wholly off screen (only its header, or
+		// nothing, visible) and one the pixels cannot make out (unfocused,
+		// different colors): the window manager's list is the ground truth.
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 || w.Title == "" {
 			continue
 		}
 		if programID != "" && !r.windowNamesProgram(w, programID) {
@@ -1641,6 +1925,18 @@ func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Re
 	covered := map[int]bool{}
 	var out []*Instance
 	for _, t := range targets {
+		// A window the window manager already listed is itself exactly that
+		// window: it is not split or replaced by the windows that happen to
+		// lie at the same place (stacked instances of one program).
+		if id := x11WindowIDOf(t); id != 0 {
+			out = append(out, t)
+			for i, w := range apps {
+				if w.ID == id {
+					covered[i] = true
+				}
+			}
+			continue
+		}
 		inside := []int{}
 		for i, w := range apps {
 			wr := w.rect()
@@ -1657,6 +1953,15 @@ func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Re
 				out = append(out, x11Instance(apps[i]))
 				covered[i] = true
 			}
+			continue
+		}
+		if len(inside) == 1 && t.ConceptID != CWindow && t.ConceptID != "desktop.dialog" {
+			// A pixel guess (a "menu" read over an application window's text
+			// lines, a dialog-shaped patch) that lies on an application window
+			// is that window: the window manager's record of it is what is
+			// acted on and closed (it carries the id), not the guess.
+			out = append(out, x11Instance(apps[inside[0]]))
+			covered[inside[0]] = true
 			continue
 		}
 		out = append(out, t)
@@ -1678,7 +1983,47 @@ func x11Instance(w x11Window) *Instance {
 	_ = c
 	return &Instance{ID: "x11-" + strconv.Itoa(int(w.ID)), ConceptID: CWindow, ConceptName: "window", Rect: w.rect(), Prior: 1, Posterior: 0.9,
 		Identified: true, EvaluatedAt: time.Now(), Anchor: &Evidence{ID: "x11-" + strconv.Itoa(int(w.ID)), ConceptID: CWindow, ProberID: "x11.windows", Conf: 0.9, Rect: w.rect(), At: time.Now(),
-			Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "id": w.ID}}}
+			Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "id": w.ID, "active": w.Active}}}
+}
+
+// x11WindowIDOf returns the window manager's id of an instance the window
+// manager listed (0 for an instance found only by the pixels).
+func x11WindowIDOf(inst *Instance) uint32 {
+	if inst == nil || inst.Anchor == nil || inst.Anchor.ProberID != "x11.windows" {
+		return 0
+	}
+	id, _ := inst.Anchor.Details["id"].(uint32)
+	return id
+}
+
+// x11WindowByID finds a window of the window manager's list by its id.
+func x11WindowByID(ws []x11Window, id uint32) (x11Window, bool) {
+	for _, w := range ws {
+		if w.ID == id {
+			return w, true
+		}
+	}
+	return x11Window{}, false
+}
+
+// stackedX11Window reports whether another listed application window lies
+// at (mostly over) the same place as r: windows of one program opened at
+// the same spot lie exactly on one another, and a click at r's close button
+// closes whichever of them is on top, not the one meant. Such a window is
+// closed through the window manager by its id instead.
+func stackedX11Window(r Rect, all []x11Window, self uint32) bool {
+	if r.Empty() || self == 0 {
+		return false
+	}
+	for _, w := range all {
+		if w.ID == self || w.Minimized || !w.app() || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if w.rect().IoU(r) >= 0.5 {
+			return true
+		}
+	}
+	return false
 }
 
 // uncoveredPoint is a point of a window that no other listed window covers
@@ -1739,6 +2084,62 @@ func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
 	}
 	for _, w := range x11WindowsOf(obs) {
 		if w.Active && w.rect().Overlaps(rct) {
+			return true
+		}
+	}
+	return false
+}
+
+// safeFocusPoint is a point of the window's frame that is on screen and is
+// not one of its buttons: a click there only gives it the keyboard focus.
+// The header band is used first; when only the body shows (a window partly
+// above the screen) the visible middle of it is used.
+func (r *Runner) safeFocusPoint(rct Rect) (image.Point, bool) {
+	screen := obsRectSize(r)
+	vis := rct.Intersection(screen)
+	if vis.Empty() || vis.W() < 10 || vis.H() < 4 {
+		return image.Point{}, false
+	}
+	band := Rect{X0: rct.X0, Y0: rct.Y0, X1: rct.X1, Y1: min(rct.Y1, rct.Y0+30)}.Intersection(screen)
+	if band.Empty() || band.H() < 4 {
+		band = vis
+	}
+	x := band.X0 + min(band.W()/4, 140)
+	if x < band.X0+6 {
+		x = band.X0 + 6
+	}
+	if x >= band.X1-4 {
+		x = band.X1 - 6
+	}
+	y := band.Y0 + band.H()/2
+	return image.Point{X: x, Y: y}, true
+}
+
+// closeWindowByID closes a window through the window manager (EWMH
+// _NET_CLOSE_WINDOW: wmctrl -i -c or xdotool windowclose) by its id, and
+// confirms the window manager no longer lists it. It works for an unfocused
+// window whose controls the pixels cannot see and for a window mostly or
+// wholly off the screen.
+func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
+	if r.deps.Actuator == nil || id == 0 {
+		return false
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("close the window (id %d) through the window manager", id))
+	cmd := fmt.Sprintf("wmctrl -i -c 0x%x 2>/dev/null || xdotool windowclose %d", id, id)
+	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		if x11WindowInObs(obs, id) == nil {
 			return true
 		}
 	}
@@ -1942,10 +2343,17 @@ func snapStubPackage(pkg string) bool {
 		return false
 	}
 	out, err := exec.Command("apt-cache", "show", pkg).Output()
-	if err != nil || len(out) == 0 {
+	if err == nil && len(out) > 0 {
+		return aptShowIsSnapStub(string(out))
+	}
+	// The package name may be provided by a snap wrapper under another name
+	// (Ubuntu: "chromium" is provided by chromium-browser, the snap stub):
+	// the candidate policy names that package.
+	pol, perr := exec.Command("apt-cache", "policy", pkg).Output()
+	if perr != nil || len(pol) == 0 {
 		return false
 	}
-	return aptShowIsSnapStub(string(out))
+	return strings.Contains(strings.ToLower(string(pol)), "snap")
 }
 
 // aptShowIsSnapStub reads `apt-cache show` output for a package and reports
@@ -2419,15 +2827,21 @@ func (r *Runner) openMany(ctx context.Context, res *Resolution, actOn string, n 
 		return r.cancel(ctx)
 	}
 	before := len(r.x11ProgramWindows(obs, actOn))
+	// "open 2 calculators" is how many should be open, not how many more to
+	// start: with one already open, one more is opened — never a third.
+	want := n - before
+	if want <= 0 {
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %d %s window(s) are already open (%d asked), nothing to open", epRequest(r), before, res.ConceptName, n))
+	}
 	opened := 0
-	for i := 0; i < n; i++ {
+	for i := 0; i < want; i++ {
 		if ctx.Err() != nil {
 			return r.cancel(ctx)
 		}
-		r.subtask(2, fmt.Sprintf("Open %s %d of %d", res.ConceptName, i+1, n), true, nil)
+		r.subtask(2, fmt.Sprintf("Open %s %d of %d", res.ConceptName, i+1, want), true, nil)
 		have := len(r.x11ProgramWindows(r.observe(ctx, true), actOn))
 		cmd := launch[i%len(launch)]
-		r.event("act", actOn, "", fmt.Sprintf("open instance %d of %d with: %s", i+1, n, cmd))
+		r.event("act", actOn, "", fmt.Sprintf("open instance %d of %d with: %s", i+1, want, cmd))
 		if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
 			return r.fail(ctx, fmt.Sprintf("could not start %s (%s): %v", res.ConceptName, cmd, err))
 		}
@@ -2456,10 +2870,10 @@ func (r *Runner) openMany(ctx context.Context, res *Resolution, actOn string, n 
 		seen[key] = true
 	}
 	total := len(r.x11ProgramWindows(r.observe(ctx, true), actOn))
-	if opened < n {
-		return r.fail(ctx, fmt.Sprintf("opened %d of %d %s instance(s) (%d window(s) of it now)", opened, n, res.ConceptName, total))
+	if opened < want {
+		return r.fail(ctx, fmt.Sprintf("opened %d of %d %s instance(s) asked (%d window(s) of it now)", opened, want, res.ConceptName, total))
 	}
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("opened %d %s instance(s) (%d window(s) of it were open before)", opened, res.ConceptName, before))
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: opened %d %s instance(s) (%d window(s) of it are open now, %d before)", epRequest(r), opened, res.ConceptName, total, before))
 }
 
 // ---- The human-observer stage of opening a program ------------------------------
@@ -2485,6 +2899,21 @@ func keepOpenedWindow(request string) bool {
 	return false
 }
 
+// smallUtilityProgram reports whether a program is a small utility whose
+// window a person leaves at the size it opened at: a calculator (and a
+// calendar) is used at a glance in a small window, and maximizing it is
+// not what a person does — unlike a browser, a terminal or an editor,
+// which are opened to be worked in.
+func smallUtilityProgram(g *Graph, id string) bool {
+	for _, cid := range append([]string{id}, g.Lineage(id)...) {
+		switch cid {
+		case "app.calculator", "desktop.calculator", "app.calendar", "desktop.calendar":
+			return true
+		}
+	}
+	return false
+}
+
 // maximizeOpenedWindow is the human-observer stage of opening a program: a
 // person who opens a program makes its window fill the screen so that it can
 // be used — a browser especially, whose page is read at the full width. The
@@ -2504,6 +2933,10 @@ func (r *Runner) maximizeOpenedWindow(ctx context.Context, res *Resolution) {
 	}
 	if keepOpenedWindow(request) {
 		r.event("judge", res.ActOn, "", "human-observer stage: the window is left as it was opened — the request asked not to maximize it")
+		return
+	}
+	if smallUtilityProgram(r.s.graph, res.ActOn) || smallUtilityProgram(r.s.graph, res.ConceptID) {
+		r.event("judge", res.ActOn, "", "human-observer stage: the "+res.ConceptName+" is a small utility and is left at the size it opened at (not maximized)")
 		return
 	}
 	obs := r.observe(ctx, false)

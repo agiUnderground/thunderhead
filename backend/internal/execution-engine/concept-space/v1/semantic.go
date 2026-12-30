@@ -1789,7 +1789,8 @@ func clauseSegments(text string) []ClauseSegment {
 			// A clause that states something to keep ("... and remember that
 			// I prefer it") is a statement of its own, not a second object of
 			// the first task ("open terminal and firefox").
-			if explicitClauseKind(lastText) == "" && len(parseGoalMentions(lastText)) == 0 {
+			_, isCalc := calcExpr(lastText)
+			if explicitClauseKind(lastText) == "" && len(parseGoalMentions(lastText)) == 0 && !isCalc {
 				texts := make([]string, 0, len(out))
 				for _, s := range out[:len(out)-1] {
 					texts = append(texts, s.Text)

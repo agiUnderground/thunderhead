@@ -54,7 +54,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// A crashed browser tab is restored as soon as it is seen, even when no
 	// task is running: the crash watcher looks at the screen while the engine
 	// is idle (a running task restores a crash page it meets itself).
-	s.StartCrashWatch(deps.Session.CaptureScreenshot, deps.Session.WindowsJSON, HostActuator{})
+	s.StartCrashWatch(deps.Session.CaptureScreenshot, deps.Session.WindowsJSON, sessionActuator(deps.Session))
 	request := strings.TrimSpace(task.Message)
 	// "undo" takes the previous task back: its actions are inverted.
 	if isUndo(request) && task.PreviousTaskID != "" {
@@ -130,7 +130,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// press 5" (the + was dropped and 55 shown as success).
 	if expr, ok := calcExpr(request); ok {
 		sub := subgoalFor(s, task.ID, taskGoal, request, frame)
-		rn := NewRunner(RunnerDeps{Space: s, TaskID: task.ID, Request: request, Reporter: deps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
+		rn := calcRunner(s, task.ID, request, deps.Reporter, deps.Session)
 		res, err := rn.calculate(ctx, expr)
 		if err != nil {
 			failGoalIf(s.Memory(), sub, err.Error())
@@ -176,7 +176,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			if expr, ok := calcExpr(clause); ok {
 				sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
 				chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: calculate %s", i+1, len(clauses), expr), true, nil)
-				rn := NewRunner(RunnerDeps{Space: s, TaskID: task.ID, Request: "calculate " + expr, Reporter: cdeps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
+				rn := calcRunner(s, task.ID, "calculate "+expr, cdeps.Reporter, cdeps.Session)
 				res, err := rn.calculate(ctx, expr)
 				if err != nil {
 					failGoalIf(s.Memory(), sub, err.Error())
@@ -198,6 +198,13 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				completeGoalIf(s.Memory(), taskGoal, answer)
 				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 				return nil
+			}
+			// "open terminal and using its window cover half of the
+			// calculator": "its window" is the window of the thing the step
+			// before was about (the terminal that was just opened).
+			if last != nil && strings.Contains(strings.ToLower(clause), "its window") {
+				clause = replaceItsWindow(clause, last.ConceptName)
+				cFrame = ParseSemantics(s.graph, clause)
 			}
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about. A clause that names no target of its own
@@ -361,6 +368,21 @@ func replacePronoun(clause, name string) string {
 	return clause + " " + name
 }
 
+// replaceItsWindow puts the thing the previous step was about in place of
+// "its" before "window": "using its window cover half of the calculator"
+// after "open terminal" is using the terminal's window.
+func replaceItsWindow(clause, name string) string {
+	if name == "" {
+		return clause
+	}
+	low := strings.ToLower(clause)
+	i := strings.Index(low, "its window")
+	if i < 0 {
+		return clause
+	}
+	return strings.TrimSpace(clause[:i] + name + " window" + clause[i+len("its window"):])
+}
+
 // runOne executes one task (one clause of a request) on the concept space.
 func runOne(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, hints *VisualHints) (*Resolution, error) {
 	return runOneInContext(ctx, task, deps, s, request, index, total, inTerminal, request, hints)
@@ -386,11 +408,11 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 		Capture:         deps.Session.CaptureScreenshot,
 		// The cursor as the X server reports it (not a library's memory of
 		// where it meant to put it).
-		Cursor: HostCursor,
+		Cursor: sessionCursor(deps.Session),
 		// The engine's own window-manager snapshot (client list, frames,
 		// shaded windows) rather than the host's window list.
-		Windows:  HostWindows,
-		Actuator: HostActuator{},
+		Windows:  deps.Session.WindowsJSON,
+		Actuator: sessionActuator(deps.Session),
 		LLMRequests: func(n int) {
 			if n > 0 {
 				deps.Reporter.AddTokens(n)
@@ -410,6 +432,47 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 }
 
 func init() { executionengine.Register(New()) }
+
+// sessionCursor reads the cursor from the session (the X server's own
+// position) when the session answers.
+func sessionCursor(sess executionengine.Session) func() (image.Point, bool) {
+	if sess == nil {
+		return HostCursor
+	}
+	return func() (image.Point, bool) {
+		x, y := sess.CursorPosition()
+		return image.Pt(x, y), true
+	}
+}
+
+// sessionActuator is the input a task acts through: the host's real
+// keyboard and mouse, or the actuator a session provides for a synthetic
+// desktop (a session that implements TaskActuator()).
+func sessionActuator(sess executionengine.Session) Actuator {
+	if sess != nil {
+		if ap, ok := sess.(interface{ TaskActuator() Actuator }); ok {
+			if a := ap.TaskActuator(); a != nil {
+				return a
+			}
+		}
+	}
+	return HostActuator{}
+}
+
+// calcRunner builds the runner a calculation (and the answer shown for it)
+// runs in: the session's screen, windows, cursor and input — the live
+// desktop in production, a synthetic one in tests.
+func calcRunner(s *Space, taskID, request string, rep executionengine.Reporter, sess executionengine.Session) *Runner {
+	deps := RunnerDeps{Space: s, TaskID: taskID, Request: request, Reporter: rep, NoSentinel: true,
+		Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}}
+	if sess != nil {
+		deps.Capture = sess.CaptureScreenshot
+		deps.Windows = sess.WindowsJSON
+		deps.Cursor = sessionCursor(sess)
+		deps.Actuator = sessionActuator(sess)
+	}
+	return NewRunner(deps)
+}
 
 // Actuator performs primitive actions on the desktop.
 type Actuator interface {
@@ -713,11 +776,13 @@ type Runner struct {
 	typedRef               *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
 	actRef                 *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
 	typedRect              Rect            // the terminal the command was typed in
+	openBaseline           int             // windows of the program already on screen when an open began
 	x11Before              []x11Window     // the window manager's windows before the action of the current attempt
 	termOwned              bool            // a terminal window this runner opened for visible commands: closed when done
 	lastSessionDialogCheck time.Time       // the session-dialog check runs at most once a second
 	interrupted            *interruption   // something the plan did not open appeared during the action
 	interruptDismissed     bool            // the unexpected dialog was already dismissed once for this attempt
+	lastGeom               *windowGeom     // geometry the window manager reached for the current action (minimum size accepted etc.)
 }
 
 // NewRunner creates a runner for one task.
@@ -897,6 +962,24 @@ func (r *Runner) Run(ctx context.Context) error {
 	if did, err := r.artifactStep(ctx, res); did {
 		return err
 	}
+	// Working with the file system ("go to downloads", "list all
+	// directories", "create dir wassup in /etc"): in the terminal that is
+	// open (or named) at its prompt — cd, ls, mkdir — or in the file manager,
+	// walked to the folder and verified before anything is made in it.
+	if did, err := r.filesystemStep(ctx, res); did {
+		return err
+	}
+	// A language's interactive prompt ("open python repl", "open a python
+	// shell"): a terminal running python3, its >>> prompt on screen.
+	if did, err := r.interpreterStep(ctx, res); did {
+		return err
+	}
+	// Downloading a program ("download gimp installer"): its package fetched
+	// by the distribution's package manager (no install), else its installer
+	// from the official website validated against Wikipedia.
+	if did, err := r.downloadProgramStep(ctx, res); did {
+		return err
+	}
 	// Privacy: before a program that collects data (telemetry, AI features)
 	// is opened, what it sends home is turned off — the concept space knows
 	// the program's own way to do it. (A program that is not installed yet
@@ -919,13 +1002,30 @@ func (r *Runner) Run(ctx context.Context) error {
 	if (res.ActionID == "act.find" || res.ActionID == "act.search") && res.Params["query"] != nil {
 		return r.findInFilesystem(ctx, res)
 	}
+	// A lock screen hides the desktop: get past it before anything is tried
+	// (every action, a clock popup included), and fail clearly when it
+	// cannot be unlocked.
+	if !r.unlockIfLocked(ctx) {
+		return r.fail(ctx, "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked")
+	}
 	// Showing the time / panel clock ("show time", "show time on the panel", "what time is it").
 	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time" || res.ConceptID == "fn.show-time") && (res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "act.ask") {
 		return r.showTime(ctx, res)
 	}
+	// Acting on an entry of an open menu ("open applications menu and click
+	// settings", "hover over settings"): the pointer goes into the entry
+	// first, then the entry is clicked or hovered, and the outcome is
+	// verified on the screen — the submenu/settings window opening, never a
+	// menu that merely closed.
+	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
+		return err
+	}
 	// Closing everything or closing/minimizing N windows.
 	switch res.ActionID {
 	case "act.close":
+		if r.closingBrowserTab(res, actOn) {
+			return r.closeBrowserTab(ctx, res)
+		}
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, false, false)
 		}
@@ -941,6 +1041,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		// program to close it.
 		if n, ok := r.closeWindowCount(res, actOn); ok {
 			return r.closeWindows(ctx, res, n, false, false)
+		}
+	case "act.close-tab":
+		// Closing a tab of a browser: the tab strip is read from the
+		// browser's pixels and the tab is really gone before reporting it.
+		if r.closingBrowserTab(res, actOn) {
+			return r.closeBrowserTab(ctx, res)
 		}
 	case "act.switch-workspace":
 		return r.switchWorkspace(ctx, res)
@@ -963,12 +1069,29 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		return nil
 	}
+	// Windows placed relative to each other, one put over another, or
+	// maximized along one axis: read from the window manager's list and
+	// placed/verified together.
+	switch res.ActionID {
+	case "act.tile":
+		return r.tileWindows(ctx, res, actOn)
+	case "act.cover":
+		return r.coverWindow(ctx, res, actOn)
+	case "act.maximize":
+		if axis, _ := res.Params["axis"].(string); axis != "" {
+			return r.maximizeWindowAxis(ctx, res, axis)
+		}
+	}
 	// A program that runs with its window minimized is open: "open it" shows
 	// that window again (its panel entry, else Alt+Tab) instead of starting
 	// a second copy — and it is never reported as not open.
 	if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") {
 		if obs := r.observe(ctx, true); obs != nil && ctx.Err() == nil {
-			if len(r.visibleProgramWindows(obs, res.ConceptID)) == 0 {
+			// How many of its windows were already there: an open that does
+			// not confirm in time is not tried again once one more is on
+			// screen (the program started; it was only slow to show).
+			r.openBaseline = len(r.visibleProgramWindows(obs, res.ConceptID))
+			if r.openBaseline == 0 {
 				if min := r.minimizedWindows(obs, res.ConceptID, ""); len(min) > 0 {
 					r.event("judge", res.ConceptID, "x11.windows", fmt.Sprintf("%s is running with %d minimized window(s): shown again instead of started twice", res.ConceptName, len(min)))
 					if shown, via := r.showMinimized(ctx, res.ConceptID, res.ConceptName); shown {
@@ -1021,7 +1144,6 @@ func (r *Runner) Run(ctx context.Context) error {
 	if done, err := r.steerByAssist(ctx); done {
 		return err
 	}
-	r.unlockIfLocked(ctx)
 	r.dismissSessionDialog(ctx)
 	// A browser tab that crashed shows its crash page ("Gah. Your tab just
 	// crashed.") with a Restore This Tab button: a person restores it before
@@ -1122,7 +1244,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			// The screen is put back in order: a browser tab may have crashed
 			// meanwhile, and is restored before the ways are tried again.
 			r.recoverCrashedTab(ctx, obsR)
-			r.unlockIfLocked(ctx)
+			if !r.unlockIfLocked(ctx) {
+				return r.fail(ctx, "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked")
+			}
 		}
 		attempt := 0
 		dropped := 0
@@ -1144,6 +1268,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			if timedOut() {
 				break
+			}
+			// Never right-click on top of an open context menu: that closes
+			// the menu it opened (the engine's own open-close loop). The menu
+			// is closed and this way is given up; the next way is tried.
+			if plan.Primitive == "act.right-click" && r.onScreen(CMenu) {
+				r.event("judge", res.ConceptID, "", "a context menu is already open: right-clicking again would close it; the menu is closed and this way given up")
+				r.closeAfter(ctx, Plan{Target: CMenu})
+				wayFails[plan.EdgeID+"|"+r.describePlan(plan)] += 2
+				continue
 			}
 			r.event("plan", res.ConceptID, "", fmt.Sprintf("try way %d/%d: %s", pi+1, len(usable), r.describePlan(plan)))
 			// A menu an earlier way opened is closed before a way that does
@@ -1293,6 +1426,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				r.rep = rep
 				if plan.Primitive == "act.drag" {
+					if r.recogRef != nil {
+						inst = r.windowInstanceFor(r.recogRef, inst)
+					}
 					inst = r.restoreIfMaximized(ctx, res, inst)
 				}
 				ok, att := r.actAndVerify(ctx, res, plan, inst, attempt)
@@ -1314,6 +1450,22 @@ func (r *Runner) Run(ctx context.Context) error {
 					logf("flush failed: %v", err)
 				}
 				r.subtask(5, fmt.Sprintf("Learned from %s outcome", att.Outcome), false, nil)
+				if !ok && res.ActionID == "act.open" && r.s.graph.IsA(actOn, "program") && !r.s.graph.IsA(actOn, CWindow) {
+					// The program was started but its confirmation was missed
+					// (a cold start can outlast the verification window): a
+					// window of it that was not there before the task is the
+					// goal reached. Launching it again for every missed
+					// confirmation would open one more instance each time (a
+					// single "open calculator" left five windows on a desktop).
+					if n := r.programWindowCountNow(ctx, actOn); n > r.openBaseline {
+						r.learnPatterns(res, plan, inst, rep, ep.Expectations)
+						if res.ConceptID != "display" {
+							r.s.Memory().SetFact("last.opened", res.ConceptID, res.ConceptName, 0.95, "action", 0)
+						}
+						r.maximizeOpenedWindow(ctx, res)
+						return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s, a window of the %s is on screen (%d open)", ep.Request, r.describePlan(plan), res.ConceptName, n))
+					}
+				}
 				if ok {
 					r.learnPatterns(res, plan, inst, rep, ep.Expectations)
 					// The human-observer stage of a program's opening: the
@@ -1685,6 +1837,33 @@ func (r *Runner) usablePlans(all []Plan, res *Resolution, actOn string) []Plan {
 		}
 		return false
 	}
+	// Giving the background (the desktop's surface) a color: the desktop's
+	// own command sets it. A right-click on the desktop only opens its
+	// context menu — "Change Background" / "Configure Desktop and
+	// Wallpaper…" leads to a settings window where a person picks the color
+	// — so the click itself never sets it, and a second right-click closes
+	// the menu it opened (an open-close loop). That way is left out when the
+	// command way is there.
+	if res != nil && res.ActionID == "act.set" && isColorSetting(res) && isBackgroundThing(r.s.graph, res.ConceptID) {
+		hasCmd := false
+		for _, p := range out {
+			if p.Primitive == "act.run" && p.Command {
+				hasCmd = true
+				break
+			}
+		}
+		if hasCmd {
+			kept := out[:0]
+			for _, p := range out {
+				if p.Primitive == "act.right-click" {
+					r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s skipped: a right-click opens the desktop's menu, it does not set the color (the desktop's own command does)", r.describePlan(p)))
+					continue
+				}
+				kept = append(kept, p)
+			}
+			out = kept
+		}
+	}
 	var direct, rest []Plan
 	for _, p := range out {
 		if isDirectCommand(p) {
@@ -1695,6 +1874,31 @@ func (r *Runner) usablePlans(all []Plan, res *Resolution, actOn string) []Plan {
 	}
 	out = append(direct, rest...)
 	return out
+}
+
+// isColorSetting reports whether a resolution sets a color on something: a
+// named color concept or "random" (a color picked when the command runs).
+func isColorSetting(res *Resolution) bool {
+	if res == nil {
+		return false
+	}
+	if p, _ := res.Params["property"].(string); p == "color" {
+		return true
+	}
+	v, _ := res.Params["value"].(string)
+	return v == "random" || strings.HasPrefix(v, "color.")
+}
+
+// isBackgroundThing reports whether a concept is the desktop's background
+// (the wallpaper surface, or the desktop itself).
+func isBackgroundThing(g *Graph, id string) bool {
+	for _, cid := range append([]string{id}, g.Lineage(id)...) {
+		switch cid {
+		case "background", "desktop.wallpaper":
+			return true
+		}
+	}
+	return false
 }
 
 // ObserveOnce performs a single full observation (used by the debug endpoint).
@@ -1730,8 +1934,9 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 		}
 	}
 	res := ResolveLocalCtx(r.s.graph, r.deps.Request, ResolveContext{
-		Whole: r.deps.Context,
-		Site:  site,
+		Whole:      r.deps.Context,
+		Site:       site,
+		InTerminal: r.deps.PreferTerminal,
 		OnScreen: func(id string) bool {
 			if obs == nil {
 				return false
@@ -2160,10 +2365,7 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			return nil
 		}
 		var best *Instance
-		where := ""
-		if r.ep.Target != nil {
-			where, _ = r.ep.Target.Params["where"].(string)
-		}
+		where := r.selectionWhere()
 		lm := obs.Layers()
 		visibleScore := func(inst *Instance) float64 {
 			if lm == nil || inst == nil {
@@ -2178,9 +2380,27 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			}
 			return 1 - 0.5*l.Occlusion
 		}
+		windowLike := r.s.graph.IsA(conceptID, "program") || conceptID == CWindow || r.s.graph.IsA(conceptID, CWindow)
+		realWindow := func(i *Instance) bool {
+			return i != nil && i.Anchor != nil && i.Anchor.ProberID == "x11.windows"
+		}
 		better := func(a, b *Instance) bool {
 			if b == nil {
 				return true
+			}
+			// A window the window manager lists is the window itself; a word
+			// read on it (its title, a menu line, a taskbar label) is only a
+			// fragment of it — and a fragment is never what is moved, resized
+			// or centered.
+			if windowLike && realWindow(a) != realWindow(b) {
+				return realWindow(a)
+			}
+			// With no place named ("the window"), the window in front of the
+			// person (the active one) is the window meant.
+			if where == "" && realWindow(a) && realWindow(b) {
+				if ia, ib := a.Anchor.DetailBool("active"), b.Anchor.DetailBool("active"); ia != ib {
+					return ia
+				}
 			}
 			// A visible instance is preferred to one hidden behind another
 			// layer; between similar candidates the named place decides.
@@ -2256,6 +2476,23 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		}
 	}
 	return nil
+}
+
+// selectionWhere is the screen region a request says the thing is in ("the
+// right terminal window"): only an action that picks among things has one.
+// For a window that is moved, centered, resized or tiled, the place named is
+// the destination, not which window is meant — the window in front (active)
+// is the one a bare "the window" means.
+func (r *Runner) selectionWhere() string {
+	if r.ep == nil || r.ep.Target == nil {
+		return ""
+	}
+	switch r.ep.Target.ActionID {
+	case "act.move", "act.drag", "act.center", "act.resize", "act.tile", "act.cover", "act.maximize":
+		return ""
+	}
+	where, _ := r.ep.Target.Params["where"].(string)
+	return where
 }
 
 // anchorTrust ranks what proposed an instance: a name read on screen or a
@@ -2388,10 +2625,8 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 	}
 	var best *Instance
 	cands := r.programInstances(ctx, r.recogRef, conceptID, 12)
-	where := ""
-	if r.ep.Target != nil {
-		where, _ = r.ep.Target.Params["where"].(string)
-	}
+	where := r.selectionWhere()
+	isActive := func(i *Instance) bool { return i != nil && i.Anchor != nil && i.Anchor.DetailBool("active") }
 	for _, inst := range cands {
 		if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) || (conceptID == CWindow && r.bogusWindow(r.recogRef, inst)) {
 			continue
@@ -2400,9 +2635,23 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 		within.Y0 = max(0, within.Y0-60)
 		if r.s.findInside(ctx, r.recogRef, part, within) != nil {
 			// The instance where the request says it is comes first ("the
-			// right terminal window"); only without a place does the largest win.
-			if best == nil || cornerScore(where, inst.Rect, r.recogRef) > cornerScore(where, best.Rect, r.recogRef) ||
-				(cornerScore(where, inst.Rect, r.recogRef) == cornerScore(where, best.Rect, r.recogRef) && inst.Rect.Area() > best.Rect.Area()) {
+			// right terminal window"); with no place named, the window in
+			// front (the active one) is the one meant; only then the largest.
+			if best == nil {
+				best = inst
+				continue
+			}
+			ka, kb := cornerScore(where, inst.Rect, r.recogRef), cornerScore(where, best.Rect, r.recogRef)
+			switch {
+			case ka != kb:
+				if ka > kb {
+					best = inst
+				}
+			case isActive(inst) != isActive(best):
+				if isActive(inst) {
+					best = inst
+				}
+			case inst.Rect.Area() > best.Rect.Area():
 				best = inst
 			}
 		}
@@ -2605,6 +2854,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 
 func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Plan, inst *Instance, attempt int) (bool, Attempt) {
 	r.setPhase(PhaseAct)
+	r.lastGeom = nil
 	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain, PlanEdge: plan.EdgeID,
 		Goal: plan.Goal, ConceptID: inst.ConceptID}
 	// The screen may have changed since the instance was recognized (a person
@@ -2622,6 +2872,17 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		inst = fresh
 		att.Rect = inst.Rect
 		att.InstanceID = inst.ID
+	}
+	// Acting on a window (moving, centering, resizing, tiling): what is acted
+	// on is the whole window the window manager knows, never a word read on it.
+	if plan.Primitive == "act.drag" {
+		if f := r.s.LatestFrame(); f != nil {
+			if up := r.windowInstanceFor(f, inst); up != nil && up != inst {
+				inst = up
+				att.Rect = inst.Rect
+				att.InstanceID = inst.ID
+			}
+		}
 	}
 	if t, _ := plan.Params["text"].(string); t != "" {
 		att.Text = t
@@ -2757,21 +3018,58 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		payload = map[string]interface{}{"action": "scrollSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}, "duration": amount}
 	case "act.drag":
 		dragDesc = ""
-		gx, gy, tx, ty, derr := r.dragGeometry(res, plan, inst)
-		if errors.Is(derr, errAlreadyThere) {
-			// How a person would see it: the window is already where it was asked to be.
-			r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, derr))
-			att.Outcome, att.Note = "met", "already there"
-			return true, att
+		// A window the window manager lists: its geometry (centered, moved, a
+		// corner of the work area, half the screen, a size, one axis
+		// maximized) is set through the window manager — the same result as
+		// dragging its frame, done exactly, and the frame is read back. The
+		// pointer drag stays the way for everything without a window-manager
+		// window (a desktop icon, a bare X server).
+		geomApplied := false
+		if obsG := r.actionObservation(); obsG != nil {
+			if w := r.x11WindowFor(obsG, inst); w != nil {
+				work := desktopWorkArea(obsG)
+				if work.Empty() {
+					work = obsRectSize(r)
+				}
+				target, perr := placeTarget(res, plan, w.rect(), work)
+				if errors.Is(perr, errAlreadyThere) {
+					r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, perr))
+					att.Outcome, att.Note = "met", "already there"
+					return true, att
+				}
+				if perr == nil {
+					g, gerr := r.applyWindowGeometry(ctx, obsG, w.ID, target, res)
+					if gerr == nil {
+						r.lastGeom = &g
+						geomApplied = true
+						dragDesc = fmt.Sprintf("%s: window manager placed the frame at (%d,%d) %dx%d", plan.Goal, g.Actual.X0, g.Actual.Y0, g.Actual.W(), g.Actual.H())
+						cx, cy = g.Actual.Center()
+						payload = map[string]interface{}{"action": "windowGeometry", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
+					} else if !errors.Is(gerr, errGeometryFailed) {
+						actErr = gerr
+					}
+				} else if !errors.Is(perr, errNoTarget) {
+					actErr = perr
+				}
+			}
 		}
-		if derr != nil {
-			actErr = derr
-		} else {
-			dragDesc = fmt.Sprintf("%s: drag (%d,%d) → (%d,%d)", plan.Goal, gx, gy, tx, ty)
-			cx, cy = gx, gy
-			actErr = r.deps.Actuator.DragTo(ctx, gx, gy, tx, ty)
+		if !geomApplied && actErr == nil {
+			gx, gy, tx, ty, derr := r.dragGeometry(res, plan, inst)
+			if errors.Is(derr, errAlreadyThere) {
+				// How a person would see it: the window is already where it was asked to be.
+				r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, derr))
+				att.Outcome, att.Note = "met", "already there"
+				return true, att
+			}
+			if derr != nil {
+				actErr = derr
+			} else {
+				dragDesc = fmt.Sprintf("%s: drag (%d,%d) → (%d,%d)", plan.Goal, gx, gy, tx, ty)
+				cx, cy = gx, gy
+				actErr = r.deps.Actuator.DragTo(ctx, gx, gy, tx, ty)
+			}
+			payload = map[string]interface{}{"action": "dragSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
 		}
-		payload = map[string]interface{}{"action": "dragSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
 	case "act.run":
 		cmd, _ := params["cmd"].(string)
 		var ferr error
@@ -3114,23 +3412,49 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			if ref == nil {
 				ref = r.recogRef
 			}
-			for _, inst2 := range r.s.NewEvaluator(again).Evaluate(ctx, res.ConceptID, 8) {
-				if inst2.Identified && inst2.Rect.IoU(inst.Rect) >= 0.5 {
-					// Stacked windows: the one closed revealed another at the
-					// same place. Its interior is not the one that was there
-					// before the action, so the window that was closed is
-					// really gone — the one standing there is a different one.
-					if ref != nil && ref.W == again.W && ref.H == again.H && interiorReplaced(again, ref, inst.Rect) {
-						r.event("met", res.ConceptID, "", "the window closed: another window underneath (different interior) now stands at its place")
+			// The window manager follows the closed window by its id: when
+			// that id is no longer listed, the window is gone — another
+			// window standing at its place (instances of one program are
+			// stacked exactly there) is a different window, not the one
+			// closed. Comparing the pixels is only the fallback when the
+			// window's id is unknown.
+			closedIDGone := false
+			if len(x11WindowsOf(again)) > 0 || len(r.x11Before) > 0 {
+				for _, e := range exps {
+					if !e.Gone || e.WindowID == 0 || e.Status != "met" {
 						continue
 					}
-					met = false
-					expNote := "the " + res.ConceptName + " is still on screen after " + res.ActionName + " (a dialog may be asking for confirmation)"
-					for _, e := range exps {
-						e.Status = "missed"
+					closedIDGone = true
+					for _, w := range x11WindowsOf(again) {
+						if w.ID == e.WindowID {
+							closedIDGone = false
+							break
+						}
 					}
-					r.event("guard", res.ConceptID, "", expNote)
 					break
+				}
+			}
+			if closedIDGone {
+				r.event("met", res.ConceptID, "x11.windows", "the window is gone from the window manager's list; anything standing at its place is another window")
+			} else {
+				for _, inst2 := range r.s.NewEvaluator(again).Evaluate(ctx, res.ConceptID, 8) {
+					if inst2.Identified && inst2.Rect.IoU(inst.Rect) >= 0.5 {
+						// Stacked windows: the one closed revealed another at the
+						// same place. Its interior is not the one that was there
+						// before the action, so the window that was closed is
+						// really gone — the one standing there is a different one.
+						if ref != nil && ref.W == again.W && ref.H == again.H && interiorReplaced(again, ref, inst.Rect) {
+							r.event("met", res.ConceptID, "", "the window closed: another window underneath (different interior) now stands at its place")
+							continue
+						}
+						met = false
+						expNote := "the " + res.ConceptName + " is still on screen after " + res.ActionName + " (a dialog may be asking for confirmation)"
+						for _, e := range exps {
+							e.Status = "missed"
+						}
+						r.event("guard", res.ConceptID, "", expNote)
+						break
+					}
 				}
 			}
 		}
@@ -3176,6 +3500,17 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		r.subtask(4, att.Note, false, nil)
 	}
 	return met, att
+}
+
+// hasExpectationRel reports whether an expectation with this relation was
+// already derived (the window's own geometry expectation covers resizing).
+func hasExpectationRel(exps []*ExpectationState, rel string) bool {
+	for _, e := range exps {
+		if e != nil && e.Relation == rel {
+			return true
+		}
+	}
+	return false
 }
 
 func intParam(params map[string]any, key string) int {
@@ -3229,7 +3564,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			}
 			seen[key] = true
 			c, _ := r.s.graph.Get(e.To)
-			state := &ExpectationState{ConceptID: e.To, Relation: e.MetaString("spatial"), Gone: gone, MinMs: int64(e.MetaFloat("minMs")), MaxMs: int64(e.MetaFloat("maxMs"))}
+			state := &ExpectationState{ConceptID: e.To, Relation: e.MetaString("spatial"), Group: e.MetaString("group"), Gone: gone, MinMs: int64(e.MetaFloat("minMs")), MaxMs: int64(e.MetaFloat("maxMs"))}
 			if c != nil {
 				state.ConceptName = c.Name
 			}
@@ -3293,14 +3628,49 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	if res.ActionID == "act.set" {
 		// Setting a property: the value (a color, a state) must be observed
 		// on the thing that was set, whatever way did it.
+		property, _ := res.Params["property"].(string)
+		wantHex := ""
 		if v, ok := res.Params["value"].(string); ok && v != "" && v != res.ConceptID {
-			if c, ok := r.s.graph.Get(v); ok {
-				minMs, maxMs := int64(300), int64(6000)
-				if host, _ := plan.Params["host"].(bool); host {
-					minMs, maxMs = 500, 8000
+			if v == "random" {
+				r.event("expect", res.ConceptID, "", fmt.Sprintf("the %s is given a random color: its own pixels changing color confirm it", res.ConceptName))
+			} else if c, ok := r.s.graph.Get(v); ok {
+				if hex, _ := c.Attributes["rgb"].(string); hex != "" {
+					wantHex = hex
 				}
-				out = append(out, &ExpectationState{ConceptID: v, ConceptName: c.Name, Relation: "on-target", MinMs: minMs, MaxMs: maxMs})
+				// A value the screen can show is looked for on the thing that
+				// was set; a state, or a property name, has no pixels of its
+				// own and can never be observed there — waiting for it made
+				// every such request miss and retry forever. A color is
+				// confirmed by the thing's own pixels changing color below.
+				if property != "color" && len(r.s.graph.AnchorConcepts(v)) > 0 {
+					minMs, maxMs := int64(300), int64(6000)
+					if host, _ := plan.Params["host"].(bool); host {
+						minMs, maxMs = 500, 8000
+					}
+					out = append(out, &ExpectationState{ConceptID: v, ConceptName: c.Name, Relation: "on-target", MinMs: minMs, MaxMs: maxMs})
+				}
 			}
+		}
+		if property == "color" || wantHex != "" {
+			// Giving something a color (the background's especially: "change
+			// background to red", "change background to random color", by
+			// the desktop's own command or a settings dialog): the color
+			// where the thing is has to change — and, when a named color was
+			// asked for, to be that color. A host command that sets a
+			// wallpaper or solid color is confirmed by the pixels of the
+			// desktop itself, never by waiting for a state concept.
+			minMs, maxMs := int64(200), int64(6000)
+			if host, _ := plan.Params["host"].(bool); host {
+				minMs, maxMs = 400, 8000
+			}
+			exp := &ExpectationState{ConceptID: res.ConceptID, ConceptName: res.ConceptName + " color changed", Relation: "color-changed", Rect: inst.Rect, WantColor: wantHex, MinMs: minMs, MaxMs: maxMs}
+			if v, _ := res.Params["value"].(string); v != "" && v != "random" {
+				if c, ok := r.s.graph.Get(v); ok {
+					exp.ConceptID = v
+					exp.ConceptName = c.Name
+				}
+			}
+			out = append(out, exp)
 		}
 	}
 	if plan.Primitive == "act.drag" {
@@ -3360,7 +3730,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 		// when the window was not maximized, and that is not a restore.
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " no longer maximized", Relation: "unmaximized", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
 	}
-	if plan.Goal == "act.resize" || res.ActionID == "act.resize" {
+	if (plan.Goal == "act.resize" || res.ActionID == "act.resize") && !hasExpectationRel(out, "resized") {
 		// Resizing is confirmed by the window's size actually changing: to the
 		// requested size when one was named, otherwise smaller (or larger)
 		// than before — never by "something changed".
@@ -3593,27 +3963,31 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				if e.Relation == "resized" {
-					// The window under the acted rect now has the target size
-					// (±40 px), or — with no size named — is smaller (Posterior 1)
-					// or larger than it was.
+					// The window that was resized now has the size it was asked
+					// to be (or, when the window manager's minimum size kept it
+					// larger, the size the window manager reached — said in the
+					// expectation's name). It is never left maximized.
 					for _, w := range x11WindowsOf(obs) {
-						wr := w.rect()
-						if !w.app() || w.Minimized || wr.Intersection(e.Rect).Area()*10 < e.Rect.Area()*3 {
+						if !w.app() || w.Minimized {
 							continue
 						}
-						okSize := abs64(wr.W()-e.Rect.W()) <= 40 && abs64(wr.H()-e.Rect.H()) <= 40
-						if e.Posterior > 0.5 && (wr.W() <= e.Rect.W()-40 && wr.H() <= e.Rect.H()-40) {
-							okSize = true // smaller than before
+						wr := w.rect()
+						if e.WindowID != 0 {
+							if w.ID != e.WindowID {
+								continue
+							}
+						} else if wr.Intersection(e.Rect).Area()*10 < e.Rect.Area()*3 {
+							continue
 						}
-						if e.Posterior < 0.5 && (wr.W() >= e.Rect.W()+40 || wr.H() >= e.Rect.H()+40) && !okSize {
-							okSize = true // larger than before
-						}
+						okSize := abs64(wr.W()-e.Rect.W()) <= 32 && abs64(wr.H()-e.Rect.H()) <= 32 && !w.Maximized && !w.Fullscreen
 						if okSize {
 							e.Status = "met"
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the window is %dx%d now (was %dx%d)", wr.W(), wr.H(), inst.Rect.W(), inst.Rect.H()), e.MinMs, e.MaxMs, e.ActualMs)
-							break
+						} else if w.Maximized || w.Fullscreen {
+							r.event("missed", e.ConceptID, "x11.windows", "the window is still maximized after resizing", e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
 						}
+						break
 					}
 					continue
 				}
@@ -3808,6 +4182,25 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					}
 					continue
 				}
+				if e.Relation == "color-changed" {
+					// The thing's own pixels show the color now: a color set by
+					// the desktop's own command (the background's especially)
+					// or picked in its settings. The area is the thing's box —
+					// the whole screen for a host command over the background.
+					ref := r.actRef
+					if ref == nil {
+						ref = r.recogRef
+					}
+					if ok, why := colorChangedIn(obs, ref, e.Rect, e.WantColor); ok {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.event("met", e.ConceptID, "", why, e.MinMs, e.MaxMs, e.ActualMs)
+					} else if e.Polls%4 == 3 && why != "" {
+						r.event("explore", e.ConceptID, "", why)
+					}
+					continue
+				}
 				if e.Relation == "on-target" {
 					// The value (a color) is observed on the thing that was set.
 					for _, cand := range ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors) {
@@ -3864,6 +4257,40 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				if e.Relation == "at-rect" {
+					// A window the window manager tracks: its whole frame is where
+					// the request put it, and where the request keeps it whole
+					// (inside the work area). A word or a fragment of the window
+					// is not the window.
+					if e.WindowID != 0 {
+						for _, w := range x11WindowsOf(obs) {
+							if w.ID != e.WindowID || w.Minimized {
+								continue
+							}
+							wr := w.rect()
+							ok := abs64(wr.X0-e.Rect.X0) <= geomTolerance && abs64(wr.Y0-e.Rect.Y0) <= geomTolerance
+							if e.MatchSize {
+								ok = ok && abs64(wr.W()-e.Rect.W()) <= 32 && abs64(wr.H()-e.Rect.H()) <= 32
+							}
+							if ok && e.InsideWork {
+								work := desktopWorkArea(obs)
+								if work.Empty() {
+									work = Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}
+								}
+								if e.Rect.W() <= work.W() && e.Rect.H() <= work.H() && !insideWork(wr, work) {
+									ok = false
+								}
+							}
+							if ok {
+								e.Status = "met"
+								e.ActualMs = time.Since(actStart).Milliseconds()
+								e.Posterior = 1
+								e.Rect = wr
+								r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("%s at (%d,%d) %dx%d", e.ConceptName, wr.X0, wr.Y0, wr.W(), wr.H()), e.MinMs, e.MaxMs, e.ActualMs)
+							}
+							break
+						}
+						continue
+					}
 					// The window now is where it was moved to (or snapped/tiled
 					// to the target edge), and actually moved from its old rect.
 					for _, cand := range ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors) {
@@ -4060,6 +4487,41 @@ func (r *Runner) restoreIfMaximized(ctx context.Context, res *Resolution, inst *
 		return nil
 	}
 	screen := obsRectSize(r)
+	// A window the window manager lists: its maximized state is its own
+	// (`_NET_WM_STATE_MAXIMIZED_*`), and it is taken out of it through the
+	// window manager — never by clicking a "maximize" button found on the
+	// pixels, which on another theme can be the close button.
+	if obs := r.actionObservation(); obs != nil {
+		if w := r.x11WindowFor(obs, inst); w != nil {
+			inst = windowInstanceOn(inst, *w)
+			if !w.Maximized && !w.Fullscreen && w.rect().Area() < screen.Area()*85/100 {
+				return inst
+			}
+			if r.deps.Actuator != nil {
+				r.event("reach", CWindow, "x11.windows", "the window fills the screen: its maximized state is removed through the window manager so it can be moved")
+				if err := r.deps.Actuator.RunSync(ctx, unmaximizeCommand(w.ID, w.Fullscreen)); err == nil {
+					for i := 0; i < 12; i++ {
+						sleepCtx(ctx, 120*time.Millisecond)
+						if ctx.Err() != nil {
+							return inst
+						}
+						fresh := r.observe(ctx, false)
+						if fresh == nil {
+							break
+						}
+						nw := x11WindowInObs(fresh, w.ID)
+						if nw == nil {
+							break
+						}
+						if !nw.Maximized && !nw.Fullscreen {
+							r.recogRef = fresh
+							return windowInstanceOn(inst, *nw)
+						}
+					}
+				}
+			}
+		}
+	}
 	if inst.Rect.Area() < screen.Area()*85/100 {
 		return inst
 	}
@@ -4149,12 +4611,27 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 // (DESKTOP_PASSWORD): what a lock screen takes.
 func desktopPassword() string { return strings.TrimSpace(os.Getenv("DESKTOP_PASSWORD")) }
 
-// unlockIfLocked gets past a lock screen before anything else is tried.
-func (r *Runner) unlockIfLocked(ctx context.Context) {
-	if !r.onScreen("de.lock-screen") {
-		return
+// unlockIfLocked gets past a lock screen before anything else is tried. A
+// fresh full observation decides whether the screen is locked: a stale frame,
+// or a panel-shaped patch of wallpaper found behind the lock surface, must
+// not hide the locked state. It reports whether the screen is usable now —
+// unlocked, or never locked.
+func (r *Runner) unlockIfLocked(ctx context.Context) bool {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ctx.Err() == nil
 	}
-	_ = r.unlockScreen(ctx)
+	if !r.onScreen("de.lock-screen") && !lockerWindowCovers(obs) {
+		return true
+	}
+	r.event("judge", "de.lock-screen", "", "the screen is locked: unlocking it before anything else")
+	if r.unlockScreen(ctx) {
+		return true
+	}
+	if f := r.s.LatestFrame(); f != nil && !r.onScreen("de.lock-screen") && !lockerWindowCovers(f) {
+		return true
+	}
+	return false
 }
 
 // unlockScreen wakes the lock screen, focuses the password input (trying both
@@ -4163,9 +4640,13 @@ func (r *Runner) unlockIfLocked(ctx context.Context) {
 // Returns true only when the lock screen is confirmed gone.
 func (r *Runner) unlockScreen(ctx context.Context) bool {
 	screen := obsRectSize(r)
+	// Greeter password fields sit in the middle of the screen: KDE's a little
+	// below center (~57% of the height), GNOME's centered, Xfce's lower.
 	spots := [][2]int{
+		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()*57/100},
 		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()/2},
 		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()*2/3},
+		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()*3/4},
 	}
 	if f := r.s.LatestFrame(); f != nil {
 		for _, tf := range f.Evidence("desktop.text-field") {
@@ -4203,6 +4684,8 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			"loginctl unlock-sessions",
 			"xfce4-screensaver-command -d",
 			"xscreensaver-command -deactivate",
+			"qdbus6 org.kde.screensaver /ScreenSaver SetActive false",
+			"qdbus org.kde.screensaver /ScreenSaver SetActive false",
 			"qdbus6 org.freedesktop.ScreenSaver /ScreenSaver SetActive false",
 			"qdbus org.freedesktop.ScreenSaver /ScreenSaver SetActive false",
 		}
@@ -4223,7 +4706,11 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			}
 		}
 	}
-	return !r.onScreen("de.lock-screen")
+	if r.onScreen("de.lock-screen") {
+		return false
+	}
+	f := r.s.LatestFrame()
+	return f == nil || !lockerWindowCovers(f)
 }
 
 // meetAlternatives: expectations of one concept in alternative relations (a
@@ -4235,7 +4722,13 @@ func meetAlternatives(exps []*ExpectationState) {
 			continue
 		}
 		for _, b := range exps {
-			if b != a && b.Status == "waiting" && !b.Gone && b.ConceptID == a.ConceptID {
+			if b == a || b.Status != "waiting" || b.Gone {
+				continue
+			}
+			// Expectations of one group are alternative outcomes of the same
+			// action (the applications button opens the menu OR the
+			// Application Finder, whichever the desktop has): either confirms.
+			if b.ConceptID == a.ConceptID || (a.Group != "" && a.Group == b.Group) {
 				b.Status, b.ActualMs, b.Posterior = "met", a.ActualMs, a.Posterior
 			}
 		}
@@ -4302,6 +4795,53 @@ func sentinelDiff(a, b *Observation) int {
 
 // rectChanged reports whether pixels inside r (e.g. a selected icon, checkbox,
 // or focused button) changed relative to the pre-action reference frame.
+// colorChangedIn reports whether the color of the area changed since ref —
+// sampled on a grid — and, when a color was named (wantHex), whether the
+// area now shows it. A thing that fills the screen (the background, set by a
+// host command) is compared over the screen: the windows lying on it are few
+// next to it.
+func colorChangedIn(obs, ref *Observation, r Rect, wantHex string) (bool, string) {
+	if obs == nil || ref == nil || obs.W != ref.W || obs.H != ref.H {
+		return false, ""
+	}
+	box := r.Clamp(obs.W, obs.H)
+	if box.W() < 32 || box.H() < 32 {
+		box = Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}
+	}
+	want, hasWant := parseHexColor(wantHex)
+	const grid = 12
+	pxA := &Pixels{obs: obs, prober: "pixel.verify"}
+	pxB := &Pixels{obs: ref, prober: "pixel.verify"}
+	changed, near, total := 0, 0, 0
+	for gy := 0; gy < grid; gy++ {
+		for gx := 0; gx < grid; gx++ {
+			x := box.X0 + (gx*2+1)*box.W()/(grid*2)
+			y := box.Y0 + (gy*2+1)*box.H()/(grid*2)
+			a, b := pxA.At(x, y), pxB.At(x, y)
+			total++
+			if dist(a, b) > 40 {
+				changed++
+			}
+			if hasWant && dist(a, want) <= 90 {
+				near++
+			}
+		}
+	}
+	if total == 0 {
+		return false, ""
+	}
+	if hasWant {
+		if near*4 >= total {
+			return true, fmt.Sprintf("%d of %d samples now show %s (%d changed)", near, total, wantHex, changed)
+		}
+		return false, fmt.Sprintf("%d of %d samples show %s (want %s)", near, total, hexColor(pxA.At(box.X0+box.W()/2, box.Y0+box.H()/2)), wantHex)
+	}
+	if changed*4 >= total {
+		return true, fmt.Sprintf("%d of %d samples changed color", changed, total)
+	}
+	return false, fmt.Sprintf("%d of %d samples changed color", changed, total)
+}
+
 func rectChanged(obs *Observation, r Rect) bool {
 	if obs == nil || r.Empty() {
 		return false

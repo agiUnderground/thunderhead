@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1136,6 +1137,15 @@ func TestUnknownRepresentativeIsNotGuessed(t *testing.T) {
 }
 
 func TestTaughtRepresentativeOpensProgram(t *testing.T) {
+	// A file manager command installed on this machine leads over the taught
+	// icon by design (the command works the same on any desktop); this test
+	// is about the taught representative being used, so it needs a machine
+	// with no file manager command to start.
+	for _, bin := range []string{"thunar", "nautilus", "dolphin", "caja", "pcmanfm", "nemo"} {
+		if _, err := exec.LookPath(bin); err == nil {
+			t.Skipf("%s is installed on this machine: the command way leads over the taught icon", bin)
+		}
+	}
 	s := newTestSpace(t)
 	before := newSynthScreen(1920, 1080).withDesktopIcon(Rect{100, 100, 148, 148}).withDesktopIcon(Rect{300, 100, 348, 148}).img
 	// Teaching: "this icon is the file manager" (a labeled example).
@@ -1271,6 +1281,11 @@ func TestCloseProgramThroughItsWindowNotItsIcon(t *testing.T) {
 }
 
 func TestPropertyRequests(t *testing.T) {
+	// The desktop environment is the test's own: which commands are tried
+	// depends on it, and the request is set in the environment-independent way.
+	t.Setenv("XDG_CURRENT_DESKTOP", "")
+	t.Setenv("DESKTOP_SESSION", "")
+	t.Setenv("XDG_SESSION_DESKTOP", "")
 	g := SeedGraph()
 	cases := []struct {
 		text, concept, action, property, value string

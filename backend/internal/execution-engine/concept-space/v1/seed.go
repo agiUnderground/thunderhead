@@ -316,8 +316,11 @@ func SeedGraph() *Graph {
 	seedBrowserAndWeb(g)
 	seedCommonDesktop(g)
 	seedFileManager(g)
+	seedTerminalFilesystem(g)
+	seedProgramDownloads(g)
 	seedLayers(g)
 	seedIntegrity(g)
+	seedWindowPlacement(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.
 	for _, c := range g.Concepts() {
@@ -342,6 +345,7 @@ func SeedGraph() *Graph {
 		// firefox") resolves to it — more specific than the job — while a
 		// request naming the job ("open a browser") stays the job.
 		{"app.firefox", "desktop.web-browser"}, {"app.chromium", "desktop.web-browser"},
+		{"app.google-chrome", "desktop.web-browser"},
 		{"app.epiphany", "desktop.web-browser"}, {"app.falkon", "desktop.web-browser"},
 	} {
 		if a, ok := g.Get(pair[0]); ok {
@@ -557,7 +561,7 @@ func seedMoreOfTheWorld(g *Graph) {
 		{"desktop.entry.properties", "Properties", "properties", "desktop.context-menu"},
 		{"desktop.entry.new-folder", "New Folder", "new folder,create folder", "desktop.context-menu"},
 		{"desktop.entry.new-file", "New File", "new file,create document,create new", "desktop.context-menu"},
-		{"desktop.entry.change-background", "Change Background", "change background,desktop settings,background settings,configure desktop,change wallpaper", "desktop.context-menu"},
+		{"desktop.entry.change-background", "Change Background", "change background,desktop settings,background settings,configure desktop,change wallpaper,configure desktop and wallpaper,desktop and wallpaper", "desktop.context-menu"},
 		{"desktop.entry.refresh", "Refresh", "refresh,reload", "desktop.context-menu"},
 		{"desktop.entry.exit", "Exit", "exit,quit,close", "desktop.context-menu"},
 		{"desktop.entry.ok", "OK", "ok,apply,save", "desktop.dialog"},
@@ -912,7 +916,7 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	// The applications button opens the applications menu (below it).
 	// The menu opens on the panel's side that faces the screen: under a top
 	// panel (Xfce, GNOME, MATE), above a bottom one (Plasma).
-	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.near"})
+	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"group": "applications-button-opens", "after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.near"})
 	// Xfce's Application Finder: the panel's applications button may open
 	// this window (a search field listing the installed programs by name)
 	// instead of a menu. A program is started from it by typing its name
@@ -922,13 +926,13 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	e("de.appfinder", "desktop.run-dialog", RelIsA, 0.85, map[string]any{"note": "a place where a program is started by typing its name"})
 	e("de.appfinder", "desktop.text-field", RelHasPart, 0.9, nil)
 	e("de.appfinder", "command", RelDoneBy, 0.9, map[string]any{"cmd": "xfce4-appfinder", "requires": "xfce", "action": "act.open"})
-	e(CApplicationsButton, "de.appfinder", RelExpect, 0.7, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 300, "maxMs": 4000, "note": "on Xfce panels the applications button opens the Application Finder rather than a menu"})
+	e(CApplicationsButton, "de.appfinder", RelExpect, 0.7, map[string]any{"group": "applications-button-opens", "after": []string{CAbstractActClick, "act.open"}, "minMs": 300, "maxMs": 4000, "note": "on Xfce panels the applications button opens the Application Finder rather than a menu"})
 	if _, ok := g.Get("xfce"); ok {
 		g.AddEdge("xfce", "de.appfinder", RelHasPart, 0.8, nil)
 	}
 	e("act.open", "act.type", RelMeans, 0.65, map[string]any{"scope": "program", "target": "de.appfinder", "text": "{name}", "enter": true, "note": "type the program's name into the application finder and press Enter"})
-	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.below", "de": []string{"xfce", "gnome", "mate", "cinnamon"}, "scope": "de"})
-	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.above", "de": []string{"kde"}, "scope": "kde"})
+	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"group": "applications-button-opens", "after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.below", "de": []string{"xfce", "gnome", "mate", "cinnamon"}, "scope": "de"})
+	e(CApplicationsButton, "desktop.applications-menu", RelExpect, 0.92, map[string]any{"group": "applications-button-opens", "after": []string{CAbstractActClick, "act.open"}, "minMs": 150, "maxMs": 4000, "spatial": "rel.above", "de": []string{"kde"}, "scope": "kde"})
 	e("desktop.applications-button", "act.click", RelAffords, 0.95, nil)
 	e("act.open", "act.click", RelMeans, 0.6, map[string]any{"scope": "program", "target": "desktop.menu-entry", "requires": "", "note": "the program's entry in an open menu"})
 	e("act.open", "act.click", RelMeans, 0.75, map[string]any{"scope": "program", "target": "desktop.applications-menu", "requires": "", "note": "the applications menu, where programs are listed by name"})
@@ -1052,7 +1056,7 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	// The way a person does it: the desktop's context menu has an entry that
 	// opens the desktop's settings, where the background is chosen.
 	add("desktop.background-settings", "desktop settings", "the entry of the desktop's context menu that opens the settings of the desktop, where its background is chosen", KindDesktop,
-		aliases("desktop settings", "background settings", "desktop preferences", "appearance settings"), taskable())
+		aliases("desktop settings", "background settings", "desktop preferences", "appearance settings", "configure desktop and wallpaper", "configure desktop", "desktop and wallpaper"), taskable())
 	e("desktop.background-settings", "desktop.menu-entry", RelIsA, 0.9, nil)
 	e("desktop.context-menu", "desktop.background-settings", RelHasPart, 0.2, map[string]any{"optional": true, "note": "an entry of the desktop's context menu"})
 	e("desktop.background-settings", "desktop.settings", RelCauses, 0.7, nil)
@@ -1482,5 +1486,37 @@ func seedDesktopWorld(g *Graph) {
 	// Everything on screen has a color; the regions probers report it.
 	for _, id := range []string{"desktop.panel", "desktop.window", "desktop.window-header", "desktop.menu", "desktop.button"} {
 		e(id, "color", RelHasColor, 0.98, nil)
+	}
+}
+
+// seedWindowPlacement adds the ways a window is placed the way a person does
+// it: centered by moving its header to the middle of the screen, tiled to
+// half the screen beside another window, put over another window, and
+// maximized along one axis. The geometry is kept whole inside the work area
+// (the screen minus panels/taskbars); the window manager applies it exactly
+// and the resulting frame is read back and verified.
+func seedWindowPlacement(g *Graph) {
+	e := g.AddEdge
+	if _, ok := g.Get("desktop.window"); ok {
+		for _, a := range []string{"act.center", "act.tile", "act.cover", "act.resize", "act.maximize"} {
+			if _, ok := g.Get(a); ok {
+				e("desktop.window", a, RelAffords, 0.85, nil)
+			}
+		}
+	}
+	if _, ok := g.Get("act.center"); ok {
+		e("act.center", "act.drag", RelMeans, 0.85, map[string]any{
+			"scope": "desktop.window", "target": "desktop.window-header", "corner": "center",
+			"note": "a window is centered by dragging its header to the middle of the screen"})
+	}
+	if _, ok := g.Get("act.tile"); ok {
+		e("act.tile", "act.drag", RelMeans, 0.85, map[string]any{
+			"scope": "desktop.window", "target": "desktop.window-header",
+			"note": "windows are placed side by side: each takes half the work area's width, one on the left and one on the right"})
+	}
+	if _, ok := g.Get("act.cover"); ok {
+		e("act.cover", "act.drag", RelMeans, 0.8, map[string]any{
+			"scope": "desktop.window", "target": "desktop.window-header",
+			"note": "a window is put over another: moved and resized to cover half of the other window"})
 	}
 }

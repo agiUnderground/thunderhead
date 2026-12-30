@@ -57,6 +57,12 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
 		return request, false // it names its own subject
 	}
+	if wholeDesktopRequest(request, own) {
+		// "close all", "close everything", "minimize all": every window on
+		// the desktop is meant — giving it the previous subject would scope
+		// it to that one program and leave every other window open.
+		return request, false
+	}
 	var effective string
 	if loc := pronounRe.FindStringIndex(request); loc != nil {
 		effective = request[:loc[0]] + subject + request[loc[1]:]
@@ -74,6 +80,29 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	return effective, true
+}
+
+// wholeDesktopRequest reports whether the request itself is about every
+// window on the desktop ("close all", "close everything", "minimize all"):
+// it has no subject to take from the previous request.
+func wholeDesktopRequest(request string, own *Resolution) bool {
+	if own == nil {
+		return false
+	}
+	switch own.ActionID {
+	case "act.close-all", "act.minimize-all", "act.show-desktop":
+		return true
+	case "act.close":
+		if own.ConceptID == "display" || own.ConceptID == "desktop" {
+			for _, w := range Tokenize(strings.ToLower(request)) {
+				switch w {
+				case "all", "every", "everything", "both", "window", "windows", "app", "apps", "application", "applications":
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // completeAssist completes a user-assist message ("close it") with the subject
@@ -134,6 +163,9 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 	own := ResolveLocal(g, request)
 	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
 		return request, false // it names its own subject
+	}
+	if wholeDesktopRequest(request, own) {
+		return request, false
 	}
 	var effective string
 	if loc := pronounRe.FindStringIndex(request); loc != nil {

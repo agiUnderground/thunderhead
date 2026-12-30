@@ -1,0 +1,869 @@
+package conceptspace
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
+
+	executionengine "thunderhead/internal/execution-engine"
+)
+
+// ---- A fake desktop with a terminal and a file manager ---------------------
+//
+// The fake shell runs the commands the engine types (cd, pwd, ls, mkdir,
+// python3) and draws the terminal's lines on the synthetic screen with a real
+// font: the pixel reader is exercised end to end, with no display.
+
+type textDrawer struct{ face font.Face }
+
+func newTextDrawer(t *testing.T) *textDrawer {
+	t.Helper()
+	path := ""
+	for _, p := range []string{
+		"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+		"/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+	} {
+		if _, err := os.Stat(p); err == nil {
+			path = p
+			break
+		}
+	}
+	if path == "" {
+		t.Skip("no monospace font installed to draw the fake terminal")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Skipf("font: %v", err)
+	}
+	f, err := opentype.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse font: %v", err)
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: 14, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		t.Fatalf("font face: %v", err)
+	}
+	t.Cleanup(func() { face.Close() })
+	return &textDrawer{face: face}
+}
+
+func (d *textDrawer) draw(img *image.RGBA, x, y int, text string, c color.RGBA) {
+	dr := &font.Drawer{Dst: img, Face: d.face, Src: image.NewUniform(c), Dot: fixed.P(x, y)}
+	dr.DrawString(text)
+}
+
+type fakeTermWindow struct {
+	rect  Rect
+	cwd   string
+	lines []string
+	repl  bool
+}
+
+type fakeFMWindow struct {
+	rect       Rect
+	folder     string // the folder it shows
+	location   bool   // Ctrl+L location entry is open
+	createOpen bool   // Ctrl+Shift+N name field is open
+	entry      string // what was typed into the open field
+	// frozen: Ctrl+L + Enter does nothing (the navigation fails).
+	frozen bool
+}
+
+type fakeFSDesktop struct {
+	t        *testing.T
+	draw     *textDrawer
+	home     string
+	noPython bool
+	term     *fakeTermWindow
+	fm       *fakeFMWindow
+	typed    []string
+	pending  string
+	keys     []string
+	commands []string
+	clicks   [][2]int
+	// runs records the commands the actuator ran on the host (Run/RunSync).
+	lastRunCode int
+}
+
+func newFakeFSDesktop(t *testing.T, home string) *fakeFSDesktop {
+	return &fakeFSDesktop{t: t, draw: newTextDrawer(t), home: home}
+}
+
+// shortTempDir is a temporary folder with a short name (the pixel reader
+// reads a shorter path faster).
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("", "tht")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	return d
+}
+
+func (d *fakeFSDesktop) openTerminal(cwd string) {
+	d.term = &fakeTermWindow{rect: Rect{40, 200, 1900, 880}, cwd: cwd}
+	d.term.lines = []string{d.prompt()}
+}
+
+func (d *fakeFSDesktop) prompt() string {
+	cwd := d.term.cwd
+	return fmt.Sprintf("user@host:%s$ ", cwd)
+}
+
+func (d *fakeFSDesktop) openFileManager(folder string) {
+	d.fm = &fakeFMWindow{rect: Rect{100, 120, 1500, 900}, folder: folder}
+}
+
+func (d *fakeFSDesktop) fmTitle() string {
+	if d.fm == nil {
+		return ""
+	}
+	base := filepath.Base(d.fm.folder)
+	if base == "/" || base == "." {
+		base = "File System"
+	}
+	return base + " - Thunar"
+}
+
+func (d *fakeFSDesktop) screen() image.Image {
+	img := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	fill(img, Rect{0, 0, 1920, 1080}, color.RGBA{30, 34, 40, 255})
+	if d.fm != nil {
+		r := d.fm.rect
+		fill(img, r, color.RGBA{0xf4, 0xf4, 0xf4, 255})
+		fill(img, Rect{r.X0, r.Y0, r.X1, r.Y0 + 28}, color.RGBA{0x88, 0x90, 0x9c, 255})
+		// the location bar, as the file manager draws it
+		d.draw.draw(img, r.X0+20, r.Y0+58, d.fm.folder+"/", color.RGBA{20, 20, 20, 255})
+		d.draw.draw(img, r.X0+20, r.Y0+90, "File Edit View Go Bookmarks Help", color.RGBA{20, 20, 20, 255})
+	}
+	if d.term != nil {
+		r := d.term.rect
+		fill(img, r, color.RGBA{24, 24, 24, 255})
+		lines := d.term.lines
+		if len(lines) > 10 {
+			lines = lines[len(lines)-10:]
+		}
+		y := r.Y0 + 16
+		for _, ln := range lines {
+			d.draw.draw(img, r.X0+16, y+14, ln, color.RGBA{232, 232, 232, 255})
+			y += 22
+		}
+	}
+	return img
+}
+
+func (d *fakeFSDesktop) windowsJSON() string {
+	type win struct {
+		ID         int            `json:"id"`
+		Title      string         `json:"title"`
+		Class      string         `json:"class"`
+		Instance   string         `json:"instance"`
+		Visible    bool           `json:"visible"`
+		Position   map[string]int `json:"position"`
+		Size       map[string]int `json:"size"`
+		WindowType string         `json:"windowType"`
+	}
+	out := struct {
+		Windows []win `json:"windows"`
+	}{}
+	if d.fm != nil {
+		r := d.fm.rect
+		out.Windows = append(out.Windows, win{
+			ID: 1, Title: d.fmTitle(), Class: "Thunar", Instance: "thunar", Visible: true,
+			Position: map[string]int{"x": r.X0, "y": r.Y0}, Size: map[string]int{"width": r.W(), "height": r.H()}, WindowType: "NORMAL",
+		})
+	}
+	if d.term != nil {
+		r := d.term.rect
+		title := "Terminal - user@host: " + d.term.cwd
+		if d.term.repl {
+			title = "python3"
+		}
+		out.Windows = append(out.Windows, win{
+			ID: 2, Title: title, Class: "Xfce4-terminal", Instance: "xfce4-terminal", Visible: true,
+			Position: map[string]int{"x": r.X0, "y": r.Y0}, Size: map[string]int{"width": r.W(), "height": r.H()}, WindowType: "NORMAL",
+		})
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
+func (d *fakeFSDesktop) actuator() *fakeFSActuator { return &fakeFSActuator{d: d} }
+
+// shellUnquote is the inverse of shellQuote for the simple names the tests use.
+func shellUnquote(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], `'\''`, `'`)
+	}
+	return s
+}
+
+// runLine executes one shell line the way the terminal's shell would, and
+// writes the exit status to the marker when the line asks for it.
+func (d *fakeFSDesktop) runLine(line string) {
+	term := d.term
+	core := line
+	marker := ""
+	if i := strings.Index(line, "; echo $? > "); i >= 0 {
+		core = line[:i]
+		marker = strings.TrimSpace(line[i+len("; echo $? > "):])
+	}
+	exit := 0
+	before := term.cwd
+	term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ %s", before, core))
+	switch {
+	case core == "python3" || core == "python":
+		if d.noPython {
+			term.lines = append(term.lines, "bash: "+core+": command not found")
+			exit = 127
+			break
+		}
+		term.repl = true
+		term.lines = append(term.lines, "Python 3.12.0 (main, test) [GCC 13.2.0] on linux")
+		term.lines = append(term.lines, `Type "help", "copyright", "credits" or "license" for more information.`)
+		term.lines = append(term.lines, ">>> ")
+		if marker != "" {
+			_ = os.WriteFile(marker, []byte("0\n"), 0o644)
+		}
+		d.trim()
+		return
+	case strings.HasPrefix(core, "cd "):
+		rest := core[3:]
+		pathPart, tail := rest, ""
+		if j := strings.Index(rest, " && "); j >= 0 {
+			pathPart, tail = rest[:j], rest[j+4:]
+		}
+		path := shellUnquote(pathPart)
+		if st, err := os.Stat(path); err != nil || !st.IsDir() {
+			term.lines = append(term.lines, "bash: cd: "+path+": No such file or directory")
+			exit = 1
+			break
+		}
+		term.cwd = path
+		switch {
+		case strings.Contains(tail, "pwd | grep"):
+			term.lines = append(term.lines, term.cwd)
+		case strings.Contains(tail, "ls -d */"):
+			names := fakeListDir(term.cwd, true, true)
+			d.writeTee(tail, names)
+			for _, n := range names {
+				term.lines = append(term.lines, n)
+			}
+		case strings.Contains(tail, "ls"):
+			names := fakeListDir(term.cwd, false, true)
+			d.writeTee(tail, names)
+			for _, n := range names {
+				term.lines = append(term.lines, n)
+			}
+		}
+	case strings.HasPrefix(core, "{ ls"):
+		dirsOnly := strings.Contains(core, "ls -d */")
+		names := fakeListDir(term.cwd, dirsOnly, dirsOnly)
+		d.writeTee(core, names)
+		for _, n := range names {
+			term.lines = append(term.lines, n)
+		}
+	case strings.HasPrefix(core, "mkdir -p -- "):
+		rest := strings.TrimPrefix(core, "mkdir -p -- ")
+		target := shellUnquote(rest)
+		if j := strings.Index(rest, " && "); j >= 0 {
+			target = shellUnquote(rest[:j])
+		}
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			term.lines = append(term.lines, "mkdir: cannot create directory: "+err.Error())
+			exit = 1
+		} else {
+			term.lines = append(term.lines, target)
+		}
+	default:
+		exit = 1
+		term.lines = append(term.lines, "bash: "+core+": command not found")
+	}
+	term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ ", term.cwd))
+	if marker != "" {
+		_ = os.WriteFile(marker, []byte(fmt.Sprintf("%d\n", exit)), 0o644)
+	}
+	d.trim()
+}
+
+func (d *fakeFSDesktop) trim() {
+	if len(d.term.lines) > 16 {
+		d.term.lines = d.term.lines[len(d.term.lines)-16:]
+	}
+}
+
+func fakeListDir(dir string, dirsOnly, trailingSlash bool) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if dirsOnly && !e.IsDir() {
+			continue
+		}
+		n := e.Name()
+		if trailingSlash && e.IsDir() {
+			n += "/"
+		}
+		out = append(out, n)
+	}
+	if len(out) == 0 && dirsOnly {
+		return []string{"(no directories)"}
+	}
+	return out
+}
+
+func (d *fakeFSDesktop) writeTee(cmd string, lines []string) {
+	i := strings.Index(cmd, "| tee ")
+	if i < 0 {
+		return
+	}
+	p := shellUnquote(strings.TrimSpace(cmd[i+len("| tee "):]))
+	if p == "" {
+		return
+	}
+	_ = os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+type fakeFSActuator struct {
+	d *fakeFSDesktop
+}
+
+func (a *fakeFSActuator) Click(ctx context.Context, x, y int) error {
+	a.d.clicks = append(a.d.clicks, [2]int{x, y})
+	return nil
+}
+func (a *fakeFSActuator) DoubleClick(ctx context.Context, x, y int) error { return nil }
+func (a *fakeFSActuator) RightClick(ctx context.Context, x, y int) error  { return nil }
+func (a *fakeFSActuator) MoveTo(ctx context.Context, x, y int) error      { return nil }
+func (a *fakeFSActuator) Scroll(ctx context.Context, x, y, amount int) error {
+	return nil
+}
+func (a *fakeFSActuator) DragTo(ctx context.Context, x, y, toX, toY int) error { return nil }
+
+func (a *fakeFSActuator) TypeText(ctx context.Context, text string) error {
+	a.d.typed = append(a.d.typed, text)
+	a.d.pending += text
+	if a.d.fm != nil && (a.d.fm.location || a.d.fm.createOpen) {
+		a.d.fm.entry += text
+	}
+	return nil
+}
+
+func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) error {
+	k := strings.Join(append(append([]string{}, mods...), key), "+")
+	a.d.keys = append(a.d.keys, k)
+	fm := a.d.fm
+	term := a.d.term
+	switch {
+	case fm != nil && k == "ctrl+l":
+		fm.location = true
+		fm.entry = ""
+	case fm != nil && k == "ctrl+shift+n":
+		fm.createOpen = true
+		fm.entry = ""
+	case fm != nil && key == "enter" && fm.location:
+		a.d.pending = ""
+		path := shellUnquote(fm.entry)
+		if !fm.frozen {
+			if st, err := os.Stat(path); err == nil && st.IsDir() {
+				fm.folder = path
+			}
+		}
+		fm.location = false
+		fm.entry = ""
+	case fm != nil && key == "enter" && fm.createOpen:
+		a.d.pending = ""
+		if fm.entry != "" {
+			_ = os.MkdirAll(filepath.Join(fm.folder, fm.entry), 0o755)
+		}
+		fm.createOpen = false
+		fm.entry = ""
+	case term != nil && key == "enter" && a.d.pending != "":
+		line := a.d.pending
+		a.d.pending = ""
+		a.d.runLine(line)
+	case k == "esc":
+		if fm != nil {
+			fm.location, fm.createOpen, fm.entry = false, false, ""
+		}
+	}
+	return nil
+}
+
+func (a *fakeFSActuator) Run(ctx context.Context, command string) error {
+	a.d.commands = append(a.d.commands, command)
+	// Opening the file manager or a terminal creates its window.
+	if a.d.fm == nil && (strings.Contains(command, "thunar") || strings.Contains(command, "nautilus") || strings.Contains(command, "dolphin")) {
+		folder := ""
+		for _, f := range strings.Fields(command) {
+			f = shellUnquote(f)
+			if st, err := os.Stat(f); err == nil && st.IsDir() {
+				folder = f
+			}
+		}
+		if folder == "" {
+			folder = homeDir()
+		}
+		a.d.openFileManager(folder)
+	}
+	if a.d.term == nil && (strings.Contains(command, "terminal") || command == "xterm") {
+		a.d.openTerminal(a.d.homeDirOr())
+	}
+	return nil
+}
+
+func (a *fakeFSActuator) RunSync(ctx context.Context, command string) error {
+	a.d.commands = append(a.d.commands, command)
+	if strings.HasPrefix(command, "mkdir -p -- ") {
+		target := shellUnquote(strings.TrimPrefix(command, "mkdir -p -- "))
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *fakeFSDesktop) homeDirOr() string {
+	if d.home != "" {
+		return d.home
+	}
+	return homeDir()
+}
+
+// runnerFor builds a Runner on a fake desktop for one request.
+func (d *fakeFSDesktop) runner(s *Space, request string, preferTerminal bool) (*Runner, *fakeReporter) {
+	rep := &fakeReporter{}
+	r := NewRunner(RunnerDeps{
+		Space: s, TaskID: "t-1", Request: request, Reporter: rep,
+		Actuator:   d.actuator(),
+		Capture:    func(ctx context.Context) (image.Image, error) { return d.screen(), nil },
+		Windows:    func(ctx context.Context) (string, error) { return d.windowsJSON(), nil },
+		Cursor:     func() (image.Point, bool) { return image.Point{960, 540}, true },
+		NoSentinel: true, PreferTerminal: preferTerminal,
+		PollBase: time.Millisecond, PollMax: 5 * time.Millisecond, RetryDelay: time.Millisecond,
+		MaxTime: 8 * time.Second,
+	})
+	return r, rep
+}
+
+// ---- Resolver: which folder, which action, which program --------------------
+
+func TestFilesystemResolution(t *testing.T) {
+	g := SeedGraph()
+	cases := []struct {
+		text    string
+		inTerm  bool
+		concept string
+		action  string
+		actOn   string
+		path    string
+	}{
+		{"go to download dir", true, "desktop.terminal", "act.cd", "place.downloads", "~/Downloads"},
+		{"go to download dir", false, "desktop.file-manager", "act.open", "place.downloads", "~/Downloads"},
+		{"go to the downloads folder", false, "desktop.file-manager", "act.open", "place.downloads", "~/Downloads"},
+		{"list all directories", true, "desktop.terminal", "act.list", "folder", ""},
+		{"list all directories", false, "desktop.file-manager", "act.list", "folder", ""},
+		{"list directories in downloads", false, "desktop.file-manager", "act.list", "place.downloads", "~/Downloads"},
+		{"list directories in downloads", true, "desktop.terminal", "act.list", "place.downloads", "~/Downloads"},
+		{"go to /etc in terminal", false, "desktop.terminal", "act.cd", "dir.etc", "/etc"},
+		{"cd ~/Downloads", false, "desktop.terminal", "act.cd", "place.downloads", "~/Downloads"},
+		{"create dir wassup in /etc", true, "desktop.terminal", "act.create", "dir.etc", "/etc"},
+		{"create dir wassup in /etc", false, "folder", "act.create", "dir.etc", "/etc"},
+		{"go to the /etc dir", false, "desktop.file-manager", "act.open", "dir.etc", "/etc"},
+	}
+	for _, c := range cases {
+		res := ResolveLocalCtx(g, c.text, ResolveContext{InTerminal: c.inTerm})
+		if res == nil {
+			t.Errorf("%q (terminal=%v) → nil", c.text, c.inTerm)
+			continue
+		}
+		if res.ConceptID != c.concept || res.ActionID != c.action || res.ActOn != c.actOn {
+			t.Errorf("%q (terminal=%v) → %s/%s actOn=%s, want %s/%s actOn=%s", c.text, c.inTerm,
+				res.ConceptID, res.ActionID, res.ActOn, c.concept, c.action, c.actOn)
+		}
+		if p, _ := res.Params["path"].(string); p != c.path {
+			t.Errorf("%q (terminal=%v) path = %q, want %q", c.text, c.inTerm, p, c.path)
+		}
+	}
+	// "create dir wassup in /etc" keeps the name to create.
+	res := ResolveLocalCtx(g, "create dir wassup in /etc", ResolveContext{InTerminal: true})
+	if name, _ := res.Params["name"].(string); name != "wassup" {
+		t.Errorf("create name = %q, want wassup", name)
+	}
+	// "open terminal" still just opens the terminal (it is not a folder).
+	if res := ResolveLocal(g, "open terminal"); res == nil || res.ConceptID != "desktop.terminal" || res.ActionID != "act.open" {
+		t.Errorf("open terminal → %+v", res)
+	}
+	// "open my home folder" keeps the file manager's act.open shape.
+	if res := ResolveLocal(g, "open my home folder"); res == nil || res.ConceptID != "desktop.file-manager" || res.ActionID != "act.open" {
+		t.Errorf("open my home folder → %+v", res)
+	}
+}
+
+func TestPythonReplResolution(t *testing.T) {
+	g := SeedGraph()
+	for _, text := range []string{"open python repl", "open a python shell", "start python", "open python"} {
+		res := ResolveLocal(g, text)
+		if res == nil || res.ConceptID != "app.python" || res.ActionID != "act.open" {
+			t.Errorf("%q → %+v, want app.python / act.open", text, res)
+		}
+	}
+	// The REPL prompt is a concept of its own, and python is an interpreter.
+	if _, ok := g.Get("python.repl"); !ok {
+		t.Fatal("python.repl concept missing")
+	}
+	if !g.IsA("app.python", "program") {
+		t.Fatal("app.python must be a program")
+	}
+	if !NewRunner(RunnerDeps{Space: &Space{graph: g}}).isInterpreter("app.python") {
+		t.Fatal("app.python must be known as an interpreter")
+	}
+	// The folder concepts carry the path they stand for.
+	for id, want := range map[string]string{"dir.etc": "/etc", "place.downloads": "~/Downloads", "dir.home": "~"} {
+		if got := folderPathFor(g, id); got != want {
+			t.Errorf("folderPathFor(%s) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// ---- The terminal's side ---------------------------------------------------
+
+func TestTerminalChangeDir(t *testing.T) {
+	home := shortTempDir(t)
+	target := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	r, rep := d.runner(s, "go to "+target+" in terminal", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	typed := strings.Join(d.typed, " | ")
+	if !strings.Contains(typed, "cd "+shellQuote(target)) || !strings.Contains(typed, "pwd") {
+		t.Fatalf("the terminal did not get cd + pwd: %q", typed)
+	}
+	if f, ok := s.Memory().GetFact("terminal.cwd"); !ok || f.Value != target {
+		t.Fatalf("terminal.cwd = %+v (ok=%v), want %s", f, ok, target)
+	}
+	if !strings.Contains(rep.detail, "the terminal is in "+target) {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+}
+
+func TestTerminalChangeDirMissingFolderFails(t *testing.T) {
+	home := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	missing := filepath.Join(home, "not-there")
+	r, rep := d.runner(s, "go to "+missing+" in terminal", false)
+	_ = r.Run(context.Background())
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusBroken {
+		t.Fatalf("outcome = %+v, want broken", r.Episode())
+	}
+	if !strings.Contains(rep.detail, "is not there") {
+		t.Fatalf("detail = %q, want a clear reason", rep.detail)
+	}
+	if len(d.typed) != 0 {
+		t.Fatalf("nothing should be typed into the terminal: %q", d.typed)
+	}
+}
+
+func TestTerminalListDirectories(t *testing.T) {
+	home := shortTempDir(t)
+	target := filepath.Join(home, "Downloads")
+	for _, n := range []string{"alpha", "beta"} {
+		if err := os.MkdirAll(filepath.Join(target, n), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(target, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	s.Memory().SetFact("terminal.cwd", "folder", target, 0.95, "action", time.Minute)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(target)
+	r, rep := d.runner(s, "list all directories", true)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	typed := strings.Join(d.typed, " | ")
+	if !strings.Contains(typed, "ls -d */") {
+		t.Fatalf("the terminal did not get a directory listing: %q", typed)
+	}
+	for _, want := range []string{"alpha", "beta"} {
+		if !strings.Contains(rep.detail, want) {
+			t.Errorf("detail %q lacks %s", rep.detail, want)
+		}
+	}
+	if strings.Contains(rep.detail, "notes.txt") {
+		t.Errorf("detail %q should list only the directories", rep.detail)
+	}
+}
+
+func TestTerminalCreateFolder(t *testing.T) {
+	home := shortTempDir(t)
+	target := filepath.Join(home, "etc")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	r, rep := d.runner(s, "create dir wassup in "+target+" in terminal", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if st, err := os.Stat(filepath.Join(target, "wassup")); err != nil || !st.IsDir() {
+		t.Fatalf("the folder was not made by the terminal: %v", err)
+	}
+	typed := strings.Join(d.typed, " | ")
+	if !strings.Contains(typed, "mkdir -p -- "+shellQuote(filepath.Join(target, "wassup"))) {
+		t.Fatalf("the terminal did not get mkdir: %q", typed)
+	}
+}
+
+// ---- The file manager's side (bug 2) ---------------------------------------
+
+func TestFileManagerGoToVerifiesFolder(t *testing.T) {
+	home := shortTempDir(t)
+	target := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "go to "+target, false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if d.fm.folder != target {
+		t.Fatalf("the file manager is at %q, want %s", d.fm.folder, target)
+	}
+	keys := strings.Join(d.keys, ",")
+	if !strings.Contains(keys, "ctrl+l") {
+		t.Fatalf("navigation did not use the location bar (Ctrl+L): %q", keys)
+	}
+	if !strings.Contains(strings.Join(d.typed, "|"), target) {
+		t.Fatalf("the path was not typed into the location bar: %q", d.typed)
+	}
+	if f, ok := s.Memory().GetFact("fm.folder"); !ok || f.Value != target {
+		t.Fatalf("fm.folder = %+v (ok=%v), want %s", f, ok, target)
+	}
+}
+
+func TestFileManagerGoToFailsWhenNotShown(t *testing.T) {
+	home := shortTempDir(t)
+	target := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	d.fm.frozen = true // Ctrl+L + Enter leaves it where it was
+	r, rep := d.runner(s, "go to "+target, false)
+	_ = r.Run(context.Background())
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusBroken {
+		t.Fatalf("outcome = %+v, want broken", r.Episode())
+	}
+	if !strings.Contains(rep.detail, "did not go to "+target) {
+		t.Fatalf("detail = %q, want a clear reason the folder is not shown", rep.detail)
+	}
+}
+
+func TestFileManagerCreateFolderAfterGoTo(t *testing.T) {
+	home := shortTempDir(t)
+	target := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	// Clause 1: go to the folder (verified, remembered).
+	r1, rep1 := d.runner(s, "go to "+target, false)
+	if err := r1.Run(context.Background()); err != nil || r1.Episode().Outcome != executionengine.StatusCompleted {
+		t.Fatalf("go to failed: %v %+v (%s)", err, r1.Episode(), rep1.detail)
+	}
+	// Clause 2: create a folder there, as a new episode on the same space.
+	r2, rep2 := d.runner(s, "create new dir wassup", false)
+	if err := r2.Run(context.Background()); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if ep := r2.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r2.Episode(), rep2.detail)
+	}
+	if st, err := os.Stat(filepath.Join(target, "wassup")); err != nil || !st.IsDir() {
+		t.Fatalf("wassup was not made in %s: %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "wassup")); err == nil {
+		t.Fatalf("wassup was made in the home folder instead of %s", target)
+	}
+	if !strings.Contains(strings.Join(d.keys, ","), "ctrl+shift+n") {
+		t.Fatalf("the folder was not made with Ctrl+Shift+N: %v", d.keys)
+	}
+	// A follow-up ("open the folder I created") knows what was made.
+	if f, ok := s.Memory().GetFact("last.created"); !ok || f.Value != "wassup" {
+		t.Fatalf("last.created = %+v (ok=%v)", f, ok)
+	}
+}
+
+func TestFileManagerCreateRefusesUnverifiedFolder(t *testing.T) {
+	home := shortTempDir(t)
+	other := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	// What an earlier step claims, while the window shows another folder.
+	s.Memory().SetFact("fm.folder", "folder", other, 0.95, "action", time.Minute)
+	r, rep := d.runner(s, "create new dir wassup", false)
+	_ = r.Run(context.Background())
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusBroken {
+		t.Fatalf("outcome = %+v, want broken", r.Episode())
+	}
+	if !strings.Contains(rep.detail, "not showing") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+	for _, dir := range []string{home, other} {
+		if _, err := os.Stat(filepath.Join(dir, "wassup")); err == nil {
+			t.Fatalf("wassup was created in %s despite the file manager not showing it", dir)
+		}
+	}
+}
+
+func TestFileManagerCreateWithPathNavigatesFirst(t *testing.T) {
+	home := shortTempDir(t)
+	target := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "create dir wassup in "+target, false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if d.fm.folder != target {
+		t.Fatalf("the file manager is at %q, want %s", d.fm.folder, target)
+	}
+	if st, err := os.Stat(filepath.Join(target, "wassup")); err != nil || !st.IsDir() {
+		t.Fatalf("wassup was not made in %s: %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "wassup")); err == nil {
+		t.Fatalf("wassup was made in home instead of %s", target)
+	}
+}
+
+// ---- The REPL (bug 3) -------------------------------------------------------
+
+func TestOpenPythonReplInTerminal(t *testing.T) {
+	home := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	r, rep := d.runner(s, "open python repl", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if !strings.Contains(strings.Join(d.typed, "|"), "python3") {
+		t.Fatalf("python3 was not typed in the terminal: %q", d.typed)
+	}
+	if !strings.Contains(rep.detail, ">>>") {
+		t.Fatalf("detail = %q, want the >>> prompt reported", rep.detail)
+	}
+	if f, ok := s.Memory().GetFact("last.opened"); !ok || f.ConceptID != "app.python" {
+		t.Fatalf("last.opened = %+v (ok=%v)", f, ok)
+	}
+}
+
+func TestOpenPythonReplOpensTerminal(t *testing.T) {
+	home := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	r, rep := d.runner(s, "open a python shell", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if d.term == nil {
+		t.Fatal("a terminal was not opened")
+	}
+	if !strings.Contains(strings.Join(d.commands, "|"), "terminal") {
+		t.Fatalf("no terminal command was run: %q", d.commands)
+	}
+	if !strings.Contains(strings.Join(d.typed, "|"), "python3") {
+		t.Fatalf("python3 was not typed: %q", d.typed)
+	}
+}
+
+func TestOpenPythonReplFailsWithoutPrompt(t *testing.T) {
+	home := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.noPython = true
+	d.openTerminal(home)
+	r, rep := d.runner(s, "open python repl", false)
+	_ = r.Run(context.Background())
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusBroken {
+		t.Fatalf("outcome = %+v, want broken", r.Episode())
+	}
+	if !strings.Contains(rep.detail, "could not be started") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+}
+
+func TestTerminalTypeCommand(t *testing.T) {
+	home := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	r, rep := d.runner(s, "type ls in the terminal", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if !strings.Contains(strings.Join(d.typed, "|"), "ls") {
+		t.Fatalf("ls was not typed in the terminal: %q", d.typed)
+	}
+	if !strings.Contains(strings.Join(d.keys, ","), "enter") {
+		t.Fatalf("ls was typed but not run (no Enter): %q", d.keys)
+	}
+	if !strings.Contains(rep.detail, "typed \"ls\"") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+}

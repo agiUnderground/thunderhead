@@ -382,10 +382,13 @@ func TestElasticDesktopTasks(t *testing.T) {
 		}
 	})
 
-	// 2. "show time on the panel" locates the panel clock, clicks it, and reports local time.
+	// 2. "show time on the panel" locates the panel clock (the panel item
+	// that reads a time), clicks it, and reports local time.
 	t.Run("show_time_on_panel", func(t *testing.T) {
 		s := newTestSpace(t)
+		raw := crashPageTestFont(t)
 		img := newSynthScreen(1920, 1080).withPanel().img
+		drawTestLine(t, raw, img, 14, "16:09", 1740, 5)
 		act := &fakeActuator{}
 		rep := &fakeReporter{}
 		r := NewRunner(RunnerDeps{Space: s, TaskID: "clock", Request: "show time on the panel", Reporter: rep, Actuator: act, NoSentinel: true,

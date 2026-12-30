@@ -153,58 +153,20 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 }
 
 // showFolder shows a folder in the file manager (opened at it, or the path
-// typed into its location bar), the way a person opens a folder, and reports
-// the files it shows.
+// typed into its location bar), the way a person opens a folder, verifies
+// from its title and location bar that it really shows it, and reports the
+// files it shows.
 func (r *Runner) showFolder(ctx context.Context, path string) error {
-	st, err := os.Stat(path)
-	if err != nil || !st.IsDir() {
-		return r.fail(ctx, fmt.Sprintf("the folder %s is not there", path))
+	fm, _, err := r.ensureFileManagerAt(ctx, path)
+	if err != nil {
+		return r.fail(ctx, err.Error())
 	}
-	base := filepath.Base(path)
-	fm := r.fileManagerWindow(ctx)
-	if fm == nil {
-		cmd := r.fileManagerLaunch(path)
-		if cmd == "" {
-			return r.fail(ctx, "no file manager command is known to open "+path)
-		}
-		r.event("act", "desktop.file-manager", "", "open the file manager at the folder: "+cmd)
-		if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
-			return r.fail(ctx, "could not start the file manager: "+err.Error())
-		}
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) && fm == nil {
-			sleepCtx(ctx, 300*time.Millisecond)
-			fm = r.fileManagerWindow(ctx)
-		}
-		if fm == nil {
-			return r.fail(ctx, "the file manager window did not appear")
-		}
-	} else if !strings.Contains(strings.ToLower(fm.Title), strings.ToLower(base)) {
-		// The file manager is open at another folder: the path is typed into
-		// its location bar (Ctrl+L), as a person does.
-		r.focusWindow(ctx, *fm)
-		r.event("act", "desktop.file-manager", "", fmt.Sprintf("go to the folder in the file manager: Ctrl+L, type %s, Enter", path))
-		_ = r.deps.Actuator.TapKey(ctx, "l", []string{"ctrl"})
-		sleepCtx(ctx, 350*time.Millisecond)
-		_ = r.deps.Actuator.TypeText(ctx, path)
-		sleepCtx(ctx, 150*time.Millisecond)
-		_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
-		sleepCtx(ctx, 800*time.Millisecond)
-	}
-	// The folder the file manager now shows: its title names it.
-	title := ""
-	if cur := r.fileManagerWindow(ctx); cur != nil {
-		title = cur.Title
-	}
-	if title != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(base)) {
-		r.event("explore", "desktop.file-manager", "", fmt.Sprintf("the file manager title is %q: the folder %s may not be the one shown", title, path))
-	}
+	r.rememberFolder(path)
 	names := r.shownFileNames(ctx, path)
 	if len(names) == 0 {
 		names = dirNames(path)
 	}
-	r.s.Memory().SetFact("last.folder", "folder", path, 0.95, "action", 30*time.Minute)
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is open in the file manager (%s); files there: %s", path, title, strings.Join(names, ", ")))
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is open in the file manager (%s); files there: %s", path, fm.Title, strings.Join(names, ", ")))
 }
 
 // fileManagerWindow is the file manager window on screen now (nil when none).

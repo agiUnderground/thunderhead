@@ -527,6 +527,29 @@ func TestOccludedNotGoneHelper(t *testing.T) {
 	}
 }
 
+// A panel's item belongs to the panel layer: the panel is not a cover over
+// its own buttons (the applications button is clickable even when a bogus
+// "window" layer lies across the bottom of the desktop).
+func TestPanelItemOwnerIsItsPanel(t *testing.T) {
+	img := newSynthScreen(1920, 1080).img
+	wj := layerTestX11(x11Window{ID: 3, Title: "plasmashell", Class: "plasmashell", Type: "dock", X: 0, Y: 1024, Width: 1920, Height: 56})
+	obs := layerTestObs(img, wj, image.Pt(10, 10))
+	obs.Add(&Evidence{ConceptID: CPanel, ProberID: "pixel.panel", Conf: 0.9, Rect: Rect{0, 1024, 1920, 1080}})
+	obs.Add(&Evidence{ConceptID: CWindow, ProberID: "pixel.regions", Conf: 0.8, Rect: Rect{24, 536, 1920, 1080}})
+	lm := obs.Layers()
+	owner := lm.OwnerForConcept(Rect{17, 1032, 44, 1072}, CApplicationsButton)
+	if owner == nil || owner.Kind != LayerPanel {
+		t.Fatalf("applications button owner = %+v, want the panel layer", owner)
+	}
+	pt, note, ok := (&Runner{}).visibleTargetPoint(obs, &Instance{ConceptID: CApplicationsButton, Rect: Rect{17, 1032, 44, 1072}}, nil, nil, Rect{17, 1032, 44, 1072}, 30, 1052)
+	if !ok || note != "" {
+		t.Fatalf("panel button reported covered: %q", note)
+	}
+	if !(Rect{17, 1032, 44, 1072}).ContainsPoint(pt.X, pt.Y) {
+		t.Fatalf("click point %v is outside the button", pt)
+	}
+}
+
 func TestVisibleTargetPointRespectsLayers(t *testing.T) {
 	img := newSynthScreen(1920, 1080).img
 	wj := layerTestX11(

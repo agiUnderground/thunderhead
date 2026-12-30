@@ -116,7 +116,7 @@ func seedBrowserAndWeb(g *Graph) {
 	e("browser.tab-bar", "act.scroll", RelAffords, 0.6, nil)
 
 	addc("browser.tab", "browser tab", "one open page in a browser, shown as a labelled tab in the tab bar", KindDesktop,
-		aliases("web browser tab", "tab of the browser", "open page tab"), taskable())
+		aliases("browser tab", "web browser tab", "tab of the browser", "browser's tab", "open page tab", "tab"), taskable())
 	e("browser.tab", "desktop.tab", RelIsA, 0.95, nil)
 	e("browser.tab", "geo.rectangle", RelRequires, 0.85, map[string]any{"optional": true})
 	e("browser.tab", "browser.tab-title", RelHasPart, 0.9, map[string]any{"optional": true})
@@ -1137,7 +1137,11 @@ func seedBrowserAndWeb(g *Graph) {
 	// What clicking a menu entry does and what the menu expects.
 	e("desktop.menu", "act.close", RelAffords, 0.85, nil)
 	e("desktop.menu-entry", "act.click", RelAffords, 0.95, nil)
+	e("desktop.menu-entry", "act.open", RelAffords, 0.9, nil)
 	e("desktop.menu-entry", "desktop.menu", RelLocated, 0.8, map[string]any{"of": "desktop.menu"})
+	// A submenu is opened from its entry (a submenu with no verb said is
+	// opened, never closed) and lives inside the menu that owns it.
+	e("ui.submenu", "act.open", RelAffords, 0.95, nil)
 
 	// A dialog is a window with a message and buttons: the buttons are the
 	// dialog's parts and the dialog is a window, so what a window affords

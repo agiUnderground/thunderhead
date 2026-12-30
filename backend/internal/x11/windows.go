@@ -14,7 +14,17 @@ import (
 
 // X11WindowInfo represents comprehensive window information from X11
 type X11WindowInfo struct {
-	Windows []X11Window `json:"windows"`
+	WorkArea *WorkArea   `json:"workArea,omitempty"`
+	Windows  []X11Window `json:"windows"`
+}
+
+// WorkArea is the window manager's work area (_NET_WORKAREA): the desktop
+// with its panels/struts already excluded.
+type WorkArea struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 // X11Window represents a single window with all its properties
@@ -122,7 +132,8 @@ func GetX11WindowsWithDisplay(display string) (string, error) {
 
 	// Create the final result
 	result := X11WindowInfo{
-		Windows: windows,
+		WorkArea: getWorkArea(conn, root),
+		Windows:  windows,
 	}
 
 	jsonData, err := json.MarshalIndent(result, "", "  ")
@@ -154,6 +165,29 @@ func getClientWindowList(conn *xgb.Conn, root xproto.Window) ([]xproto.Window, e
 		}
 	}
 	return nil, fmt.Errorf("no EWMH client list property found")
+}
+
+// getWorkArea retrieves the window manager's work area (_NET_WORKAREA): the
+// desktop minus its panels/docks as the window manager reserves them (the
+// first desktop's x, y, width, height). nil when the window manager does not
+// publish one.
+func getWorkArea(conn *xgb.Conn, root xproto.Window) *WorkArea {
+	atom, err := xproto.InternAtom(conn, true, uint16(len("_NET_WORKAREA")), "_NET_WORKAREA").Reply()
+	if err != nil || atom.Atom == 0 {
+		return nil
+	}
+	prop, err := xproto.GetProperty(conn, false, root, atom.Atom, xproto.AtomCardinal, 0, 4).Reply()
+	if err != nil || prop.ValueLen < 4 || len(prop.Value) < 16 {
+		return nil
+	}
+	x := int(xgb.Get32(prop.Value[0:]))
+	y := int(xgb.Get32(prop.Value[4:]))
+	w := int(xgb.Get32(prop.Value[8:]))
+	h := int(xgb.Get32(prop.Value[12:]))
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	return &WorkArea{X: x, Y: y, Width: w, Height: h}
 }
 
 // getActiveWindow retrieves the currently focused window ID from _NET_ACTIVE_WINDOW.

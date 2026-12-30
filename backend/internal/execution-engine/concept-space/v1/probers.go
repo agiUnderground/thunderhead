@@ -3350,32 +3350,70 @@ func isDesktopHole(px *Pixels, _ Scope, r Rect) bool {
 	return total > 0 && same*100 >= total*70
 }
 
-// lockScreenProber recognizes a lock screen from pixels alone: the panel and
-// every window are gone (no desktop is shown), nothing is a menu, and a
-// password field or a large text sits in the middle of the screen.
+// lockScreenProber recognizes a lock screen: a surface that covers the
+// desktop and asks for a password. The locker program's own window (X11) is
+// the strongest sign (the screen is locked whatever the pixels behind it
+// show); from pixels alone it is one surface over the whole screen with no
+// real panel and no menu, holding a password field or a large text.
 type lockScreenProber struct{}
 
 func (lockScreenProber) ID() string   { return "pixel.lock-screen" }
 func (lockScreenProber) Kind() string { return "pixel" }
 func (lockScreenProber) Desc() string {
-	return "A lock screen: no panel, no window, no menu — one surface over the whole screen with a password field or a large text in its middle."
+	return "A lock screen: a locker window over the whole screen, or one surface over the screen with no panel or menu and a password field or a large text in its middle."
 }
 
-// Only the panel is probed for it: the lock screen hides the panel, and the
-// panel prober is cheap. Windows and menus, when other concepts looked for
-// them, rule it out — a dense search for them would cost most of the frame.
-func (lockScreenProber) Needs() []string { return []string{"desktop.panel"} }
+// It runs on the whole screen (a lock screen hides the panel, so waiting for
+// a panel anchor would mean it never ran on a locked screen) and probes the
+// panel itself to tell an unlocked desktop from a locked one.
+func (lockScreenProber) Needs() []string { return nil }
 
-func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
-	// An unlocked desktop has a panel; a lock screen hides the panel. Small
-	// centered greeter/password boxes may look like a dialog, so only a panel
-	// or a menu rules out the lock screen here.
-	for _, cid := range []string{"desktop.panel", CMenu} {
-		if len(obs.Evidence(cid)) > 0 {
-			return nil, nil
+// lockerWindowCovers reports whether a window the window manager lists is a
+// screen-locker program covering (nearly) the whole screen.
+func lockerWindowCovers(obs *Observation) bool {
+	if obs == nil || obs.Windows == "" {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if w.Minimized || w.Width < obs.W*9/10 || w.Height < obs.H*8/10 {
+			continue
+		}
+		hay := strings.ToLower(w.Class + " " + w.Instance + " " + w.Title)
+		for _, cl := range lockerClasses {
+			if strings.Contains(hay, cl) {
+				return true
+			}
 		}
 	}
+	return false
+}
+
+func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	screen := Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}
+	if scope.Space != nil {
+		_ = scope.Space.ensureEvidence(ctx, obs, "desktop.panel", 0)
+	}
+	locked := lockerWindowCovers(obs)
+	if !locked {
+		// An unlocked desktop has a menu, a real full-width panel or an
+		// application window on screen. A panel-sized patch of wallpaper
+		// texture is not a panel: only a real full-width strip rules the
+		// lock screen out.
+		if len(obs.Evidence(CMenu)) > 0 {
+			return nil, nil
+		}
+		for _, pn := range obs.Evidence(CPanel) {
+			if !pn.DetailBool("partial") && pn.Rect.W() >= obs.W/2 && pn.Rect.H() >= 14 && pn.Rect.H() <= obs.H/8 &&
+				(pn.Rect.Y0 <= 4 || pn.Rect.Y1 >= obs.H-4 || pn.Rect.X0 <= 4 || pn.Rect.X1 >= obs.W-4 || pn.DetailString("edge") != "") {
+				return nil, nil
+			}
+		}
+		for _, w := range obs.Evidence(CWindow) {
+			if w.Conf >= 0.6 && w.Rect.Area() >= obs.W*obs.H/8 {
+				return nil, nil // a window is visible: the desktop is not hidden
+			}
+		}
+	}
 	field := false
 	for _, f := range obs.Evidence("desktop.text-field") {
 		cx, cy := float64(f.Rect.X0+f.Rect.W()/2)/float64(obs.W), float64(f.Rect.Y0+f.Rect.H()/2)/float64(obs.H)
@@ -3384,17 +3422,47 @@ func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixel
 			break
 		}
 	}
+	bigText := false
+	if !field {
+		// The password prompt is a text in the middle of the screen reading
+		// "Password" (in the common languages); a lock screen's clock is a
+		// large centred text.
+		for _, l := range obs.Evidence("desktop.label") {
+			cx, cy := float64(l.Rect.X0+l.Rect.W()/2)/float64(obs.W), float64(l.Rect.Y0+l.Rect.H()/2)/float64(obs.H)
+			if cx < 0.2 || cx > 0.8 || cy < 0.15 || cy > 0.9 {
+				continue
+			}
+			t := strings.ToLower(strings.TrimSpace(l.DetailString("text")))
+			if strings.Contains(t, "password") || strings.Contains(t, "passwort") || strings.Contains(t, "contrase") || strings.Contains(t, "mot de passe") {
+				field = true
+				break
+			}
+			if l.Rect.H() >= 28 && l.Rect.W() >= 80 {
+				bigText = true
+			}
+		}
+	}
 	// The surface: one color, or a blurred image — a few samples far apart
 	// differ little from the screen's dominant color.
-	est := px.RectEstimate(screen, 64, 40)
-	conf := 0.55
-	if field {
-		conf = 0.85
-	} else if est.Share >= 0.55 {
-		conf = 0.72
+	share := 0.0
+	if px != nil {
+		est := px.RectEstimate(screen, 64, 40)
+		share = est.Share
+	}
+	conf := 0.0
+	switch {
+	case locked:
+		conf = 0.95
+	case field:
+		conf = 0.88
+	case bigText && share >= 0.5:
+		conf = 0.8 // a big centred clock/text over a blurred surface, no panel or window
+	}
+	if conf == 0 {
+		return nil, nil // nothing says this is a lock screen
 	}
 	return []*Evidence{{ConceptID: "de.lock-screen", ProberID: p.ID(), Conf: conf, Rect: screen, At: time.Now(),
-		Details: map[string]any{"static": true, "area": true, "field": field, "color": hexColor(est.Color), "colorShare": round(est.Share, 2), "shape": "rectangle", "shapeConf": 0.9}}}, nil
+		Details: map[string]any{"static": true, "area": true, "field": field, "locker": locked, "colorShare": round(share, 2), "shape": "rectangle", "shapeConf": 0.9}}}, nil
 }
 
 // launcherProber finds the applications button by its place: the panel's
@@ -3536,19 +3604,53 @@ func (p workingAreaProber) Probe(ctx context.Context, obs *Observation, px *Pixe
 	return out, nil
 }
 
-// panelClockProber locates the clock widget on a desktop panel: on KDE Plasma,
-// Xfce, MATE and Cinnamon it sits at the right end of the panel; on GNOME at
-// the horizontal center of the top bar.
+// panelClockProber locates the clock widget on a desktop panel: its item on
+// the panel reads a time ("16:09", "15:42"), and it is the rightmost item on
+// KDE Plasma / Xfce / MATE / Cinnamon, or centered on GNOME. An item that
+// does not read as a clock (a launcher, an icon, a tray) is not the clock,
+// and there is no blind fallback to a panel corner: a wrong click (the
+// applications button, the lock button) is worse than no click.
 type panelClockProber struct{}
 
 func (panelClockProber) ID() string   { return "pixel.panel-clock" }
 func (panelClockProber) Kind() string { return "pixel" }
 func (panelClockProber) Desc() string {
-	return "Finds the clock applet on the desktop panel (rightmost panel item on KDE/Xfce/MATE, centered on GNOME)."
+	return "Finds the clock applet on the desktop panel: the panel item that reads a time, at the right end (KDE/Xfce/MATE) or centered (GNOME)."
 }
 func (panelClockProber) Needs() []string { return []string{"desktop.panel"} }
 
-func (p panelClockProber) Probe(ctx context.Context, obs *Observation, _ *Pixels, scope Scope) ([]*Evidence, error) {
+// clockTimeIn reports whether a text reads a clock time ("16:09", "4:09 pm").
+func clockTimeIn(text string) bool {
+	t := strings.TrimSpace(text)
+	for i := 0; i+2 < len(t); i++ {
+		if t[i] != ':' && t[i] != '.' {
+			continue
+		}
+		j := i - 1
+		digits := 0
+		for j >= 0 && t[j] >= '0' && t[j] <= '9' && digits < 2 {
+			j--
+			digits++
+		}
+		k := i + 1
+		md := 0
+		for k < len(t) && t[k] >= '0' && t[k] <= '9' && md < 2 {
+			k++
+			md++
+		}
+		if digits >= 1 && md == 2 {
+			return true
+		}
+	}
+	return false
+}
+
+func (p panelClockProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
+	if scope.Space != nil {
+		if err := scope.Space.ensureProber(ctx, obs, "pixel.panel-items", "desktop.panel-button", "desktop.panel"); err != nil && ctx.Err() != nil {
+			return nil, err
+		}
+	}
 	panels := obs.Evidence("desktop.panel")
 	if len(panels) == 0 {
 		return nil, nil
@@ -3557,52 +3659,102 @@ func (p panelClockProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 	if scope.Space != nil {
 		de = strings.ToLower(scope.Space.graph.DE())
 	}
-	items := obs.Evidence("desktop.panel-item")
-	var out []*Evidence
+	// Panel items: the items prober's panel buttons, and any panel-item
+	// evidence the space has.
+	items := append([]*Evidence{}, obs.Evidence("desktop.panel-item")...)
+	items = append(items, obs.Evidence("desktop.panel-button")...)
+	// A real panel: a long, thin strip at a screen edge (wallpaper texture
+	// never is).
+	var realPanels []Rect
 	for _, pn := range panels {
 		pr := pn.Rect.Clamp(obs.W, obs.H)
-		if pr.W() < 200 || pr.H() < 16 {
+		if pr.W() < max(200, obs.W/2) || pr.H() < 14 || pr.H() > obs.H/6 {
 			continue
 		}
-		var best Rect
-		if de == "gnome" {
-			mid := pr.X0 + pr.W()/2
-			bestDist := pr.W()
-			for _, it := range items {
-				if !pr.Pad(4).Overlaps(it.Rect) {
-					continue
-				}
-				cx, _ := it.Rect.Center()
-				if d := abs64(cx - mid); d < bestDist {
-					bestDist = d
-					best = it.Rect
-				}
+		realPanels = append(realPanels, pr)
+	}
+	if len(realPanels) == 0 {
+		return nil, nil
+	}
+	type cand struct {
+		rect Rect
+		conf float64
+	}
+	var cands []cand
+	for _, pr := range realPanels {
+		for _, it := range items {
+			if !pr.Pad(4).Overlaps(it.Rect) {
+				continue
 			}
-			if best.Empty() {
-				best = Rect{X0: mid - 60, Y0: pr.Y0, X1: mid + 60, Y1: pr.Y1}.Clamp(obs.W, obs.H)
+			r := it.Rect.Clamp(obs.W, obs.H)
+			if r.W() < 8 || r.H() < 8 {
+				continue
 			}
-		} else {
-			// Rightmost panel item (KDE Plasma / Xfce / MATE / Cinnamon).
-			for _, it := range items {
-				if !pr.Pad(4).Overlaps(it.Rect) {
-					continue
+			// The item's own content (or its rect) is read as text: a clock
+			// shows a time.
+			readRect := r
+			if cr, ok := rectFromDetails(it.Details); ok && cr.Area() > 0 && cr.W() >= 8 && cr.H() >= 6 {
+				readRect = cr
+			}
+			clocky := false
+			if px != nil {
+				vocab := map[string]bool{}
+				if scope.Space != nil {
+					vocab = scope.Space.words()
 				}
-				if it.Rect.X0 >= pr.X0+pr.W()*65/100 && (best.Empty() || it.Rect.X1 > best.X1) {
-					best = it.Rect
+				readsClock := func(box Rect) bool {
+					if box.W() < 12 || box.H() < 8 {
+						return false
+					}
+					if clockTimeIn(readLine(px, box.Pad(1), vocab).Text) {
+						return true
+					}
+					// The item may hold two lines (the time above the date):
+					// read each line of the item on its own.
+					bg := regionColor(px, box)
+					for _, band := range textBands(px, box, bg) {
+						if band.H() < 5 || band.H() > box.H() {
+							continue
+						}
+						if clockTimeIn(readLine(px, band.Pad(1), vocab).Text) {
+							return true
+						}
+					}
+					return false
 				}
+				clocky = readsClock(readRect) || (readRect != r && readsClock(r))
 			}
-			if best.Empty() {
-				// Fallback to the right corner of the panel where clocks live.
-				w := min(110, max(56, pr.W()/16))
-				best = Rect{X0: pr.X1 - w - 6, Y0: pr.Y0, X1: pr.X1 - 4, Y1: pr.Y1}.Clamp(obs.W, obs.H)
+			if !clocky {
+				continue
 			}
+			cx, _ := r.Center()
+			pos := float64(cx-pr.X0) / float64(max(1, pr.W()))
+			want := pos >= 0.65 // right end (KDE / Xfce / MATE / Cinnamon)
+			if de == "gnome" {
+				want = abs64(cx-(pr.X0+pr.W()/2)) <= pr.W()/5 // centered top bar
+			}
+			conf := 0.7
+			if want {
+				conf = 0.92
+			}
+			cands = append(cands, cand{rect: r, conf: conf})
 		}
-		if !best.Empty() {
-			out = append(out, &Evidence{
-				ConceptID: "de.panel-clock", ProberID: p.ID(), Conf: 0.8, Rect: best, At: time.Now(),
-				Details: map[string]any{"shape": "rectangle", "shapeConf": 0.85, "static": true, "panel": pn.ID},
-			})
+	}
+	if len(cands) == 0 {
+		return nil, nil
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].conf != cands[j].conf {
+			return cands[i].conf > cands[j].conf
 		}
+		return cands[i].rect.X1 > cands[j].rect.X1
+	})
+	out := make([]*Evidence, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, &Evidence{
+			ConceptID: "de.panel-clock", ProberID: p.ID(), Conf: c.conf, Rect: c.rect, At: time.Now(),
+			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.85, "static": true, "clockRead": true},
+		})
 	}
 	return out, nil
 }

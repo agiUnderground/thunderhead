@@ -105,10 +105,14 @@ const firefoxPrivacyPolicies = `{"policies":{` +
 	`"browser.newtabpage.activity-stream.widgets.pictureOfTheDay.enabled":{"Value":false,"Status":"locked"}` +
 	`}}}`
 
-// chromiumPrivacyPolicies is Chromium/Chrome's own policy file: telemetry,
-// feedback, sign-in, sync, network prediction, new-tab suggestions and the
-// Privacy Sandbox and generative-AI features off, DuckDuckGo the default
-// search engine, and "restore last session" on startup.
+// chromiumPrivacyPolicies is Chromium/Chrome's own policy file, hardened like
+// Firefox's: telemetry, crash/metrics reporting, surveys, sign-in, sync,
+// network prediction, safe-browsing reporting, the Privacy Sandbox and the
+// generative-AI features off; no new-tab cards, suggestions or widgets; no
+// sponsored/promotional content; third-party cookies blocked; no finch
+// experiments; no media router/cast, no password-leak checks, no geolocation
+// or notification prompts; DuckDuckGo the default search engine with
+// suggestions off; and "restore last session" on startup.
 const chromiumPrivacyPolicies = `{` +
 	`"DefaultSearchProviderEnabled":true,` +
 	`"DefaultSearchProviderName":"DuckDuckGo",` +
@@ -119,20 +123,49 @@ const chromiumPrivacyPolicies = `{` +
 	`"URLKeyedAnonymizedDataCollectionEnabled":false,` +
 	`"FeedbackSurveysEnabled":false,` +
 	`"SpellCheckServiceEnabled":false,` +
+	`"TranslateEnabled":false,` +
+	`"AlternateErrorPagesEnabled":false,` +
 	`"BrowserSignin":0,` +
+	`"SigninAllowed":false,` +
 	`"SyncDisabled":true,` +
 	`"UserFeedbackAllowed":false,` +
 	`"PromotionalTabsEnabled":false,` +
+	`"PromotionsEnabled":false,` +
 	`"PrivacySandboxPromptEnabled":false,` +
 	`"PrivacySandboxAdTopicsEnabled":false,` +
 	`"PrivacySandboxSiteEnabledAdsEnabled":false,` +
 	`"PrivacySandboxAdMeasurementEnabled":false,` +
 	`"GenAiDefaultSettings":2,` +
+	`"HelpMeWriteSettings":2,` +
+	`"ComposeSettings":2,` +
+	`"TabCompareSettings":2,` +
+	`"LensOverlaySettings":2,` +
+	`"CreateThemesSettings":2,` +
+	`"AutofillPredictionSettings":2,` +
+	`"SearchContentSharingSettings":2,` +
 	`"NetworkPredictionOptions":2,` +
 	`"RestoreOnStartup":1,` +
 	`"NTPContentSuggestionsEnabled":false,` +
 	`"NTPCardsVisible":false,` +
-	`"DefaultBrowserSettingEnabled":false` +
+	`"NTPCustomBackgroundEnabled":false,` +
+	`"ShowAppsShortcutInBookmarkBar":false,` +
+	`"BookmarkBarEnabled":false,` +
+	`"DefaultBrowserSettingEnabled":false,` +
+	`"BlockThirdPartyCookies":true,` +
+	`"ChromeVariations":2,` +
+	`"EnableMediaRouter":false,` +
+	`"MediaRouterCastAllowAllIPs":false,` +
+	`"PasswordLeakDetectionEnabled":false,` +
+	`"PasswordManagerEnabled":false,` +
+	`"AutofillCreditCardEnabled":false,` +
+	`"SafeBrowsingExtendedReportingEnabled":false,` +
+	`"SafeBrowsingSurveysEnabled":false,` +
+	`"RemoteDebuggingAllowed":false,` +
+	`"BackgroundModeEnabled":false,` +
+	`"DefaultGeolocationSetting":2,` +
+	`"DefaultNotificationsSetting":2,` +
+	`"DefaultSensorsSetting":2,` +
+	`"DefaultWebBluetoothGuardSetting":2` +
 	`}`
 
 // chromiumPrivacyCmd installs the policy where Chromium and Chrome read it
@@ -179,6 +212,8 @@ func seedPrivacy(g *Graph) {
 	e("app.firefox", "ai.features", RelCollects, 0.9, map[string]any{"note": "the built-in assistant / chatbot"})
 	e("app.chromium", "telemetry", RelCollects, 0.95, map[string]any{"note": "usage data, crash reports and metrics"})
 	e("app.chromium", "ai.features", RelCollects, 0.85, map[string]any{"note": "the built-in generative features"})
+	e("app.google-chrome", "telemetry", RelCollects, 0.95, map[string]any{"note": "usage data, crash reports and metrics"})
+	e("app.google-chrome", "ai.features", RelCollects, 0.85, map[string]any{"note": "the built-in generative features"})
 
 	// What the engine values in a browser beyond silence: a search engine
 	// that does not track the person — DuckDuckGo, not the ad-funded default.
@@ -187,11 +222,18 @@ func seedPrivacy(g *Graph) {
 	e("engine", "search.duckduckgo", RelValues, 0.9, map[string]any{"note": "the engine prefers a search engine that does not profile the person"})
 	e("app.firefox", "search.duckduckgo", RelUses, 0.9, map[string]any{"note": "its default search engine"})
 	e("app.chromium", "search.duckduckgo", RelUses, 0.9, map[string]any{"note": "its default search engine"})
+	e("app.google-chrome", "search.duckduckgo", RelUses, 0.9, map[string]any{"note": "its default search engine"})
 	e("app.chromium", "command", RelDoneBy, 0.9, map[string]any{
 		"action":  "act.protect-privacy",
 		"cmd":     chromiumPrivacyCmd,
 		"content": chromiumPrivacyPolicies,
 		"note":    "write Chromium's policy file: telemetry, sign-in, sync, Privacy Sandbox, generative AI, network prediction and new-tab suggestions off, DuckDuckGo the default search engine, and restore the last session on startup",
+	})
+	e("app.google-chrome", "command", RelDoneBy, 0.9, map[string]any{
+		"action":  "act.protect-privacy",
+		"cmd":     chromiumPrivacyCmd,
+		"content": chromiumPrivacyPolicies,
+		"note":    "write Chrome's policy file (/etc/opt/chrome/policies/managed): telemetry, sign-in, sync, Privacy Sandbox, generative AI, network prediction and new-tab suggestions off, DuckDuckGo the default search engine, and restore the last session on startup",
 	})
 	e("app.firefox", "command", RelDoneBy, 0.9, map[string]any{
 		"action":  "act.protect-privacy",

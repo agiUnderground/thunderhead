@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"image"
@@ -410,15 +411,30 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 			c := cand{cmd: cmd, p: r.s.EdgeProb(e), edge: e, deMatch: 1, named: r.namesCmd(res, cmd), delegate: e.MetaBool("delegate")}
 			req := strings.ToLower(e.MetaString("requires"))
 			if req != "" && req != "none" {
-				if de != "" && req == de {
+				switch {
+				case de != "" && req == de:
 					c.deMatch = 2
-				} else if r.onScreen(req) {
+				case strings.HasPrefix(req, "distro."):
+					// A distribution-family command (Ubuntu's chromium is a
+					// snap stub, Fedora's is a package…): used only on that
+					// family (Ubuntu is a Debian-family distribution, so a
+					// distro.debian way applies there too). An unknown
+					// distribution does not skip it.
+					fam := hostDistroFamily()
+					if fam == "" || fam == req || r.s.graph.IsA(fam, req) {
+						c.deMatch = 2
+					} else {
+						c.deMatch = 0
+						c.skip = true
+						c.why = req
+					}
+				case r.onScreen(req):
 					c.deMatch = 2
-				} else if de != "" && (req == "xfce" || req == "kde" || req == "gnome" || req == "mate" || req == "cinnamon") {
+				case de != "" && (req == "xfce" || req == "kde" || req == "gnome" || req == "mate" || req == "cinnamon"):
 					c.deMatch = 0
 					c.skip = true
 					c.why = req
-				} else {
+				default:
 					c.deMatch = 0
 				}
 			}
@@ -492,9 +508,33 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		if anyInstalled && !c.installed {
 			continue
 		}
-		out = append(out, c.cmd)
+		out = append(out, rootBrowserFlags(c.cmd))
 	}
 	return out
+}
+
+// runningAsRoot reports whether the engine runs as root (a container): a
+// Chromium-based browser refuses to start as root without --no-sandbox.
+var runningAsRoot = func() bool { return os.Geteuid() == 0 }
+
+// rootBrowserFlags adds --no-sandbox to a Chromium/Chrome launch command when
+// running as root: without it the browser exits at once ("Running as root
+// without --no-sandbox is not supported") and no window can open. --test-type
+// keeps the browser from showing its "unsupported command-line flag" warning
+// bar for it. A normal (non-root) session launches the browser unchanged.
+func rootBrowserFlags(cmd string) string {
+	if !runningAsRoot() || strings.Contains(cmd, "--no-sandbox") {
+		return cmd
+	}
+	bin := filepath.Base(commandBinary(cmd))
+	switch bin {
+	case "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser":
+		if strings.Contains(cmd, "--test-type") {
+			return cmd + " --no-sandbox"
+		}
+		return cmd + " --no-sandbox --test-type"
+	}
+	return cmd
 }
 
 // fillCommand substitutes what the request names into a command line: the
@@ -595,16 +635,27 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		}
 	}
 	if value, ok := res.Params["value"].(string); ok && value != "" {
-		if c, ok := r.s.graph.Get(value); ok && c.Attributes != nil {
-			if hex, _ := c.Attributes["rgb"].(string); hex != "" {
-				cmd = strings.ReplaceAll(cmd, "{color}", hex)
-				if strings.Contains(cmd, "{image}") {
-					path, err := r.colorImage(hex)
-					if err != nil {
-						return "", err
-					}
-					cmd = strings.ReplaceAll(cmd, "{image}", path)
+		hex := ""
+		if value == "random" {
+			// A random color is picked once and remembered on the request:
+			// the command that checks a tool and the command that runs (and a
+			// retry) all use the same color.
+			hex, _ = res.Params["valueHex"].(string)
+			if hex == "" {
+				hex = randomHexColor()
+				res.Params["valueHex"] = hex
+			}
+		} else if c, ok := r.s.graph.Get(value); ok && c.Attributes != nil {
+			hex, _ = c.Attributes["rgb"].(string)
+		}
+		if hex != "" {
+			cmd = strings.ReplaceAll(cmd, "{color}", hex)
+			if strings.Contains(cmd, "{image}") {
+				path, err := r.colorImage(hex)
+				if err != nil {
+					return "", err
 				}
+				cmd = strings.ReplaceAll(cmd, "{image}", path)
 			}
 		}
 	}
@@ -613,6 +664,17 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 	}
 
 	return cmd, nil
+}
+
+// randomHexColor returns a random #rrggbb color (a color chosen for a
+// request that asked for one, "change background to random color").
+func randomHexColor() string {
+	var b [3]byte
+	if _, err := crand.Read(b[:]); err != nil {
+		n := time.Now().UnixNano()
+		b = [3]byte{byte(n), byte(n >> 8), byte(n >> 16)}
+	}
+	return fmt.Sprintf("#%02x%02x%02x", b[0], b[1], b[2])
 }
 
 // colorImage writes a small image of one color, for desktops whose
@@ -652,6 +714,14 @@ func (r *Runner) colorImage(hex string) (string, error) {
 // says: a corner, a point, or a shift.
 func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, gy, tx, ty int, err error) {
 	screen := obsRectSize(r)
+	// A window the window manager lists: its whole frame is what moves or
+	// resizes, kept inside the work area — never a word or a menu line read
+	// on it (a fragment whose height is not the window's).
+	if obs := r.actionObservation(); obs != nil {
+		if w := r.x11WindowFor(obs, inst); w != nil {
+			return r.windowDragGeometry(res, plan, inst, *w, screen)
+		}
+	}
 	// A corner grab resizes: the window's bottom-right corner is dragged to
 	// the requested size (width/height, or smaller), by the requested amount.
 	if grab, _ := plan.Params["grab"].(string); grab == "bottom-right" {
@@ -856,8 +926,121 @@ func buttonsCoverAll(buttons []Rect, header Rect) bool {
 	return true
 }
 
+// windowDragGeometry is where the pointer grabs a window's frame and where
+// that point goes for the window to land at the requested place/size: the
+// whole frame has to be at the requested place, kept inside the work area
+// (the screen minus panels), not a fragment of it.
+func (r *Runner) windowDragGeometry(res *Resolution, plan Plan, inst *Instance, w x11Window, screen Rect) (gx, gy, tx, ty int, err error) {
+	obs := r.actionObservation()
+	work := desktopWorkArea(obs)
+	if work.Empty() {
+		work = screen
+	}
+	cur := w.rect()
+	target, perr := placeTarget(res, plan, cur, work)
+	if errors.Is(perr, errAlreadyThere) {
+		return 0, 0, 0, 0, errAlreadyThere
+	}
+	if perr != nil {
+		return 0, 0, 0, 0, perr
+	}
+	resize := res.ActionID == "act.resize" || plan.Params["grab"] == "bottom-right"
+	if resize {
+		gx, gy = cur.X1-2, cur.Y1-2
+		tx = gx + (target.W() - cur.W())
+		ty = gy + (target.H() - cur.H())
+	} else {
+		gx, gy = r.headerGrabPoint(obs, cur)
+		tx = gx + (target.X0 - cur.X0)
+		ty = gy + (target.Y0 - cur.Y0)
+	}
+	tx = max(4, min(screen.X1-4, tx))
+	ty = max(4, min(screen.Y1-4, ty))
+	plan.Params = geometryParams(res, plan)
+	return gx, gy, tx, ty, nil
+}
+
+// headerGrabPoint is a point on the window's header away from its buttons
+// (the first of a few points along the header that lies on no button).
+func (r *Runner) headerGrabPoint(obs *Observation, win Rect) (int, int) {
+	header := Rect{X0: win.X0, Y0: win.Y0, X1: win.X1, Y1: win.Y0 + min(34, max(12, win.H()/10))}
+	if obs != nil {
+		if h := r.s.findInside(context.Background(), obs, "desktop.window-header", win.Pad(6)); h != nil && h.Rect.W() >= win.W()*60/100 && h.Rect.H() <= max(60, win.H()/2) {
+			header = h.Rect
+		}
+	}
+	_, gy := header.Center()
+	var buttons []Rect
+	if obs != nil {
+		for _, b := range r.s.NewEvaluator(obs).Evaluate(context.Background(), "desktop.window-button", 12) {
+			if b.Identified && header.Pad(6).ContainsRect(b.Rect) {
+				buttons = append(buttons, b.Rect.Pad(6))
+			}
+		}
+	}
+	gx := header.X0
+	for _, fx := range []float64{0.15, 0.3, 0.45, 0.6, 0.75} {
+		x := header.X0 + int(fx*float64(header.W()))
+		free := true
+		for _, b := range buttons {
+			if b.ContainsPoint(x, gy) {
+				free = false
+				break
+			}
+		}
+		if free {
+			gx = x
+			break
+		}
+	}
+	if buttonsCoverAll(buttons, header) {
+		gx, gy = header.Center()
+	}
+	return gx, gy
+}
+
 // dragExpectation is where the window should be after the drag.
 func (r *Runner) dragExpectation(res *Resolution, plan Plan, inst *Instance) *ExpectationState {
+	obs := r.actionObservation()
+	screen := obsRectSize(r)
+	work := desktopWorkArea(obs)
+	if work.Empty() {
+		work = screen
+	}
+	// A window the window manager lists is judged by its whole frame: where
+	// the request put it, whole inside the work area (when the window
+	// manager's minimum size kept it larger than asked, the size it reached
+	// is what is expected, and it is said plainly).
+	if w := r.x11WindowFor(obs, inst); w != nil {
+		target, err := placeTarget(res, plan, w.rect(), work)
+		if errors.Is(err, errAlreadyThere) {
+			target = w.rect()
+			err = nil
+		}
+		if err != nil {
+			return nil
+		}
+		clamped := false
+		if r.lastGeom != nil && r.lastGeom.ID == w.ID && r.lastGeom.Clamped {
+			target = r.lastGeom.Actual
+			clamped = true
+		}
+		resize := res.ActionID == "act.resize" || plan.Params["grab"] == "bottom-right"
+		relation := "at-rect"
+		if resize {
+			relation = "resized"
+		}
+		name := inst.ConceptName
+		if name == "" {
+			name = "window"
+		}
+		if clamped && r.lastGeom.Note != "" {
+			name = name + " " + r.lastGeom.Note
+		}
+		matchSize := resize || res.ActionID == "act.tile" || res.ActionID == "act.maximize" || res.ActionID == "act.center"
+		return &ExpectationState{ConceptID: CWindow, ConceptName: name, Relation: relation, Rect: target,
+			WindowID: w.ID, MatchSize: matchSize, InsideWork: !explicitlyOffscreen(res), MinMs: 200, MaxMs: 3500}
+	}
 	gx, gy, tx, ty, err := r.dragGeometry(res, plan, inst)
 	if err != nil {
 		return nil

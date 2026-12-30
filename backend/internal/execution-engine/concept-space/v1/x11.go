@@ -218,7 +218,18 @@ func X11Snapshot(display string) (string, error) {
 	if v := x11Property(conn, screen.Root, "_NET_NUMBER_OF_DESKTOPS"); len(v) >= 4 {
 		desktops = int(xgb.Get32(v))
 	}
-	raw, err := json.Marshal(map[string]interface{}{"windows": windows, "desktop": desktop, "desktops": desktops, "stacking": stacking})
+	// The window manager's work area (_NET_WORKAREA): the desktop with its
+	// panels/struts already excluded — where a window is kept whole inside
+	// the screen.
+	var workArea map[string]int
+	if v := x11Property(conn, screen.Root, "_NET_WORKAREA"); len(v) >= 16 {
+		wx, wy := int(xgb.Get32(v[0:])), int(xgb.Get32(v[4:]))
+		ww, wh := int(xgb.Get32(v[8:])), int(xgb.Get32(v[12:]))
+		if ww > 0 && wh > 0 {
+			workArea = map[string]int{"x": wx, "y": wy, "width": ww, "height": wh}
+		}
+	}
+	raw, err := json.Marshal(map[string]interface{}{"windows": windows, "desktop": desktop, "desktops": desktops, "stacking": stacking, "workArea": workArea})
 	if err != nil {
 		return "", err
 	}

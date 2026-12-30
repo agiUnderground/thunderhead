@@ -667,10 +667,16 @@ func refSizeFits(ref maskRef, g *glyph) bool {
 	// height can stand for either x-height or cap-height. The height filter
 	// on the glyph already constrains the class; here we only need the font
 	// size to match one of the line's two scales.
-	if ref.xh > 0 && abs64(ref.xh-xh) <= 2 {
+	// The reference bank is rendered at fixed sizes (… 28, 32, 40, 48 …): a
+	// display's digits at a size between two of them (a calculator's 34 px
+	// display: 26 px tall) must still find a reference of their size, or a
+	// letter reference (an 's' for a '5') takes their place. A font's
+	// x-height/cap-height drifts a few pixels across sizes, so ±4 px is the
+	// same size, ±2 px was too narrow on a desktop whose only font is DejaVu.
+	if ref.xh > 0 && abs64(ref.xh-xh) <= 4 {
 		return true
 	}
-	if ref.capH > 0 && abs64(ref.capH-lineH) <= 2 {
+	if ref.capH > 0 && abs64(ref.capH-lineH) <= 4 {
 		return true
 	}
 	return false

@@ -554,10 +554,11 @@ func primaryAffordance(g *Graph, conceptID string) (string, string, bool) {
 // (a clause is resolved in the light of the task it belongs to), what is on
 // screen, and what the user approved before.
 type ResolveContext struct {
-	Whole    string                  // the whole request
-	OnScreen func(id string) bool    // the concept is identified on screen now
-	History  func(id string) float64 // approved by the user before (0 = never)
-	Site     string                  // the site shown in the browser open now (its domain), "" when none
+	Whole      string                  // the whole request
+	OnScreen   func(id string) bool    // the concept is identified on screen now
+	History    func(id string) float64 // approved by the user before (0 = never)
+	Site       string                  // the site shown in the browser open now (its domain), "" when none
+	InTerminal bool                    // a terminal is the context now (an earlier step of the task opened one)
 }
 
 // ResolveLocal maps a request to a concept and an action with the local
@@ -711,8 +712,10 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			if at, ok := containsPhrase(tokens, phrase); ok {
 				// A single-word object match that sits inside the action phrase
 				// (e.g. "find" in "find config.json", "open" in "open blah") is
-				// the verb, not the object.
-				if len(phrase) == 1 && inAction(at) {
+				// the verb, not the object — except the "tab" of "close tab":
+				// the tab closed is the object, routed by context (the browser's
+				// tab when a browser is on screen).
+				if len(phrase) == 1 && inAction(at) && !(actionID == "act.close-tab" && phrase[0] == "tab") {
 					continue
 				}
 				// A side word of a destination ("to the right") is where the
@@ -906,6 +909,51 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 	}
 
+	// "<name> submenu" ("settings submenu", "open the settings submenu"): the
+	// word "submenu" names the kind of surface, the name next to it the entry
+	// that opens it inside the open menu. The entry is the target (never the
+	// generic "submenu"), and a submenu with no verb said is opened — the
+	// affordance of a menu to close must not turn it into closing the menu.
+	submenuEntry := false
+	reasonOverride := ""
+	if si := indexToken(tokens, "submenu"); si >= 0 {
+		var qual []string
+		for i, w := range tokens {
+			if i == si || inAction(i) {
+				continue
+			}
+			qual = append(qual, w)
+		}
+		if actionID == "" || actionID == "act.open" || actionID == "act.click" {
+			if actionID == "" {
+				if c, ok := g.Get("act.open"); ok {
+					actionID, actionName = c.ID, c.Name
+				}
+			}
+			submenuEntry = true
+			if entry := entryNamed(g, qual, rc, vocab); entry != nil {
+				target = entry
+				reasonOverride = fmt.Sprintf("the %s entry of the open menu", entry.Name)
+			}
+		}
+	}
+
+	// A tab in a browser's context is the browser's tab ("close the tab"
+	// with a browser open), and closing a browser tab is act.close-tab
+	// (Ctrl+W / its close button) — never closing the browser window.
+	tabCtx := browserContextOnScreen(g, rc)
+	if target != nil && (target.ID == "desktop.tab" || target.ID == "ui.tab" || target.ID == "net.browser-tab") && tabCtx {
+		if c, ok := g.Get("browser.tab"); ok {
+			target = c
+			reasonOverride = "the tab of the browser open now (browser tab)"
+		}
+	}
+	if actionID == "act.close" && target != nil && (target.ID == "browser.tab" || g.IsA(target.ID, "browser.tab") || (target.ID == "desktop.tab" && tabCtx)) {
+		if c, ok := g.Get("act.close-tab"); ok {
+			actionID, actionName = c.ID, c.Name
+		}
+	}
+
 	// Keys are named by the request only for key goals, for a bare key
 	// ("press escape") or when "press" has no object to press.
 	var key string
@@ -967,6 +1015,13 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if namedPart != "" {
 		params["part"] = namedPart
 	}
+	if submenuEntry {
+		params["menuEntry"] = true
+		params["submenu"] = true
+	}
+	if actionID == "act.move" && containsAnyToken(tokens, "hover", "hovering", "point") {
+		params["hover"] = true
+	}
 	if actionID == "act.scroll" {
 		for _, w := range tokens {
 			if w == "up" || w == "down" || w == "left" || w == "right" {
@@ -992,22 +1047,27 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// the background, not a switch to another workspace — the action alias
 	// "change desktop" must not hijack a request whose object is the
 	// background/wallpaper and whose value is a color or a state.
-	if actionID == "act.switch-workspace" && target != nil && (target.ID == "background" || target.ID == "desktop.wallpaper") && namedProperty(g, tokens, vocab) != nil {
+	if actionID == "act.switch-workspace" && target != nil && (target.ID == "background" || target.ID == "desktop.wallpaper") && namedProperty(g, tokens, vocab, target) != nil {
 		if c, ok := g.Get("act.set"); ok {
 			actionID, actionName = c.ID, c.Name
 		}
 	}
-	// A property request ("change the background to orange"): the value is
-	// a property concept named in the request (a color, a state); the
-	// property is its kind in the graph (color, state).
+	// A property request ("change the background to orange", "change
+	// background to random color"): the value is a property concept named
+	// in the request (a color, a state), or "random" — a colour picked when
+	// the command runs. The property is the value's kind in the graph
+	// (color, state).
 	if actionID == "act.set" {
-		if value := namedProperty(g, tokens, vocab); value != nil {
+		if value := namedProperty(g, tokens, vocab, target); value != nil {
 			property := "state"
 			if i := strings.Index(value.ID, "."); i >= 0 {
 				property = value.ID[:i]
 			}
 			params["property"] = property
 			params["value"] = value.ID
+		} else if randomColorRequested(tokens, g, target) {
+			params["property"] = "color"
+			params["value"] = "random"
 		}
 	}
 
@@ -1055,7 +1115,7 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// resizing and a point for moving.
 	if actionID == "act.resize" {
 		if x, ok := params["toX"].(int); ok {
-			if y, ok2 := params["toY"].(int); ok2 && x > 100 && y > 80 {
+			if y, ok2 := params["toY"].(int); ok2 && x > 0 && y > 0 {
 				params["width"], params["height"] = x, y
 				delete(params, "toX")
 				delete(params, "toY")
@@ -1189,6 +1249,9 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 	}
 	reason := "whole display"
+	if reasonOverride != "" {
+		reason = reasonOverride
+	}
 	actOn := target.ID
 	// Something that cannot be acted on by itself is reached through what
 	// provides it: its kind, or the program that shows it ("open my files"
@@ -1286,7 +1349,7 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			}
 		}
 	}
-	if objectPhrase != nil && !strings.Contains(reason, "provided by") && !strings.Contains(reason, "kind of") {
+	if objectPhrase != nil && reasonOverride == "" && !strings.Contains(reason, "provided by") && !strings.Contains(reason, "kind of") {
 		reason = fmt.Sprintf("object %q via alias %q", target.Name, strings.Join(objectPhrase, " "))
 	}
 	res := &Resolution{ConceptID: target.ID, ConceptName: target.Name, ActionID: actionID, ActionName: actionName, Confidence: conf, Tokens: tokens, Reason: reason, Params: params, ActOn: actOn}
@@ -1295,6 +1358,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		return withSemantics(g, text, fixed)
 	}
 	if fixed := workspaceAction(g, res, text); fixed != nil {
+		return withSemantics(g, text, fixed)
+	}
+	if fixed := filesystemResolution(g, text, tokens, res, rc); fixed != nil {
+		res = fixed
+	}
+	if fixed := geometryAction(g, res, text); fixed != nil {
 		return withSemantics(g, text, fixed)
 	}
 	return withSemantics(g, text, res)
@@ -1312,8 +1381,22 @@ func withSemantics(g *Graph, text string, res *Resolution) *Resolution {
 }
 
 // namedProperty returns the property concept (a color, a state) the request
-// names: the value of a "change X to Y" request.
-func namedProperty(g *Graph, tokens []string, vocab map[string]bool) *Concept {
+// names: the value of a "change X to Y" request. The words that name the
+// thing being changed ("background" in "change background to ...") are that
+// thing, not a value: a state whose alias is "in background" tokenizes to
+// just "background" and must not be taken as the value of the request.
+func namedProperty(g *Graph, tokens []string, vocab map[string]bool, target *Concept) *Concept {
+	objWords := map[string]bool{}
+	if target != nil {
+		for _, w := range Tokenize(target.Name) {
+			objWords[w] = true
+		}
+		for _, a := range target.Aliases {
+			for _, w := range Tokenize(a) {
+				objWords[w] = true
+			}
+		}
+	}
 	var best *Concept
 	bestLen := 0
 	for _, c := range g.Concepts() {
@@ -1327,12 +1410,56 @@ func namedProperty(g *Graph, tokens []string, vocab map[string]bool) *Concept {
 			if len(phrase) == 0 || len(phrase) <= bestLen {
 				continue
 			}
-			if _, ok := containsPhrase(tokens, phrase); ok {
-				best, bestLen = c, len(phrase)
+			if _, ok := containsPhrase(tokens, phrase); !ok {
+				continue
 			}
+			onlyTheThing := true
+			for _, w := range phrase {
+				if !objWords[w] {
+					onlyTheThing = false
+					break
+				}
+			}
+			if onlyTheThing {
+				continue
+			}
+			best, bestLen = c, len(phrase)
 		}
 	}
 	return best
+}
+
+// randomColorRequested reports whether the request asks for a colour chosen
+// at random ("change background to random color", "set the wallpaper to a
+// random colour"): the value is a colour picked when the command runs.
+func randomColorRequested(tokens []string, g *Graph, target *Concept) bool {
+	random, color := false, false
+	for _, w := range tokens {
+		switch w {
+		case "random", "rand", "arbitrary", "surprise", "surprising":
+			random = true
+		case "color", "colors", "colour", "colours":
+			color = true
+		}
+	}
+	if !random {
+		return false
+	}
+	if color {
+		return true
+	}
+	// "change the background to random": the thing being changed is a
+	// surface whose colour is what can be chosen at random.
+	if target == nil {
+		return false
+	}
+	for _, cid := range append([]string{target.ID}, g.Lineage(target.ID)...) {
+		switch cid {
+		case "background", "desktop.wallpaper", "desktop", "image":
+			return true
+		}
+	}
+	return false
 }
 
 // workspaceAction reads "switch/go/change/select … workspace" as switching
@@ -1781,7 +1908,7 @@ func resizeAdjective(g *Graph, res *Resolution, text string) *Resolution {
 			}
 		}
 		if x, ok := res.Params["toX"].(int); ok {
-			if y, ok2 := res.Params["toY"].(int); ok2 && x > 100 && y > 80 {
+			if y, ok2 := res.Params["toY"].(int); ok2 && x > 0 && y > 0 {
 				res.Params["width"], res.Params["height"] = x, y
 				delete(res.Params, "toX")
 				delete(res.Params, "toY")
@@ -1836,7 +1963,7 @@ func contextTokens(g *Graph, whole string, phrases [][]string) map[string]bool {
 // what it shows — two levels), the concept being on screen, its prior, and
 // the user's approvals of it before.
 func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) float64 {
-	if len(ctx) == 0 && rc.OnScreen == nil && rc.History == nil {
+	if len(ctx) == 0 && rc.OnScreen == nil && rc.History == nil && rc.Site == "" {
 		return 0
 	}
 	neigh := map[string]bool{}
@@ -1910,11 +2037,103 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 	if rc.OnScreen != nil && !generic && rc.OnScreen(c.ID) {
 		score += 3
 	}
+	// A browser open now is the context of a request about a tab: its tab
+	// strip (or the site in its address bar) makes the tab the browser's tab
+	// even when this particular tab's label did not read.
+	if !generic && (c.ID == "browser.tab" || g.IsA(c.ID, "browser.tab")) {
+		ownOnScreen := rc.OnScreen != nil && rc.OnScreen(c.ID)
+		if !ownOnScreen && (rc.Site != "" || (rc.OnScreen != nil && (rc.OnScreen("browser.tab-bar") || rc.OnScreen("desktop.web-browser") || rc.OnScreen("browser.window") || rc.OnScreen("web.page") || rc.OnScreen("web.site")))) {
+			score += 2.5
+		}
+	}
 	score += c.Prior * 0.5
 	if rc.History != nil && !generic {
 		score += min(2, rc.History(c.ID))
 	}
 	return round(score, 3)
+}
+
+// indexToken returns the first position of a token in a token list (-1 when
+// absent).
+func indexToken(tokens []string, want string) int {
+	for i, w := range tokens {
+		if w == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// browserContextOnScreen reports whether a browser is part of the current
+// context: a site is shown in its address bar, or its window, tab strip or
+// page is on screen.
+func browserContextOnScreen(g *Graph, rc ResolveContext) bool {
+	if rc.Site != "" {
+		return true
+	}
+	if rc.OnScreen == nil {
+		return false
+	}
+	for _, id := range []string{"browser.tab", "browser.tab-bar", "desktop.web-browser", "browser.window", "web.site", "web.page", "browser.viewport"} {
+		if rc.OnScreen(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// entryNamed finds the concept a menu entry name refers to ("settings" in
+// "settings submenu"): the best alias phrase met in the qualifier words,
+// routed by the context of the whole request.
+func entryNamed(g *Graph, qual []string, rc ResolveContext, vocab map[string]bool) *Concept {
+	if len(qual) == 0 {
+		return nil
+	}
+	var ctx map[string]bool
+	if rc.Whole != "" {
+		ctx = contextTokens(g, rc.Whole, [][]string{qual})
+	}
+	type cand struct {
+		c      *Concept
+		phrase []string
+		route  float64
+	}
+	var cands []cand
+	for _, c := range g.Concepts() {
+		if !c.IsObject() || c.Passive || c.Hidden {
+			continue
+		}
+		for _, a := range c.Aliases {
+			ph := lemmatizeAll(Tokenize(a), vocab)
+			if len(ph) == 0 {
+				continue
+			}
+			if _, ok := containsPhrase(qual, ph); !ok {
+				continue
+			}
+			cands = append(cands, cand{c: c, phrase: ph, route: routeScore(g, c, ctx, rc)})
+			break
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if len(cands[i].phrase) != len(cands[j].phrase) {
+			return len(cands[i].phrase) > len(cands[j].phrase)
+		}
+		if cands[i].route != cands[j].route {
+			return cands[i].route > cands[j].route
+		}
+		if cands[i].c.Taskable != cands[j].c.Taskable {
+			return cands[i].c.Taskable
+		}
+		if cands[i].c.Prior != cands[j].c.Prior {
+			return cands[i].c.Prior > cands[j].c.Prior
+		}
+		return cands[i].c.ID < cands[j].c.ID
+	})
+	return cands[0].c
 }
 
 func uniq(in []string) []string {
@@ -2265,4 +2484,296 @@ func siteResolution(g *Graph, text, domain, url string, tokens []string, rc Reso
 	}
 	return &Resolution{ConceptID: c.ID, ConceptName: c.Name, ActionID: actionID, ActionName: actionName, Confidence: conf,
 		Tokens: tokens, Reason: reason, Params: params, ActOn: c.ID}
+}
+
+// ---- Window placement requests ------------------------------------------------
+//
+// The word-level alias match reads a single verb and a single object; where
+// two windows are placed relative to each other ("tile windows side by
+// side", "move terminal to the left half and calculator to the right half",
+// "put the calculator next to the terminal", "cover half of the calculator",
+// "put its window over the calculator") or one axis of a window is maximized
+// ("maximize vertically"), the request is read here into the action and the
+// roles the engine needs.
+
+var (
+	reCoverVerb = regexp.MustCompile(`(?i)\bcover\b`)
+	rePutOver   = regexp.MustCompile(`(?i)\b(?:put|place|move|set)\b.*\b(?:over|above|on top of)\b`)
+	reTileVerb  = regexp.MustCompile(`(?i)\b(?:tile|tiling|snap|split screen|split the screen|side[- ]by[- ]side)\b`)
+	reNextTo    = regexp.MustCompile(`(?i)\b(?:next to|beside|alongside)\b`)
+)
+
+// textProgram is a program named in a request and where its name sits in
+// the request's words.
+type textProgram struct {
+	id      string
+	at, end int
+}
+
+// programsInText returns the programs the request names (its words matched
+// against each program's names and aliases), in the order written.
+func programsInText(g *Graph, tokens []string, vocab map[string]bool) []textProgram {
+	type hit struct {
+		id      string
+		at, end int
+	}
+	var hits []hit
+	for _, c := range g.Concepts() {
+		if !g.IsA(c.ID, "program") {
+			continue
+		}
+		bestAt, bestEnd := -1, -1
+		for _, alias := range append([]string{c.Name}, c.Aliases...) {
+			phrase := lemmatizeAll(Tokenize(alias), vocab)
+			if len(phrase) == 0 || len(phrase) == 1 && !containsPhraseWords(tokens, phrase) {
+				continue
+			}
+			if at, ok := containsPhrase(tokens, phrase); ok {
+				if bestAt < 0 || at < bestAt || (at == bestAt && len(phrase) > bestEnd-bestAt) {
+					bestAt, bestEnd = at, at+len(phrase)
+				}
+			}
+		}
+		if bestAt >= 0 {
+			hits = append(hits, hit{id: c.ID, at: bestAt, end: bestEnd})
+		}
+	}
+	// The same word may name a program under two ids (app.calculator and
+	// desktop.calculator): the more specific one (the one that is a kind of
+	// the other) is the program the request names.
+	var dedup []hit
+	for _, h := range hits {
+		drop := false
+		for _, o := range hits {
+			if o.id == h.id || o.at != h.at {
+				continue
+			}
+			if g.IsA(o.id, h.id) {
+				drop = true // o is a kind of h: the more specific one is named
+				break
+			}
+		}
+		if !drop {
+			dedup = append(dedup, h)
+		}
+	}
+	sort.SliceStable(dedup, func(i, j int) bool { return dedup[i].at < dedup[j].at })
+	out := make([]textProgram, 0, len(dedup))
+	for _, h := range dedup {
+		out = append(out, textProgram{id: h.id, at: h.at, end: h.end})
+	}
+	return out
+}
+
+func containsPhraseWords(tokens, phrase []string) bool {
+	_, ok := containsPhrase(tokens, phrase)
+	return ok
+}
+
+// tokenIndex returns the first index of a word in the tokens, -1 when absent.
+func tokenIndex(tokens []string, w string) int {
+	for i, t := range tokens {
+		if t == w {
+			return i
+		}
+	}
+	return -1
+}
+
+// geometryAction reads the window-placement parts of a request that the
+// plain word match cannot express. It returns nil when the request is not
+// one of them.
+func geometryAction(g *Graph, res *Resolution, text string) *Resolution {
+	if res == nil {
+		return nil
+	}
+	low := strings.ToLower(text)
+	tokens := Tokenize(text)
+	vocab := vocabulary(g)
+	for i, w := range tokens {
+		tokens[i] = lemmatize(w, vocab)
+	}
+	progs := programsInText(g, tokens, vocab)
+	mentionsWindow := containsAnyToken(tokens, "window", "windows")
+
+	// ---- Maximizing one axis ---------------------------------------------
+	if res.ActionID == "act.maximize" {
+		axis := ""
+		for _, w := range tokens {
+			switch w {
+			case "vertical", "vertically":
+				axis = "vertical"
+			case "horizontal", "horizontally":
+				axis = "horizontal"
+			}
+		}
+		// "the vertical size of the screen" / "full height"
+		if axis == "" {
+			if strings.Contains(low, "vertical") || strings.Contains(low, "full height") || strings.Contains(low, "full-height") || strings.Contains(low, "screen height") {
+				axis = "vertical"
+			} else if strings.Contains(low, "horizontal") || strings.Contains(low, "full width") || strings.Contains(low, "full-width") || strings.Contains(low, "screen width") {
+				axis = "horizontal"
+			}
+		}
+		if axis != "" {
+			if res.Params == nil {
+				res.Params = map[string]any{}
+			}
+			res.Params["axis"] = axis
+			res.Reason += "; maximized along the " + axis + " axis only (the other axis stays as it is)"
+			// No window named ("maximize horizontally"): the window in front
+			// of the person, not the display.
+			if res.ConceptID == "display" || res.ConceptID == "desktop" || res.ActOn == "display" || res.ActOn == "desktop" {
+				if c, ok := g.Get(CWindow); ok {
+					res.ConceptID, res.ConceptName, res.ActOn = c.ID, c.Name, c.ID
+				}
+			}
+			return res
+		}
+	}
+
+	// ---- Covering another window -----------------------------------------
+	// "cover half of the calculator", "using its window cover half of the
+	// calculator", "put the terminal window over the calculator".
+	if (reCoverVerb.MatchString(low) || rePutOver.MatchString(low)) && (mentionsWindow || len(progs) > 0 || containsAnyToken(tokens, "its", "it") || strings.Contains(low, "its window")) {
+		// The window covered is the thing the resolver already picked as the
+		// object (the last named thing); another program named is the window
+		// that covers it.
+		targetID := res.ConceptID
+		if res.ActOn != "" && res.ActOn != CWindow && res.ActOn != "display" && res.ActOn != "desktop" {
+			targetID = res.ActOn
+		}
+		if targetID == CWindow || targetID == "display" || targetID == "desktop" {
+			// a window named generically: the target is the window named
+			// after "over"/"of"; the resolver's object is what it picked.
+			targetID = res.ConceptID
+		}
+		if res.Params == nil {
+			res.Params = map[string]any{}
+		}
+		// The covering window: another program named in the request, or the
+		// one the step before just opened ("its window").
+		if len(progs) > 0 {
+			for _, p := range progs {
+				if p.id == targetID || g.IsA(p.id, targetID) || g.IsA(targetID, p.id) {
+					continue
+				}
+				res.Params["with"] = p.id
+				break
+			}
+		}
+		if containsAnyToken(tokens, "its", "it") || strings.Contains(" "+low+" ", " its ") {
+			res.Params["source"] = "previous"
+		}
+		if _, have := res.Params["fraction"]; !have {
+			switch {
+			case strings.Contains(low, "quarter"):
+				res.Params["fraction"] = 0.25
+			case strings.Contains(low, "third"):
+				res.Params["fraction"] = 0.333
+			case strings.Contains(low, "half"):
+				res.Params["fraction"] = 0.5
+			default:
+				// "cover the calculator": most of it, or half if a side is named
+				res.Params["fraction"] = 0.5
+			}
+		}
+		for _, side := range []string{"left", "right", "top", "bottom"} {
+			if tokenIndex(tokens, side) >= 0 {
+				res.Params["side"] = side
+				break
+			}
+		}
+		if a, ok := g.Get("act.cover"); ok {
+			res.ActionID, res.ActionName = a.ID, a.Name
+			res.Confidence = max(res.Confidence, 0.85)
+			res.Reason += "; one window is put over another and covers half of it"
+			return res
+		}
+	}
+
+	// ---- Tiling windows side by side ---------------------------------------
+	// "tile windows side by side", "place the two windows side by side",
+	// "move terminal to the left half and calculator to the right half",
+	// "put the calculator next to the terminal".
+	leftHalf := strings.Contains(low, "left half")
+	rightHalf := strings.Contains(low, "right half")
+	sideBySide := (reTileVerb.MatchString(low) && (mentionsWindow || len(progs) > 0 || containsAnyToken(tokens, "side", "split", "screen", "tile", "tiling"))) ||
+		(reNextTo.MatchString(low) && (len(progs) > 0 || mentionsWindow)) ||
+		((leftHalf || rightHalf) && (len(progs) > 0 || mentionsWindow))
+	if sideBySide {
+		if res.Params == nil {
+			res.Params = map[string]any{}
+		}
+		for _, k := range []string{"corner", "toX", "toY", "dx", "dy", "fx", "fy", "toFx", "toFy", "width", "height", "direction", "part"} {
+			delete(res.Params, k)
+		}
+		// Two named programs: one takes the left half, the other the right.
+		if len(progs) >= 2 {
+			leftID, rightID := progs[0].id, progs[1].id
+			leftAt, rightAt := -1, -1
+			for i, t := range tokens {
+				if (t == "left" || t == "leftmost") && leftAt < 0 {
+					leftAt = i
+				}
+				if (t == "right" || t == "rightmost") && rightAt < 0 {
+					rightAt = i
+				}
+			}
+			if leftAt >= 0 && rightAt >= 0 {
+				// The program nearest the side word takes that side.
+				a, b := progs[0], progs[1]
+				da := abs64(a.at-leftAt) + abs64(a.end-leftAt)
+				db := abs64(b.at-leftAt) + abs64(b.end-leftAt)
+				if db < da {
+					leftID, rightID = b.id, a.id
+				}
+			} else if reNextTo.MatchString(low) {
+				// "put the calculator next to the terminal": the first-named
+				// window is put beside the second (the anchor stays on the left).
+				res.Params["next-to"] = progs[1].id
+				if c, ok := g.Get(progs[0].id); ok {
+					res.ConceptID, res.ConceptName = c.ID, c.Name
+				}
+				res.ActOn = progs[0].id
+				res.ActionID, res.ActionName = "act.tile", "tile"
+				res.Confidence = max(res.Confidence, 0.85)
+				res.Reason += "; the window is placed beside the other, each taking half the screen"
+				return res
+			}
+			res.Params["left"] = leftID
+			res.Params["right"] = rightID
+			if c, ok := g.Get(CWindow); ok {
+				res.ConceptID, res.ConceptName, res.ActOn = c.ID, c.Name, c.ID
+			}
+			res.ActionID, res.ActionName = "act.tile", "tile"
+			res.Confidence = max(res.Confidence, 0.85)
+			res.Reason += "; the two windows take the left and right halves of the screen"
+			return res
+		}
+		// One named program: it takes the half named (left by default).
+		side := "left"
+		if tokenIndex(tokens, "right") >= 0 || rightHalf && !leftHalf {
+			side = "right"
+		} else if tokenIndex(tokens, "top") >= 0 {
+			side = "top"
+		} else if tokenIndex(tokens, "bottom") >= 0 {
+			side = "bottom"
+		}
+		res.Params["side"] = side
+		if len(progs) == 1 {
+			if c, ok := g.Get(progs[0].id); ok {
+				res.ConceptID, res.ConceptName = c.ID, c.Name
+			}
+			res.ActOn = progs[0].id
+		} else if c, ok := g.Get(CWindow); ok {
+			res.ConceptID, res.ConceptName, res.ActOn = c.ID, c.Name, c.ID
+			delete(res.Params, "side")
+		}
+		res.ActionID, res.ActionName = "act.tile", "tile"
+		res.Confidence = max(res.Confidence, 0.85)
+		res.Reason += "; windows are placed side by side, each taking half the screen"
+		return res
+	}
+	return nil
 }
