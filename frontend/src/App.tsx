@@ -30,6 +30,17 @@ const App: React.FC = () => {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
   const [inventory, setInventory] = useState<InventoryServer[]>([]);
   const [disposableAvailable, setDisposableAvailable] = useState<boolean>(false);
+  // Creating a disposable container takes minutes (an image build): the
+  // state lives here, not in InventoryView, so switching the nav tab and
+  // back still shows the spinner and the chosen desktop/network, and the
+  // finished container lands in the inventory list whichever tab is open.
+  const [disposableCreate, setDisposableCreate] = useState<{
+    creating: boolean;
+    desktop: 'xfce' | 'kde';
+    network: boolean;
+    error: string | null;
+  }>({ creating: false, desktop: 'xfce', network: true, error: null });
+  const disposableCreatingRef = useRef(false);
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const [settingsOpenByWorkspace, setSettingsOpenByWorkspace] = useState<Record<string, boolean>>({});
   const [settingsTabsByWorkspace, setSettingsTabsByWorkspace] = useState<Record<string, Record<string, string>>>({});
@@ -575,9 +586,23 @@ const App: React.FC = () => {
   };
 
   const handleCreateDisposable = async (desktop: 'xfce' | 'kde' = 'xfce', network: boolean = true) => {
-    if (!auth) return;
-    const created = await api.createDisposableContainer(auth.token, desktop, network);
-    setInventory((prev) => [created, ...prev]);
+    if (!auth || disposableCreatingRef.current) return;
+    disposableCreatingRef.current = true;
+    setDisposableCreate({ creating: true, desktop, network, error: null });
+    try {
+      const created = await api.createDisposableContainer(auth.token, desktop, network);
+      setInventory((prev) => [created, ...prev]);
+      setDisposableCreate((prev) => ({ ...prev, creating: false, error: null }));
+    } catch (err) {
+      setDisposableCreate((prev) => ({
+        ...prev,
+        creating: false,
+        error: err instanceof Error ? err.message : 'Failed to create container',
+      }));
+      throw err;
+    } finally {
+      disposableCreatingRef.current = false;
+    }
   };
 
   const handleUpdateServer = async (id: string, payload: { name: string; ip: string; description: string }) => {
@@ -1000,6 +1025,12 @@ const App: React.FC = () => {
           onUpdateServer={handleUpdateServer}
           onDeleteServer={handleDeleteServer}
           onConnectServer={handleConnectFromInventory}
+          disposableCreating={disposableCreate.creating}
+          disposableDesktop={disposableCreate.desktop}
+          disposableNetwork={disposableCreate.network}
+          disposableError={disposableCreate.error}
+          onDisposableDesktopChange={(desktop) => setDisposableCreate((prev) => ({ ...prev, desktop }))}
+          onDisposableNetworkChange={(network) => setDisposableCreate((prev) => ({ ...prev, network }))}
         />
       )}
 

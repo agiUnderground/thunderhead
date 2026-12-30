@@ -371,6 +371,10 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const timelineViewportRef = useRef<HTMLDivElement>(null);
   const logsContentRef = useRef<HTMLDivElement>(null);
+  // Follow new log lines only while the reader is at (or near) the bottom:
+  // once they scroll up to read earlier lines, the log is not pulled back
+  // down until they return to the bottom themselves.
+  const logsFollowRef = useRef(true);
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
   const isAutoScrollingRef = useRef(false);
   const autoScrollTimerRef = useRef<number | null>(null);
@@ -764,29 +768,20 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
   // Logs helpers (unchanged behavior)
   // -------------------------------------------------------------------------
 
-  useEffect(() => {
-    if (logsContentRef.current) {
-      logsContentRef.current.scrollTop = logsContentRef.current.scrollHeight;
-    }
-  }, [logs]);
+  // The reader is at the bottom while the log is within a few pixels of its
+  // end; scrolling up (wheel, drag, keyboard) leaves that state, scrolling
+  // back to the end enters it again.
+  const handleLogsScroll = () => {
+    const el = logsContentRef.current;
+    if (!el) return;
+    logsFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+  };
 
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (isOpen && activeTab === 'logs' && (event.key === 'q' || event.key === 'Q')) {
-        const activeElement = document.activeElement;
-        const isInputFocused = activeElement && (
-          activeElement.tagName === 'INPUT' ||
-          activeElement.tagName === 'TEXTAREA' ||
-          (activeElement as HTMLElement).contentEditable === 'true'
-        );
-        if (!isInputFocused && logsContentRef.current) {
-          logsContentRef.current.scrollTop = logsContentRef.current.scrollHeight;
-        }
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, activeTab]);
+    const el = logsContentRef.current;
+    if (!el || !logsFollowRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [logs]);
 
   // -------------------------------------------------------------------------
   // Rendering helpers
@@ -1087,7 +1082,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
           <div className={`settings-tab-content ${activeTab === 'logs' ? 'active' : ''}`} id="logs-tab">
             <div className="logs-container">
-              <div className="logs-content" ref={logsContentRef}>
+              <div className="logs-content" ref={logsContentRef} onScroll={handleLogsScroll}>
                 {logs.length === 0 ? (
                   <p style={{ fontSize: '12px', color: '#888' }}>No logs available.</p>
                 ) : (

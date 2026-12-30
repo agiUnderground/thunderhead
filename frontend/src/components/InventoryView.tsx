@@ -12,6 +12,18 @@ interface InventoryViewProps {
   onUpdateServer: (id: string, payload: { name: string; ip: string; description: string }) => Promise<void>;
   onDeleteServer: (id: string) => Promise<void>;
   onConnectServer: (ip: string) => void;
+  /**
+   * Disposable-creation state, kept by the app so that switching to another
+   * nav item and back still shows the running spinner and the chosen
+   * options, and the created container lands in the list whichever tab is
+   * open. Left out, the view keeps this state itself.
+   */
+  disposableCreating?: boolean;
+  disposableDesktop?: 'xfce' | 'kde';
+  disposableNetwork?: boolean;
+  disposableError?: string | null;
+  onDisposableDesktopChange?: (desktop: 'xfce' | 'kde') => void;
+  onDisposableNetworkChange?: (network: boolean) => void;
 }
 
 const READY_PROBE_INTERVAL_MS = 1500;
@@ -70,12 +82,31 @@ const InventoryView: React.FC<InventoryViewProps> = ({
   onUpdateServer,
   onDeleteServer,
   onConnectServer,
+  disposableCreating,
+  disposableDesktop: controlledDesktop,
+  disposableNetwork: controlledNetwork,
+  disposableError,
+  onDisposableDesktopChange,
+  onDisposableNetworkChange,
 }) => {
   const [filter, setFilter] = useState('');
-  const [creatingDisposable, setCreatingDisposable] = useState(false);
-  const [disposableDesktop, setDisposableDesktop] = useState<'xfce' | 'kde'>('xfce');
+  // Creation state: owned by the app when the controlled props are given
+  // (it outlives this view); local when the view is used on its own.
+  const [localCreating, setLocalCreating] = useState(false);
+  const [localDesktop, setLocalDesktop] = useState<'xfce' | 'kde'>('xfce');
   // Networking of the new disposable container: allowed by default.
-  const [disposableNetwork, setDisposableNetwork] = useState(true);
+  const [localNetwork, setLocalNetwork] = useState(true);
+  const creatingDisposable = disposableCreating ?? localCreating;
+  const disposableDesktop = controlledDesktop ?? localDesktop;
+  const disposableNetwork = controlledNetwork ?? localNetwork;
+  const setDisposableDesktop = (d: 'xfce' | 'kde') => {
+    if (onDisposableDesktopChange) onDisposableDesktopChange(d);
+    else setLocalDesktop(d);
+  };
+  const setDisposableNetwork = (network: boolean) => {
+    if (onDisposableNetworkChange) onDisposableNetworkChange(network);
+    else setLocalNetwork(network);
+  };
   // Inventory rows whose container is being destroyed right now. They stay
   // visible but greyed out and ignore clicks until the request finishes.
   const [destroyingIds, setDestroyingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -148,14 +179,17 @@ const InventoryView: React.FC<InventoryViewProps> = ({
 
   const handleCreateDisposable = async () => {
     if (!disposableAvailable || creatingDisposable) return;
-    setCreatingDisposable(true);
     setError(null);
+    const standalone = disposableCreating === undefined;
+    if (standalone) setLocalCreating(true);
     try {
       await onCreateDisposable(disposableDesktop, disposableNetwork);
     } catch (err) {
+      // When the app owns the creation state it also owns the error; the
+      // message is shown from `disposableError` then.
       setError(err instanceof Error ? err.message : 'Failed to create container');
     } finally {
-      setCreatingDisposable(false);
+      if (standalone) setLocalCreating(false);
     }
   };
 
@@ -260,7 +294,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({
                   aria-labelledby="inventory-network-label"
                   className={`inventory-network-switch ${disposableNetwork ? 'is-active' : ''}`}
                   disabled={creatingDisposable}
-                  onClick={() => setDisposableNetwork((v) => !v)}
+                  onClick={() => setDisposableNetwork(!disposableNetwork)}
                   title={
                     disposableNetwork
                       ? 'Network on: the container can use the internet'
@@ -303,9 +337,9 @@ const InventoryView: React.FC<InventoryViewProps> = ({
         )}
 
         {/* Errors from create/destroy happen with the form closed; show them here. */}
-        {error && !showForm && (
+        {(error || disposableError) && !showForm && (
           <div className="inventory-error inventory-error-banner" role="alert">
-            {error}
+            {error || disposableError}
           </div>
         )}
 

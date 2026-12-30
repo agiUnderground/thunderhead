@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"image"
@@ -595,16 +596,27 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		}
 	}
 	if value, ok := res.Params["value"].(string); ok && value != "" {
-		if c, ok := r.s.graph.Get(value); ok && c.Attributes != nil {
-			if hex, _ := c.Attributes["rgb"].(string); hex != "" {
-				cmd = strings.ReplaceAll(cmd, "{color}", hex)
-				if strings.Contains(cmd, "{image}") {
-					path, err := r.colorImage(hex)
-					if err != nil {
-						return "", err
-					}
-					cmd = strings.ReplaceAll(cmd, "{image}", path)
+		hex := ""
+		if value == "random" {
+			// A random color is picked once and remembered on the request:
+			// the command that checks a tool and the command that runs (and a
+			// retry) all use the same color.
+			hex, _ = res.Params["valueHex"].(string)
+			if hex == "" {
+				hex = randomHexColor()
+				res.Params["valueHex"] = hex
+			}
+		} else if c, ok := r.s.graph.Get(value); ok && c.Attributes != nil {
+			hex, _ = c.Attributes["rgb"].(string)
+		}
+		if hex != "" {
+			cmd = strings.ReplaceAll(cmd, "{color}", hex)
+			if strings.Contains(cmd, "{image}") {
+				path, err := r.colorImage(hex)
+				if err != nil {
+					return "", err
 				}
+				cmd = strings.ReplaceAll(cmd, "{image}", path)
 			}
 		}
 	}
@@ -613,6 +625,17 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 	}
 
 	return cmd, nil
+}
+
+// randomHexColor returns a random #rrggbb color (a color chosen for a
+// request that asked for one, "change background to random color").
+func randomHexColor() string {
+	var b [3]byte
+	if _, err := crand.Read(b[:]); err != nil {
+		n := time.Now().UnixNano()
+		b = [3]byte{byte(n), byte(n >> 8), byte(n >> 16)}
+	}
+	return fmt.Sprintf("#%02x%02x%02x", b[0], b[1], b[2])
 }
 
 // colorImage writes a small image of one color, for desktops whose

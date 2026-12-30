@@ -297,7 +297,11 @@ func programNamedByIdentity(g *Graph, w x11Window) string {
 }
 
 // programNamedIn returns the program concept one of whose names (name or
-// alias) appears in hay, the longest match first; "" when none.
+// alias) appears in hay, the longest match first; "" when none. Between two
+// programs named by the same word (a calculator's name and its desktop
+// twin's: "calculator" is a name of both), the more specific one — the
+// program that is a kind of the other, app.calculator over
+// desktop.calculator — is the program the window is named after.
 func programNamedIn(g *Graph, hay string) string {
 	best, bestLen := "", 0
 	for _, c := range g.Concepts() {
@@ -306,8 +310,14 @@ func programNamedIn(g *Graph, hay string) string {
 		}
 		for _, n := range append([]string{c.Name}, c.Aliases...) {
 			n = strings.ToLower(strings.TrimSpace(n))
-			if n != "" && strings.Contains(hay, n) && len(n) > bestLen {
+			if n == "" || !strings.Contains(hay, n) {
+				continue
+			}
+			switch {
+			case len(n) > bestLen:
 				best, bestLen = c.ID, len(n)
+			case len(n) == bestLen && best != "" && c.ID != best && g.IsA(c.ID, best):
+				best = c.ID
 			}
 		}
 	}

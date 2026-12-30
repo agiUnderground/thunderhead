@@ -557,7 +557,7 @@ func seedMoreOfTheWorld(g *Graph) {
 		{"desktop.entry.properties", "Properties", "properties", "desktop.context-menu"},
 		{"desktop.entry.new-folder", "New Folder", "new folder,create folder", "desktop.context-menu"},
 		{"desktop.entry.new-file", "New File", "new file,create document,create new", "desktop.context-menu"},
-		{"desktop.entry.change-background", "Change Background", "change background,desktop settings,background settings,configure desktop,change wallpaper", "desktop.context-menu"},
+		{"desktop.entry.change-background", "Change Background", "change background,desktop settings,background settings,configure desktop,change wallpaper,configure desktop and wallpaper,desktop and wallpaper", "desktop.context-menu"},
 		{"desktop.entry.refresh", "Refresh", "refresh,reload", "desktop.context-menu"},
 		{"desktop.entry.exit", "Exit", "exit,quit,close", "desktop.context-menu"},
 		{"desktop.entry.ok", "OK", "ok,apply,save", "desktop.dialog"},
@@ -1052,7 +1052,7 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	// The way a person does it: the desktop's context menu has an entry that
 	// opens the desktop's settings, where the background is chosen.
 	add("desktop.background-settings", "desktop settings", "the entry of the desktop's context menu that opens the settings of the desktop, where its background is chosen", KindDesktop,
-		aliases("desktop settings", "background settings", "desktop preferences", "appearance settings"), taskable())
+		aliases("desktop settings", "background settings", "desktop preferences", "appearance settings", "configure desktop and wallpaper", "configure desktop", "desktop and wallpaper"), taskable())
 	e("desktop.background-settings", "desktop.menu-entry", RelIsA, 0.9, nil)
 	e("desktop.context-menu", "desktop.background-settings", RelHasPart, 0.2, map[string]any{"optional": true, "note": "an entry of the desktop's context menu"})
 	e("desktop.background-settings", "desktop.settings", RelCauses, 0.7, nil)

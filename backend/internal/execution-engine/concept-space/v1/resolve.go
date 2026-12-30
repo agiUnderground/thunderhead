@@ -992,22 +992,27 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// the background, not a switch to another workspace — the action alias
 	// "change desktop" must not hijack a request whose object is the
 	// background/wallpaper and whose value is a color or a state.
-	if actionID == "act.switch-workspace" && target != nil && (target.ID == "background" || target.ID == "desktop.wallpaper") && namedProperty(g, tokens, vocab) != nil {
+	if actionID == "act.switch-workspace" && target != nil && (target.ID == "background" || target.ID == "desktop.wallpaper") && namedProperty(g, tokens, vocab, target) != nil {
 		if c, ok := g.Get("act.set"); ok {
 			actionID, actionName = c.ID, c.Name
 		}
 	}
-	// A property request ("change the background to orange"): the value is
-	// a property concept named in the request (a color, a state); the
-	// property is its kind in the graph (color, state).
+	// A property request ("change the background to orange", "change
+	// background to random color"): the value is a property concept named
+	// in the request (a color, a state), or "random" — a colour picked when
+	// the command runs. The property is the value's kind in the graph
+	// (color, state).
 	if actionID == "act.set" {
-		if value := namedProperty(g, tokens, vocab); value != nil {
+		if value := namedProperty(g, tokens, vocab, target); value != nil {
 			property := "state"
 			if i := strings.Index(value.ID, "."); i >= 0 {
 				property = value.ID[:i]
 			}
 			params["property"] = property
 			params["value"] = value.ID
+		} else if randomColorRequested(tokens, g, target) {
+			params["property"] = "color"
+			params["value"] = "random"
 		}
 	}
 
@@ -1312,8 +1317,22 @@ func withSemantics(g *Graph, text string, res *Resolution) *Resolution {
 }
 
 // namedProperty returns the property concept (a color, a state) the request
-// names: the value of a "change X to Y" request.
-func namedProperty(g *Graph, tokens []string, vocab map[string]bool) *Concept {
+// names: the value of a "change X to Y" request. The words that name the
+// thing being changed ("background" in "change background to ...") are that
+// thing, not a value: a state whose alias is "in background" tokenizes to
+// just "background" and must not be taken as the value of the request.
+func namedProperty(g *Graph, tokens []string, vocab map[string]bool, target *Concept) *Concept {
+	objWords := map[string]bool{}
+	if target != nil {
+		for _, w := range Tokenize(target.Name) {
+			objWords[w] = true
+		}
+		for _, a := range target.Aliases {
+			for _, w := range Tokenize(a) {
+				objWords[w] = true
+			}
+		}
+	}
 	var best *Concept
 	bestLen := 0
 	for _, c := range g.Concepts() {
@@ -1327,12 +1346,56 @@ func namedProperty(g *Graph, tokens []string, vocab map[string]bool) *Concept {
 			if len(phrase) == 0 || len(phrase) <= bestLen {
 				continue
 			}
-			if _, ok := containsPhrase(tokens, phrase); ok {
-				best, bestLen = c, len(phrase)
+			if _, ok := containsPhrase(tokens, phrase); !ok {
+				continue
 			}
+			onlyTheThing := true
+			for _, w := range phrase {
+				if !objWords[w] {
+					onlyTheThing = false
+					break
+				}
+			}
+			if onlyTheThing {
+				continue
+			}
+			best, bestLen = c, len(phrase)
 		}
 	}
 	return best
+}
+
+// randomColorRequested reports whether the request asks for a colour chosen
+// at random ("change background to random color", "set the wallpaper to a
+// random colour"): the value is a colour picked when the command runs.
+func randomColorRequested(tokens []string, g *Graph, target *Concept) bool {
+	random, color := false, false
+	for _, w := range tokens {
+		switch w {
+		case "random", "rand", "arbitrary", "surprise", "surprising":
+			random = true
+		case "color", "colors", "colour", "colours":
+			color = true
+		}
+	}
+	if !random {
+		return false
+	}
+	if color {
+		return true
+	}
+	// "change the background to random": the thing being changed is a
+	// surface whose colour is what can be chosen at random.
+	if target == nil {
+		return false
+	}
+	for _, cid := range append([]string{target.ID}, g.Lineage(target.ID)...) {
+		switch cid {
+		case "background", "desktop.wallpaper", "desktop", "image":
+			return true
+		}
+	}
+	return false
 }
 
 // workspaceAction reads "switch/go/change/select … workspace" as switching

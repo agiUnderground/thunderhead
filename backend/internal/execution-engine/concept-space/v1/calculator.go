@@ -64,16 +64,20 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 		}
 		// The menu bar (File, Edit, View…) is a row of small labels just under
 		// the header: it is the window's menu bar, and the display is below it.
+		// The reader reads the row either as one label ("File Edit View
+		// Calculator Help") or as one per menu: a row is the menu bar when it
+		// holds several labels or one wide one.
 		top := win.Y0 + header
 		var menuLabels []Rect
 		for _, l := range obs.Evidence("desktop.label") {
 			lr := l.Rect
-			if win.ContainsRect(lr) && lr.H() <= 13 && lr.W() >= 10 && lr.Y0 >= win.Y0+header-4 && lr.Y1 <= win.Y0+win.H()/4 {
+			if win.ContainsRect(lr) && lr.H() <= 16 && lr.W() >= 10 && lr.Y0 >= win.Y0+header-4 && lr.Y1 <= win.Y0+win.H()/4 {
 				menuLabels = append(menuLabels, lr)
 			}
 		}
 		now := time.Now()
-		if len(menuLabels) >= 3 {
+		wideMenu := len(menuLabels) == 1 && menuLabels[0].W() >= win.W()*40/100
+		if len(menuLabels) >= 3 || wideMenu {
 			mb := menuLabels[0]
 			for _, lr := range menuLabels[1:] {
 				mb = Rect{X0: min(mb.X0, lr.X0), Y0: min(mb.Y0, lr.Y0), X1: max(mb.X1, lr.X1), Y1: max(mb.Y1, lr.Y1)}

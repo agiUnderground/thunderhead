@@ -18,20 +18,25 @@ import (
 // comparison of the results, answered to the user.
 
 var (
-	calcNum    = `(\d+(?:\.\d+)?)`
-	calcOpWord = `(?:\+|plus|plus sign|-|minus|−|\*|x|×|times|multiplied by|/|÷|over|divided by)`
-	calcExprRe = regexp.MustCompile(`(?i)^` + calcNum + `(?:\s*` + calcOpWord + `\s*` + calcNum + `)+\s*(?:=|\?)?$`)
-	calcLeadRe = regexp.MustCompile(`(?i)^(?:please\s+)?(?:calculate|compute|evaluate|eval|work out|what is|what's|what does|do|type|enter|press)\s+`)
+	calcNum     = `(\d+(?:\.\d+)?)`
+	calcOpWord  = `(?:\+|plus|plus sign|-|minus|−|\*|x|×|times|multiplied by|/|÷|over|divided by)`
+	calcExprRe  = regexp.MustCompile(`(?i)^` + calcNum + `(?:\s*` + calcOpWord + `\s*` + calcNum + `)+\s*(?:=|\?)?$`)
+	calcLeadRe  = regexp.MustCompile(`(?i)^(?:please\s+)?(?:calculate|compute|evaluate|eval|work out|calc|what is|what's|what does|do|type|enter|press)\s+`)
+	calcHowMuch = regexp.MustCompile(`(?i)^how\s+much\s*(?:(?:is|does|would|will|are|do)\s+)?`)
 	// A comparison of the results of the calculations before it.
 	compareRe = regexp.MustCompile(`(?i)\b(?:compare|comparison|which (?:one |number |result )?(?:is )?(?:bigger|larger|greater|smaller|less|biggest|largest|greatest|smallest|higher|lower)|what is (?:bigger|larger|greater|smaller|less|the biggest|the largest)|the (?:biggest|largest|greatest|smallest) (?:one|number|result))\b`)
 )
 
 // calcExpr reads a clause that is a calculation ("calculate 5 + 5", "8 * 45",
-// "what is 12 / 3") into its symbols ("5+5"); ok is false for anything else
-// ("open 3 calculators" has numbers but no operation).
+// "what is 12 / 3", "calc how much 5 * 5", "how much is 5 times 5") into its
+// symbols ("5+5"); ok is false for anything else ("open 3 calculators" has
+// numbers but no operation).
 func calcExpr(clause string) (string, bool) {
 	t := strings.TrimSpace(clause)
-	t = calcLeadRe.ReplaceAllString(t, "")
+	t = strings.TrimSpace(calcLeadRe.ReplaceAllString(t, ""))
+	if m := calcHowMuch.FindStringIndex(t); m != nil {
+		t = strings.TrimSpace(t[m[1]:])
+	}
 	if !calcExprRe.MatchString(t) {
 		return "", false
 	}
@@ -181,6 +186,7 @@ func (r *Runner) calculate(ctx context.Context, expr string) (calcResult, error)
 	if obs == nil {
 		return res, fmt.Errorf("no frame after =")
 	}
+	r.ensureCalcDisplay(ctx, obs)
 	res.Display, res.Value, res.Verified = r.readResult(obs, res.Value)
 	logf("calc: %s: the display reads %q (want %s, verified %v)", expr, res.Display, formatCalc(res.Value), res.Verified)
 	if !res.Verified {
@@ -212,6 +218,7 @@ func (r *Runner) calculate(ctx context.Context, expr string) (calcResult, error)
 		if err == nil {
 			sleepCtx(ctx, 300*time.Millisecond)
 			if o := r.observe(ctx, true); o != nil {
+				r.ensureCalcDisplay(ctx, o)
 				want := res.Value
 				res.Display, res.Value, res.Verified = r.readResult(o, want)
 				logf("calc: %s again: the display reads %q (verified %v)", expr, res.Display, res.Verified)
@@ -429,9 +436,24 @@ func answerCalc(ctx context.Context, s *Space, deps *executionengine.Dependencie
 	// The host actuator speaks: the message box is drawn by it (a runner
 	// without one had nothing to say the answer with — the answer never
 	// reached the screen).
-	rn := NewRunner(RunnerDeps{Space: s, Request: text, Reporter: deps.Reporter, Capture: HostCapture, Cursor: HostCursor, Windows: HostWindows, Actuator: HostActuator{}, NoSentinel: true})
+	rn := calcRunner(s, "", text, deps.Reporter, deps.Session)
 	if shown := rn.say(ctx, text); shown != "" {
 		rn.event("completed", "", "", text+" ("+shown+")")
+	}
+}
+
+// ensureCalcDisplay makes sure the calculator's display box is looked for on
+// this frame: a frame whose pixels changed too little to re-run every prober
+// (one digit changing in a display) still needs the box to read the result.
+func (r *Runner) ensureCalcDisplay(ctx context.Context, obs *Observation) {
+	if obs == nil || len(obs.Evidence("calc.display")) > 0 || len(obs.Evidence("desktop.display-area")) > 0 {
+		return
+	}
+	// The menu bar above the display is read first: the display box is the
+	// part under it (above the number pad).
+	_ = r.s.ensureEvidence(ctx, obs, "desktop.label", 0)
+	if err := r.s.ensureEvidence(ctx, obs, "calc.display", 0); err != nil {
+		logf("calc display evidence: %v", err)
 	}
 }
 
