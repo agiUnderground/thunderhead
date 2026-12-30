@@ -1,0 +1,733 @@
+package conceptspace
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	executionengine "thunderhead/internal/execution-engine"
+)
+
+// ---- What a task made: the file downloaded, the folder unpacked ---------------
+//
+// A task that downloads a file and works with it ("download latest stable
+// kernel, unpack the downloaded archive, go to the unpacked folder and list
+// files there") names what the earlier steps made by its state: "the
+// downloaded archive", "the unpacked folder", "there". Those are bound to the
+// file and folder working memory holds, so the steps that follow know what
+// they work on. Unpacking is done in the visible terminal (the command typed
+// at its prompt, its output on the screen); the folder is shown in the file
+// manager, and the files there are read off the screen.
+
+// bindArtifactContext connects what a request names by state ("the downloaded
+// archive", "the unpacked folder", "there") to the file or folder an earlier
+// step made.
+func (r *Runner) bindArtifactContext(res *Resolution) {
+	if res == nil {
+		return
+	}
+	if res.Params == nil {
+		res.Params = map[string]any{}
+	}
+	low := strings.ToLower(r.deps.Request)
+	switch {
+	case strings.Contains(low, "unpacked") || strings.Contains(low, "extracted"):
+		if p := r.artifactPath("last.extracted"); p != "" {
+			if _, set := res.Params["path"]; !set {
+				res.Params["path"] = p
+			}
+		}
+	case strings.Contains(low, "downloaded"):
+		if p := r.artifactPath("last.downloaded"); p != "" {
+			if _, set := res.Params["file"]; !set {
+				res.Params["file"] = p
+			}
+		}
+	case strings.Contains(low, "there") || strings.Contains(low, " in it") || strings.Contains(low, " inside it"):
+		if p := r.artifactPath("last.extracted"); p != "" {
+			if _, set := res.Params["path"]; !set {
+				res.Params["path"] = p
+			}
+		}
+	}
+}
+
+// artifactPath is the path of the file or folder a working-memory fact names,
+// "" when there is none.
+func (r *Runner) artifactPath(fact string) string {
+	f, ok := r.s.Memory().GetFact(fact)
+	if !ok {
+		return ""
+	}
+	p, _ := f.Value.(string)
+	return p
+}
+
+// artifactStep does the steps of working with a downloaded file the way a
+// person does: unpacking the archive in a visible terminal, opening the folder
+// it unpacked to in the file manager and reading the files shown there. It
+// reports whether the request was such a step (false: the usual ways).
+func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error) {
+	if res == nil || r.deps.Actuator == nil {
+		return false, nil
+	}
+	low := strings.ToLower(r.deps.Request)
+	file, _ := res.Params["file"].(string)
+	path, _ := res.Params["path"].(string)
+	// Unpack the downloaded archive: the verb is unpacking ("unpack",
+	// "extract", "untar"), not the adjective of the folder unpacked before it
+	// ("go to the unpacked folder").
+	unpackVerb := false
+	for _, w := range Tokenize(low) {
+		switch w {
+		case "unpack", "extract", "untar", "unzip", "decompress", "unarchive":
+			unpackVerb = true
+		}
+	}
+	if res.ActionID == "act.extract" || unpackVerb {
+		if file == "" {
+			file = r.artifactPath("last.downloaded")
+		}
+		if file != "" {
+			return true, r.extractArchive(ctx, file)
+		}
+	}
+	// Go to the (unpacked) folder and list what is there: opening a folder
+	// (the file manager shows it), not a file search that happens to name a
+	// directory ("find notes.txt in /tmp").
+	if path == "" || res.ActionID != "act.open" {
+		return false, nil
+	}
+	if strings.Contains(low, "folder") || strings.Contains(low, "directory") || strings.Contains(low, "files") || strings.Contains(low, "there") {
+		return true, r.showFolder(ctx, path)
+	}
+	return false, nil
+}
+
+// extractArchive unpacks an archive the way a person does: in the visible
+// terminal, the unpack command typed at its prompt and watched on the screen.
+// The shell writes the exit code; the folder that appears next to the archive
+// is the proof it unpacked.
+func (r *Runner) extractArchive(ctx context.Context, file string) error {
+	if _, err := os.Stat(file); err != nil {
+		return r.fail(ctx, fmt.Sprintf("the archive %s is not there: %v", file, err))
+	}
+	// An important file is unpacked only once its checksum and signature have
+	// been checked: a tampered kernel source is worse than none.
+	if r.needsVerification(file) && !r.wasVerified(file) {
+		return r.fail(ctx, fmt.Sprintf("%s is an important file and has not been verified (checksum and signature): it is not unpacked", filepath.Base(file)))
+	}
+	dir, base := filepath.Split(file)
+	dir = strings.TrimSuffix(dir, "/")
+	if dir == "" {
+		dir = "."
+	}
+	unpack := unpackCommand(base)
+	if unpack == "" {
+		return r.fail(ctx, fmt.Sprintf("no way to unpack %s is known: it is not an archive format this computer can unpack", base))
+	}
+	before := dirEntries(dir)
+	line := fmt.Sprintf("cd %s && %s", shellQuote(dir), unpack)
+	r.event("act", "file.archive", "", "unpack the downloaded archive in the terminal: "+line)
+	done := func() bool { return newEntry(before, dir) != "" }
+	ran, err := r.runVisible(ctx, line, "unpacking "+base, done)
+	if !ran {
+		// No terminal to be had: the command runs on the host.
+		if err2 := r.deps.Actuator.RunSync(ctx, line); err2 != nil {
+			return r.fail(ctx, fmt.Sprintf("unpacking %s failed: %v", base, err2))
+		}
+	} else if err != nil {
+		return r.fail(ctx, err.Error())
+	}
+	folder := newEntry(before, dir)
+	if folder == "" {
+		return r.fail(ctx, fmt.Sprintf("%s was unpacked but no folder appeared next to it", base))
+	}
+	r.closeVisibleTerminal(ctx) // a person closes the terminal when the job is done
+	r.s.Memory().SetFact("last.extracted", "folder", folder, 0.95, "action", 30*time.Minute)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("unpacked %s into %s", base, folder))
+}
+
+// showFolder shows a folder in the file manager (opened at it, or the path
+// typed into its location bar), the way a person opens a folder, and reports
+// the files it shows.
+func (r *Runner) showFolder(ctx context.Context, path string) error {
+	st, err := os.Stat(path)
+	if err != nil || !st.IsDir() {
+		return r.fail(ctx, fmt.Sprintf("the folder %s is not there", path))
+	}
+	base := filepath.Base(path)
+	fm := r.fileManagerWindow(ctx)
+	if fm == nil {
+		cmd := r.fileManagerLaunch(path)
+		if cmd == "" {
+			return r.fail(ctx, "no file manager command is known to open "+path)
+		}
+		r.event("act", "desktop.file-manager", "", "open the file manager at the folder: "+cmd)
+		if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
+			return r.fail(ctx, "could not start the file manager: "+err.Error())
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) && fm == nil {
+			sleepCtx(ctx, 300*time.Millisecond)
+			fm = r.fileManagerWindow(ctx)
+		}
+		if fm == nil {
+			return r.fail(ctx, "the file manager window did not appear")
+		}
+	} else if !strings.Contains(strings.ToLower(fm.Title), strings.ToLower(base)) {
+		// The file manager is open at another folder: the path is typed into
+		// its location bar (Ctrl+L), as a person does.
+		r.focusWindow(ctx, *fm)
+		r.event("act", "desktop.file-manager", "", fmt.Sprintf("go to the folder in the file manager: Ctrl+L, type %s, Enter", path))
+		_ = r.deps.Actuator.TapKey(ctx, "l", []string{"ctrl"})
+		sleepCtx(ctx, 350*time.Millisecond)
+		_ = r.deps.Actuator.TypeText(ctx, path)
+		sleepCtx(ctx, 150*time.Millisecond)
+		_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+		sleepCtx(ctx, 800*time.Millisecond)
+	}
+	// The folder the file manager now shows: its title names it.
+	title := ""
+	if cur := r.fileManagerWindow(ctx); cur != nil {
+		title = cur.Title
+	}
+	if title != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(base)) {
+		r.event("explore", "desktop.file-manager", "", fmt.Sprintf("the file manager title is %q: the folder %s may not be the one shown", title, path))
+	}
+	names := r.shownFileNames(ctx, path)
+	if len(names) == 0 {
+		names = dirNames(path)
+	}
+	r.s.Memory().SetFact("last.folder", "folder", path, 0.95, "action", 30*time.Minute)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is open in the file manager (%s); files there: %s", path, title, strings.Join(names, ", ")))
+}
+
+// fileManagerWindow is the file manager window on screen now (nil when none).
+func (r *Runner) fileManagerWindow(ctx context.Context) *x11Window {
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return nil
+	}
+	for _, w := range r.x11ProgramWindows(obs, "desktop.file-manager") {
+		if !w.Minimized && w.Width > 100 && w.Height > 80 {
+			ww := w
+			return &ww
+		}
+	}
+	return nil
+}
+
+// focusWindow brings a window forward by clicking its header away from the
+// buttons.
+func (r *Runner) focusWindow(ctx context.Context, w x11Window) {
+	if r.deps.Actuator == nil || w.Width <= 0 {
+		return
+	}
+	x := w.X + max(30, w.Width/3)
+	y := w.Y + 10
+	_ = r.deps.Actuator.Click(ctx, x, y)
+	sleepCtx(ctx, 150*time.Millisecond)
+}
+
+// fileManagerLaunch is the file manager's own command with the folder to open.
+func (r *Runner) fileManagerLaunch(path string) string {
+	cmds := r.commandsFor(&Resolution{ConceptID: "desktop.file-manager", ActOn: "desktop.file-manager", ActionID: "act.open", ConceptName: "file manager"}, Plan{Command: true})
+	for _, c := range cmds {
+		if strings.Contains(c, "{") {
+			continue
+		}
+		if commandWorksCached(commandBinary(c)) {
+			return c + " " + shellQuote(path)
+		}
+	}
+	return ""
+}
+
+// shownFileNames reads the file names the file manager shows in a folder: the
+// labels inside its window, read as text, kept when they name an entry of the
+// folder on disk.
+func (r *Runner) shownFileNames(ctx context.Context, path string) []string {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil
+	}
+	want := map[string]string{}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		want[strings.ToLower(name)] = name
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	fm := r.fileManagerWindow(ctx)
+	if fm == nil {
+		return nil
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return nil
+	}
+	_ = r.s.ensureEvidence(ctx, obs, "desktop.label", 0)
+	px := &Pixels{obs: obs, prober: "pixel.letters"}
+	vocab := r.s.words()
+	var out []string
+	seen := map[string]bool{}
+	wr := fm.rect()
+	for _, l := range obs.Evidence("desktop.label") {
+		cx, cy := l.Rect.Center()
+		if !wr.ContainsPoint(cx, cy) {
+			continue
+		}
+		rd := readLine(px, l.Rect, vocab)
+		text := strings.ToLower(strings.TrimSpace(rd.Text))
+		if text == "" {
+			continue
+		}
+		for low, name := range want {
+			if seen[name] {
+				continue
+			}
+			if text == low || (len(low) >= 4 && (strings.Contains(text, low) || strings.Contains(low, text))) {
+				seen[name] = true
+				out = append(out, name)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dirNames lists a folder's entries (no hidden files), sorted.
+func dirNames(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dirEntries is the set of a folder's entries by name.
+func dirEntries(dir string) map[string]bool {
+	out := map[string]bool{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		out[e.Name()] = true
+	}
+	return out
+}
+
+// newEntry is a folder entry that was not in before: the folder an archive
+// unpacked to (the newest such one).
+func newEntry(before map[string]bool, dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var fresh []string
+	for _, e := range entries {
+		if !before[e.Name()] {
+			fresh = append(fresh, e.Name())
+		}
+	}
+	if len(fresh) == 0 {
+		return ""
+	}
+	sort.Strings(fresh)
+	for _, n := range fresh {
+		p := filepath.Join(dir, n)
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return p
+		}
+	}
+	return filepath.Join(dir, fresh[0])
+}
+
+// unpackCommand is the command that unpacks an archive, by its extension.
+func unpackCommand(base string) string {
+	low := strings.ToLower(base)
+	switch {
+	case strings.HasSuffix(low, ".zip"):
+		return "unzip -o " + shellQuote(base)
+	case strings.HasSuffix(low, ".tar.xz"), strings.HasSuffix(low, ".txz"),
+		strings.HasSuffix(low, ".tar.gz"), strings.HasSuffix(low, ".tgz"),
+		strings.HasSuffix(low, ".tar.bz2"), strings.HasSuffix(low, ".tbz2"),
+		strings.HasSuffix(low, ".tar.zst"), strings.HasSuffix(low, ".tar"):
+		return "tar -xf " + shellQuote(base)
+	}
+	return ""
+}
+
+// shellQuote quotes a path for a shell command line.
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ---- Checking a downloaded file: its checksum and its signature -----------------
+
+// needsVerification reports whether a downloaded file is important enough to
+// be checked before it is used: the concepts the graph marks "verify" (the
+// operating system's core — the kernel — decides the security of the whole
+// machine) are what a request about them, the site it came from or the file
+// itself names.
+func (r *Runner) needsVerification(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	// A signature or checksum file is the verification material itself: it is
+	// what the other file is checked against, not a file that is checked.
+	if strings.HasSuffix(base, ".sign") || strings.HasSuffix(base, ".asc") || strings.HasSuffix(base, ".sig") ||
+		strings.HasSuffix(base, ".sha256") || strings.Contains(base, "sha256sum") || strings.Contains(base, "checksum") {
+		return false
+	}
+	hay := strings.ToLower(r.deps.Context + " " + r.deps.Request + " " + base)
+	for _, c := range r.s.graph.Concepts() {
+		if c.Attributes == nil {
+			continue
+		}
+		if v, _ := c.Attributes["verify"].(string); v == "" {
+			continue
+		}
+		for _, n := range append([]string{c.Name}, c.Aliases...) {
+			n = strings.ToLower(strings.TrimSpace(n))
+			if len(n) >= 4 && strings.Contains(hay, n) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// wasVerified reports whether a file passed its checksum and signature check.
+func (r *Runner) wasVerified(path string) bool {
+	f, ok := r.s.Memory().GetFact("verified:" + path)
+	if !ok {
+		return false
+	}
+	v, _ := f.Value.(bool)
+	return v
+}
+
+// verifyDownloadedFile checks an important downloaded file the way a person
+// does before trusting it: the file's checksum (sha256sum) and the
+// publisher's signature (gpg) — typed in the visible terminal. The signature
+// is looked for next to the file; when it is not there it is fetched from
+// the page the file came from (the "pgp" link on the same row); the signer's
+// public key is brought in from a key server by the key id the signature
+// carries. A failed check stops the task: the file is not used unverified.
+func (r *Runner) verifyDownloadedFile(ctx context.Context, path string) error {
+	defer r.closeVisibleTerminal(ctx) // a person closes the terminal when the check is done
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	r.event("judge", "file", "", fmt.Sprintf("%s is an important file: its checksum and signature are checked before it is used", base))
+	r.subtask(3, fmt.Sprintf("Checking the checksum and signature of %s", base), true, nil)
+	// The browser shows its downloads panel after a download: a click on the
+	// page would only close it first, and the panel's pixels hide the page's
+	// text lines. It is closed as a person closes it (Escape).
+	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+	sleepCtx(ctx, 300*time.Millisecond)
+	sig := findSignatureFor(path)
+	if sig == "" {
+		r.event("act", "signature-file", "", "no signature next to the file: the page's signature link on its row is clicked")
+		if err := r.clickSiblingSignatureLink(ctx, path); err == nil {
+			deadline := time.Now().Add(25 * time.Second)
+			for time.Now().Before(deadline) && sig == "" && ctx.Err() == nil {
+				sleepCtx(ctx, 400*time.Millisecond)
+				sig = findSignatureFor(path)
+			}
+			if sig == "" {
+				r.event("explore", "signature-file", "", "the signature link was clicked but no signature file appeared next to the archive")
+			}
+		} else if err != nil {
+			r.event("explore", "signature-file", "", "the signature link could not be clicked: "+err.Error())
+		}
+	}
+	if sig == "" {
+		r.s.Memory().SetFact("verified:"+path, "file", false, 0.95, "action", 30*time.Minute)
+		return r.fail(ctx, fmt.Sprintf("%s is an important file: no signature was found for it, so it is not used unverified", base))
+	}
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf(".thunderhead-verify-%d", os.Getpid()))
+	_ = os.MkdirAll(tmp, 0o755)
+	shaFile := filepath.Join(tmp, "sha256.txt")
+	keyFile := filepath.Join(tmp, "keyid.txt")
+	gpgLog := filepath.Join(tmp, "gpg.log")
+	for _, p := range []string{shaFile, keyFile, gpgLog} {
+		_ = os.Remove(p)
+	}
+	sigBase := filepath.Base(sig)
+	// The signature is checked with GnuPG: where the computer has no gpg
+	// yet, it is installed first (as the concept space installs what a task
+	// needs: with the package manager, in the visible terminal).
+	if !r.ensureGPG(ctx) {
+		return r.fail(ctx, fmt.Sprintf("%s is an important file and the signature check needs GnuPG, which could not be installed", base))
+	}
+	// 1. The file's digest and the signature's key id, in the visible terminal.
+	step1 := fmt.Sprintf("cd %s && sha256sum %s > %s && gpg --list-packets %s 2>/dev/null | sed -n 's/.*keyid \\([0-9A-Fa-f]\\{16\\}\\).*/\\1/p' | head -1 > %s",
+		shellQuote(dir), shellQuote(base), shellQuote(shaFile), shellQuote(sigBase), shellQuote(keyFile))
+	if ran, err := r.runVisible(ctx, step1, "computing the checksum of "+base, nil); ran && err != nil {
+		return r.fail(ctx, fmt.Sprintf("checking %s failed: %v", base, err))
+	}
+	digest := ""
+	if b, err := os.ReadFile(shaFile); err == nil {
+		digest = strings.TrimSpace(string(b))
+	}
+	keyid := ""
+	if b, err := os.ReadFile(keyFile); err == nil {
+		keyid = strings.TrimSpace(string(b))
+	}
+	if digest != "" {
+		r.event("act", "checksum", "", "sha256 of "+base+": "+digest)
+	}
+	// 2. The signer's public key from a key server, by the id the signature names.
+	if keyid != "" {
+		step2 := fmt.Sprintf("gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys %s", keyid)
+		if ran, err := r.runVisible(ctx, step2, "fetching the signing key "+keyid, nil); !ran {
+			_ = r.deps.Actuator.RunSync(ctx, step2)
+		} else if err != nil {
+			r.event("explore", "signing-key", "", fmt.Sprintf("the key server did not give the key %s: %v", keyid, err))
+		}
+	}
+	// 3. The signature check over the file (a .tar.sign signs the uncompressed
+	//    tar, so the archive is decompressed into gpg).
+	verify := fmt.Sprintf("cd %s && (%s | gpg --verify %s -) > %s 2>&1",
+		shellQuote(dir), decompressCmd(base), shellQuote(sigBase), shellQuote(gpgLog))
+	if !isTarArchive(base) {
+		verify = fmt.Sprintf("cd %s && gpg --verify %s %s > %s 2>&1", shellQuote(dir), shellQuote(sigBase), shellQuote(base), shellQuote(gpgLog))
+	}
+	var err error
+	if ran, verr := r.runVisible(ctx, verify, "verifying the signature of "+base, nil); ran {
+		err = verr
+	} else {
+		err = r.deps.Actuator.RunSync(ctx, verify)
+	}
+	logText := ""
+	if b, e := os.ReadFile(gpgLog); e == nil {
+		logText = strings.TrimSpace(string(b))
+	}
+	if err != nil || !strings.Contains(logText, "Good signature") {
+		r.s.Memory().SetFact("verified:"+path, "file", false, 0.95, "action", 30*time.Minute)
+		why := strings.ReplaceAll(logText, "\n", " ")
+		if why == "" && err != nil {
+			why = err.Error()
+		}
+		return r.fail(ctx, fmt.Sprintf("%s did not pass the signature check — it is not what its publisher signed: %s", base, why))
+	}
+	// 4. The checksum against a published list, when one is next to the file
+	//    (sha256sums.asc and friends): the digest must be in it.
+	checked := ""
+	if list := findChecksumList(dir); list != "" {
+		step := fmt.Sprintf("cd %s && grep -F %s %s", shellQuote(dir), shellQuote(strings.Fields(digest)[0]), shellQuote(filepath.Base(list)))
+		if ran, err := r.runVisible(ctx, step, "checking the checksum against "+filepath.Base(list), func() bool { return true }); ran && err != nil {
+			r.s.Memory().SetFact("verified:"+path, "file", false, 0.95, "action", 30*time.Minute)
+			return r.fail(ctx, fmt.Sprintf("%s does not match the published checksum list %s", base, filepath.Base(list)))
+		}
+		checked = " and matches " + filepath.Base(list)
+	}
+	r.s.Memory().SetFact("verified:"+path, "file", true, 0.95, "action", 60*time.Minute)
+	r.s.Memory().RecordEvent("goal-met", "file", "file", fmt.Sprintf("%s verified: signature good (key %s), checksum %s%s", base, keyid, strings.Fields(digest)[0], checked), 0)
+	r.event("met", "state.verified", "", fmt.Sprintf("%s verified: the signature is good (key %s) and its sha256 is %s%s", base, keyid, strings.Fields(digest)[0], checked))
+	r.subtask(3, fmt.Sprintf("%s verified: signature good, checksum %s", base, strings.Fields(digest)[0]), false, nil)
+	return nil
+}
+
+// clickSiblingSignatureLink clicks the signature link ("pgp") on the page row
+// the downloaded file's link was on — the row that carries its version.
+func (r *Runner) clickSiblingSignatureLink(ctx context.Context, path string) error {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return fmt.Errorf("no screen to look at")
+	}
+	if err := r.s.ensureEvidence(ctx, obs, "web.page.link", 0); err != nil && ctx.Err() != nil {
+		return err
+	}
+	ver := versionIn(filepath.Base(path))
+	var cands []*Evidence
+	for _, e := range obs.Evidence("web.page.link") {
+		w := strings.ToLower(e.DetailString("word"))
+		if !strings.Contains(w, "pgp") && !strings.Contains(w, "sign") {
+			continue
+		}
+		if ver != "" && !versionInLine(e.DetailString("line"), ver) {
+			continue
+		}
+		cands = append(cands, e)
+	}
+	if len(cands) == 0 {
+		return fmt.Errorf("no signature link on the page for %s", filepath.Base(path))
+	}
+	cx, cy := cands[0].Rect.Center()
+	r.event("act", "web.page.link", "", fmt.Sprintf("click the signature link %q at (%d,%d)", cands[0].DetailString("word"), cx, cy))
+	return r.deps.Actuator.Click(ctx, cx, cy)
+}
+
+// findSignatureFor is the signature file next to a file: base+".sign", or the
+// archive's ".tar.sign" ("linux-7.3.11.tar.xz" → "linux-7.3.11.tar.sign").
+func findSignatureFor(path string) string {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	var cands []string
+	add := func(s string) {
+		if s != "" && !containsString(cands, s) {
+			cands = append(cands, s)
+		}
+	}
+	add(base + ".sign")
+	add(base + ".asc")
+	add(base + ".sig")
+	for _, suf := range []string{".xz", ".gz", ".bz2", ".zst"} {
+		if strings.HasSuffix(base, suf) {
+			t := strings.TrimSuffix(base, suf)
+			add(t + ".sign")
+			add(t + ".asc")
+			break
+		}
+	}
+	for _, c := range cands {
+		p := filepath.Join(dir, c)
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+// findChecksumList is a published checksum list in a folder (sha256sums.asc,
+// SHA256SUMS, a .sha256 next to the file), "" when there is none.
+func findChecksumList(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		low := strings.ToLower(e.Name())
+		if strings.Contains(low, "sha256sum") || strings.Contains(low, "sha256sums") || strings.HasSuffix(low, ".sha256") || strings.Contains(low, "checksums") {
+			p := filepath.Join(dir, e.Name())
+			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// isTarArchive reports whether a file is a (possibly compressed) tar archive.
+func isTarArchive(base string) bool {
+	low := strings.ToLower(base)
+	for _, suf := range []string{".tar", ".tar.xz", ".txz", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.zst"} {
+		if strings.HasSuffix(low, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+// decompressCmd is the command that writes an archive's uncompressed tar to
+// stdout (a .tar.sign signs the tar, not the compressed file).
+func decompressCmd(base string) string {
+	low := strings.ToLower(base)
+	switch {
+	case strings.HasSuffix(low, ".tar.xz"), strings.HasSuffix(low, ".txz"):
+		return "xz -dc " + shellQuote(base)
+	case strings.HasSuffix(low, ".tar.gz"), strings.HasSuffix(low, ".tgz"):
+		return "gzip -dc " + shellQuote(base)
+	case strings.HasSuffix(low, ".tar.bz2"), strings.HasSuffix(low, ".tbz2"):
+		return "bzip2 -dc " + shellQuote(base)
+	case strings.HasSuffix(low, ".tar.zst"):
+		return "zstd -dc " + shellQuote(base)
+	}
+	return "cat " + shellQuote(base)
+}
+
+// versionIn finds a version number in a file name ("linux-7.3.11.tar.xz" →
+// "7.3.11"), "" when there is none.
+func versionIn(base string) string {
+	for i := 0; i < len(base); i++ {
+		if base[i] < '0' || base[i] > '9' {
+			continue
+		}
+		j := i
+		dots := 0
+		for j < len(base) && (base[j] >= '0' && base[j] <= '9' || base[j] == '.') {
+			if base[j] == '.' {
+				dots++
+			}
+			j++
+		}
+		if dots >= 1 {
+			return strings.Trim(base[i:j], ".")
+		}
+		i = j
+	}
+	return ""
+}
+
+// versionInLine reports whether a page line names a version: the version's
+// digits are at the start of the line's own digits (a misread digit is
+// tolerated — "7.3.11" read as "7.3.)1" still starts with 731).
+func versionInLine(line, version string) bool {
+	vd := digitsOf(version)
+	if vd == "" {
+		return false
+	}
+	if len(line) > 80 {
+		line = line[:80]
+	}
+	ld := digitsOf(line)
+	n := 0
+	for n < len(vd) && n < len(ld) && vd[n] == ld[n] {
+		n++
+	}
+	return n*10 >= len(vd)*6
+}
+
+func digitsOf(s string) string {
+	var sb strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+// ensureGPG installs GnuPG when the computer has no gpg: the signature check
+// needs it. It reports whether gpg is there afterwards.
+func (r *Runner) ensureGPG(ctx context.Context) bool {
+	if toolAvailable("gpg") {
+		return true
+	}
+	res := &Resolution{ConceptID: "gnupg", ActOn: "gnupg", ActionID: "act.install", ConceptName: "GnuPG",
+		Params: map[string]any{"name": "gnupg"}}
+	cmd, err := r.fillCommand(res, "{installer} install -y {name}")
+	if err != nil {
+		return false
+	}
+	r.event("act", "act.install", "", "the signature check needs GnuPG: installing it — "+cmd)
+	r.subtask(3, "Installing GnuPG (for the signature check): "+cmd, true, nil)
+	if err := r.runInstall(ctx, "DEBIAN_FRONTEND=noninteractive "+cmd, "installing GnuPG", func() bool { return toolAvailable("gpg") }); err != nil {
+		return false
+	}
+	forgetCommandWorks()
+	return toolAvailable("gpg")
+}

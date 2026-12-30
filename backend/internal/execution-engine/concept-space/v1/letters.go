@@ -1434,6 +1434,13 @@ func (lr *lineReader) maySplit(b Rect) bool {
 	if strings.ContainsRune("=+-×÷*/%_~^", it.s.best) && it.s.conf >= 0.70 && float64(b.H()) <= 0.65*xh {
 		return false // a short wide operator is one glyph, not several letters
 	}
+	// A wide letter (m, w) is about 1.2–1.5 x-heights wide: a box much
+	// wider than that holds several letters that merged, whatever the
+	// single-glyph reading says (a 2.5 x-height box still reads as a
+	// confident "m" once the map is squashed into the reference grid).
+	if force && wideLetter && float64(b.W()) > 1.6*xh {
+		wideLetter = false
+	}
 	if force && wideLetter && it.s.conf >= 0.90 {
 		force = false
 	}
@@ -1977,14 +1984,23 @@ func decodeWordIn(w []glyphItem, vocab map[string]bool, titleHint bool) (string,
 		}
 		// Try a vocabulary word of the same or nearly the same length. The
 		// word may explain an ambiguous casing/shape (l/I, rn/m) but must not
-		// overwrite a confident unknown reading.
+		// overwrite a confident unknown reading. Trailing/leading punctuation
+		// boxes (a colon, comma, bracket) are not letters: they are left out
+		// of the alignment, so "stable:" can still be the word "stable".
+		coreItems := w
+		if n := len([]rune(prefix)); n > 0 && len(coreItems) > n {
+			coreItems = coreItems[n:]
+		}
+		if n := len([]rune(suffix)); n > 0 && len(coreItems) > n {
+			coreItems = coreItems[:len(coreItems)-n]
+		}
 		best, bestScore := "", rawConf-0.16
 		for word := range vocab {
 			runes := []rune(word)
-			if len(runes) == 0 || strings.ContainsAny(word, " ") || abs64(len(runes)-len(w)) > 1 {
+			if len(runes) == 0 || strings.ContainsAny(word, " ") || abs64(len(runes)-len(coreItems)) > 1 {
 				continue
 			}
-			sc := alignScore(w, runes)
+			sc := alignScore(coreItems, runes)
 			if sc >= bestScore && sc >= 0.45 {
 				if sc > bestScore || best == "" || word < best {
 					best, bestScore = word, sc

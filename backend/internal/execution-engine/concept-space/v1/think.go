@@ -39,6 +39,20 @@ func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) b
 		if inst == nil {
 			return false
 		}
+		// A website: on screen only when the site the request names is the one
+		// shown (the browser may be showing another site).
+		if thing == "web.site" {
+			if want, _ := res.Params["domain"].(string); want != "" {
+				shown := ""
+				if inst.Anchor != nil {
+					shown = inst.Anchor.DetailString("site")
+				}
+				if shown == "" || !sameSite(shown, want) {
+					r.event("judge", thing, "", fmt.Sprintf("the browser shows %q, not %s: the site named is opened", shown, want))
+					return false
+				}
+			}
+		}
 		if r.s.graph.HasPartTo(thing, CWindow) && !r.s.graph.IsA(thing, CWindow) {
 			// A program is open when its window is on screen, not when an
 			// icon or a menu entry stands for it — and not when some other
@@ -1845,14 +1859,14 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 	return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", res.ConceptName, strings.Join(notes, "; ")))
 }
 
-// installWays lists the ways that install a program: the package manager's
-// packages and the program's own release archive, in the order the concept
-// space ranks them. The distribution's own package of a program that is
-// distributed as a snap (Ubuntu's firefox) is only a wrapper: apt installs
-// the snap and provides no program of its own, and the archive install that
-// would follow is what really puts the program on the computer. The package
-// manager is not sent to install the wrapper at all — one install path, the
-// program's own archive.
+// installWays lists the ways that install a program: the program's own
+// release archive first, then the distribution's package. The package of a
+// program distributed as a snap (Ubuntu's firefox) is only a wrapper — apt
+// installs the snap and provides no program of its own — so the archive is
+// preferred outright rather than found out the hard way (an apt run that
+// downloads snapd and installs nothing usable, then the archive on top).
+// Between the two, the distribution package is only a fallback; when it is
+// known to be a snap wrapper it is not tried at all.
 func (r *Runner) installWays(actOn string, res *Resolution) (ways []string, notes []string) {
 	cmds := r.commandsFor(&Resolution{ConceptID: actOn, ActOn: actOn, ActionID: "act.install", ConceptName: res.ConceptName}, Plan{Command: true})
 	var installs []string
@@ -1861,6 +1875,7 @@ func (r *Runner) installWays(actOn string, res *Resolution) (ways []string, note
 			installs = append(installs, raw)
 		}
 	}
+	installs = preferArchiveInstalls(installs)
 	ways, skipped := filterSnapStubInstalls(installs, launchPackage(r, actOn), snapStubPackage)
 	for _, raw := range skipped {
 		msg := fmt.Sprintf("the distribution's package (\"%s\") is only a snap wrapper: skipped — the program's own archive installs it", raw)
@@ -1869,6 +1884,23 @@ func (r *Runner) installWays(actOn string, res *Resolution) (ways []string, note
 		notes = append(notes, "the distribution's package is only a snap wrapper")
 	}
 	return ways, notes
+}
+
+// preferArchiveInstalls puts a program's own release archive before the
+// distribution's package of it: the archive is the program's own way (its
+// runtime libraries come from the package manager in the same command), while
+// the distribution's package may be only a snap wrapper that takes minutes to
+// install nothing. The order within each kind is kept.
+func preferArchiveInstalls(ways []string) []string {
+	var archive, packages []string
+	for _, w := range ways {
+		if installCommandForPackage(w) {
+			packages = append(packages, w)
+		} else {
+			archive = append(archive, w)
+		}
+	}
+	return append(archive, packages...)
 }
 
 // filterSnapStubInstalls leaves out the package manager's install of a

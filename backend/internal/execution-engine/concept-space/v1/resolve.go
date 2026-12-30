@@ -557,6 +557,7 @@ type ResolveContext struct {
 	Whole    string                  // the whole request
 	OnScreen func(id string) bool    // the concept is identified on screen now
 	History  func(id string) float64 // approved by the user before (0 = never)
+	Site     string                  // the site shown in the browser open now (its domain), "" when none
 }
 
 // ResolveLocal maps a request to a concept and an action with the local
@@ -614,6 +615,15 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			return res
 		}
 	}
+	// A request about what the open page shows ("download latest stable
+	// kernel" while kernel.org is open) is read in the page's context: the
+	// request names the site's own thing, so what it asks for is a link on
+	// that page — not the word's concept elsewhere in the world.
+	if rc.Site != "" {
+		if res := pageLinkResolution(g, text, rc.Site, tokens); res != nil {
+			return res
+		}
+	}
 
 	// Goal first: the longest action alias phrase in the request. Knowing the
 	// action span prevents single-word action verbs ("open", "find", "scroll")
@@ -635,8 +645,10 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			if !ok {
 				continue
 			}
-			// "click" inside "double click" is the same words: keep the longest alias.
-			if len(phrase) > len(actionPhrase) {
+			// "click" inside "double click" is the same words: keep the longest
+			// alias; of equally long ones the earlier word is the verb ("unpack
+			// the downloaded archive" is unpacking, not archiving).
+			if len(phrase) > len(actionPhrase) || (len(phrase) == len(actionPhrase) && (actionAt < 0 || at < actionAt)) {
 				actionID, actionName, actionPhrase, actionAt = a.ID, a.Name, phrase, at
 			}
 		}
@@ -1168,7 +1180,7 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 	}
 	if actionID == "act.type" {
-		if _, ok := params["text"]; !ok {
+		if _, ok := params["text"]; !ok && len(actionPhrase) > 0 {
 			// Nothing to type: "enter" alone means pressing the Enter key.
 			if k, ok := keyNames[actionPhrase[0]]; ok && actionPhrase[0] == "enter" {
 				actionID, actionName = "act.key", "key"
@@ -2133,6 +2145,90 @@ func siteDomainIn(text string) (domain, url string, ok bool) {
 		return host, raw, true
 	}
 	return "", "", false
+}
+
+// pageLinkResolution reads a request in the context of the page the open
+// browser shows: "download latest stable kernel" while kernel.org is open is
+// about the kernel files listed on that page — a link on the page to click,
+// not the word "kernel" as the operating system's kernel. The request names
+// the site's own thing when one of its words is the host's name (allowing for
+// a misread letter: the address bar's reading of "kernel.org" loses an "r"
+// to "m" now and then); what it asks of the page is a link's own action
+// (download it, click it).
+func pageLinkResolution(g *Graph, text, site string, tokens []string) *Resolution {
+	if site == "" || len(tokens) == 0 {
+		return nil
+	}
+	linkC, ok := g.Get("web.page.link")
+	if !ok {
+		return nil
+	}
+	host := site
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	labels := strings.Split(strings.Trim(strings.ToLower(host), "."), ".")
+	if len(labels) < 2 {
+		return nil
+	}
+	name := labels[0]
+	named := false
+	for _, tok := range tokens {
+		if sameSiteName(tok, name) {
+			named = true
+			break
+		}
+	}
+	if !named {
+		return nil
+	}
+	actionID := ""
+	switch {
+	case containsAnyToken(tokens, "download", "downloading", "fetch"):
+		actionID = "act.download"
+	case containsAnyToken(tokens, "click", "press", "select", "follow"):
+		actionID = "act.click"
+	}
+	if actionID == "" {
+		return nil
+	}
+	a, ok := g.Get(actionID)
+	if !ok {
+		return nil
+	}
+	// The words that pick what on the page: all of them but the action's and
+	// the site's own name.
+	var selectors []string
+	for _, tok := range tokens {
+		if actionWords_[tok] || sameSiteName(tok, name) {
+			continue
+		}
+		selectors = append(selectors, tok)
+	}
+	return &Resolution{ConceptID: linkC.ID, ConceptName: linkC.Name, ActionID: a.ID, ActionName: a.Name, Confidence: 0.8,
+		Tokens: tokens, ActOn: linkC.ID,
+		Params: map[string]any{"site": site, "select": strings.Join(selectors, " "), "query": strings.Join(selectors, " ")},
+		Reason: fmt.Sprintf("on the %s page shown in the browser: the request names the site's own content, so it is a link on that page", site)}
+}
+
+// sameSiteName reports whether a word is the host's name allowing for the
+// letter reader's classic misreads: "rn" read as "m" and a bare bar (l/I)
+// read as the other ("kernel" ~ "kemeI").
+func sameSiteName(word, name string) bool {
+	if word == "" || name == "" {
+		return false
+	}
+	norm := func(s string) string {
+		s = strings.ToLower(s)
+		s = strings.ReplaceAll(s, "rn", "m")
+		s = strings.NewReplacer("l", "i", "1", "i").Replace(s)
+		return s
+	}
+	w, n := norm(word), norm(name)
+	if len(w) < 3 || len(n) < 3 {
+		return false
+	}
+	return w == n || strings.HasPrefix(w, n) || strings.HasPrefix(n, w)
 }
 
 // siteResolution maps a request that names a website address to the site:

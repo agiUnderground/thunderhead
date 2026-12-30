@@ -317,6 +317,7 @@ func SeedGraph() *Graph {
 	seedCommonDesktop(g)
 	seedFileManager(g)
 	seedLayers(g)
+	seedIntegrity(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.
 	for _, c := range g.Concepts() {
@@ -593,7 +594,7 @@ func seedMoreOfTheWorld(g *Graph) {
 		{"file.image", "image", "image,picture,photo,png,jpg,screenshot", "desktop.image-viewer"},
 		{"file.video", "video", "video,movie,film,mp4,mkv", "desktop.video-player"},
 		{"file.audio", "audio", "audio,music,song,mp3,sound", "desktop.music-player"},
-		{"file.archive", "archive", "archive,zip,tar,gz,compressed file", "desktop.archive-manager"},
+		{"file.archive", "archive", "archive,zip,tar,tarball,gz,compressed file", "desktop.archive-manager"},
 		{"file.executable", "executable", "executable,binary,program file,script", "desktop.terminal"},
 	}
 	for _, k := range kinds {
@@ -1153,7 +1154,7 @@ func seedDesktopWorld(g *Graph) {
 	}
 
 	// ---- Actions: goals and primitives -----------------------------------------
-	add("act.open", "open", "make something start to exist on screen or run", KindAction, aliases("open", "launch", "start", "run", "show", "display"))
+	add("act.open", "open", "make something start to exist on screen or run", KindAction, aliases("open", "launch", "start", "run", "show", "display", "go to"))
 	add("act.close", "close", "make something stop being shown", KindAction, aliases("close", "dismiss", "hide", "cancel"))
 	add("act.select", "select", "choose or highlight an item on screen", KindAction, aliases("select", "pick", "choose", "highlight", "focus"))
 	add("act.minimize", "minimize", "hide a window but keep its program running", KindAction, aliases("minimize"))

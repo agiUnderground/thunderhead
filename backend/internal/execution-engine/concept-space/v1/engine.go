@@ -818,6 +818,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.subtask(1, "Request could not be mapped to a concept", false, nil)
 		return r.fail(ctx, "could not map the request to a known concept; known targets: "+strings.Join(r.taskableNames(), ", "))
 	}
+	// What the request names by state ("the downloaded archive", "the
+	// unpacked folder", "there") is bound to what the earlier steps made.
+	r.bindArtifactContext(res)
 	ep.Target = res
 	goal := fmt.Sprintf("%s %s", res.ActionName, res.ConceptName)
 	if res.ConceptID == "display" {
@@ -886,6 +889,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	// package manager puts it on the computer; it is then there to be opened.
 	if res.ActionID == "act.install" && r.s.graph.IsA(actOn, "program") {
 		return r.installProgram(ctx, res, actOn)
+	}
+	// Working with a downloaded file ("unpack the downloaded archive", "go to
+	// the unpacked folder", "list files there"): unpacking happens in the
+	// visible terminal, the folder is shown in the file manager, the files
+	// shown there are read off the screen.
+	if did, err := r.artifactStep(ctx, res); did {
+		return err
 	}
 	// Privacy: before a program that collects data (telemetry, AI features)
 	// is opened, what it sends home is turned off — the concept space knows
@@ -1025,7 +1035,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		for _, gp := range goalPlans {
 			ranked = append(ranked, gp.Primary)
 		}
-		plans = ranked
+		plans = r.humanObserverOrder(ranked, res)
 		ep.Plans = plans
 		top := goalPlans[0]
 		r.event("plan", res.ConceptID, "planner.backward",
@@ -1178,6 +1188,19 @@ func (r *Runner) Run(ctx context.Context) error {
 					// in which it is listed by name. When none is on screen, the
 					// graph tells what produces it.
 					inst, rep = r.recognizeRepresentative(ctx, res, plan)
+					if inst == nil {
+						// The thing the way acts on is on screen in its own right
+						// (the browser's address bar for a site, though the site
+						// is not shown yet): it is used where it is.
+						if direct := r.recognize(ctx, plan.Target); direct != nil {
+							inst = direct
+							name := plan.Target
+							if c, ok := r.s.graph.Get(plan.Target); ok && c.Name != "" {
+								name = c.Name
+							}
+							r.event("recognize", plan.Target, "", fmt.Sprintf("the way acts on the %s on screen, for the %s", name, res.ConceptName))
+						}
+					}
 					if inst == nil && !r.reached[plan.Target] {
 						r.reached[plan.Target] = true
 						if r.produce(ctx, res, plan) {
@@ -1298,6 +1321,18 @@ func (r *Runner) Run(ctx context.Context) error {
 					// it — unless the request asked to leave it as it is.
 					if res.ActionID == "act.open" {
 						r.maximizeOpenedWindow(ctx, res)
+					}
+					// A downloaded file that is important (the operating
+					// system's kernel) is checked before it is used: its
+					// checksum and its publisher's signature.
+					if res.ActionID == "act.download" {
+						if f, ok := r.s.Memory().GetFact("last.downloaded"); ok {
+							if p, _ := f.Value.(string); p != "" && r.needsVerification(p) {
+								if verr := r.verifyDownloadedFile(ctx, p); verr != nil {
+									return verr
+								}
+							}
+						}
 					}
 					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s, %s confirmed after %s", ep.Request, r.describePlan(plan), r.expectedName(), r.actualDur()))
 				}
@@ -1588,6 +1623,38 @@ func (r *Runner) openRequirements(ctx context.Context, plans []Plan, res *Resolu
 	return opened
 }
 
+// humanObserverOrder is the human-observer filter on the ways to a goal: a
+// way that names the thing a person would use (the browser's address bar for
+// a site, the link on the page for a download) comes before the generic
+// "act on the thing itself" fallback (a bare click), which is a guess; a
+// request that asked to work behind the scenes keeps the plain order.
+func (r *Runner) humanObserverOrder(plans []Plan, res *Resolution) []Plan {
+	if r.deps.BehindTheScenes || len(plans) < 2 {
+		return plans
+	}
+	// Opening a program by its own command is the way the engine knows works
+	// on every desktop (the menu and launcher ways depend on what is
+	// installed and shown); for everything else a command run on the host in
+	// the background is the last resort: a way that acts on what is on screen
+	// (the browser's address bar for a site, the link on the page) comes first.
+	program := res != nil && r.s.graph.IsA(res.ActOn, "program")
+	rank := func(p Plan) int {
+		hostCmd := p.Command && p.Params["host"] == true
+		generic := p.Scope == "" && p.Target == ""
+		switch {
+		case hostCmd && !program:
+			return 2
+		case generic:
+			return 1
+		default:
+			return 0
+		}
+	}
+	out := append([]Plan(nil), plans...)
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i]) < rank(out[j]) })
+	return out
+}
+
 func (r *Runner) usablePlans(all []Plan, res *Resolution, actOn string) []Plan {
 	var out []Plan
 	for _, p := range all {
@@ -1646,8 +1713,25 @@ func (r *Runner) ObserveOnce(ctx context.Context, conceptID string) error {
 // resolve maps the request to a concept and action, locally first.
 func (r *Runner) resolve(ctx context.Context) *Resolution {
 	obs := r.s.LatestFrame()
+	// The site a browser open now shows (its address bar's text): the current
+	// context a request about the page is read in ("download latest stable
+	// kernel" on kernel.org).
+	site := ""
+	if obs == nil {
+		obs = r.observe(ctx, false) // nothing looked at yet in this process
+	}
+	if obs != nil {
+		_ = r.s.ensureEvidence(ctx, obs, "web.site", 0)
+		for _, e := range obs.Evidence("web.site") {
+			if v := e.DetailString("site"); v != "" {
+				site = v
+				break
+			}
+		}
+	}
 	res := ResolveLocalCtx(r.s.graph, r.deps.Request, ResolveContext{
 		Whole: r.deps.Context,
+		Site:  site,
 		OnScreen: func(id string) bool {
 			if obs == nil {
 				return false
@@ -2103,6 +2187,17 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			if va, vb := visibleScore(a), visibleScore(b); math.Abs(va-vb) > 0.05 {
 				return va > vb
 			}
+			// The instance whose own text names what the request asks for
+			// comes first ("the stable kernel tarball" on the page); between
+			// equally named ones, reading order.
+			if na, nb := r.instanceTextMatch(a), r.instanceTextMatch(b); na != nb {
+				return na > nb
+			} else if na > 0 && (abs64(a.Rect.Y0-b.Rect.Y0) > 6 || abs64(a.Rect.X0-b.Rect.X0) > 6) {
+				if abs64(a.Rect.Y0-b.Rect.Y0) > 6 {
+					return a.Rect.Y0 < b.Rect.Y0
+				}
+				return a.Rect.X0 < b.Rect.X0
+			}
 			// The instance where the request says it is comes first.
 			if ka, kb := cornerScore(where, a.Rect, obs), cornerScore(where, b.Rect, obs); ka != kb {
 				return ka > kb
@@ -2113,7 +2208,13 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			}
 			return a.Posterior > b.Posterior
 		}
-		for _, inst := range r.programInstances(ctx, obs, conceptID, r.s.config.MaxAnchors) {
+		maxAnchors := r.s.config.MaxAnchors
+		if r.s.graph.IsA(conceptID, "web.page.link") {
+			// A page has many links: the one the request names may be far
+			// down the page, past the first few anchors.
+			maxAnchors = max(maxAnchors, 64)
+		}
+		for _, inst := range r.programInstances(ctx, obs, conceptID, maxAnchors) {
 			if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
 				continue
 			}
@@ -2730,6 +2831,14 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 				t = strings.ReplaceAll(t, "{name}", n)
 				params["text"] = t
 			}
+			// A web address typed into a field ("{url}", "{domain}"): the
+			// request's address, with its scheme for a URL.
+			if strings.Contains(t, "{url}") || strings.Contains(t, "{domain}") {
+				if filled, ferr := r.fillCommand(res, t); ferr == nil {
+					t = filled
+					params["text"] = t
+				}
+			}
 			text = t
 		}
 		if name, _ := res.Params["name"].(string); name != "" && text == "" {
@@ -2737,6 +2846,30 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		}
 		if text == "" {
 			actErr = fmt.Errorf("nothing to type was said")
+		} else if keys := planKeySequence(params); len(keys) > 0 {
+			// A way that opens the field with keys (Ctrl+T opens a new tab,
+			// Ctrl+L focuses the address bar), then types and presses Enter:
+			// the keys go to the window the target lives in.
+			r.ensureFocused(ctx, inst)
+			for _, key := range keys {
+				if k, m, ok := normalizeKey(key); ok {
+					actErr = r.deps.Actuator.TapKey(ctx, k, m)
+				} else {
+					actErr = fmt.Errorf("unknown key %q", key)
+				}
+				if actErr != nil {
+					break
+				}
+				sleepCtx(ctx, 300*time.Millisecond)
+			}
+			if actErr == nil {
+				sleepCtx(ctx, 250*time.Millisecond)
+				if actErr = r.deps.Actuator.TypeText(ctx, text); actErr == nil {
+					if enter, _ := params["enter"].(bool); enter {
+						actErr = r.deps.Actuator.TapKey(ctx, "enter", nil)
+					}
+				}
+			}
 		} else if key, _ := params["key"].(string); key != "" {
 			// A way that opens a field with a key (Ctrl+Shift+N), then types:
 			// ensure the target window has keyboard focus before sending the key!
@@ -3061,6 +3194,12 @@ func intParam(params map[string]any, key string) int {
 func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*ExpectationState {
 	var out []*ExpectationState
 	seen := map[string]bool{}
+	// Downloading a file from a page: the click starts a download and the
+	// file lands in the downloads folder — the file landing is what says it
+	// is done (the page itself does not change).
+	if res.ActionID == "act.download" && plan.Primitive == "act.click" && r.s.graph.IsA(res.ActOn, "web.page.link") {
+		return []*ExpectationState{{ConceptID: "file", ConceptName: "downloaded file", Relation: "downloaded", MinMs: 300, MaxMs: 180000}}
+	}
 	lineage := r.s.graph.Lineage(res.ConceptID)
 	for _, cid := range r.s.graph.Lineage(res.ActOn) {
 		if cid != res.ConceptID && !r.s.graph.IsA(res.ConceptID, cid) {
@@ -3412,6 +3551,18 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					// a new window the pixels identify is all there is, and
 					// it confirms the open.
 					r.event("explore", e.ConceptID, "", "no window manager list to name the window: confirmed from the pixels if a new window appears")
+				}
+				if e.Relation == "downloaded" {
+					// A downloaded file: a new file in the downloads folder whose
+					// size has stopped growing (the browser writes it as it comes).
+					if path, ok := newDownloadSince(actStart); ok {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.s.Memory().SetFact("last.downloaded", "file", path, 0.95, "action", 30*time.Minute)
+						r.event("met", e.ConceptID, "", fmt.Sprintf("the file landed in Downloads: %s", filepath.Base(path)), e.MinMs, e.MaxMs, e.ActualMs)
+					}
+					continue
 				}
 				if e.Relation == "unmaximized" {
 					for _, w := range x11WindowsOf(obs) {
