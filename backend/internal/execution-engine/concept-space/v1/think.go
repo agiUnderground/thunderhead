@@ -1746,21 +1746,153 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 	now := time.Now()
 	formatted := now.Format("15:04:05 MST (Mon, 02 Jan 2006)")
 	r.s.Memory().SetFact("current.time", "de.panel-clock", formatted, 1.0, "probe", 15*time.Second)
+	report := func() error {
+		r.event("met", "de.panel-clock", "env.clock", "current time: "+formatted)
+		r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted, 0)
+		return r.finish("completed", fmt.Sprintf("current time: %s", formatted))
+	}
+	// "show time" / "what time is it": the time is the answer — nothing is
+	// clicked. "open clock" (and "show time on the panel") opens the panel
+	// clock's popup; "open clock" must actually open it or fail honestly.
+	openPopup := res.ActionID != "act.ask" && (res.ConceptID == "de.panel-clock" || (res.ConceptID == "fn.show-time" && containsAnyToken(res.Tokens, "panel", "clock")))
+	if !openPopup {
+		return report()
+	}
+	strict := res.ConceptID == "de.panel-clock"
+	r.setPhase(PhaseObserve)
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		if ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+		if strict {
+			return r.fail(ctx, "open clock did not succeed: the screen could not be captured")
+		}
+		return report()
+	}
+	clk := r.recognize(ctx, "de.panel-clock")
+	if clk == nil || r.deps.Actuator == nil {
+		if strict {
+			return r.fail(ctx, "open clock did not succeed: the panel clock could not be confirmed on the panel (no panel item reads a clock time)")
+		}
+		r.event("judge", "de.panel-clock", "", "the panel clock could not be confirmed; the time is reported without clicking")
+		return report()
+	}
+	menusBefore := menuRectsOf(obs)
+	winsBefore := map[uint32]bool{}
+	for _, w := range x11WindowsOf(obs) {
+		winsBefore[w.ID] = true
+	}
+	screen := obsRectSize(r)
+	cx, cy := clk.Rect.Center()
+	r.setPhase(PhaseAct)
+	_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
+	sleepCtx(ctx, 100*time.Millisecond)
+	if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+		if strict {
+			return r.fail(ctx, fmt.Sprintf("open clock did not succeed: the panel clock at (%d,%d) could not be clicked: %v", cx, cy, err))
+		}
+		r.event("judge", "de.panel-clock", "", fmt.Sprintf("the panel clock at (%d,%d) could not be clicked: %v", cx, cy, err))
+		return report()
+	}
+	r.event("act", "de.panel-clock", "pixel.panel-clock", fmt.Sprintf("clicked panel clock at (%d,%d)", cx, cy))
+	r.s.Memory().RecordAction("de.panel-clock", "clock", fmt.Sprintf("click panel clock at (%d,%d)", cx, cy))
+	r.ep.Attempts = append(r.ep.Attempts, Attempt{Index: 1, Rect: clk.Rect, ActionID: "act.click", At: time.Now(), PlanEdge: "human:panel-clock", Goal: "act.open", ConceptID: "de.panel-clock"})
 
-	if obs := r.observe(ctx, true); obs != nil && r.deps.Actuator != nil {
-		if clk := r.recognize(ctx, "de.panel-clock"); clk != nil {
-			cx, cy := clk.Rect.Center()
-			r.s.Memory().RecordAction("de.panel-clock", "clock", fmt.Sprintf("click panel clock at (%d,%d)", cx, cy))
-			if err := r.deps.Actuator.Click(ctx, cx, cy); err == nil {
-				r.event("act", "de.panel-clock", "pixel.panel-clock", fmt.Sprintf("clicked panel clock at (%d,%d)", cx, cy))
-				r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted, 0)
-				return r.finish("completed", fmt.Sprintf("current time: %s (opened panel clock at %d,%d)", formatted, cx, cy))
+	exp := &ExpectationState{ConceptID: "desktop.popup", ConceptName: "clock popup", Relation: "clock-popup", MinMs: 150, MaxMs: 2500, Status: "waiting"}
+	r.ep.Expectations = []*ExpectationState{exp}
+	r.event("expect", "desktop.popup", "", "the clock's popup/calendar opens near the clock in 0.2–2.5s", exp.MinMs, exp.MaxMs, 0)
+	r.setPhase(PhaseVerify)
+	r.subtask(4, "Verify the clock popup opened (not a menu)", true, nil)
+	actStart := time.Now()
+	deadline := actStart.Add(2500 * time.Millisecond)
+	// The area around the clock where its popup opens: above a bottom panel,
+	// below a top one.
+	area := Rect{X0: max(0, clk.Rect.X0-360), X1: min(screen.X1, clk.Rect.X1+360)}
+	if cy < screen.H()/2 {
+		area.Y0, area.Y1 = clk.Rect.Y0-4, min(screen.Y1, clk.Rect.Y1+520)
+	} else {
+		area.Y0, area.Y1 = max(0, clk.Rect.Y0-520), min(screen.Y1, clk.Rect.Y1+4)
+	}
+	for ctx.Err() == nil {
+		sleepCtx(ctx, 200*time.Millisecond)
+		o := r.observe(ctx, true)
+		if o == nil {
+			break
+		}
+		// A new window near the clock / a small dialog (a calendar window).
+		for _, w := range x11WindowsOf(o) {
+			if !w.app() || w.Minimized || w.Title == "" || winsBefore[w.ID] || w.Width < 60 || w.Height < 40 {
+				continue
 			}
+			wr := w.rect()
+			if r.windowNamesProgram(w, "de.appfinder") || programNamedBy(r.s.graph, w) == "de.appfinder" {
+				continue // the application finder is not the clock
+			}
+			if !wr.Overlaps(area) && (wr.W() > screen.W()*3/4 || wr.H() > screen.H()*3/4) {
+				continue // a full-size window opened elsewhere is not the clock popup
+			}
+			exp.Status = "met"
+			exp.ActualMs = time.Since(actStart).Milliseconds()
+			exp.Posterior = 0.9
+			r.event("met", "desktop.popup", "x11.windows", fmt.Sprintf("the clock's popup window opened: %q", w.Title), exp.MinMs, exp.MaxMs, exp.ActualMs)
+			r.subtask(4, fmt.Sprintf("Clock popup opened (%q)", w.Title), false, nil)
+			r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted+"; popup "+w.Title, exp.ActualMs)
+			return r.finish("completed", fmt.Sprintf("current time: %s (opened the panel clock popup %q at %d,%d)", formatted, w.Title, cx, cy))
+		}
+		// A menu-like surface near the clock is the clock's popup (a panel
+		// applet's popup is a menu-shaped surface).
+		menusNow := menuRectsOf(o)
+		for _, m := range menusNow {
+			if overlapsAny(m, menusBefore) {
+				continue // a menu that was already open
+			}
+			if m.Overlaps(area) || m.Overlaps(clk.Rect) {
+				exp.Status = "met"
+				exp.ActualMs = time.Since(actStart).Milliseconds()
+				exp.Posterior = 0.85
+				r.event("met", "desktop.popup", "pixel.menu", fmt.Sprintf("the clock popup opened next to the clock at %v", m), exp.MinMs, exp.MaxMs, exp.ActualMs)
+				r.subtask(4, "Clock popup opened next to the clock", false, nil)
+				r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted+"; popup at the clock", exp.ActualMs)
+				return r.finish("completed", fmt.Sprintf("current time: %s (opened the panel clock popup at %d,%d)", formatted, cx, cy))
+			}
+			// A menu that opened somewhere else (the applications menu at the
+			// other end of the panel): the click hit the wrong panel item.
+			r.event("judge", "de.panel-clock", "", fmt.Sprintf("the click at (%d,%d) opened a menu at %v, not the clock popup", cx, cy, m))
+			_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+			sleepCtx(ctx, 200*time.Millisecond)
+			exp.Status = "missed"
+			if strict {
+				return r.fail(ctx, fmt.Sprintf("open clock did not succeed: the click at (%d,%d) opened a menu, not the clock popup — the panel clock was not where it was clicked", cx, cy))
+			}
+			r.event("judge", "de.panel-clock", "", "the click opened a menu, not the clock popup; the clock popup is not opened")
+			return report()
+		}
+		// A client-side popup drawn by the panel over the wallpaper: the
+		// pixels around the clock changed substantially.
+		if regionChanged(o, obs, area) {
+			exp.Status = "met"
+			exp.ActualMs = time.Since(actStart).Milliseconds()
+			exp.Posterior = 0.8
+			r.event("met", "desktop.popup", "pixel.verify", fmt.Sprintf("a popup was drawn next to the panel clock at (%d,%d)", cx, cy), exp.MinMs, exp.MaxMs, exp.ActualMs)
+			r.subtask(4, "Clock popup drawn next to the clock", false, nil)
+			r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted+"; popup drawn at the clock", exp.ActualMs)
+			return r.finish("completed", fmt.Sprintf("current time: %s (opened the panel clock popup at %d,%d)", formatted, cx, cy))
+		}
+		if time.Now().After(deadline) {
+			break
 		}
 	}
-	r.event("met", "de.panel-clock", "env.clock", "current time: "+formatted)
-	r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted, 0)
-	return r.finish("completed", fmt.Sprintf("current time: %s", formatted))
+	if ctx.Err() != nil {
+		return r.cancel(ctx)
+	}
+	exp.Status = "missed"
+	exp.ActualMs = time.Since(actStart).Milliseconds()
+	r.event("missed", "desktop.popup", "", fmt.Sprintf("no clock popup appeared after clicking (%d,%d)", cx, cy), exp.MinMs, exp.MaxMs, exp.ActualMs)
+	if strict {
+		return r.fail(ctx, fmt.Sprintf("open clock did not succeed: clicking the panel clock at (%d,%d) opened no clock popup", cx, cy))
+	}
+	return report()
 }
 
 // reconcileWithX11 splits pixel window targets that span several of the

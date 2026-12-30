@@ -106,7 +106,7 @@ func seedTheWorld4(g *Graph) {
 	})
 	// 52 net
 	group("net", KindDesktop, "", "%s of the web and the network", []string{
-		"browser", "browser tab", "tab strip", "bookmark", "bookmarks bar", "history",
+		"browser", "bookmark", "bookmarks bar", "history",
 		"downloads", "download", "upload", "private window", "incognito", "search engine",
 		"search results", "search suggestion", "hyperlink", "link", "form", "submit button",
 		"cookie", "cache", "session cookie", "local storage", "certificate", "https",

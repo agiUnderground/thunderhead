@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -55,73 +56,201 @@ func (p browserChromeProber) Probe(ctx context.Context, obs *Observation, px *Pi
 	return out, nil
 }
 
+// browserChromeRows splits the text lines in the top of a browser window into
+// the rows a person sees: the window title (a centered line in the title
+// bar), the tab strip (the row of tab labels just under it, one per open
+// page) and the small marks among them (the new-tab "+", a tab's close "x").
+// It returns the bottom of the title bar, the tab labels (left to right) and
+// the small marks.
+func browserChromeRows(labels, headers []*Evidence, wr Rect) (titleBottom int, tabs, marks []*Evidence) {
+	if wr.W() < 200 {
+		return wr.Y0 + 30, nil, nil
+	}
+	// The window title: a line centered in the top of the window (the title
+	// bar is about 28 px high; a tab label is left-aligned, not centered).
+	titleBottom = 0
+	var title Rect
+	centerX := wr.X0 + wr.W()/2
+	for _, l := range labels {
+		r := l.Rect
+		cx, _ := r.Center()
+		if !wr.ContainsPoint(cx, r.Y0+1) || r.Y0 > wr.Y0+24 || r.H() > 36 || r.W() > wr.W()*2/3 {
+			continue
+		}
+		if abs64(cx-centerX) > wr.W()/5 {
+			continue
+		}
+		if title.Empty() || r.Y0 < title.Y0 || (r.Y0 == title.Y0 && r.W() > title.W()) {
+			title = r
+		}
+	}
+	if !title.Empty() {
+		titleBottom = title.Y1 + 4
+	}
+	// Else a thin window header band (the window manager's title bar).
+	if titleBottom == 0 {
+		for _, h := range headers {
+			hr := h.Rect
+			if hr.Y0 < wr.Y0-8 || hr.Y0 > wr.Y0+12 || hr.W() < wr.W()*3/4 || hr.H() > 46 || hr.Y1 <= wr.Y0 {
+				continue
+			}
+			if hr.Y1 > titleBottom {
+				titleBottom = hr.Y1
+			}
+		}
+	}
+	if titleBottom == 0 {
+		titleBottom = wr.Y0 + min(30, max(14, wr.H()/12))
+	}
+	// The toolbar under the tabs: a wide line (the address bar's row) below
+	// the tab band.
+	toolbarTop := wr.Y1
+	for _, l := range labels {
+		r := l.Rect
+		cx, cy := r.Center()
+		if !wr.ContainsPoint(cx, cy) || cy > wr.Y0+150 {
+			continue
+		}
+		if r.Y0 <= titleBottom+18 {
+			continue // the title or the tab strip row itself
+		}
+		if r.W() >= wr.W()*45/100 && r.H() <= 40 && r.Y0 < toolbarTop {
+			toolbarTop = r.Y0
+		}
+	}
+	maxY := titleBottom + 48
+	if toolbarTop < maxY {
+		maxY = toolbarTop
+	}
+	var cands []*Evidence
+	for _, l := range labels {
+		r := l.Rect
+		cx, cy := r.Center()
+		if !wr.ContainsPoint(cx, cy) || r.Y0 < max(wr.Y0, titleBottom-4) || cy > maxY || r.H() < 6 || r.W() < 8 {
+			continue
+		}
+		if !title.Empty() && (title.ContainsRect(r) || r.IoU(title) >= 0.4) {
+			continue
+		}
+		if toolbarTop < wr.Y1 && r.Y0 >= toolbarTop-2 {
+			continue
+		}
+		cands = append(cands, l)
+	}
+	// Small marks (a tab's close "x", the new-tab "+") are not tabs.
+	var big []*Evidence
+	for _, l := range cands {
+		r := l.Rect
+		if r.W() <= 26 && r.H() <= 26 {
+			marks = append(marks, l)
+			continue
+		}
+		big = append(big, l)
+	}
+	// A label that contains other labels is the whole tab row merged into one
+	// line, not a tab of its own.
+	var kept []*Evidence
+	for _, a := range big {
+		container := false
+		for _, b := range big {
+			if a == b {
+				continue
+			}
+			if a.Rect.ContainsRect(b.Rect) && b.Rect.Area()*2 <= a.Rect.Area() {
+				container = true
+				break
+			}
+		}
+		if !container {
+			kept = append(kept, a)
+		}
+	}
+	// Labels that overlap one another are one tab (the reader may split a
+	// tab's label in two): keep the widest of each overlapping cluster.
+	used := make([]bool, len(kept))
+	for i, a := range kept {
+		if used[i] {
+			continue
+		}
+		used[i] = true
+		best := a
+		for j := i + 1; j < len(kept); j++ {
+			if used[j] {
+				continue
+			}
+			b := kept[j]
+			if a.Rect.Overlaps(b.Rect) && (a.Rect.IoU(b.Rect) > 0.05 || a.Rect.ContainsRect(b.Rect) || b.Rect.ContainsRect(a.Rect)) {
+				used[j] = true
+				if b.Rect.W() > best.Rect.W() {
+					best = b
+				}
+			}
+		}
+		tabs = append(tabs, best)
+	}
+	sort.SliceStable(tabs, func(i, j int) bool { return tabs[i].Rect.X0 < tabs[j].Rect.X0 })
+	return titleBottom, tabs, marks
+}
+
 // readWindow reads one browser window's chrome: tabs, new-tab button, address
 // bar (and the site it shows) and the page area below them.
 func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Observation, px *Pixels, wr Rect) []*Evidence {
 	var out []*Evidence
-	// The title bar: the window manager's own header, else the top of the
-	// window (a title bar is about 28 px high).
+	// The text lines in the top of the window: the title bar's own title,
+	// the tab strip under it, then the toolbar (the address bar).
 	_ = s.ensureEvidence(ctx, obs, "desktop.window-header", 0)
-	titleBottom := wr.Y0 + min(30, max(14, wr.H()/12))
-	for _, h := range obs.Evidence("desktop.window-header") {
-		hr := h.Rect
-		if hr.Y0 >= wr.Y0-8 && hr.Y0 <= wr.Y0+12 && hr.W() >= wr.W()*3/4 && hr.Y1 > titleBottom && hr.Y1 < wr.Y0+90 {
-			titleBottom = max(titleBottom, hr.Y1)
-		}
-	}
-	// The text lines in the top of the window: the tab labels sit just under
-	// the title bar, the address bar's text is the next line under them.
 	_ = s.ensureEvidence(ctx, obs, "desktop.label", 0)
 	vocab := s.words()
-	const tabBand = 44 // px under the title bar where the tabs are drawn
+	titleBottom, tabLabels, marks := browserChromeRows(obs.Evidence("desktop.label"), obs.Evidence("desktop.window-header"), wr)
 	var tabRects []Rect
 	var newTab *Evidence
 	var tabs []*Evidence
-	var urlLabel *Rect
-	var site, address string
-	// Text lines of the toolbar (the address bar's text or placeholder):
-	// among them the one that reads as a web address is the address bar.
+	for _, l := range tabLabels {
+		r := l.Rect
+		tabs = append(tabs, &Evidence{ConceptID: "browser.tab", ProberID: p.ID(), Conf: 0.75, Rect: r, At: time.Now(),
+			Details: map[string]any{"contentRect": rectDetails(r), "note": "a tab of the browser's tab strip"}})
+		tabRects = append(tabRects, r)
+	}
+	for _, l := range marks {
+		r := l.Rect
+		// A small mark among the tabs: the new-tab button (a "+") at the end
+		// of the strip, or a tab's close "x".
+		rd := readLine(px, r.Pad(2), vocab)
+		txt := strings.TrimSpace(rd.Text)
+		if strings.Contains(txt, "+") {
+			nr := r.Pad(4).Clamp(obs.W, obs.H)
+			newTab = &Evidence{ConceptID: "browser.tab-new-button", ProberID: p.ID(), Conf: 0.85, Rect: nr, At: time.Now(),
+				Details: map[string]any{"text": "+", "contentRect": rectDetails(r), "note": "the new-tab button at the right end of the tabs"}}
+		}
+	}
+	// The toolbar under the tabs: the text lines below the tab strip (the
+	// address bar's text or placeholder). The reading that is a web address
+	// ("kernel.org", "https://…") wins; without one the longest text line is
+	// the address bar's placeholder ("Search with DuckDuckGo or enter
+	// address" on a new tab) — the field is the address bar still, the site
+	// is not known yet.
 	type chromeText struct {
 		rect Rect
 		text string
 	}
 	var urlCands []chromeText
+	tabBottom := titleBottom
+	for _, r := range tabRects {
+		tabBottom = max(tabBottom, r.Y1)
+	}
 	for _, l := range obs.Evidence("desktop.label") {
 		r := l.Rect
 		cx, cy := r.Center()
-		if !wr.ContainsPoint(cx, cy) || r.Y0 < titleBottom-10 || r.Y1 > min(wr.Y1, titleBottom+140) {
+		if !wr.ContainsPoint(cx, cy) || r.Y0 < tabBottom-6 || cy > tabBottom+110 || r.Y1 > titleBottom+170 || r.W() < 20 {
 			continue
 		}
-		if cy <= titleBottom+tabBand {
-			tabRects = append(tabRects, r)
-			if r.W() <= 26 && r.H() <= 26 {
-				// A small mark among the tabs: the new-tab button (a "+").
-				rd := readLine(px, r.Pad(2), vocab)
-				if strings.Contains(strings.TrimSpace(rd.Text), "+") {
-					nr := r.Pad(4).Clamp(obs.W, obs.H)
-					newTab = &Evidence{ConceptID: "browser.tab-new-button", ProberID: p.ID(), Conf: 0.85, Rect: nr, At: time.Now(),
-						Details: map[string]any{"text": "+", "contentRect": rectDetails(r), "note": "the new-tab button at the right end of the tabs"}}
-				}
-				continue
-			}
-			if r.W() >= 8 {
-				tabs = append(tabs, &Evidence{ConceptID: "browser.tab", ProberID: p.ID(), Conf: 0.75, Rect: r, At: time.Now(),
-					Details: map[string]any{"contentRect": rectDetails(r), "note": "a tab of the browser's tab strip"}})
-			}
-			continue
-		}
-		if r.Y1 <= titleBottom+85 {
-			rd := readLine(px, r.Pad(2), vocab)
-			if txt := strings.TrimSpace(rd.Text); txt != "" {
-				urlCands = append(urlCands, chromeText{rect: r, text: txt})
-			}
+		rd := readLine(px, r.Pad(2), vocab)
+		if txt := strings.TrimSpace(rd.Text); txt != "" {
+			urlCands = append(urlCands, chromeText{rect: r, text: txt})
 		}
 	}
-	// The address bar's text: the reading that is a web address ("kernel.org",
-	// "https://…") wins; without one the longest text line of the toolbar is
-	// the address bar's placeholder ("Search with DuckDuckGo or enter
-	// address" on a new tab) — the field is the address bar still, the site
-	// is not known yet.
+	var urlLabel *Rect
+	var site, address string
 	for _, c := range urlCands {
 		if host := hostInReading(c.text); host != "" {
 			rr := c.rect
@@ -169,11 +298,11 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 		}
 	}
 	// The page: what lies under the chrome.
-	pageTop := titleBottom + tabBand + 4
+	pageTop := tabBottom + 4
 	if urlBar.Area() > 0 {
 		pageTop = urlBar.Y1 + 2
-	} else {
-		pageTop = titleBottom + 90
+	} else if tabBottom <= titleBottom {
+		pageTop = titleBottom + 60
 	}
 	page := Rect{X0: wr.X0, Y0: pageTop, X1: wr.X1, Y1: wr.Y1}.Clamp(obs.W, obs.H)
 	if page.H() >= 60 && page.W() >= 200 {

@@ -105,10 +105,14 @@ const firefoxPrivacyPolicies = `{"policies":{` +
 	`"browser.newtabpage.activity-stream.widgets.pictureOfTheDay.enabled":{"Value":false,"Status":"locked"}` +
 	`}}}`
 
-// chromiumPrivacyPolicies is Chromium/Chrome's own policy file: telemetry,
-// feedback, sign-in, sync, network prediction, new-tab suggestions and the
-// Privacy Sandbox and generative-AI features off, DuckDuckGo the default
-// search engine, and "restore last session" on startup.
+// chromiumPrivacyPolicies is Chromium/Chrome's own policy file, hardened like
+// Firefox's: telemetry, crash/metrics reporting, surveys, sign-in, sync,
+// network prediction, safe-browsing reporting, the Privacy Sandbox and the
+// generative-AI features off; no new-tab cards, suggestions or widgets; no
+// sponsored/promotional content; third-party cookies blocked; no finch
+// experiments; no media router/cast, no password-leak checks, no geolocation
+// or notification prompts; DuckDuckGo the default search engine with
+// suggestions off; and "restore last session" on startup.
 const chromiumPrivacyPolicies = `{` +
 	`"DefaultSearchProviderEnabled":true,` +
 	`"DefaultSearchProviderName":"DuckDuckGo",` +
@@ -119,20 +123,49 @@ const chromiumPrivacyPolicies = `{` +
 	`"URLKeyedAnonymizedDataCollectionEnabled":false,` +
 	`"FeedbackSurveysEnabled":false,` +
 	`"SpellCheckServiceEnabled":false,` +
+	`"TranslateEnabled":false,` +
+	`"AlternateErrorPagesEnabled":false,` +
 	`"BrowserSignin":0,` +
+	`"SigninAllowed":false,` +
 	`"SyncDisabled":true,` +
 	`"UserFeedbackAllowed":false,` +
 	`"PromotionalTabsEnabled":false,` +
+	`"PromotionsEnabled":false,` +
 	`"PrivacySandboxPromptEnabled":false,` +
 	`"PrivacySandboxAdTopicsEnabled":false,` +
 	`"PrivacySandboxSiteEnabledAdsEnabled":false,` +
 	`"PrivacySandboxAdMeasurementEnabled":false,` +
 	`"GenAiDefaultSettings":2,` +
+	`"HelpMeWriteSettings":2,` +
+	`"ComposeSettings":2,` +
+	`"TabCompareSettings":2,` +
+	`"LensOverlaySettings":2,` +
+	`"CreateThemesSettings":2,` +
+	`"AutofillPredictionSettings":2,` +
+	`"SearchContentSharingSettings":2,` +
 	`"NetworkPredictionOptions":2,` +
 	`"RestoreOnStartup":1,` +
 	`"NTPContentSuggestionsEnabled":false,` +
 	`"NTPCardsVisible":false,` +
-	`"DefaultBrowserSettingEnabled":false` +
+	`"NTPCustomBackgroundEnabled":false,` +
+	`"ShowAppsShortcutInBookmarkBar":false,` +
+	`"BookmarkBarEnabled":false,` +
+	`"DefaultBrowserSettingEnabled":false,` +
+	`"BlockThirdPartyCookies":true,` +
+	`"ChromeVariations":2,` +
+	`"EnableMediaRouter":false,` +
+	`"MediaRouterCastAllowAllIPs":false,` +
+	`"PasswordLeakDetectionEnabled":false,` +
+	`"PasswordManagerEnabled":false,` +
+	`"AutofillCreditCardEnabled":false,` +
+	`"SafeBrowsingExtendedReportingEnabled":false,` +
+	`"SafeBrowsingSurveysEnabled":false,` +
+	`"RemoteDebuggingAllowed":false,` +
+	`"BackgroundModeEnabled":false,` +
+	`"DefaultGeolocationSetting":2,` +
+	`"DefaultNotificationsSetting":2,` +
+	`"DefaultSensorsSetting":2,` +
+	`"DefaultWebBluetoothGuardSetting":2` +
 	`}`
 
 // chromiumPrivacyCmd installs the policy where Chromium and Chrome read it

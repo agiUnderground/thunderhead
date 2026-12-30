@@ -544,7 +544,11 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 			needs := p.Needs()
 			if len(needs) == 0 {
 				key := p.ID() + "|screen"
-				if p.ID() == "pixel.synth" {
+				if p.ID() == "pixel.synth" || p.ID() == "x11.env" {
+					// These probers answer about one named concept at a time
+					// (the environment of "kde", the locker of "de.lock-screen"):
+					// the run is keyed per concept so one concept's run does not
+					// swallow the other's answer.
 					key = p.ID() + "|" + c.ID + "|screen"
 				}
 				if !obs.Ran(key) {

@@ -712,8 +712,10 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			if at, ok := containsPhrase(tokens, phrase); ok {
 				// A single-word object match that sits inside the action phrase
 				// (e.g. "find" in "find config.json", "open" in "open blah") is
-				// the verb, not the object.
-				if len(phrase) == 1 && inAction(at) {
+				// the verb, not the object — except the "tab" of "close tab":
+				// the tab closed is the object, routed by context (the browser's
+				// tab when a browser is on screen).
+				if len(phrase) == 1 && inAction(at) && !(actionID == "act.close-tab" && phrase[0] == "tab") {
 					continue
 				}
 				// A side word of a destination ("to the right") is where the
@@ -907,6 +909,51 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 	}
 
+	// "<name> submenu" ("settings submenu", "open the settings submenu"): the
+	// word "submenu" names the kind of surface, the name next to it the entry
+	// that opens it inside the open menu. The entry is the target (never the
+	// generic "submenu"), and a submenu with no verb said is opened — the
+	// affordance of a menu to close must not turn it into closing the menu.
+	submenuEntry := false
+	reasonOverride := ""
+	if si := indexToken(tokens, "submenu"); si >= 0 {
+		var qual []string
+		for i, w := range tokens {
+			if i == si || inAction(i) {
+				continue
+			}
+			qual = append(qual, w)
+		}
+		if actionID == "" || actionID == "act.open" || actionID == "act.click" {
+			if actionID == "" {
+				if c, ok := g.Get("act.open"); ok {
+					actionID, actionName = c.ID, c.Name
+				}
+			}
+			submenuEntry = true
+			if entry := entryNamed(g, qual, rc, vocab); entry != nil {
+				target = entry
+				reasonOverride = fmt.Sprintf("the %s entry of the open menu", entry.Name)
+			}
+		}
+	}
+
+	// A tab in a browser's context is the browser's tab ("close the tab"
+	// with a browser open), and closing a browser tab is act.close-tab
+	// (Ctrl+W / its close button) — never closing the browser window.
+	tabCtx := browserContextOnScreen(g, rc)
+	if target != nil && (target.ID == "desktop.tab" || target.ID == "ui.tab" || target.ID == "net.browser-tab") && tabCtx {
+		if c, ok := g.Get("browser.tab"); ok {
+			target = c
+			reasonOverride = "the tab of the browser open now (browser tab)"
+		}
+	}
+	if actionID == "act.close" && target != nil && (target.ID == "browser.tab" || g.IsA(target.ID, "browser.tab") || (target.ID == "desktop.tab" && tabCtx)) {
+		if c, ok := g.Get("act.close-tab"); ok {
+			actionID, actionName = c.ID, c.Name
+		}
+	}
+
 	// Keys are named by the request only for key goals, for a bare key
 	// ("press escape") or when "press" has no object to press.
 	var key string
@@ -967,6 +1014,13 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 	if namedPart != "" {
 		params["part"] = namedPart
+	}
+	if submenuEntry {
+		params["menuEntry"] = true
+		params["submenu"] = true
+	}
+	if actionID == "act.move" && containsAnyToken(tokens, "hover", "hovering", "point") {
+		params["hover"] = true
 	}
 	if actionID == "act.scroll" {
 		for _, w := range tokens {
@@ -1195,6 +1249,9 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 	}
 	reason := "whole display"
+	if reasonOverride != "" {
+		reason = reasonOverride
+	}
 	actOn := target.ID
 	// Something that cannot be acted on by itself is reached through what
 	// provides it: its kind, or the program that shows it ("open my files"
@@ -1292,7 +1349,7 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			}
 		}
 	}
-	if objectPhrase != nil && !strings.Contains(reason, "provided by") && !strings.Contains(reason, "kind of") {
+	if objectPhrase != nil && reasonOverride == "" && !strings.Contains(reason, "provided by") && !strings.Contains(reason, "kind of") {
 		reason = fmt.Sprintf("object %q via alias %q", target.Name, strings.Join(objectPhrase, " "))
 	}
 	res := &Resolution{ConceptID: target.ID, ConceptName: target.Name, ActionID: actionID, ActionName: actionName, Confidence: conf, Tokens: tokens, Reason: reason, Params: params, ActOn: actOn}
@@ -1906,7 +1963,7 @@ func contextTokens(g *Graph, whole string, phrases [][]string) map[string]bool {
 // what it shows — two levels), the concept being on screen, its prior, and
 // the user's approvals of it before.
 func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) float64 {
-	if len(ctx) == 0 && rc.OnScreen == nil && rc.History == nil {
+	if len(ctx) == 0 && rc.OnScreen == nil && rc.History == nil && rc.Site == "" {
 		return 0
 	}
 	neigh := map[string]bool{}
@@ -1980,11 +2037,103 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 	if rc.OnScreen != nil && !generic && rc.OnScreen(c.ID) {
 		score += 3
 	}
+	// A browser open now is the context of a request about a tab: its tab
+	// strip (or the site in its address bar) makes the tab the browser's tab
+	// even when this particular tab's label did not read.
+	if !generic && (c.ID == "browser.tab" || g.IsA(c.ID, "browser.tab")) {
+		ownOnScreen := rc.OnScreen != nil && rc.OnScreen(c.ID)
+		if !ownOnScreen && (rc.Site != "" || (rc.OnScreen != nil && (rc.OnScreen("browser.tab-bar") || rc.OnScreen("desktop.web-browser") || rc.OnScreen("browser.window") || rc.OnScreen("web.page") || rc.OnScreen("web.site")))) {
+			score += 2.5
+		}
+	}
 	score += c.Prior * 0.5
 	if rc.History != nil && !generic {
 		score += min(2, rc.History(c.ID))
 	}
 	return round(score, 3)
+}
+
+// indexToken returns the first position of a token in a token list (-1 when
+// absent).
+func indexToken(tokens []string, want string) int {
+	for i, w := range tokens {
+		if w == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// browserContextOnScreen reports whether a browser is part of the current
+// context: a site is shown in its address bar, or its window, tab strip or
+// page is on screen.
+func browserContextOnScreen(g *Graph, rc ResolveContext) bool {
+	if rc.Site != "" {
+		return true
+	}
+	if rc.OnScreen == nil {
+		return false
+	}
+	for _, id := range []string{"browser.tab", "browser.tab-bar", "desktop.web-browser", "browser.window", "web.site", "web.page", "browser.viewport"} {
+		if rc.OnScreen(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// entryNamed finds the concept a menu entry name refers to ("settings" in
+// "settings submenu"): the best alias phrase met in the qualifier words,
+// routed by the context of the whole request.
+func entryNamed(g *Graph, qual []string, rc ResolveContext, vocab map[string]bool) *Concept {
+	if len(qual) == 0 {
+		return nil
+	}
+	var ctx map[string]bool
+	if rc.Whole != "" {
+		ctx = contextTokens(g, rc.Whole, [][]string{qual})
+	}
+	type cand struct {
+		c      *Concept
+		phrase []string
+		route  float64
+	}
+	var cands []cand
+	for _, c := range g.Concepts() {
+		if !c.IsObject() || c.Passive || c.Hidden {
+			continue
+		}
+		for _, a := range c.Aliases {
+			ph := lemmatizeAll(Tokenize(a), vocab)
+			if len(ph) == 0 {
+				continue
+			}
+			if _, ok := containsPhrase(qual, ph); !ok {
+				continue
+			}
+			cands = append(cands, cand{c: c, phrase: ph, route: routeScore(g, c, ctx, rc)})
+			break
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if len(cands[i].phrase) != len(cands[j].phrase) {
+			return len(cands[i].phrase) > len(cands[j].phrase)
+		}
+		if cands[i].route != cands[j].route {
+			return cands[i].route > cands[j].route
+		}
+		if cands[i].c.Taskable != cands[j].c.Taskable {
+			return cands[i].c.Taskable
+		}
+		if cands[i].c.Prior != cands[j].c.Prior {
+			return cands[i].c.Prior > cands[j].c.Prior
+		}
+		return cands[i].c.ID < cands[j].c.ID
+	})
+	return cands[0].c
 }
 
 func uniq(in []string) []string {

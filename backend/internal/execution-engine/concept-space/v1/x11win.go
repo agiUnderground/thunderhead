@@ -123,7 +123,7 @@ func (w x11Window) app() bool {
 
 // shellClasses are the desktop's own processes (their windows are not
 // application windows: the desktop, the panels, the session, settings daemons).
-var shellClasses = []string{"xfdesktop", "xfce4-panel", "xfce4-session", "xfsettingsd", "xfwm4", "wrapper-2.0", "xfce4-settings", "plasmashell", "kwin", "gnome-shell", "mutter", "xfconfd", "at-spi", "dbus"}
+var shellClasses = []string{"xfdesktop", "xfce4-panel", "xfce4-session", "xfsettingsd", "xfwm4", "wrapper-2.0", "xfce4-settings-helper", "plasmashell", "kwin", "gnome-shell", "mutter", "xfconfd", "at-spi", "dbus"}
 
 // programNames are the words the program is known by: its name and aliases.
 func (r *Runner) programNames(conceptID string) []string {

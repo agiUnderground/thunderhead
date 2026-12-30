@@ -411,15 +411,27 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 			c := cand{cmd: cmd, p: r.s.EdgeProb(e), edge: e, deMatch: 1, named: r.namesCmd(res, cmd), delegate: e.MetaBool("delegate")}
 			req := strings.ToLower(e.MetaString("requires"))
 			if req != "" && req != "none" {
-				if de != "" && req == de {
+				switch {
+				case de != "" && req == de:
 					c.deMatch = 2
-				} else if r.onScreen(req) {
+				case strings.HasPrefix(req, "distro."):
+					// A distribution-family command (Ubuntu's chromium is a
+					// snap stub, Fedora's is a package…): used only on that
+					// family. An unknown distribution does not skip it.
+					if fam := hostDistroFamily(); fam == "" || fam == req {
+						c.deMatch = 2
+					} else {
+						c.deMatch = 0
+						c.skip = true
+						c.why = req
+					}
+				case r.onScreen(req):
 					c.deMatch = 2
-				} else if de != "" && (req == "xfce" || req == "kde" || req == "gnome" || req == "mate" || req == "cinnamon") {
+				case de != "" && (req == "xfce" || req == "kde" || req == "gnome" || req == "mate" || req == "cinnamon"):
 					c.deMatch = 0
 					c.skip = true
 					c.why = req
-				} else {
+				default:
 					c.deMatch = 0
 				}
 			}

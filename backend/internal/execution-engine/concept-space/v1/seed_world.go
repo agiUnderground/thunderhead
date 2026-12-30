@@ -226,6 +226,24 @@ func seedTheWorld(g *Graph) {
 		{"de.night-light", "night light", "night light,night shift,blue light filter,f.lux", "making the screen warmer in the evening", ""},
 		{"de.settings", "settings", "settings,preferences,configuration,system settings,control center,settings manager", "where the desktop and its programs are configured", ""},
 	})
+	// The lock screen is a salient surface with its own probers: the locker
+	// program's window (x11.env) and its look (pixel.lock-screen). The seed
+	// that declared it ran before this concept existed, so it is wired here.
+	if c, ok := g.Get("de.lock-screen"); ok {
+		for _, pid := range []string{"x11.env", "pixel.lock-screen"} {
+			if !containsString(c.Probers, pid) {
+				c.Probers = append(c.Probers, pid)
+			}
+		}
+		c.Salient = true
+		c.Prior, c.FalsePositive = 0.65, 0.08
+		c.Taskable = true
+		for _, a := range []string{"locked screen", "unlock screen", "password prompt"} {
+			if !containsString(c.Aliases, a) {
+				c.Aliases = append(c.Aliases, a)
+			}
+		}
+	}
 	for id, parent := range map[string]string{"de.kde": "kde", "de.gnome": "gnome", "de.xfce4-panel": "xfce", "de.xfwm4": "xfce", "de.whisker-menu": "xfce", "de.xfdesktop": "xfce", "de.plasmashell": "kde", "de.kicker": "kde", "de.krunner": "kde", "de.gnome-shell": "gnome", "de.overview": "gnome", "de.dash": "gnome"} {
 		if _, ok := g.Get(id); ok {
 			e(id, parent, RelIsA, 0.95, nil)
@@ -362,6 +380,40 @@ func seedTheWorld(g *Graph) {
 			"{downloader} -fsSL -o /tmp/firefox.tar.xz '" + firefoxRelease + "') && " +
 			"tar -xJf /tmp/firefox.tar.xz -C /opt && ln -sf /opt/firefox/firefox /usr/local/bin/firefox",
 		"note": "the program's own release archive: fetched over several connections at once (aria2c; curl when it is not there — one connection to the CDN is a tenth of the speed), unpacked into /opt and linked into PATH (the distribution's package may be only a snap wrapper)",
+	})
+
+	// Chromium is not distributed the same way on every distribution:
+	// Ubuntu's chromium-browser is only a snap wrapper that cannot run
+	// without snapd (a container has none). On the Debian family the real
+	// browser is the official Google Chrome build (a .deb published by
+	// Google, installed with its dependencies, /usr/bin/google-chrome on
+	// PATH); Fedora, Arch and openSUSE package their own real chromium.
+	const chromeDeb = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
+	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.debian",
+		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends ca-certificates wget && " +
+			"({downloader} -fsSL -o /tmp/google-chrome.deb '" + chromeDeb + "' || wget -q -O /tmp/google-chrome.deb '" + chromeDeb + "') && " +
+			"DEBIAN_FRONTEND=noninteractive {installer} install -y /tmp/google-chrome.deb && rm -f /tmp/google-chrome.deb",
+		"note": "the official Google Chrome .deb: Ubuntu's chromium-browser package is only a snap wrapper, this installs the real browser (with its dependencies) and /usr/bin/google-chrome on PATH",
+	})
+	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.fedora",
+		"cmd":      "{installer} install -y chromium",
+		"note":     "Fedora's chromium package is the real browser",
+	})
+	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.arch",
+		"cmd":      "{installer} -S --noconfirm chromium",
+		"note":     "Arch's chromium package is the real browser",
+	})
+	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.opensuse",
+		"cmd":      "{installer} --non-interactive install -y chromium",
+		"note":     "openSUSE's chromium package is the real browser",
 	})
 
 	// ---- Files and formats -----------------------------------------------------

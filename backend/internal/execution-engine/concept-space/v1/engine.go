@@ -1002,13 +1002,30 @@ func (r *Runner) Run(ctx context.Context) error {
 	if (res.ActionID == "act.find" || res.ActionID == "act.search") && res.Params["query"] != nil {
 		return r.findInFilesystem(ctx, res)
 	}
+	// A lock screen hides the desktop: get past it before anything is tried
+	// (every action, a clock popup included), and fail clearly when it
+	// cannot be unlocked.
+	if !r.unlockIfLocked(ctx) {
+		return r.fail(ctx, "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked")
+	}
 	// Showing the time / panel clock ("show time", "show time on the panel", "what time is it").
 	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time" || res.ConceptID == "fn.show-time") && (res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "act.ask") {
 		return r.showTime(ctx, res)
 	}
+	// Acting on an entry of an open menu ("open applications menu and click
+	// settings", "hover over settings"): the pointer goes into the entry
+	// first, then the entry is clicked or hovered, and the outcome is
+	// verified on the screen — the submenu/settings window opening, never a
+	// menu that merely closed.
+	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
+		return err
+	}
 	// Closing everything or closing/minimizing N windows.
 	switch res.ActionID {
 	case "act.close":
+		if r.closingBrowserTab(res, actOn) {
+			return r.closeBrowserTab(ctx, res)
+		}
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, false, false)
 		}
@@ -1024,6 +1041,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		// program to close it.
 		if n, ok := r.closeWindowCount(res, actOn); ok {
 			return r.closeWindows(ctx, res, n, false, false)
+		}
+	case "act.close-tab":
+		// Closing a tab of a browser: the tab strip is read from the
+		// browser's pixels and the tab is really gone before reporting it.
+		if r.closingBrowserTab(res, actOn) {
+			return r.closeBrowserTab(ctx, res)
 		}
 	case "act.switch-workspace":
 		return r.switchWorkspace(ctx, res)
@@ -1121,7 +1144,6 @@ func (r *Runner) Run(ctx context.Context) error {
 	if done, err := r.steerByAssist(ctx); done {
 		return err
 	}
-	r.unlockIfLocked(ctx)
 	r.dismissSessionDialog(ctx)
 	// A browser tab that crashed shows its crash page ("Gah. Your tab just
 	// crashed.") with a Restore This Tab button: a person restores it before
@@ -1222,7 +1244,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			// The screen is put back in order: a browser tab may have crashed
 			// meanwhile, and is restored before the ways are tried again.
 			r.recoverCrashedTab(ctx, obsR)
-			r.unlockIfLocked(ctx)
+			if !r.unlockIfLocked(ctx) {
+				return r.fail(ctx, "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked")
+			}
 		}
 		attempt := 0
 		dropped := 0
@@ -3540,7 +3564,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			}
 			seen[key] = true
 			c, _ := r.s.graph.Get(e.To)
-			state := &ExpectationState{ConceptID: e.To, Relation: e.MetaString("spatial"), Gone: gone, MinMs: int64(e.MetaFloat("minMs")), MaxMs: int64(e.MetaFloat("maxMs"))}
+			state := &ExpectationState{ConceptID: e.To, Relation: e.MetaString("spatial"), Group: e.MetaString("group"), Gone: gone, MinMs: int64(e.MetaFloat("minMs")), MaxMs: int64(e.MetaFloat("maxMs"))}
 			if c != nil {
 				state.ConceptName = c.Name
 			}
@@ -4587,12 +4611,27 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 // (DESKTOP_PASSWORD): what a lock screen takes.
 func desktopPassword() string { return strings.TrimSpace(os.Getenv("DESKTOP_PASSWORD")) }
 
-// unlockIfLocked gets past a lock screen before anything else is tried.
-func (r *Runner) unlockIfLocked(ctx context.Context) {
-	if !r.onScreen("de.lock-screen") {
-		return
+// unlockIfLocked gets past a lock screen before anything else is tried. A
+// fresh full observation decides whether the screen is locked: a stale frame,
+// or a panel-shaped patch of wallpaper found behind the lock surface, must
+// not hide the locked state. It reports whether the screen is usable now —
+// unlocked, or never locked.
+func (r *Runner) unlockIfLocked(ctx context.Context) bool {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ctx.Err() == nil
 	}
-	_ = r.unlockScreen(ctx)
+	if !r.onScreen("de.lock-screen") && !lockerWindowCovers(obs) {
+		return true
+	}
+	r.event("judge", "de.lock-screen", "", "the screen is locked: unlocking it before anything else")
+	if r.unlockScreen(ctx) {
+		return true
+	}
+	if f := r.s.LatestFrame(); f != nil && !r.onScreen("de.lock-screen") && !lockerWindowCovers(f) {
+		return true
+	}
+	return false
 }
 
 // unlockScreen wakes the lock screen, focuses the password input (trying both
@@ -4601,9 +4640,13 @@ func (r *Runner) unlockIfLocked(ctx context.Context) {
 // Returns true only when the lock screen is confirmed gone.
 func (r *Runner) unlockScreen(ctx context.Context) bool {
 	screen := obsRectSize(r)
+	// Greeter password fields sit in the middle of the screen: KDE's a little
+	// below center (~57% of the height), GNOME's centered, Xfce's lower.
 	spots := [][2]int{
+		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()*57/100},
 		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()/2},
 		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()*2/3},
+		{screen.X0 + screen.W()/2, screen.Y0 + screen.H()*3/4},
 	}
 	if f := r.s.LatestFrame(); f != nil {
 		for _, tf := range f.Evidence("desktop.text-field") {
@@ -4641,6 +4684,8 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			"loginctl unlock-sessions",
 			"xfce4-screensaver-command -d",
 			"xscreensaver-command -deactivate",
+			"qdbus6 org.kde.screensaver /ScreenSaver SetActive false",
+			"qdbus org.kde.screensaver /ScreenSaver SetActive false",
 			"qdbus6 org.freedesktop.ScreenSaver /ScreenSaver SetActive false",
 			"qdbus org.freedesktop.ScreenSaver /ScreenSaver SetActive false",
 		}
@@ -4661,7 +4706,11 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			}
 		}
 	}
-	return !r.onScreen("de.lock-screen")
+	if r.onScreen("de.lock-screen") {
+		return false
+	}
+	f := r.s.LatestFrame()
+	return f == nil || !lockerWindowCovers(f)
 }
 
 // meetAlternatives: expectations of one concept in alternative relations (a
@@ -4673,7 +4722,13 @@ func meetAlternatives(exps []*ExpectationState) {
 			continue
 		}
 		for _, b := range exps {
-			if b != a && b.Status == "waiting" && !b.Gone && b.ConceptID == a.ConceptID {
+			if b == a || b.Status != "waiting" || b.Gone {
+				continue
+			}
+			// Expectations of one group are alternative outcomes of the same
+			// action (the applications button opens the menu OR the
+			// Application Finder, whichever the desktop has): either confirms.
+			if b.ConceptID == a.ConceptID || (a.Group != "" && a.Group == b.Group) {
 				b.Status, b.ActualMs, b.Posterior = "met", a.ActualMs, a.Posterior
 			}
 		}
