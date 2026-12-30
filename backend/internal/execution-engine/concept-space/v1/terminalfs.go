@@ -179,10 +179,12 @@ func (r *Runner) requestCreatesFile(res *Resolution) bool {
 		switch w {
 		case "file", "files", "document", "documents":
 			fileWord = true
-		case "folder", "folders", "directory", "directories", "dir", "dirs", "subfolder", "subfolders", "desktop":
+		case "folder", "folders", "directory", "directories", "dir", "dirs", "subfolder", "subfolders":
 			folderWord = true
 		}
 	}
+	// "desktop" is where the thing is made, not what kind of thing it is:
+	// "create a file called notes.txt on the desktop" makes a file.
 	if folderWord {
 		return false
 	}

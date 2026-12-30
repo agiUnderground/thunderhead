@@ -623,6 +623,19 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 // ResolveLocalCtx maps a request to a concept and an action, routing ambiguous
 // aliases (several concepts share one) by context.
 func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
+	// Text written after a colon ("type: hello", "write this text: a\nb",
+	// "add a new line: three") is the literal text to type: the words in it
+	// never name concepts or actions. "go to the end" is the caret going to
+	// the end of the document, and "run /root/hello.sh" runs that script.
+	if res := editorTextRequest(g, text); res != nil {
+		return withSemantics(g, text, res)
+	}
+	if res := writeTextToFileResolution(g, text); res != nil {
+		return withSemantics(g, text, res)
+	}
+	if res := scriptRunResolution(g, text); res != nil {
+		return withSemantics(g, text, res)
+	}
 	// Strip quoted literals and explicit name values ("named photos",
 	// "called terminal") before matching objects/actions so user-supplied
 	// names never hijack the target concept or action.
@@ -647,6 +660,9 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// from object matching and kept as the path parameter. A path that is a
 	// folder the space knows ("/etc", "~/Downloads") still names that folder.
 	matchText = maskPaths(g, matchText)
+	// A file name written out ("notes.txt", "hello.sh") is a file on disk,
+	// not the concepts its words spell ("notes" is not the Notes app).
+	matchText = maskFileNames(g, matchText)
 	tokens := Tokenize(matchText)
 	if len(tokens) == 0 {
 		tokens = Tokenize(text)
@@ -801,6 +817,11 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				// thing goes, not the thing: "rights" is not the object of "move it
 				// to the right".
 				if (actionID == "act.move" || actionID == "act.drag" || actionID == "act.resize") && len(phrase) == 1 && sideWord(phrase[0]) {
+					continue
+				}
+				// Words of the text itself ("type hello world": "word" is not the
+				// object typed into, it is part of what is typed).
+				if (actionID == "act.type" || actionID == "act.print") && (c.ID == "text" || c.ID == "desktop.label" || strings.HasPrefix(c.ID, "text.")) {
 					continue
 				}
 				matches = append(matches, match{c: c, phrase: phrase, at: at, exact: aliasSurfaceMatch(rawTokens, at, Tokenize(alias))})
@@ -1238,6 +1259,10 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		if inAction(i) || i == keyAt {
 			continue
 		}
+		// What is typed is kept as written ("world" is not folded to "word").
+		if len(rawTokens) == len(tokens) {
+			tok = rawTokens[i]
+		}
 		leftovers = append(leftovers, tok)
 	}
 	if actionID == "act.type" {
@@ -1286,7 +1311,8 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// file notes.txt"): its name is the thing the action is about when no
 	// path was written.
 	if _, hasName := params["name"]; !hasName && actionID != "" && actionID != "act.type" {
-		if p, _ := params["path"].(string); p == "" && containsAnyToken(tokens, "file", "files", "document", "documents") {
+		p, _ := params["path"].(string)
+		if (p == "" || pathLooksLikeDir(p)) && containsAnyToken(tokens, "file", "files", "document", "documents") {
 			if name := fileNameIn(text); name != "" {
 				params["name"] = name
 			}
@@ -1415,6 +1441,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		if provider := providerOf(g, target, actionID); provider != nil {
 			reason = fmt.Sprintf("%s is provided by %s", target.Name, provider.Name)
 			target = provider
+			// Saving (or typing into) a file goes through the program that
+			// shows it: "save the file" is Ctrl+S in the text editor's window,
+			// not an action on the word "file" on screen.
+			if actionID == "act.save" || actionID == "act.save-as" || actionID == "act.type" {
+				actOn = target.ID
+			}
 		} else if !target.Taskable {
 			for _, cid := range g.Ancestors(target.ID) {
 				if c, ok := g.Get(cid); ok && c.Taskable {
@@ -1815,7 +1847,7 @@ var (
 	reNamedPhrase  = regexp.MustCompile(`(?i)\b(?:with\s+(?:the\s+)?name|named|called|name)\s+(.+)`)
 	reTrailingPath = regexp.MustCompile(`(?i)\s+\b(?:in|inside|into|under|at|on)\s+(?:(?:the|my|your|our|a|an)\s+)?(?:file\s*system|filesystem|root|home|desktop|downloads|documents|pictures|music|videos|[~/\.][^\s]*|(?:[a-z0-9_-]+\s+){0,2}(?:folder|directory|dir))\b.*$`)
 	reDirectCreate = regexp.MustCompile(`(?i)\b(?:folder|directory|dir|mkdir|file|mkfile|touch)\s+(?:(?:called|named)\s+)?([A-Za-z0-9_.\-\/]+)`)
-	reExplicitPath = regexp.MustCompile(`(?i)\b(?:in|inside|into|under|at|on)\s+(?:(?:the|my|your|our|a|an)\s+)?((?:~\/|\/|\.\.?\/)[^\s,;]+|file\s*system|filesystem|root|home(?:\s+folder|\s+dir(?:ectory)?)?|desktop|downloads|documents|pictures|music|videos)\b`)
+	reExplicitPath = regexp.MustCompile(`(?i)\b(?:in|inside|into|under|at|on|from|off)\s+(?:(?:the|my|your|our|a|an)\s+)?((?:~\/|\/|\.\.?\/)[^\s,;]+|file\s*system|filesystem|root|home(?:\s+folder|\s+dir(?:ectory)?)?|desktop|downloads|documents|pictures|music|videos)\b`)
 	reFindPrefix   = regexp.MustCompile(`(?i)^.*?\b(?:find|search\s+for|search|locate|look\s+for|where\s+is)\s+`)
 	reToPath       = regexp.MustCompile(`(?i)\b(?:to|into|onto|as)\s+((?:~\/|\.\.?\/|\/)[^\s,;]+)`)
 	reTypeColon    = regexp.MustCompile(`(?i)^\s*type\s*:\s*(.+)$`)

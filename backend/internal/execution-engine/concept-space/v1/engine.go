@@ -1083,6 +1083,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	if did, err := r.filesystemStep(ctx, res); did {
 		return err
 	}
+	// Working in the text editor ("open /root/a.txt in a text editor", "write
+	// this text: …", "save the file as /root/a.md", "go to the end"): the file
+	// is opened by path, the text typed into the editor's window, and saving
+	// goes through the editor's own Save / Save As dialog and is checked on
+	// disk. Running a script ("run /root/hello.sh") is typed in the terminal.
+	if did, err := r.editorStep(ctx, res); did {
+		return err
+	}
+	if did, err := r.scriptStep(ctx, res); did {
+		return err
+	}
 	// A language's interactive prompt ("open python repl", "open a python
 	// shell"): a terminal running python3, its >>> prompt on screen.
 	if did, err := r.interpreterStep(ctx, res); did {
@@ -4159,6 +4170,17 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							continue
 						}
 						if r.windowExistedBefore(w) {
+							// Opening a file in an editor that is already open
+							// reuses its window (Mousepad opens another tab):
+							// the title now names the file that was opened.
+							if base := openedFileBase(res); base != "" && strings.Contains(strings.ToLower(w.Title), strings.ToLower(base)) {
+								e.Status = "met"
+								e.ActualMs = time.Since(actStart).Milliseconds()
+								e.Posterior = 0.9
+								e.Rect = w.rect()
+								r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the editor window %q shows the file opened", w.Title), e.MinMs, e.MaxMs, e.ActualMs)
+								break
+							}
 							continue
 						}
 						e.Status = "met"
@@ -4340,6 +4362,30 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							e.Posterior = 1
 							r.event("met", e.ConceptID, "", fmt.Sprintf("the display changed (%d changed samples in its area)", changedPx), e.MinMs, e.MaxMs, e.ActualMs)
+						}
+						continue
+					}
+					if r.s.graph.IsA(e.ConceptID, "editor.state") || e.ConceptID == "editor.document" {
+						// The document's text is small next to the window around
+						// it: a sparse sample of the whole window misses a line
+						// of typed text, so the document band is compared densely.
+						var ww x11Window
+						for _, w := range x11WindowsOf(obs) {
+							if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(inst.Rect) {
+								ww = w
+								break
+							}
+						}
+						if ww.Width == 0 {
+							ww = x11Window{X: box.X0, Y: box.Y0, Width: box.W(), Height: box.H()}
+						}
+						cur, hasCur := r.deps.Cursor()
+						changed := editorInkChanged(ref, obs, editorBodyBand(ww), cur, hasCur)
+						if changed >= 30 {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							r.event("met", e.ConceptID, "", fmt.Sprintf("the document's text area changed (%d samples)", changed), e.MinMs, e.MaxMs, e.ActualMs)
 						}
 						continue
 					}
@@ -5912,4 +5958,16 @@ func removingGoal(actionID string) bool {
 		return true
 	}
 	return false
+}
+
+// openedFileBase is the base name of the file an open request names ("open
+// /root/shopping.txt in a text editor" → shopping.txt), "" when none.
+func openedFileBase(res *Resolution) string {
+	if res == nil || res.Params == nil {
+		return ""
+	}
+	if p, _ := res.Params["path"].(string); p != "" {
+		return filepath.Base(filepath.Clean(expandPath(p)))
+	}
+	return ""
 }

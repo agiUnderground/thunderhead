@@ -43,6 +43,18 @@ func (r *Runner) terminalCommandStep(ctx context.Context, res *Resolution) (bool
 	if req == "" {
 		return false, nil
 	}
+	// A script file the user named to run ("run /root/hello.sh") and text to
+	// write into a file ("write the text X into /root/f") carry their own
+	// parameters from the resolution: the editor/script step runs them
+	// through the interpreter its #! line names and writes/reads the file.
+	if res != nil && res.Params != nil {
+		if _, ok := res.Params["script"]; ok {
+			return false, nil
+		}
+		if wt, _ := res.Params["writeText"].(bool); wt {
+			return false, nil
+		}
+	}
 	// "type ls in the terminal": the terminal's own act.type is handled by the
 	// folder step (typed at the prompt, run when it is a command).
 	if res != nil && res.ActionID == "act.type" &&

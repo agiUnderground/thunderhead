@@ -64,6 +64,12 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		// it to that one program and leave every other window open.
 		return request, false
 	}
+	// Text written after a colon ("type: hello", "add a new line: three") is
+	// literal: only the command before the colon takes the subject, never
+	// the text itself ("this" in "write this text: …" is not a pronoun).
+	if eff, ok := completeColonRequest(g, request, subject, where); ok {
+		return eff, true
+	}
 	var effective string
 	if loc := pronounRe.FindStringIndex(request); loc != nil {
 		effective = request[:loc[0]] + subject + request[loc[1]:]
@@ -167,6 +173,9 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 	}
 	if wholeDesktopRequest(request, own) {
 		return request, false
+	}
+	if eff, ok := completeColonRequest(g, request, subject, where); ok {
+		return eff, true
 	}
 	var effective string
 	if loc := pronounRe.FindStringIndex(request); loc != nil {
