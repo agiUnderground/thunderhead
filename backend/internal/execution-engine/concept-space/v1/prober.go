@@ -202,6 +202,12 @@ type Observation struct {
 	readProberIdx map[string]uint8
 	readTotal     int
 	thumb         []byte
+
+	// Layer/occlusion model (built lazily from X11 metadata + evidence).
+	layersMu        sync.Mutex
+	layers          *LayerModel
+	layersAt        int
+	layersAnnounced bool
 }
 
 // NewObservation wraps a captured frame.

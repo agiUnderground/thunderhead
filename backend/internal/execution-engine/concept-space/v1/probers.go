@@ -48,6 +48,7 @@ func registerProbers(s *Space) {
 	r.Register(&panelClockProber{})
 	r.Register(&synthProber{})
 	r.Register(&deltaWindowProber{})
+	r.Register(&layerProber{})
 }
 
 // lettersProber reads the text of every label from its pixels (geometric
@@ -3248,6 +3249,13 @@ func (p deltaWindowProber) Probe(ctx context.Context, obs *Observation, px *Pixe
 		// A cluster that is now the empty desktop is a window that went away,
 		// not one that appeared: a hole is not a window.
 		if isDesktopHole(px, scope, r) {
+			continue
+		}
+		// A browser tab switch (or any content replacement) changes a large
+		// part of an existing window's working area while its chrome stays
+		// put. It is not a new window: the window layer sees a content
+		// replacement, not another window over it.
+		if contentOnlyChange(obs, ref, r) {
 			continue
 		}
 		conf := clamp(0.68+0.25*density, 0.68, 0.94)
