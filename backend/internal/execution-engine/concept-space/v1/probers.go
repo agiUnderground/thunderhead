@@ -158,14 +158,16 @@ func matchNames(words [][]glyphItem, g *Graph) []NameMatch {
 
 // Fanout is how many labels one look reads: a calculator's number pad alone
 // has twenty, and the panel's labels must not use up the budget before them.
-func (lettersProber) Fanout() int { return 64 }
+func (lettersProber) Fanout() int { return 128 }
 
 func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	if scope.Anchor == nil || !obs.ReadText {
 		return nil, nil
 	}
 	r := scope.Anchor.Rect.Clamp(obs.W, obs.H)
-	if r.W() < 6 || r.H() < 5 {
+	// Small marks (a decimal point, a minus sign, '=', '/') are labels too;
+	// they are a few pixels wide and the reader handles them by position.
+	if r.W() < 1 || r.H() < 1 || r.Area() < 2 {
 		return nil, nil
 	}
 	key := "pixel.letters|read|" + scope.Anchor.ID
@@ -173,11 +175,20 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		return nil, nil
 	}
 	obs.MarkRan(key, ProberRun{ProberID: p.ID(), ConceptID: "desktop.label", Scope: scope.Anchor.ID, At: time.Now()})
+	if isChromeGlyph(obs, r) || looksLikeIconLabel(px, r) {
+		return nil, nil
+	}
+	// An icon's name comes from a coarse row profile: widen its rect over
+	// the ink it names so the whole word is read ("File System").
+	if scope.Anchor.DetailString("role") == "icon-name" {
+		r = growLabelToInk(px, r)
+	}
 	var vocab map[string]bool
 	if scope.Space != nil {
 		vocab = scope.Space.words()
 	}
-	px.digits = labelWhereDigitsAreExpectedIn(obs, r, scope.Space.graph)
+	digitsHere := labelWhereDigitsAreExpectedIn(obs, r, scope.Space.graph)
+	px.digits = digitsHere
 	rd := readLine(px, r, vocab)
 	px.digits = false
 	if rd.Text == "" {
@@ -204,13 +215,22 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		return best
 	}
 	matches := matchNames(rd.Words, scope.Space.graph)
+	// A lone glyph where digits are expected is a key's digit or sign: the
+	// keypad is the context, so the reading names the key even when an
+	// ambiguous shape (a bold display 0 looks like an o) left the general
+	// posterior below the name matcher's bar.
+	if digitsHere && len(rd.Words) == 1 && len(rd.Words[0]) == 1 && len([]rune(rd.Text)) == 1 {
+		if cid := keyConceptForText(scope.Space.graph, rd.Text); cid != "" && !hasNameMatch(matches, cid) {
+			matches = append(matches, NameMatch{ConceptID: cid, Alias: rd.Text, Score: max(0.55, rd.Score)})
+		}
+	}
 	if len(matches) > 0 {
 		scope.Anchor.Details["named"] = true // the reading names something: it is a confirmed text
 	}
 	// A calculator's display is read as what it is: a line of large digits
 	// (taller than a button's label) inside a calculator's window is the
 	// display area — the box of its own background around the digits.
-	if px.digits && len(rd.Words) == 1 && r.H() >= 13 && allDigits(rd.Text) {
+	if digitsHere && len(rd.Words) == 1 && r.H() >= 13 && allDigits(rd.Text) {
 		if box, ok := growBox(px, r, lineBackground(px, r.Pad(6))); ok {
 			out = append(out, &Evidence{ConceptID: "desktop.display-area", ProberID: p.ID(), Conf: round(0.6+0.3*rd.Score, 2), Rect: box, At: time.Now(),
 				Details: map[string]any{"static": true, "text": rd.Text, "contentRect": rectDetails(r), "note": "a line of large digits above a number pad"}})
@@ -226,7 +246,7 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		conf := round(clamp(0.55+0.5*m.Score, 0, 0.98), 2)
 		rect, details := r, map[string]any{"static": true, "text": rd.Text, "alias": m.Alias, "match": m.Score, "named": true, "contentRect": rectDetails(r)}
 		isKey := strings.HasPrefix(c.ID, "desktop.button-digit-") || strings.HasPrefix(c.ID, "desktop.button-op-")
-		if isKey && !px.digits {
+		if isKey && !digitsHere {
 			// A key is named only where keys are (the number pad): the "C" of
 			// "Calculator" in the menu bar is not the clear key.
 			continue
@@ -268,6 +288,121 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		out = append(out, &Evidence{ConceptID: c.ID, ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(), Details: details})
 	}
 	return out, nil
+}
+
+// isChromeGlyph reports a label that is really window chrome: a window
+// button's glyph (minimise, maximise, close) or an icon's artwork. The
+// window-button and icon probers already described those; reading them as
+// text turns a close cross into a "×" named multiply key.
+func isChromeGlyph(obs *Observation, r Rect) bool {
+	cx, cy := r.Center()
+	for _, cid := range []string{"desktop.window-button", "desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"} {
+		for _, e := range obs.Evidence(cid) {
+			if e.Conf < 0.4 {
+				continue
+			}
+			if e.Rect.ContainsPoint(cx, cy) || e.Rect.IoU(r) >= 0.5 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// looksLikeIconLabel reports a colored icon's artwork read as a "label":
+// text is one ink color (grey, black, white or a single hue), while an
+// icon's pixels carry several saturated colors.
+func looksLikeIconLabel(px *Pixels, r Rect) bool {
+	if r.Area() < 16 || r.Area() > 80*80 {
+		return false
+	}
+	bg := lineBackground(px, r)
+	ink, sat, n := 0, 0, 0
+	buckets := map[uint32]bool{}
+	step := 1
+	if r.W()*r.H() > 1200 {
+		step = 2
+	}
+	for y := r.Y0; y < r.Y1; y += step {
+		for x := r.X0; x < r.X1; x += step {
+			c := px.At(x, y)
+			if dist(c, bg) <= 40 {
+				continue
+			}
+			ink++
+			mx, mn := int(c.R), int(c.R)
+			for _, v := range []int{int(c.G), int(c.B)} {
+				mx, mn = max(mx, v), min(mn, v)
+			}
+			if mx-mn > 50 {
+				sat++
+			}
+			buckets[uint32(c.R>>5)<<6|uint32(c.G>>5)<<3|uint32(c.B>>5)] = true
+			n++
+		}
+	}
+	if ink < 8 {
+		return false
+	}
+	return sat*10 >= ink*3 && len(buckets) >= 3
+}
+
+// growLabelToInk widens a coarse label rect (an icon's name from a row
+// profile) to the text's own ink extent: the rows and columns around it
+// that still carry ink of the same line, stopping at a real gap.
+func growLabelToInk(px *Pixels, r Rect) Rect {
+	bg := lineBackground(px, r.Pad(4))
+	if bg == (rgb{}) {
+		return r
+	}
+	x0, y0, x1, y1 := r.X0, r.Y0, r.X1, r.Y1
+	inkRow := func(y, xa, xb int) int {
+		n := 0
+		for x := max(0, xa); x < min(px.obs.W, xb); x++ {
+			if dist(px.At(x, y), bg) > 40 {
+				n++
+			}
+		}
+		return n
+	}
+	inkCol := func(x, ya, yb int) int {
+		n := 0
+		for y := max(0, ya); y < min(px.obs.H, yb); y++ {
+			if dist(px.At(x, y), bg) > 40 {
+				n++
+			}
+		}
+		return n
+	}
+	for k := 0; k < 6 && y0-1 >= 0 && inkRow(y0-1, x0, x1) > 0; k++ {
+		y0--
+	}
+	for k := 0; k < 6 && y1 < px.obs.H && inkRow(y1, x0, x1) > 0; k++ {
+		y1++
+	}
+	// Horizontally: walk out up to a word's width, stepping over letter gaps
+	// (a space is 3-4 px at this size) but stopping at a real separation —
+	// the coarse rect can cut a letter or two off a word ("File System"
+	// came as "e Syste").
+	empty := 0
+	for x, lim := x0-1, x0-24; x >= 0 && x >= lim && empty <= 5; x-- {
+		if inkCol(x, y0, y1) > 0 {
+			x0 = x
+			empty = 0
+		} else {
+			empty++
+		}
+	}
+	empty = 0
+	for x, lim := x1, x1+24; x < px.obs.W && x < lim && empty <= 5; x++ {
+		if inkCol(x, y0, y1) > 0 {
+			x1 = x + 1
+			empty = 0
+		} else {
+			empty++
+		}
+	}
+	return Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}
 }
 
 // desktopColor is the color of the empty desktop: the one remembered from
@@ -413,6 +548,108 @@ func (px *Pixels) stripProfileTol(r Rect, tol int) *stripProfile {
 		for j := 0; j < sp.Cols; j++ {
 			x := r.X0 + j*stride
 			if similar(px.At(x, y), sp.Bg, 48) {
+				continue
+			}
+			sp.Count[j]++
+			if sp.YMin[j] < 0 || y < sp.YMin[j] {
+				sp.YMin[j] = y
+			}
+			if y > sp.YMax[j] {
+				sp.YMax[j] = y
+			}
+		}
+	}
+	px.obs.setProfile(key, sp)
+	return sp
+}
+
+// stripProfileExact is a full-resolution profile for text lines (every
+// column and every row): a header or label is only a few hundred pixels
+// wide, and its thin strokes and last letter must not be skipped.
+func (px *Pixels) stripProfileExact(r Rect, tol int) *stripProfile {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	key := fmt.Sprintf("exact:%d,%d,%d,%d,%d", r.X0, r.Y0, r.X1, r.Y1, tol)
+	if sp := px.obs.profile(key); sp != nil {
+		return sp
+	}
+	sp := &stripProfile{Rect: r, Stride: 1, Tol: tol, Line: map[int]bool{}}
+	sp.Cols = r.W()
+	var samples []rgb
+	for _, y := range []int{r.Y0 + 1, r.Y1 - 2} {
+		for i := 0; i < 24; i++ {
+			samples = append(samples, px.At(r.X0+(2*i+1)*r.W()/48, y))
+		}
+	}
+	sp.Bg = dominantOf(samples, 24).Color
+	for y := r.Y0; y < r.Y1; y++ {
+		sp.Rows = append(sp.Rows, y)
+		content := 0
+		for x := r.X0; x < r.X1; x++ {
+			if !similar(px.At(x, y), sp.Bg, 48) {
+				content++
+			}
+		}
+		if content >= r.W()*95/100 && r.W() >= 8 {
+			sp.Line[y] = true
+		}
+	}
+	sp.Count = make([]int, sp.Cols)
+	sp.YMin = make([]int, sp.Cols)
+	sp.YMax = make([]int, sp.Cols)
+	for j := range sp.YMin {
+		sp.YMin[j] = -1
+	}
+	for _, y := range sp.Rows {
+		if sp.Line[y] {
+			continue
+		}
+		for j := 0; j < sp.Cols; j++ {
+			x := r.X0 + j
+			if similar(px.At(x, y), sp.Bg, 48) {
+				continue
+			}
+			sp.Count[j]++
+			if sp.YMin[j] < 0 || y < sp.YMin[j] {
+				sp.YMin[j] = y
+			}
+			if y > sp.YMax[j] {
+				sp.YMax[j] = y
+			}
+		}
+	}
+	px.obs.setProfile(key, sp)
+	return sp
+}
+
+// bandProfile is a full-resolution profile of a text band (every sampled
+// column on every row): bands are only a few rows tall, and a sparse
+// calculator row (one glyph per button) cannot be segmented from a coarse
+// seven-row sample.
+func (px *Pixels) bandProfile(r Rect, bg rgb, tol int) *stripProfile {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	stride := 1
+	if r.W() > 400 {
+		stride = 2
+	}
+	key := fmt.Sprintf("band:%d,%d,%d,%d,%d,%d,%d,%d,%d", r.X0, r.Y0, r.X1, r.Y1, tol, bg.R, bg.G, bg.B, stride)
+	if sp := px.obs.profile(key); sp != nil {
+		return sp
+	}
+	sp := &stripProfile{Rect: r, Stride: stride, Tol: tol, Bg: bg, Line: map[int]bool{}}
+	sp.Cols = (r.W() + stride - 1) / stride
+	for y := r.Y0; y < r.Y1; y++ {
+		sp.Rows = append(sp.Rows, y)
+	}
+	sp.Count = make([]int, sp.Cols)
+	sp.YMin = make([]int, sp.Cols)
+	sp.YMax = make([]int, sp.Cols)
+	for j := range sp.YMin {
+		sp.YMin[j] = -1
+	}
+	for j := 0; j < sp.Cols; j++ {
+		x := r.X0 + j*stride
+		for _, y := range sp.Rows {
+			if similar(px.At(x, y), bg, tol) {
 				continue
 			}
 			sp.Count[j]++
@@ -969,10 +1206,32 @@ func (p iconProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 // glyph-like clusters (narrow, similar height, aligned on a baseline, evenly
 // spaced). Which word it is stays unknown to pixels alone; identity comes
 // from learned prototypes.
+// regionColor is a region's dominant color from a fixed grid of samples.
+// Deterministic on purpose: a random estimate moves the background by a few
+// tones between looks, and the band and glyph thresholds with it, so the
+// same frame's labels shift a pixel from one look to the next.
+func regionColor(px *Pixels, r Rect) rgb {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	if r.Area() == 0 {
+		return rgb{}
+	}
+	const cols, rows = 16, 8
+	samples := make([]rgb, 0, cols*rows)
+	for j := 0; j < rows; j++ {
+		y := r.Y0 + (2*j+1)*r.H()/(2*rows)
+		for i := 0; i < cols; i++ {
+			x := r.X0 + (2*i+1)*r.W()/(2*cols)
+			samples = append(samples, px.At(x, y))
+		}
+	}
+	return dominantOf(samples, 24).Color
+}
+
 // textBands cuts a window's content into the lines of text it shows: a line
-// is a run of rows carrying some ink, ended by one blank row. A row that is
+// is a run of rows carrying ink, ended by two blank rows. A row that is
 // content across almost the whole width is a border or a filled bar, not a
-// line of text.
+// line of text. The row test counts ink (not separate runs), so a sparse row
+// of one glyph per button is a text line too.
 func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 	cols := max(1, (pr.W()+1)/2)
 	// Columns that are ink on most rows are borders or rules: a window's
@@ -994,25 +1253,18 @@ func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 	var out []Rect
 	run, blank := -1, 0
 	for y := pr.Y0; y < pr.Y1; y++ {
-		n, runs := 0, 0
-		prev := false
+		n := 0
 		for i := 0; i < cols; i++ {
 			if border(i) {
-				prev = false
 				continue
 			}
-			on := dist(px.At(pr.X0+i*2, y), bg) > 48
-			if on {
+			if dist(px.At(pr.X0+i*2, y), bg) > 48 {
 				n++
-				if !prev {
-					runs++
-				}
 			}
-			prev = on
 		}
-		// A line of text has several separate marks in a row; a row that is
-		// one or two solid blocks is an icon, a swatch or a scrollbar.
-		texty := n >= 2 && n <= cols*80/100 && runs >= 4
+		// A row with a solid bar across most of the window is a rule or a
+		// filled control, not text.
+		texty := n >= 1 && n <= cols*92/100
 		if texty {
 			if run < 0 {
 				run = y
@@ -1057,7 +1309,7 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 	// window's content) is cut into its text lines by the rows that carry
 	// ink: fixed bands cut ascenders and merged two lines of a message.
 	if pr.H() > 40 {
-		bg := px.RectEstimate(pr, 48, 24).Color
+		bg := regionColor(px, pr)
 		bands := textBands(px, pr, bg)
 		if len(bands) > 0 {
 			var out []*Evidence
@@ -1065,7 +1317,7 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 				if band.H() < 6 {
 					continue
 				}
-				for _, e := range p.probeBand(px, band) {
+				for _, e := range p.probeBand(px, band, bg) {
 					// A glyph found in two lines at once is one label.
 					dup := false
 					for _, o := range out {
@@ -1090,9 +1342,22 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 // letters and words itself (the strip's coarse segments merge the letters of
 // a proportional font); segments far apart are separate things (a key's
 // digit, an icon).
-func (p textProber) probeBand(px *Pixels, band Rect) []*Evidence {
-	sp := px.stripProfileTol(band, 60)
+func (p textProber) probeBand(px *Pixels, band Rect, bg rgb) []*Evidence {
+	sp := px.bandProfile(band, bg, 60)
 	segs := px.segments(sp, 0)
+	// Drop a vertical frame/border column at the extreme left/right of the
+	// band (a window edge is not a glyph).
+	{
+		var clean []segment
+		for _, sg := range segs {
+			w, h := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
+			if w <= 3 && h*4 >= band.H()*3 && (sg.X0 <= band.X0+3 || sg.X1 >= band.X1-4) {
+				continue
+			}
+			clean = append(clean, sg)
+		}
+		segs = clean
+	}
 	lineH := max(1, band.H())
 	split := max(6, lineH*2)
 	var groups [][]segment
@@ -1105,20 +1370,41 @@ func (p textProber) probeBand(px *Pixels, band Rect) []*Evidence {
 	}
 	var out []*Evidence
 	for _, g := range groups {
-		if len(g) >= 3 {
+		// Drop a small vertically-centred chevron icon after a button's text
+		// ("MS v", "M+ v"): it is chrome, not a glyph of the word.
+		if len(g) >= 2 {
+			hs := make([]int, len(g))
+			for i, sg := range g {
+				hs[i] = sg.YMax - sg.YMin + 1
+			}
+			sort.Ints(hs)
+			medH := hs[len(hs)/2]
+			var kept []segment
+			for _, sg := range g {
+				h := sg.YMax - sg.YMin + 1
+				w := sg.X1 - sg.X0 + 1
+				centered := sg.YMin > band.Y0+band.H()/5 && sg.YMax < band.Y1-band.H()/6
+				icon := h >= 4 && h*100 <= medH*80 && centered && w*10 >= h*10 && w*10 <= h*22
+				if !icon {
+					kept = append(kept, sg)
+				}
+			}
+			g = kept
+		}
+		if len(g) >= 2 {
 			x0, x1 := g[0].X0, g[0].X1
 			for _, sg := range g {
 				x0, x1 = min(x0, sg.X0), max(x1, sg.X1)
 			}
-			r := Rect{X0: x0, Y0: band.Y0, X1: x1 + 1, Y1: band.Y1}.Clamp(px.obs.W, px.obs.H)
-			if r.W() >= lineH*2 && r.H() >= 5 {
+			r := Rect{X0: x0 - 1, Y0: band.Y0, X1: x1 + 2, Y1: band.Y1}.Clamp(px.obs.W, px.obs.H)
+			if r.W() >= max(4, lineH*3/4) && r.H() >= 5 {
 				out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.7, Rect: r, At: time.Now(),
 					Details: map[string]any{"glyphs": len(g), "glyphH": r.H(), "line": true, "contentRect": rectDetails(r)}})
 			}
 			continue
 		}
 		for _, sg := range g {
-			if e := p.singleGlyph(px, sg, sp.Bg); e != nil {
+			if e := p.singleGlyph(px, sg, bg, 2); e != nil {
 				out = append(out, e)
 			}
 		}
@@ -1126,12 +1412,13 @@ func (p textProber) probeBand(px *Pixels, band Rect) []*Evidence {
 	return out
 }
 
-// singleGlyph is a lone glyph of a band as a label (a digit on a key, a sign
-// on a keycap): a shape, not a block, of glyph size.
-func (p textProber) singleGlyph(px *Pixels, sg segment, bg rgb) *Evidence {
+// singleGlyph is a lone glyph of a band as a label (a digit or sign on a
+// key): a shape, not a block, of glyph size. Small marks (a minus sign, a
+// decimal point, the bars of '=') are glyphs too.
+func (p textProber) singleGlyph(px *Pixels, sg segment, bg rgb, minH int) *Evidence {
 	sw, sh := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
 	density := inkDensity(px, Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}, bg)
-	if sw >= 3 && sw <= 34 && sh >= 8 && sh <= 44 && density >= 0.12 && density <= 0.82 {
+	if sw >= 1 && sw <= 34 && sh >= 1 && sh <= 44 && density >= 0.04 && (density <= 0.98 || sh <= 3) && (sh >= minH || (sw >= 3 && sh >= 1)) {
 		r := growToInk(px, Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}, bg)
 		return &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.62, Rect: r, At: time.Now(),
 			Details: map[string]any{"glyphs": 1, "glyphH": sh, "glyphW": sw, "single": true, "contentRect": rectDetails(r)}}
@@ -1141,22 +1428,25 @@ func (p textProber) singleGlyph(px *Pixels, sg segment, bg rgb) *Evidence {
 
 // probeStrip reads one strip (a line of text) as a run of glyphs.
 func (p textProber) probeStrip(ctx context.Context, obs *Observation, px *Pixels, scope Scope, pr Rect) ([]*Evidence, error) {
-	sp := px.stripProfileTol(pr, 60)
+	sp := px.stripProfileExact(pr, 60)
 	segs := px.segments(sp, 0) // every gap separates glyphs
 	var out []*Evidence
 	// Pass 1: runs of glyphs (words).
 	used := make([]bool, len(segs))
 	for i := 0; i < len(segs); i++ {
-		// Glyphs must be narrow; a wide cluster is an icon or a block, not text.
-		if segs[i].X1-segs[i].X0+1 > 12 {
-			continue
+		// Glyphs must be narrow; a pair of touching letters is at most about
+		// twice a glyph's height (at 12 px, "to" merges into one 14 px
+		// segment). A large square icon is still rejected by its height.
+		w0, h0 := segs[i].X1-segs[i].X0+1, segs[i].YMax-segs[i].YMin+1
+		if w0 > max(12, h0*2) || (w0 > 12 && w0*10 < h0*14) {
+			continue // icons are large/square; touching letters are wide and short
 		}
 		run := []segment{segs[i]}
 		for j := i + 1; j < len(segs); j++ {
 			g := segs[j]
 			w := g.X1 - g.X0 + 1
 			h := g.YMax - g.YMin + 1
-			if w > 12 || h < 6 || h > 22 {
+			if h < 6 || h > 22 || w > max(12, h*2) || (w > 12 && w*10 < h*14) {
 				break
 			}
 			if abs64(g.YMin-run[0].YMin) > 3 || g.X0-segs[j-1].X1-1 > 6 {
@@ -1195,7 +1485,11 @@ func (p textProber) probeStrip(ctx context.Context, obs *Observation, px *Pixels
 		if regularity <= 0.6 {
 			conf += 0.15
 		}
-		r := Rect{X0: run[0].X0, Y0: run[0].YMin, X1: run[len(run)-1].X1 + 1, Y1: run[0].YMax + 1}
+		y0, y1 := run[0].YMin, run[0].YMax
+		for _, g := range run {
+			y0, y1 = min(y0, g.YMin), max(y1, g.YMax)
+		}
+		r := Rect{X0: run[0].X0 - 1, Y0: y0 - 1, X1: run[len(run)-1].X1 + 2, Y1: y1 + 2}.Clamp(px.obs.W, px.obs.H)
 		out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: round(conf, 2), Rect: r, At: time.Now(),
 			Details: map[string]any{"glyphs": len(run), "glyphH": h, "glyphW": round(float64(r.W())/float64(len(run)), 1), "regularity": round(regularity, 2), "contentRect": rectDetails(r)}})
 		for k := i; k < i+len(run); k++ {
@@ -1233,7 +1527,7 @@ func (p textProber) probeStrip(ctx context.Context, obs *Observation, px *Pixels
 		for _, sg := range l.segs {
 			y0, y1 = min(y0, sg.YMin), max(y1, sg.YMax)
 		}
-		r := Rect{X0: first.X0, Y0: y0, X1: last.X1 + 1, Y1: y1 + 1}
+		r := Rect{X0: first.X0 - 1, Y0: y0 - 1, X1: last.X1 + 2, Y1: y1 + 2}.Clamp(px.obs.W, px.obs.H)
 		out = append(out, &Evidence{ConceptID: "desktop.label", ProberID: p.ID(), Conf: 0.55, Rect: r, At: time.Now(),
 			Details: map[string]any{"glyphs": len(l.segs), "glyphH": y1 - y0 + 1, "glyphW": round(float64(r.W())/float64(len(l.segs)), 1), "word": true, "contentRect": rectDetails(r)}})
 		for _, sg := range l.segs {
@@ -3329,12 +3623,58 @@ func labelWhereDigitsAreExpected(obs *Observation, r Rect) bool {
 // lower part of a calculator's window (below the display's share) — the
 // calculator known by the names the concept space gives it (a window titled
 // "galculator" is one: "calc" is not a substring of it, its aliases are).
+// inNumberGrid reports whether the label sits in a grid of small single-glyph
+// labels (a calculator's number pad) even when no window manager metadata is
+// available.
+func inNumberGrid(obs *Observation, r Rect) bool {
+	// Only a small label can be a key of the pad: a window title or a menu
+	// row may sit close to the keys, but it is a line of words, not a key.
+	if r.W() > 34 || r.H() > 44 {
+		return false
+	}
+	cx, cy := r.Center()
+	var xs, ys []int
+	for _, l := range obs.Evidence("desktop.label") {
+		if !l.DetailBool("single") || l.Rect.W() > 34 || l.Rect.H() > 44 {
+			continue
+		}
+		lx, ly := l.Rect.Center()
+		if abs64(lx-cx) > 220 || abs64(ly-cy) > 220 {
+			continue
+		}
+		xs = append(xs, lx)
+		ys = append(ys, ly)
+	}
+	if len(xs) < 6 {
+		return false
+	}
+	sort.Ints(xs)
+	sort.Ints(ys)
+	cols, rows := 1, 1
+	for i := 1; i < len(xs); i++ {
+		if xs[i]-xs[i-1] > max(8, r.W()/2) {
+			cols++
+		}
+	}
+	for i := 1; i < len(ys); i++ {
+		if ys[i]-ys[i-1] > max(8, r.H()/2) {
+			rows++
+		}
+	}
+	return cols >= 2 && rows >= 2
+}
+
 func labelWhereDigitsAreExpectedIn(obs *Observation, r Rect, g *Graph) bool {
 	cx, cy := r.Center()
 	for _, e := range obs.Evidence("desktop.number-pad") {
 		if e.Conf >= 0.5 && e.Rect.ContainsPoint(cx, cy) {
 			return true
 		}
+	}
+	// A keypad without window-manager metadata: a grid of small single-glyph
+	// labels with several rows and columns is a number pad.
+	if inNumberGrid(obs, r) {
+		return true
 	}
 	var names []string
 	if g != nil {
@@ -3401,6 +3741,34 @@ func glyphConfidence(words [][]glyphItem) float64 {
 		return 0
 	}
 	return clamp(sum/float64(n), 0, 1)
+}
+
+// keyConceptForText is the calculator key concept a one-glyph reading names:
+// its digit or operation alias is the text itself.
+func keyConceptForText(g *Graph, text string) string {
+	if g == nil {
+		return ""
+	}
+	for _, c := range g.Concepts() {
+		if !strings.HasPrefix(c.ID, "desktop.button-digit-") && !strings.HasPrefix(c.ID, "desktop.button-op-") {
+			continue
+		}
+		for _, a := range c.Aliases {
+			if a == text {
+				return c.ID
+			}
+		}
+	}
+	return ""
+}
+
+func hasNameMatch(ms []NameMatch, cid string) bool {
+	for _, m := range ms {
+		if m.ConceptID == cid {
+			return true
+		}
+	}
+	return false
 }
 
 // symbolConceptFor is the glyph concept of a read text (the written "7",

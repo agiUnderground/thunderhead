@@ -10,7 +10,7 @@ import (
 
 // A real galculator frame: the text prober reads a window's content band by
 // band and finds the lone glyphs on its buttons (the digits), which the
-// letter reader then names the digit buttons by.
+// letter reader then reads and names as the digit keys.
 func TestTextProberFindsButtonGlyphs(t *testing.T) {
 	f, err := os.Open("testdata/galculator.png")
 	if err != nil {
@@ -31,21 +31,25 @@ func TestTextProberFindsButtonGlyphs(t *testing.T) {
 	if err := s.ensureEvidence(ctx, obs, CWindow, 0); err != nil {
 		t.Fatal(err)
 	}
-	// The "4" button's glyph lies around (826..834, 668..677) on this frame.
+	if err := s.ensureProber(ctx, obs, "pixel.letters", "desktop.label", "desktop.label"); err != nil {
+		t.Fatal(err)
+	}
+	// The "4" button's glyph lies around (826..834, 628..638) on this frame.
 	var four *Evidence
 	for _, l := range obs.Evidence("desktop.label") {
-		if l.Rect.X0 >= 800 && l.Rect.X1 <= 860 && l.Rect.Y0 >= 655 && l.Rect.Y1 <= 690 {
+		if l.Rect.X0 >= 800 && l.Rect.X1 <= 860 && l.Rect.Y0 >= 620 && l.Rect.Y1 <= 650 {
 			four = l
 		}
 	}
 	if four == nil {
 		t.Fatalf("no label on the 4 button; labels: %v", rectsOf(obs.Evidence("desktop.label")))
 	}
-	_ = four
-	// Known limit (2026-12-24): the letter reader reads this font's "4" as
-	// "i"/"x" at 10 px — the button is found, its digit is not read surely
-	// enough to name it; see the reference-table work (fonts other than the
-	// engine's own mono font) for the fix.
+	if got := four.DetailString("text"); got != "4" {
+		t.Fatalf("4 button reads %q", got)
+	}
+	if !four.DetailBool("named") {
+		t.Fatalf("4 button not named")
+	}
 }
 
 func rectsOf(evs []*Evidence) []Rect {
