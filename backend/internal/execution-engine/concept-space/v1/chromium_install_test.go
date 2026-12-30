@@ -8,10 +8,11 @@ import (
 	"testing"
 )
 
-// Chromium's install ways depend on the distribution family: Ubuntu's
-// chromium-browser package is only a snap wrapper (no browser at all in a
-// container), so the Debian family installs the official Google Chrome .deb;
-// Fedora, Arch and openSUSE install their own real chromium package.
+// Chromium's install ways depend on the distribution family and install the
+// real Chromium browser (never Google Chrome, never Ubuntu's chromium-browser
+// snap wrapper): the official Chromium build (Chrome for Testing, a zip of
+// Google's own Chromium) on the Debian family, the real chromium package on
+// Fedora, Arch and openSUSE.
 func TestChromiumInstallWaysPerDistro(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // nothing installed on this machine
 	forgetCommandWorks()
@@ -20,55 +21,130 @@ func TestChromiumInstallWaysPerDistro(t *testing.T) {
 	s := newTestSpace(t)
 	r := NewRunner(RunnerDeps{Space: s})
 	res := &Resolution{ConceptID: "app.chromium", ActOn: "app.chromium", ActionID: "act.install", ConceptName: "Chromium"}
-	waysFor := func(fam string) []string {
+	waysFor := func(target, fam string) []string {
 		hostDistroFamily = func() string { return fam }
-		ways, _ := r.installWays("app.chromium", res)
+		rs := *res
+		rs.ConceptID, rs.ActOn = target, target
+		ways, _ := r.installWays(target, &rs)
 		return ways
 	}
 
-	// Debian / Ubuntu: the official Google Chrome build (.deb), never the
+	// Ubuntu: the official Chromium build (chromium-browser-snapshots) with
+	// its runtime libraries — never Google Chrome and never the
 	// chromium-browser snap wrapper.
-	deb := waysFor("distro.debian")
-	if len(deb) == 0 {
-		t.Fatal("no install way on the Debian family")
+	ubu := waysFor("app.chromium", "distro.ubuntu")
+	if len(ubu) == 0 {
+		t.Fatal("no chromium install way on Ubuntu")
 	}
-	if !strings.Contains(deb[0], "dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb") {
-		t.Fatalf("debian/ubuntu first install way = %q, want the official Google Chrome .deb", deb[0])
+	if !strings.Contains(ubu[0], "chromium-browser-snapshots") || !strings.Contains(ubu[0], "chrome-linux.zip") {
+		t.Fatalf("ubuntu first install way = %q, want the official Chromium build (chromium-browser-snapshots)", ubu[0])
 	}
-	for _, w := range deb {
-		if strings.Contains(w, "chromium-browser") {
+	if !strings.Contains(ubu[0], "libnss3") || !strings.Contains(ubu[0], "libgbm1") {
+		t.Fatalf("ubuntu chromium install = %q, want the Chromium runtime libraries installed", ubu[0])
+	}
+	for _, w := range ubu {
+		if strings.Contains(w, "chromium-browser") && !strings.Contains(w, "chromium-browser-snapshots") {
 			t.Fatalf("the snap wrapper way must not be offered: %q", w)
 		}
+		if strings.Contains(w, "dl.google.com/linux/direct/google-chrome") {
+			t.Fatalf("Google Chrome must not be installed for a Chromium request: %q", w)
+		}
 		if strings.Contains(w, "dnf") || strings.Contains(w, "pacman") || strings.Contains(w, "zypper") {
-			t.Fatalf("another family's way is listed on Debian: %q", w)
+			t.Fatalf("another family's way is listed on Ubuntu: %q", w)
+		}
+	}
+	// Debian: the real distribution chromium package (not the Chrome build).
+	deb := waysFor("app.chromium", "distro.debian")
+	if len(deb) == 0 || !strings.Contains(deb[0], "install -y --no-install-recommends chromium") {
+		t.Fatalf("debian first install way = %v, want the real chromium package", deb)
+	}
+	for _, w := range deb {
+		if strings.Contains(w, "google-chrome") || strings.Contains(w, "chromium-browser-snapshots") {
+			t.Fatalf("Debian installs its own chromium package, got: %q", w)
 		}
 	}
 	// Fedora: dnf's real chromium package.
-	fed := waysFor("distro.fedora")
+	fed := waysFor("app.chromium", "distro.fedora")
 	if len(fed) == 0 || !strings.Contains(fed[0], "install -y chromium") || strings.Contains(fed[0], "google-chrome") {
 		t.Fatalf("fedora install ways = %v, want the chromium package first", fed)
 	}
 	// Arch: pacman -S --noconfirm chromium.
-	arch := waysFor("distro.arch")
+	arch := waysFor("app.chromium", "distro.arch")
 	if len(arch) == 0 || !strings.Contains(arch[0], "-S --noconfirm chromium") {
 		t.Fatalf("arch install ways = %v", arch)
 	}
 	// openSUSE: zypper's real chromium package.
-	suse := waysFor("distro.opensuse")
+	suse := waysFor("app.chromium", "distro.opensuse")
 	if len(suse) == 0 || !strings.Contains(suse[0], "install -y chromium") || !strings.Contains(suse[0], "non-interactive") {
 		t.Fatalf("opensuse install ways = %v", suse)
 	}
-	// An unknown distribution still gets the official build (nothing is
-	// skipped when the family cannot be told).
-	unk := waysFor("")
+	// An unknown distribution still gets the official Chromium build.
+	unk := waysFor("app.chromium", "")
 	found := false
 	for _, w := range unk {
-		if strings.Contains(w, "google-chrome-stable_current_amd64.deb") {
+		if strings.Contains(w, "chromium-browser-snapshots") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("unknown distro install ways = %v, want the official .deb kept", unk)
+		t.Fatalf("unknown distro install ways = %v, want the official Chromium build kept", unk)
+	}
+	// /etc/os-release names the family (Ubuntu has its own, within Debian).
+	for _, c := range []struct{ osRelease, want string }{
+		{"ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME=\"Ubuntu 26.04 LTS\"\n", "distro.ubuntu"},
+		{"ID=linuxmint\nID_LIKE=ubuntu debian\n", "distro.ubuntu"},
+		{"ID=debian\nVERSION_ID=\"12\"\n", "distro.debian"},
+		{"ID=fedora\n", "distro.fedora"},
+		{"ID=arch\nID_LIKE=arch\n", "distro.arch"},
+		{"ID=opensuse-tumbleweed\nID_LIKE=opensuse suse\n", "distro.opensuse"},
+		{"ID=alpine\n", ""},
+	} {
+		if got := distroFamilyFromOSRelease(c.osRelease); got != c.want {
+			t.Errorf("distroFamilyFromOSRelease(%q) = %q, want %q", c.osRelease, got, c.want)
+		}
+	}
+}
+
+// Google Chrome is its own browser: its install ways install Chrome (the
+// official .deb on the Debian family, the official .rpm on Fedora/openSUSE)
+// and only a request that names Chrome gets them.
+func TestChromeInstallWaysPerDistro(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	forgetCommandWorks()
+	old := hostDistroFamily
+	defer func() { hostDistroFamily = old }()
+	s := newTestSpace(t)
+	r := NewRunner(RunnerDeps{Space: s})
+	waysFor := func(fam string) []string {
+		hostDistroFamily = func() string { return fam }
+		rs := &Resolution{ConceptID: "app.google-chrome", ActOn: "app.google-chrome", ActionID: "act.install", ConceptName: "Google Chrome"}
+		ways, _ := r.installWays("app.google-chrome", rs)
+		return ways
+	}
+	deb := waysFor("distro.debian")
+	if len(deb) == 0 || !strings.Contains(deb[0], "dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb") {
+		t.Fatalf("debian chrome install ways = %v, want the official Google Chrome .deb", deb)
+	}
+	// Ubuntu is Debian-family: the official Chrome .deb applies there too.
+	ubu := waysFor("distro.ubuntu")
+	if len(ubu) == 0 || !strings.Contains(ubu[0], "dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb") {
+		t.Fatalf("ubuntu chrome install ways = %v, want the official Google Chrome .deb", ubu)
+	}
+	fed := waysFor("distro.fedora")
+	if len(fed) == 0 || !strings.Contains(fed[0], "google-chrome-stable_current_x86_64.rpm") {
+		t.Fatalf("fedora chrome install ways = %v, want the official Google Chrome .rpm", fed)
+	}
+	// The requests name the browser that is meant.
+	g := SeedGraph()
+	for _, c := range []struct{ req, want string }{
+		{"install chromium", "app.chromium"}, {"open chromium", "app.chromium"},
+		{"install chrome", "app.google-chrome"}, {"open chrome", "app.google-chrome"},
+		{"install google chrome", "app.google-chrome"}, {"open google chrome", "app.google-chrome"},
+	} {
+		res := ResolveLocal(g, c.req)
+		if res == nil || res.ConceptID != c.want {
+			t.Fatalf("%q = %+v, want %s", c.req, res, c.want)
+		}
 	}
 }
 
@@ -166,15 +242,44 @@ func TestChromiumPrivacyPolicies(t *testing.T) {
 	if !strings.Contains(chromiumPrivacyCmd, "/etc/chromium/policies/managed") || !strings.Contains(chromiumPrivacyCmd, "/etc/opt/chrome/policies/managed") {
 		t.Fatalf("chromium privacy command = %q, want both policy directories", chromiumPrivacyCmd)
 	}
-	// The graph carries the policy way for app.chromium, run by protectPrivacy.
+	// The graph carries the policy way for both Chromium and Google Chrome,
+	// run by protectPrivacy (the command writes /etc/chromium and
+	// /etc/opt/chrome, which Chrome reads).
 	g := SeedGraph()
-	found := false
-	for _, e := range g.Out("app.chromium", RelDoneBy) {
-		if e.MetaString("action") == "act.protect-privacy" && e.MetaString("content") == chromiumPrivacyPolicies && e.MetaString("cmd") == chromiumPrivacyCmd {
-			found = true
+	for _, target := range []string{"app.chromium", "app.google-chrome"} {
+		found := false
+		for _, e := range g.Out(target, RelDoneBy) {
+			if e.MetaString("action") == "act.protect-privacy" && e.MetaString("content") == chromiumPrivacyPolicies && e.MetaString("cmd") == chromiumPrivacyCmd {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s has no act.protect-privacy way carrying the hardened policy", target)
 		}
 	}
-	if !found {
-		t.Fatal("app.chromium has no act.protect-privacy way carrying the hardened policy")
+}
+
+// Running as root (a container) a Chromium/Chrome browser needs --no-sandbox
+// to start at all; the launch command adds it only then, and only for the
+// Chromium-family browsers.
+func TestRootBrowserLaunchAddsNoSandbox(t *testing.T) {
+	old := runningAsRoot
+	defer func() { runningAsRoot = old }()
+	runningAsRoot = func() bool { return false }
+	if got := rootBrowserFlags("chromium"); got != "chromium" {
+		t.Fatalf("not root: %q, want the plain command", got)
+	}
+	runningAsRoot = func() bool { return true }
+	for _, c := range []struct{ in, want string }{
+		{"chromium", "chromium --no-sandbox"},
+		{"google-chrome", "google-chrome --no-sandbox"},
+		{"chromium --incognito", "chromium --incognito --no-sandbox"},
+		{"chromium --no-sandbox", "chromium --no-sandbox"},
+		{"firefox", "firefox"},
+		{"nautilus", "nautilus"},
+	} {
+		if got := rootBrowserFlags(c.in); got != c.want {
+			t.Errorf("rootBrowserFlags(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

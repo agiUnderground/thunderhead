@@ -212,6 +212,8 @@ func seedPrivacy(g *Graph) {
 	e("app.firefox", "ai.features", RelCollects, 0.9, map[string]any{"note": "the built-in assistant / chatbot"})
 	e("app.chromium", "telemetry", RelCollects, 0.95, map[string]any{"note": "usage data, crash reports and metrics"})
 	e("app.chromium", "ai.features", RelCollects, 0.85, map[string]any{"note": "the built-in generative features"})
+	e("app.google-chrome", "telemetry", RelCollects, 0.95, map[string]any{"note": "usage data, crash reports and metrics"})
+	e("app.google-chrome", "ai.features", RelCollects, 0.85, map[string]any{"note": "the built-in generative features"})
 
 	// What the engine values in a browser beyond silence: a search engine
 	// that does not track the person — DuckDuckGo, not the ad-funded default.
@@ -220,11 +222,18 @@ func seedPrivacy(g *Graph) {
 	e("engine", "search.duckduckgo", RelValues, 0.9, map[string]any{"note": "the engine prefers a search engine that does not profile the person"})
 	e("app.firefox", "search.duckduckgo", RelUses, 0.9, map[string]any{"note": "its default search engine"})
 	e("app.chromium", "search.duckduckgo", RelUses, 0.9, map[string]any{"note": "its default search engine"})
+	e("app.google-chrome", "search.duckduckgo", RelUses, 0.9, map[string]any{"note": "its default search engine"})
 	e("app.chromium", "command", RelDoneBy, 0.9, map[string]any{
 		"action":  "act.protect-privacy",
 		"cmd":     chromiumPrivacyCmd,
 		"content": chromiumPrivacyPolicies,
 		"note":    "write Chromium's policy file: telemetry, sign-in, sync, Privacy Sandbox, generative AI, network prediction and new-tab suggestions off, DuckDuckGo the default search engine, and restore the last session on startup",
+	})
+	e("app.google-chrome", "command", RelDoneBy, 0.9, map[string]any{
+		"action":  "act.protect-privacy",
+		"cmd":     chromiumPrivacyCmd,
+		"content": chromiumPrivacyPolicies,
+		"note":    "write Chrome's policy file (/etc/opt/chrome/policies/managed): telemetry, sign-in, sync, Privacy Sandbox, generative AI, network prediction and new-tab suggestions off, DuckDuckGo the default search engine, and restore the last session on startup",
 	})
 	e("app.firefox", "command", RelDoneBy, 0.9, map[string]any{
 		"action":  "act.protect-privacy",

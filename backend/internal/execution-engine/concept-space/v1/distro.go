@@ -18,8 +18,15 @@ func detectDistroFamily() string {
 	if err != nil {
 		return ""
 	}
+	return distroFamilyFromOSRelease(string(raw))
+}
+
+// distroFamilyFromOSRelease names the distribution family from the contents of
+// /etc/os-release: Ubuntu (and its derivatives) is its own family within the
+// Debian family, since its chromium-browser is only a snap wrapper.
+func distroFamilyFromOSRelease(raw string) string {
 	id, like := "", ""
-	for _, line := range strings.Split(string(raw), "\n") {
+	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(line, "ID="):
@@ -30,7 +37,9 @@ func detectDistroFamily() string {
 	}
 	hay := id + " " + like
 	switch {
-	case strings.Contains(hay, "ubuntu"), strings.Contains(hay, "debian"), strings.Contains(hay, "mint"), strings.Contains(hay, "kali"):
+	case strings.Contains(hay, "ubuntu"), strings.Contains(hay, "mint"), strings.Contains(hay, "pop"), strings.Contains(hay, "elementary"):
+		return "distro.ubuntu"
+	case strings.Contains(hay, "debian"), strings.Contains(hay, "kali"):
 		return "distro.debian"
 	case strings.Contains(hay, "fedora"), strings.Contains(hay, "rhel"), strings.Contains(hay, "centos"), strings.Contains(hay, "rocky"), strings.Contains(hay, "almalinux"):
 		return "distro.fedora"

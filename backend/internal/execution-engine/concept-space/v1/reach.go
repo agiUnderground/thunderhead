@@ -417,8 +417,11 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 				case strings.HasPrefix(req, "distro."):
 					// A distribution-family command (Ubuntu's chromium is a
 					// snap stub, Fedora's is a package…): used only on that
-					// family. An unknown distribution does not skip it.
-					if fam := hostDistroFamily(); fam == "" || fam == req {
+					// family (Ubuntu is a Debian-family distribution, so a
+					// distro.debian way applies there too). An unknown
+					// distribution does not skip it.
+					fam := hostDistroFamily()
+					if fam == "" || fam == req || r.s.graph.IsA(fam, req) {
 						c.deMatch = 2
 					} else {
 						c.deMatch = 0
@@ -505,9 +508,28 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 		if anyInstalled && !c.installed {
 			continue
 		}
-		out = append(out, c.cmd)
+		out = append(out, rootBrowserFlags(c.cmd))
 	}
 	return out
+}
+
+// runningAsRoot reports whether the engine runs as root (a container): a
+// Chromium-based browser refuses to start as root without --no-sandbox.
+var runningAsRoot = func() bool { return os.Geteuid() == 0 }
+
+// rootBrowserFlags adds --no-sandbox to a Chromium/Chrome launch command when
+// running as root: without it the browser exits at once ("Running as root
+// without --no-sandbox is not supported") and no window can open.
+func rootBrowserFlags(cmd string) string {
+	if !runningAsRoot() || strings.Contains(cmd, "--no-sandbox") {
+		return cmd
+	}
+	bin := filepath.Base(commandBinary(cmd))
+	switch bin {
+	case "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser":
+		return cmd + " --no-sandbox"
+	}
+	return cmd
 }
 
 // fillCommand substitutes what the request names into a command line: the

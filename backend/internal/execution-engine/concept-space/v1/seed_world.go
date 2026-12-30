@@ -260,7 +260,8 @@ func seedTheWorld(g *Graph) {
 
 	// ---- Programs --------------------------------------------------------------
 	programs := []struct{ id, name, alias, shown string }{
-		{"app.firefox", "Firefox", "firefox,mozilla", "web-page"}, {"app.chromium", "Chromium", "chromium,chrome,google chrome,brave,edge,vivaldi,opera", "web-page"},
+		{"app.firefox", "Firefox", "firefox,mozilla", "web-page"}, {"app.chromium", "Chromium", "chromium,chromium browser,chromium-browser,brave,edge,vivaldi,opera", "web-page"},
+		{"app.google-chrome", "Google Chrome", "chrome,google chrome,google-chrome", "web-page"},
 		{"app.epiphany", "GNOME Web", "epiphany,gnome web", "web-page"}, {"app.falkon", "Falkon", "falkon,konqueror", "web-page"},
 		{"app.konsole", "Konsole", "konsole", "command"}, {"app.gnome-terminal", "GNOME Terminal", "gnome terminal,gnome-terminal", "command"},
 		{"app.xfce4-terminal", "Xfce Terminal", "xfce terminal,xfce4-terminal", "command"}, {"app.xterm", "xterm", "xterm", "command"},
@@ -311,7 +312,8 @@ func seedTheWorld(g *Graph) {
 		req string
 	}{
 		"app.firefox":             {{"firefox", 0.7, ""}, {"firefox-esr", 0.4, ""}},
-		"app.chromium":            {{"chromium", 0.6, ""}, {"chromium-browser", 0.5, ""}, {"google-chrome", 0.5, ""}, {"brave-browser", 0.2, ""}},
+		"app.chromium":            {{"chromium", 0.6, ""}, {"chromium-browser", 0.5, ""}, {"brave-browser", 0.2, ""}},
+		"app.google-chrome":       {{"google-chrome", 0.7, ""}, {"google-chrome-stable", 0.5, ""}},
 		"app.konsole":             {{"konsole", 0.8, "kde"}},
 		"app.gnome-terminal":      {{"gnome-terminal", 0.8, "gnome"}},
 		"app.dolphin":             {{"dolphin", 0.8, "kde"}},
@@ -384,18 +386,31 @@ func seedTheWorld(g *Graph) {
 
 	// Chromium is not distributed the same way on every distribution:
 	// Ubuntu's chromium-browser is only a snap wrapper that cannot run
-	// without snapd (a container has none). On the Debian family the real
-	// browser is the official Google Chrome build (a .deb published by
-	// Google, installed with its dependencies, /usr/bin/google-chrome on
-	// PATH); Fedora, Arch and openSUSE package their own real chromium.
+	// without snapd (a container has none) and Ubuntu has no real chromium
+	// package. On Ubuntu the real Chromium is the Chromium project's own
+	// continuous Linux build (chromium-browser-snapshots, unpacked into /opt
+	// and linked as `chromium`); Debian, Fedora, Arch and openSUSE package
+	// their own real chromium. Chrome is a different browser
+	// (app.google-chrome), installed only when the request names Chrome.
 	const chromeDeb = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
-	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{
+	const chromeRPM = "https://dl.google.com/linux/direct/google-chrome-stable_current_x86_64.rpm"
+	const chromiumSnapshots = "https://storage.googleapis.com/chromium-browser-snapshots/Linux_x64"
+	e("app.chromium", "command", RelDoneBy, 0.24, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.ubuntu",
+		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends ca-certificates curl unzip " +
+			"libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 " +
+			"libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libx11-xcb1 libxcb-dri3-0 libvulkan1 fonts-liberation && " +
+			"r=$(curl -fsSL " + chromiumSnapshots + "/LAST_CHANGE | tail -c 20 | tr -dc 0-9) && " +
+			"curl -fsSL -o /tmp/c.zip " + chromiumSnapshots + "/$r/chrome-linux.zip && rm -rf /opt/chromium && mkdir -p /opt/chromium && " +
+			"unzip -q -o /tmp/c.zip -d /opt/chromium && ln -sf /opt/chromium/chrome-linux/chrome /usr/local/bin/chromium && rm -f /tmp/c.zip",
+		"note": "the official Chromium build (chromium-browser-snapshots, the Chromium project's own continuous Linux build): Ubuntu's chromium-browser is only a snap wrapper, this installs Chromium's runtime libraries, downloads the official Chromium zip, unpacks it into /opt/chromium and links `chromium` into PATH",
+	})
+	e("app.chromium", "command", RelDoneBy, 0.18, map[string]any{
 		"action":   "act.install",
 		"requires": "distro.debian",
-		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends ca-certificates curl && " +
-			"curl -fsSL -o /tmp/g.deb " + chromeDeb + " && " +
-			"DEBIAN_FRONTEND=noninteractive {installer} install -y /tmp/g.deb && rm -f /tmp/g.deb",
-		"note": "the official Google Chrome .deb: Ubuntu's chromium-browser package is only a snap wrapper, this installs the real browser (with its dependencies) and /usr/bin/google-chrome on PATH",
+		"cmd":      "{installer} install -y --no-install-recommends chromium",
+		"note":     "the distribution's chromium package (a real package on Debian; on Ubuntu this name is the chromium-browser snap wrapper, which installs nothing and is skipped)",
 	})
 	e("app.chromium", "command", RelDoneBy, 0.20, map[string]any{
 		"action":   "act.install",
@@ -414,6 +429,29 @@ func seedTheWorld(g *Graph) {
 		"requires": "distro.opensuse",
 		"cmd":      "{installer} --non-interactive install -y chromium",
 		"note":     "openSUSE's chromium package is the real browser",
+	})
+
+	// Google Chrome: its own browser, installed only when Chrome is asked
+	// for — the official .deb (Debian family) or .rpm (Fedora / openSUSE).
+	e("app.google-chrome", "command", RelDoneBy, 0.22, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.debian",
+		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends ca-certificates curl && " +
+			"curl -fsSL -o /tmp/g.deb " + chromeDeb + " && " +
+			"DEBIAN_FRONTEND=noninteractive {installer} install -y /tmp/g.deb && rm -f /tmp/g.deb",
+		"note": "the official Google Chrome .deb: installed with its dependencies, /usr/bin/google-chrome on PATH",
+	})
+	e("app.google-chrome", "command", RelDoneBy, 0.22, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.fedora",
+		"cmd":      "{installer} install -y " + chromeRPM,
+		"note":     "the official Google Chrome .rpm",
+	})
+	e("app.google-chrome", "command", RelDoneBy, 0.22, map[string]any{
+		"action":   "act.install",
+		"requires": "distro.opensuse",
+		"cmd":      "{installer} --non-interactive install -y " + chromeRPM,
+		"note":     "the official Google Chrome .rpm",
 	})
 
 	// ---- Files and formats -----------------------------------------------------
@@ -949,7 +987,8 @@ func seedTheWorld(g *Graph) {
 	e("act.install", "tool.snap", RelMeans, 0.5, nil)
 	e("act.install", "tool.flatpak", RelMeans, 0.5, nil)
 	group("linux", KindEnv, []thing{
-		{"distro.debian", "Debian", "debian,ubuntu,linux mint,mint,debian family", "the Debian family of distributions", ""},
+		{"distro.debian", "Debian", "debian,debian family", "the Debian family of distributions", ""},
+		{"distro.ubuntu", "Ubuntu", "ubuntu,linux mint,mint,pop os,pop!,elementary os", "Ubuntu and its derivatives", ""},
 		{"distro.fedora", "Fedora", "fedora,red hat,rhel,centos,rocky,almalinux", "the Fedora/Red Hat family", ""},
 		{"distro.arch", "Arch Linux", "arch,arch linux,manjaro,endeavouros", "the Arch family", ""},
 		{"distro.opensuse", "openSUSE", "opensuse,suse", "openSUSE", ""},
@@ -959,4 +998,6 @@ func seedTheWorld(g *Graph) {
 		e(id, "distro", RelIsA, 0.95, nil)
 		e(id, "linux", RelIsA, 0.95, nil)
 	}
+	// Ubuntu is a Debian-family distribution.
+	e("distro.ubuntu", "distro.debian", RelIsA, 0.95, nil)
 }

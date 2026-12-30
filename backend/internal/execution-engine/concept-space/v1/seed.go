@@ -345,6 +345,7 @@ func SeedGraph() *Graph {
 		// firefox") resolves to it — more specific than the job — while a
 		// request naming the job ("open a browser") stays the job.
 		{"app.firefox", "desktop.web-browser"}, {"app.chromium", "desktop.web-browser"},
+		{"app.google-chrome", "desktop.web-browser"},
 		{"app.epiphany", "desktop.web-browser"}, {"app.falkon", "desktop.web-browser"},
 	} {
 		if a, ok := g.Get(pair[0]); ok {

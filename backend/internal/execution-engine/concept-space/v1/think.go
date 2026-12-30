@@ -2343,10 +2343,17 @@ func snapStubPackage(pkg string) bool {
 		return false
 	}
 	out, err := exec.Command("apt-cache", "show", pkg).Output()
-	if err != nil || len(out) == 0 {
+	if err == nil && len(out) > 0 {
+		return aptShowIsSnapStub(string(out))
+	}
+	// The package name may be provided by a snap wrapper under another name
+	// (Ubuntu: "chromium" is provided by chromium-browser, the snap stub):
+	// the candidate policy names that package.
+	pol, perr := exec.Command("apt-cache", "policy", pkg).Output()
+	if perr != nil || len(pol) == 0 {
 		return false
 	}
-	return aptShowIsSnapStub(string(out))
+	return strings.Contains(strings.ToLower(string(pol)), "snap")
 }
 
 // aptShowIsSnapStub reads `apt-cache show` output for a package and reports
