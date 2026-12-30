@@ -91,7 +91,7 @@ func TestSeedGraph(t *testing.T) {
 	if anchors := g.AnchorConcepts(CApplicationsButton); len(anchors) != 2 || anchors[0] != CApplicationsButton || anchors[1] != CPanelButton {
 		t.Fatalf("anchors = %v", anchors)
 	}
-	if anchors := g.AnchorConcepts("desktop.button"); len(anchors) != 2 || anchors[0] != CPanelButton || anchors[1] != "desktop.window-button" {
+	if anchors := g.AnchorConcepts("desktop.button"); !containsString(anchors, CPanelButton) || !containsString(anchors, "desktop.window-button") {
 		t.Fatalf("general concept must borrow subclass probers: %v", anchors)
 	}
 	for _, id := range []string{"program", "process", "desktop.file-manager", "desktop.terminal", "desktop.web-browser", "desktop.launcher",

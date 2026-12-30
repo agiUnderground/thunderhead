@@ -832,7 +832,12 @@ func (s *Space) OverlayImageOn(base image.Image, withPixels bool) (*image.RGBA, 
 			drawOutline(dst, Rect{X0: r.X0 - i, Y0: r.Y0 - i, X1: r.X1 + i, Y1: r.Y1 + i}, it.color)
 		}
 	}
-	if len(items) == 0 {
+	// The text the engine read off the screen (the letter reader): shown
+	// apart from the concept labels, in one pack of its own. Light frames
+	// (verification polls) read no text, so the last reading stands in for
+	// them.
+	texts := s.recognizedTextsOn(obs)
+	if len(items) == 0 && len(texts) == 0 {
 		return dst, nil
 	}
 	// The bareness map: cells of the frame (24 px) that are bare desktop and
@@ -1050,6 +1055,56 @@ func (s *Space) OverlayImageOn(base image.Image, withPixels bool) (*image.RGBA, 
 			}
 			remaining = remaining[chosen.n:]
 		}
+	}
+	// The recognized-text pack: one bordered box of rows — the words read
+	// from the pixels and how sure the reader was — on a quiet spot of the
+	// screen of its own, never over what it describes.
+	if len(texts) > 0 {
+		packColor := proberColor("pixel.letters")
+		head := fmt.Sprintf("recognized text (%d)", len(texts))
+		lines := make([]string, 0, len(texts))
+		for _, t := range texts {
+			label := t.text
+			if runes := []rune(label); len(runes) > 64 {
+				label = string(runes[:63]) + "…"
+			}
+			if t.conf > 0 {
+				label += fmt.Sprintf("  %.2f", t.conf)
+			}
+			lines = append(lines, label)
+		}
+		maxW, _ := measure(head)
+		for _, l := range lines {
+			if lw, _ := measure(l); lw > maxW {
+				maxW = lw
+			}
+		}
+		rows := len(lines) + 1
+		cols := (maxW + 8 + cs - 1) / cs
+		// A quiet block for the pack, nearest the bottom-right corner (out of
+		// the way of the desktop's own things) — the same bare cells the
+		// label stacks use, after they took theirs.
+		ringTolerated = ringTolerated[:0]
+		bx, by, fits := 0, 0, false
+		bestD := 0.0
+		for sx := 0; sx+cols <= gw; sx++ {
+			for sy := 1; sy+rows <= gh-1; sy++ {
+				if !cellsFree(sx-1, sy-1, sx+cols+1, sy+rows+1) {
+					continue
+				}
+				cx, cy := sx*cs+cols*cs/2, sy*cs+rows*lh/2
+				d := math.Hypot(float64(w-cx), float64(h-cy))
+				if !fits || d < bestD {
+					bx, by, fits, bestD = sx, sy, true, d
+				}
+			}
+		}
+		packBox := Rect{X0: 8, Y0: 8, X1: min(w-8, 8+maxW+8), Y1: min(h-8, 8+rows*lh+8)}
+		if fits {
+			take(bx-1, by-1, bx+cols+1, by+rows+1)
+			packBox = Rect{X0: bx * cs, Y0: by * cs, X1: min(w-4, bx*cs+maxW+8), Y1: min(h-4, by*cs+rows*lh+8)}
+		}
+		drawTextPack(dst, packBox, head, lines, packColor)
 	}
 	if withPixels {
 		obs.readMu.Lock()
@@ -1404,4 +1459,87 @@ type ann struct {
 	label    string
 	toX, toY int
 	color    color.RGBA
+}
+
+// recognizedTextsOn returns the text read on the observation, or — when the
+// frame is a light one that read no text — the last reading in the ring.
+func (s *Space) recognizedTextsOn(obs *Observation) []recognizedText {
+	if t := recognizedTexts(obs); len(t) > 0 {
+		return t
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := len(s.frames) - 1; i >= 0 && i >= len(s.frames)-5; i-- {
+		if t := recognizedTexts(s.frames[i]); len(t) > 0 {
+			return t
+		}
+	}
+	return nil
+}
+
+// recognizedText is one line of text the engine read from the pixels.
+type recognizedText struct {
+	text string
+	conf float64
+	rect Rect
+}
+
+// recognizedTexts lists what the letter reader read on the frame: every
+// label whose reading is known (its words), in reading order. A lone glyph
+// (a key's digit, a stray mark) is not a line of text and is left out; the
+// same box is listed once.
+func recognizedTexts(obs *Observation) []recognizedText {
+	if obs == nil {
+		return nil
+	}
+	var out []recognizedText
+	seen := map[Rect]bool{}
+	// The labels the letter reader read: the text prober's label boxes, each
+	// carrying its reading ("text") and how sure the reading was ("textConf").
+	for _, ev := range obs.Evidence("desktop.label") {
+		if ev == nil || ev.Details == nil {
+			continue
+		}
+		text := strings.TrimSpace(ev.DetailString("text"))
+		if text == "" || ev.DetailBool("single") {
+			continue
+		}
+		if seen[ev.Rect] {
+			continue
+		}
+		seen[ev.Rect] = true
+		out = append(out, recognizedText{text: text, conf: ev.DetailFloat("textConf"), rect: ev.Rect})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].rect.Y0 != out[j].rect.Y0 {
+			return out[i].rect.Y0 < out[j].rect.Y0
+		}
+		return out[i].rect.X0 < out[j].rect.X0
+	})
+	return out
+}
+
+// drawTextPack draws the pack of recognized text: a bordered box with a
+// heading and one row per reading (the words, and how sure the reader was).
+func drawTextPack(img *image.RGBA, r Rect, head string, lines []string, c color.RGBA) Rect {
+	face := basicfont.Face7x13
+	b := img.Bounds()
+	box := Rect{X0: max(0, r.X0), Y0: max(0, r.Y0), X1: min(b.Dx(), r.X1), Y1: min(b.Dy(), r.Y1)}
+	if box.X1 <= box.X0 || box.Y1 <= box.Y0 {
+		return box
+	}
+	draw.Draw(img, image.Rect(box.X0, box.Y0, box.X1, box.Y1), image.NewUniform(color.RGBA{0, 0, 0, 0xb8}), image.Point{}, draw.Over)
+	drawOutline(img, box, c)
+	lh := face.Metrics().Height.Ceil() + 4
+	asc := face.Metrics().Ascent.Ceil()
+	d := font.Drawer{Dst: img, Face: face}
+	d.Src = image.NewUniform(c)
+	d.Dot = fixed.P(box.X0+4, box.Y0+4+asc)
+	d.DrawString(head)
+	d.Src = image.NewUniform(color.RGBA{0xff, 0xff, 0xff, 0xff})
+	for i, l := range lines {
+		d.Dot = fixed.P(box.X0+4, box.Y0+4+lh+i*lh+asc)
+		d.DrawString(l)
+	}
+	return box
 }

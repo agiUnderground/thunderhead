@@ -45,6 +45,7 @@ const (
 	TokPath   = "path"
 	TokQuoted = "quoted"
 	TokKey    = "key"
+	TokDomain = "domain" // a website address: kernel.org, https://example.com/path
 )
 
 // Semantic role names: what a part of a message is.
@@ -130,6 +131,7 @@ type SemanticRoles struct {
 	Key         string   `json:"key,omitempty"`
 	Location    string   `json:"location,omitempty"`
 	Destination string   `json:"destination,omitempty"`
+	Domain      string   `json:"domain,omitempty"` // a website address named by the message (kernel.org)
 	Attribute   string   `json:"attribute,omitempty"`
 	Value       string   `json:"value,omitempty"`
 	Source      string   `json:"source,omitempty"`
@@ -215,6 +217,16 @@ type SemElement struct {
 	Durable    bool    `json:"durable,omitempty"`
 }
 
+// SemanticContext is what a message is connected to besides its own words:
+// the thing that is open now and that the message continues in — an already
+// open browser for "go to kernel.org and download latest LTS kernel".
+type SemanticContext struct {
+	ConceptID   string `json:"conceptId,omitempty"`
+	ConceptName string `json:"conceptName,omitempty"`
+	OnScreen    bool   `json:"onScreen,omitempty"`
+	Note        string `json:"note,omitempty"`
+}
+
 // SemanticFrame is the semantic reading of a message: the kind of message it
 // is, the action and target each clause asks for, the roles its words play,
 // what it refers to, the goals, preferences, constraints and feedback it
@@ -232,6 +244,7 @@ type SemanticFrame struct {
 	Remember    *RememberMention    `json:"remember,omitempty"`
 	Feedback    *FeedbackMention    `json:"feedback,omitempty"`
 	Question    *Question           `json:"question,omitempty"`
+	Context     *SemanticContext    `json:"context,omitempty"`
 	Elements    []SemElement        `json:"elements,omitempty"`
 	Visual      *VisualHints        `json:"visual,omitempty"`
 	Negations   []string            `json:"negations,omitempty"`
@@ -518,6 +531,16 @@ func semTokens(g *Graph, text string) []SemToken {
 		}
 		literals = append(literals, span{s, e})
 		lits = append(lits, litToken{SemToken{Text: text[s:e], Start: s, End: e, Kind: TokPath}})
+	}
+	// A website address ("kernel.org", "https://example.com/x") is one token:
+	// the words its address is made of are not words of the sentence.
+	for _, loc := range reSiteDomain.FindAllStringIndex(text, -1) {
+		raw := text[loc[0]:loc[1]]
+		if _, _, ok := siteDomainIn(raw); !ok {
+			continue
+		}
+		literals = append(literals, span{loc[0], loc[1]})
+		lits = append(lits, litToken{SemToken{Text: raw, Start: loc[0], End: loc[1], Kind: TokDomain}})
 	}
 	inside := func(s, e int) bool {
 		for _, l := range literals {
@@ -1237,6 +1260,11 @@ func semanticRoles(g *Graph, text string, tokens []SemToken, res *Resolution) Se
 	} else if w := locationOf(Tokenize(text)); w != "" {
 		r.Location = w
 	}
+	if v, ok := params["domain"].(string); ok && v != "" {
+		r.Domain = v
+	} else if d, _, ok := siteDomainIn(text); ok {
+		r.Domain = d
+	}
 	if v, ok := params["property"].(string); ok {
 		r.Attribute = v
 	}
@@ -1796,4 +1824,78 @@ func literalPathIn(text string) string {
 		return strings.TrimRight(m[1], ".,;:!?")
 	}
 	return ""
+}
+
+// ---- Current context binding ---------------------------------------------------
+
+// frameWorksInBrowser reports whether a message works in a browser or on a
+// web page: it names a website address ("go to kernel.org") or resolves to a
+// web or browser concept (a page, a site, a tab, the browser itself).
+func frameWorksInBrowser(f *SemanticFrame) bool {
+	if f == nil {
+		return false
+	}
+	if f.Roles.Domain != "" {
+		return true
+	}
+	ids := []string{}
+	if f.Intent != nil {
+		ids = append(ids, f.Intent.ConceptID, f.Intent.ActOn)
+	}
+	for _, c := range f.Clauses {
+		if c.Intent != nil {
+			ids = append(ids, c.Intent.ConceptID, c.Intent.ActOn)
+		}
+	}
+	for _, id := range ids {
+		switch id {
+		case "web.site", "web.url", "web.page", "web-page", "desktop.web-browser", "browser.window", "browser.tab", "browser.viewport", "browser.url-bar", "desktop.address-bar":
+			return true
+		}
+		if strings.HasPrefix(id, "browser.") || strings.HasPrefix(id, "web.") {
+			return true
+		}
+	}
+	return false
+}
+
+// browserContextOpen reports whether a browser is open now: a browser window
+// in the window manager's list of the latest frame, identified on screen, or
+// remembered as present in working memory.
+func (r *Runner) browserContextOpen() bool {
+	if obs := r.s.LatestFrame(); obs != nil {
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && !w.Minimized && w.Width > 0 && r.windowNamesProgram(w, "desktop.web-browser") {
+				return true
+			}
+		}
+	}
+	if len(r.ep.OnScreen) > 0 {
+		return r.onScreen("desktop.web-browser")
+	}
+	return len(r.s.Memory().Present("desktop.web-browser", r.s.graph)) > 0
+}
+
+// bindSemanticContext connects a message that works in the browser to the
+// browser that is open now: the message is directly connected to the current
+// context (the open browser) — "go to kernel.org" with a browser open goes to
+// the site in that browser — instead of being read as if a browser had to be
+// started first.
+func (r *Runner) bindSemanticContext(f *SemanticFrame) {
+	if f == nil || f.Context != nil || !frameWorksInBrowser(f) {
+		return
+	}
+	if !r.browserContextOpen() {
+		return
+	}
+	name := "web browser"
+	if c, ok := r.s.graph.Get("desktop.web-browser"); ok && c.Name != "" {
+		name = c.Name
+	}
+	f.Context = &SemanticContext{
+		ConceptID:   "desktop.web-browser",
+		ConceptName: name,
+		OnScreen:    true,
+		Note:        "connected to the " + name + " open now: the request works in the current browser",
+	}
 }
