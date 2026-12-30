@@ -76,6 +76,21 @@ func (s *Space) NewEvaluator(obs *Observation) *Evaluator {
 // and the posterior combines the evidence. Hard requirements that are not
 // confirmed reject the instance.
 func (ev *Evaluator) Evaluate(ctx context.Context, conceptID string, maxAnchors int) []*Instance {
+	return ev.evaluate(ctx, conceptID, maxAnchors, false)
+}
+
+// EvaluateDirect recognizes instances of a concept from the evidence offered
+// for the concept itself only, never from the evidence of an ancestor. It is
+// used for programs: the generic "program" evidence the window manager
+// offers for every application window says only that the window belongs to
+// some program, so as an ancestor anchor it would let any program's window
+// pass as any program (a browser window as Thunar). A program is proposed by
+// its own evidence: its window's class/title, its label or its taught pattern.
+func (ev *Evaluator) EvaluateDirect(ctx context.Context, conceptID string, maxAnchors int) []*Instance {
+	return ev.evaluate(ctx, conceptID, maxAnchors, true)
+}
+
+func (ev *Evaluator) evaluate(ctx context.Context, conceptID string, maxAnchors int, directOnly bool) []*Instance {
 	g := ev.s.graph
 	c, ok := g.Get(conceptID)
 	if !ok {
@@ -93,8 +108,12 @@ func (ev *Evaluator) Evaluate(ctx context.Context, conceptID string, maxAnchors 
 		return nil
 	}
 	anchors = append(anchors, ev.obs.Evidence(conceptID)...)
-	if len(anchors) == 0 {
+	if len(anchors) == 0 && !directOnly {
 		for _, aid := range g.AnchorConcepts(conceptID) {
+			if aid == conceptID {
+				// Already looked at: its evidence is what was empty above.
+				continue
+			}
 			if err := ev.s.ensureEvidence(ctx, ev.obs, aid, 0); err != nil && ctx.Err() != nil {
 				return nil
 			}

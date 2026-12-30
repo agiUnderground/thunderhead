@@ -909,17 +909,18 @@ func (r *Runner) Run(ctx context.Context) error {
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, false, false)
 		}
-		// One window, unnamed ("close the window", "close window") or named
-		// by its program and place ("close the right terminal window"): the
-		// first window that fits, through the same path as "close all
-		// windows" (which finds windows where the generic instance path
-		// does not).
-		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
-			return r.closeWindows(ctx, res, 1, false, false)
-		}
 		// "close" with nothing named: everything there is to close.
 		if actOn == "display" || actOn == "desktop" {
 			return r.closeAll(ctx, res, false, false)
+		}
+		// A window ("close the window", "close the right terminal window")
+		// or a program ("close thunar", "close all thunar instances"): only
+		// the requested program's own windows — all of them when the request
+		// says "all"/"every", else one — through the window-closing path,
+		// which never targets another program's window and never opens the
+		// program to close it.
+		if n, ok := r.closeWindowCount(res, actOn); ok {
+			return r.closeWindows(ctx, res, n, false, false)
 		}
 	case "act.switch-workspace":
 		return r.switchWorkspace(ctx, res)
@@ -927,8 +928,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, true, false)
 		}
-		if actOn == CWindow || (r.s.graph.IsA(actOn, "program") && res.Params["part"] == CWindow) {
-			return r.closeWindows(ctx, res, 1, true, false)
+		if n, ok := r.closeWindowCount(res, actOn); ok {
+			return r.closeWindows(ctx, res, n, true, false)
 		}
 	case "act.close-all", "act.close-others":
 		return r.closeAll(ctx, res, false, res.ActionID == "act.close-others")
@@ -2087,8 +2088,8 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			}
 			return a.Posterior > b.Posterior
 		}
-		for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, conceptID, r.s.config.MaxAnchors) {
-			if !inst.Identified || r.wasFailed(inst.Rect) {
+		for _, inst := range r.programInstances(ctx, obs, conceptID, r.s.config.MaxAnchors) {
+			if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
 				continue
 			}
 			// An icon on the desktop is never inside a panel: what the
@@ -2260,13 +2261,13 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 		return nil
 	}
 	var best *Instance
-	cands := r.s.NewEvaluator(r.recogRef).Evaluate(ctx, conceptID, 12)
+	cands := r.programInstances(ctx, r.recogRef, conceptID, 12)
 	where := ""
 	if r.ep.Target != nil {
 		where, _ = r.ep.Target.Params["where"].(string)
 	}
 	for _, inst := range cands {
-		if !inst.Identified || r.wasFailed(inst.Rect) || (conceptID == CWindow && r.bogusWindow(r.recogRef, inst)) {
+		if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) || (conceptID == CWindow && r.bogusWindow(r.recogRef, inst)) {
 			continue
 		}
 		within := r.s.ExtentOn(ctx, r.recogRef, inst)
@@ -2528,6 +2529,14 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		// The way acts on a part of the target (e.g. the close button of a window).
 		within := r.s.ExtentOn(ctx, r.recogRef, inst)
 		within.Y0 = max(0, within.Y0-60) // the title bar is above the client area
+		if inst.Anchor != nil && inst.Anchor.ProberID == "x11.windows" {
+			// A window the window manager lists has exact geometry: its own
+			// parts lie on it or in its header band — never merge in the parts
+			// of another window that merely overlaps it (a browser behind a
+			// Thunar window would lend it its close button).
+			within = inst.Rect
+			within.Y0 = max(0, within.Y0-60)
+		}
 		sub = r.s.findInside(ctx, r.recogRef, tgt, within)
 		if sub == nil {
 			att.Outcome = "error"
@@ -4863,6 +4872,25 @@ func waitLabel(ms int) string {
 		parts = append(parts, fmt.Sprintf("%d s", sec))
 	}
 	return strings.Join(parts, " ")
+}
+
+// closeWindowCount reports whether an act.close / act.minimize request is
+// handled by the window-closing path (a window or one program's windows) and
+// how many: 0 means every window of the program ("close all thunar
+// instances", "close every thunar window", "minimize all firefox windows"),
+// 1 one ("close thunar", "close the terminal window"), n from "close N
+// windows". ok is false for actions that are not about a window or program.
+func (r *Runner) closeWindowCount(res *Resolution, actOn string) (int, bool) {
+	if actOn == CWindow {
+		return 1, true
+	}
+	if !r.s.graph.IsA(actOn, "program") {
+		return 0, false
+	}
+	if res != nil && wantsAllWindows(r.deps.Request) {
+		return 0, true
+	}
+	return 1, true
 }
 
 // removingGoal reports whether the goal takes something away (closing or

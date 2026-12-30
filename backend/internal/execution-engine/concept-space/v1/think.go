@@ -224,7 +224,9 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	timedOut := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
 	screen := obsRectSize(r)
 	where, _ := res.Params["where"].(string)
+	programID := r.closeProgramScope(res)
 	var report []string
+	var unclosed []x11Window
 	closed := 0
 	verb, verbFail := "closed", "be closed"
 	if minimize {
@@ -268,54 +270,37 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				return a.X0 < b.X0
 			})
 		}
-		if res.ConceptID != "desktop" && res.ConceptID != "display" && r.s.graph.IsA(res.ConceptID, "program") && len(r.x11ProgramWindows(obs, res.ActOn)) > 0 {
-			// Inside one program: only its windows — and the window manager
-			// names them exactly (overlapping terminals read as one patch by
-			// the pixels, or as a patch that is neither).
-			for _, w := range r.x11ProgramWindows(obs, res.ActOn) {
-				if !w.Minimized {
-					targets = append(targets, x11Instance(w))
-				}
-			}
-			r.event("recognize", res.ActOn, "x11.windows", fmt.Sprintf("%d %s window(s) exactly as the window manager lists them", len(targets), res.ConceptName))
-			sortTargets()
-		} else if res.ConceptID != "desktop" && res.ConceptID != "display" && r.s.graph.IsA(res.ConceptID, "program") {
-			// Inside one program: only its windows.
-			for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, res.ActOn, 12) {
-				if !inst.Identified {
-					continue
-				}
-				for _, w := range r.s.NewEvaluator(obs).Evaluate(ctx, CWindow, 24) {
-					if w.Identified && inst.Rect.Overlaps(w.Rect) {
-						targets = append(targets, w)
+		if programID != "" {
+			// Inside one program ("close all thunar instances", "close the
+			// terminal window"): only its windows. The window manager names
+			// them exactly when it lists them (overlapping windows read as
+			// one patch by the pixels, or as a patch that is neither).
+			if wins := r.x11ProgramWindows(obs, programID); len(wins) > 0 {
+				for _, w := range wins {
+					if !w.Minimized {
+						targets = append(targets, x11Instance(w))
 					}
 				}
-			}
-			if len(targets) == 0 {
-				// The pixels were not sure it is the program (p below the
-				// identification threshold), but the window manager names
-				// its windows: what lies under one of those is the program's.
-				if named := r.x11ProgramWindows(obs, res.ActOn); len(named) > 0 {
-					for _, w := range ev.Evaluate(ctx, CWindow, 24) {
-						if !w.Identified || r.looksLikeMenu(ev, w.Rect) || r.coveredByPanel(obs, w.Rect) {
-							continue
-						}
-						for _, nw := range named {
-							if w.Rect.Overlaps(nw.rect()) {
-								targets = append(targets, w)
-								break
-							}
-						}
+				r.event("recognize", programID, "x11.windows", fmt.Sprintf("%d %s window(s) exactly as the window manager lists them", len(targets), res.ConceptName))
+			} else {
+				// The pixels know the program's windows: only those, and never
+				// a minimized window's saved rectangle (the pixels there may
+				// belong to another program's window).
+				for _, inst := range r.programInstances(ctx, obs, programID, 12) {
+					if !inst.Identified || instanceMinimized(inst) {
+						continue
 					}
-					if len(targets) > 0 {
-						r.event("recognize", res.ActOn, "x11.windows", fmt.Sprintf("%d %s window(s) known to the window manager", len(targets), res.ConceptName))
+					for _, w := range r.s.NewEvaluator(obs).Evaluate(ctx, CWindow, 24) {
+						if w.Identified && !instanceMinimized(w) && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) && inst.Rect.Overlaps(w.Rect) {
+							targets = append(targets, w)
+						}
 					}
 				}
 			}
 			sortTargets()
 		} else {
 			for _, w := range ev.Evaluate(ctx, CWindow, 24) {
-				if w.Identified && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) {
+				if w.Identified && !instanceMinimized(w) && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) {
 					targets = append(targets, w)
 				}
 			}
@@ -330,6 +315,13 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 			}
 		}
+		// The window manager knows each window: overlapping windows read as
+		// one patch by the pixels — such a target is split into the windows it
+		// spans, and a window the pixels missed is added. For one program its
+		// windows are the only ones considered: another program's window is
+		// never added.
+		targets = r.reconcileWithX11(targets, obs, res, programID)
+		sortTargets()
 		if where != "" {
 			// Only what lies in the named region: for "everything on the left"
 			// strictly; for one named window ("the right one") the region may
@@ -351,10 +343,6 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				break
 			}
 		}
-		// The window manager knows each window: overlapping terminals read as
-		// one patch by the pixels — such a target is split into the windows it
-		// spans, and a window the pixels missed is added.
-		targets = r.reconcileWithX11(targets, obs, res)
 		if count == 1 && where != "" && len(targets) > 1 {
 			// "the right one" names one window: if that one cannot be closed
 			// the task fails — another window is never closed in its place.
@@ -362,18 +350,29 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		}
 		if len(targets) == 0 {
 			// Nothing to close on screen — but a window may be minimized: it
-			// is not "not open". It is shown again (panel entry, else Alt+Tab)
-			// and closed like any other in the next round.
-			if r.deps.Actuator != nil && !(count > 0 && closed >= count) {
-				cid := ""
-				if r.s.graph.IsA(res.ConceptID, "program") {
-					cid = res.ActOn
-				}
-				if min := r.minimizedWindows(obs, cid, where); len(min) > 0 {
-					r.event("judge", res.ConceptID, "x11.windows", fmt.Sprintf("%d minimized window(s) (%s): shown again to be closed", len(min), x11Titles(min)))
-					if shown, via := r.showMinimized(ctx, cid, res.ConceptName); shown {
-						report = append(report, fmt.Sprintf("a minimized window shown again (%s)", via))
-						continue
+			// is not "not open". It is closed as it is through the window
+			// manager, by its id: showing it first (a panel entry) could open
+			// a new instance of the very program being closed.
+			if r.deps.Actuator != nil && !minimize && !(count > 0 && closed >= count) {
+				if mins := r.minimizedWindows(obs, programID, where); len(mins) > 0 {
+					if count > 0 && count-closed < len(mins) {
+						mins = mins[:count-closed]
+					}
+					r.event("judge", res.ConceptID, "x11.windows", fmt.Sprintf("%d minimized window(s) (%s): closing them through the window manager", len(mins), x11Titles(mins)))
+					gone, leftMin := r.closeMinimized(ctx, mins)
+					closed += gone
+					if gone > 0 {
+						report = append(report, fmt.Sprintf("%d minimized window(s) closed through the window manager", gone))
+					}
+					if len(leftMin) > 0 {
+						unclosed = append(unclosed, leftMin...)
+						report = append(report, fmt.Sprintf("%d minimized window(s) could not be closed (%s)", len(leftMin), x11Titles(leftMin)))
+					}
+					if count > 0 && closed >= count {
+						break
+					}
+					if len(leftMin) == 0 {
+						continue // look again: other windows may still be open
 					}
 				}
 			}
@@ -504,21 +503,21 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		}
 		_ = screen
 	}
+	if len(unclosed) > 0 && (count == 0 || closed < count) {
+		return r.fail(ctx, fmt.Sprintf("did not succeed: %d minimized window(s) could not %s (%s)", len(unclosed), verbFail, x11Titles(unclosed)))
+	}
 	if count > 0 {
 		if closed >= count {
 			return r.finish("completed", fmt.Sprintf("%s: %s %d window(s) (%s)", epRequest(r), verb, closed, strings.Join(report, "; ")))
 		}
 		// Check if any windows still remain; if none remain, we closed every open window.
 		if obs := r.observe(ctx, true); obs != nil {
-			left := 0
-			ev := r.s.NewEvaluator(obs)
-			for _, w := range ev.Evaluate(ctx, CWindow, 24) {
-				if w.Identified && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) && inScreenRegion(w.Rect, where, screen) {
-					left++
-				}
-			}
+			left := r.remainingWindows(ctx, obs, res, programID, where)
 			if left == 0 {
 				if closed == 0 {
+					if programID != "" {
+						return r.fail(ctx, fmt.Sprintf("no window of the %s on screen", res.ConceptName))
+					}
 					return r.finish("completed", fmt.Sprintf("%s: no windows were open", epRequest(r)))
 				}
 				return r.finish("completed", fmt.Sprintf("%s: %s %d window(s) (no more windows were open)", epRequest(r), verb, closed))
@@ -526,15 +525,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			return r.fail(ctx, fmt.Sprintf("did not succeed: %s %d of %d requested window(s), %d still open (%s)", verb, closed, count, left, strings.Join(report, "; ")))
 		}
 	}
-	// Look once more: nothing identified as a window (in the requested region) should remain.
+	// Look once more: nothing the request targets (in the requested region) should remain.
+	// For one program only its own windows count: another program's windows are left open.
 	if obs := r.observe(ctx, true); obs != nil {
-		left := 0
-		ev := r.s.NewEvaluator(obs)
-		for _, w := range ev.Evaluate(ctx, CWindow, 24) {
-			if w.Identified && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) && inScreenRegion(w.Rect, where, screen) {
-				left++
-			}
-		}
+		left := r.remainingWindows(ctx, obs, res, programID, where)
 		if left > 0 {
 			notes := strings.Join(report, "; ")
 			if notes == "" {
@@ -592,11 +586,27 @@ func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x
 }
 
 // windowNamesProgram reports whether the window manager's entry for the
-// window names the program (title, class or instance).
+// window names the program: its WM_CLASS class or instance names it (or a
+// kind of it). The title names the program only when the class and instance
+// name no program at all — a browser page titled after Thunar is still the
+// browser's window.
 func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
-	hay := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
-	for _, n := range r.programKindNames(conceptID) {
-		if strings.Contains(hay, n) {
+	names := r.programKindNames(conceptID)
+	if len(names) == 0 {
+		return false
+	}
+	identity := strings.ToLower(w.Class + " " + w.Instance)
+	for _, n := range names {
+		if strings.Contains(identity, n) {
+			return true
+		}
+	}
+	if programNamedByIdentity(r.s.graph, w) != "" {
+		return false // the class/instance names another program
+	}
+	title := strings.ToLower(w.Title)
+	for _, n := range names {
+		if strings.Contains(title, n) {
 			return true
 		}
 	}
@@ -685,6 +695,180 @@ func x11Titles(ws []x11Window) string {
 		ts = append(ts, strconv.Quote(w.Title))
 	}
 	return strings.Join(ts, ", ")
+}
+
+// isProgramConcept reports whether a concept is a program (or a kind of one):
+// its instances are program windows, named by evidence of their own.
+func isProgramConcept(g *Graph, id string) bool {
+	return id == "program" || (id != "" && g.IsA(id, "program"))
+}
+
+// programInstances evaluates the program's own instances on the observation —
+// named by its own evidence (its window's class/title from the window
+// manager, its label, its taught pattern), never by the generic "program"
+// anchor every application window carries, which would make another
+// program's window pass as this one.
+func (r *Runner) programInstances(ctx context.Context, obs *Observation, conceptID string, maxAnchors int) []*Instance {
+	if obs == nil || conceptID == "" {
+		return nil
+	}
+	ev := r.s.NewEvaluator(obs)
+	if isProgramConcept(r.s.graph, conceptID) {
+		return ev.EvaluateDirect(ctx, conceptID, maxAnchors)
+	}
+	return ev.Evaluate(ctx, conceptID, maxAnchors)
+}
+
+// closeProgramScope returns the program whose windows alone a closing
+// request is about ("close all thunar instances", "close the terminal",
+// "minimize firefox"), or "" when the request is about the desktop's windows
+// in general ("close all windows", "close everything", "close the window").
+func (r *Runner) closeProgramScope(res *Resolution) string {
+	if res == nil || res.ConceptID == "desktop" || res.ConceptID == "display" || res.ConceptID == CWindow {
+		return ""
+	}
+	if !r.s.graph.IsA(res.ConceptID, "program") {
+		return ""
+	}
+	id := res.ActOn
+	if id == "" || r.s.graph.IsA(id, "action") {
+		id = res.ConceptID
+	}
+	return id
+}
+
+// wantsAllWindows reports whether the request asks for every window of its
+// target ("close all thunar instances", "close every thunar window",
+// "close both terminal windows"), not one.
+func wantsAllWindows(request string) bool {
+	for _, tok := range Tokenize(request) {
+		switch tok {
+		case "all", "every", "each", "everything", "both":
+			return true
+		}
+	}
+	return false
+}
+
+// instanceMinimized reports whether the instance is a minimized window the
+// window manager lists: it has nothing of its own on screen — only a saved
+// rectangle which another window's pixels may occupy.
+func instanceMinimized(inst *Instance) bool {
+	if inst == nil || inst.Anchor == nil || inst.Anchor.ProberID != "x11.windows" {
+		return false
+	}
+	m, _ := inst.Anchor.Details["minimized"].(bool)
+	return m
+}
+
+// remainingWindows counts the windows the request targets that are still on
+// screen in the named region: for one program only its own windows (from the
+// window manager when it lists them, else from the pixels), otherwise every
+// window. Used to confirm a close: another program's window is not counted
+// when one program was asked for.
+func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Resolution, programID, where string) int {
+	screen := obsRectSize(r)
+	ev := r.s.NewEvaluator(obs)
+	if programID != "" {
+		if wins := r.x11ProgramWindows(obs, programID); len(wins) > 0 {
+			n := 0
+			for _, w := range wins {
+				if !w.Minimized && inScreenRegion(w.rect(), where, screen) {
+					n++
+				}
+			}
+			return n
+		}
+		n := 0
+		seen := map[Rect]bool{}
+		for _, inst := range r.programInstances(ctx, obs, programID, 12) {
+			if !inst.Identified || instanceMinimized(inst) {
+				continue
+			}
+			for _, w := range ev.Evaluate(ctx, CWindow, 24) {
+				if !w.Identified || instanceMinimized(w) || r.looksLikeMenu(ev, w.Rect) || r.coveredByPanel(obs, w.Rect) || !inScreenRegion(w.Rect, where, screen) {
+					continue
+				}
+				if inst.Rect.Overlaps(w.Rect) && !seen[w.Rect] {
+					seen[w.Rect] = true
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if ws := x11WindowsOf(obs); len(ws) > 0 {
+		n := 0
+		for _, w := range ws {
+			if w.app() && !w.Minimized && inScreenRegion(w.rect(), where, screen) {
+				n++
+			}
+		}
+		return n
+	}
+	n := 0
+	for _, w := range ev.Evaluate(ctx, CWindow, 24) {
+		if w.Identified && !instanceMinimized(w) && !r.looksLikeMenu(ev, w.Rect) && !r.coveredByPanel(obs, w.Rect) && inScreenRegion(w.Rect, where, screen) {
+			n++
+		}
+	}
+	return n
+}
+
+// closeMinimized closes minimized windows as they are, through the window
+// manager (EWMH _NET_CLOSE_WINDOW: `wmctrl -i -c <id>` or `xdotool
+// windowclose <id>`), by window id. Nothing is shown, clicked or started to
+// do it: a minimized window has no visible pixels of its own, and showing it
+// first (a panel entry) could open a new instance of the very program being
+// closed. It returns how many are confirmed gone and the ones still listed.
+func (r *Runner) closeMinimized(ctx context.Context, ws []x11Window) (int, []x11Window) {
+	if r.deps.Actuator == nil || len(ws) == 0 {
+		return 0, ws
+	}
+	ids := map[uint32]bool{}
+	for _, w := range ws {
+		if w.ID == 0 {
+			continue
+		}
+		ids[w.ID] = true
+		r.event("act", "", "x11.windows", fmt.Sprintf("close the minimized window %q (id %d) through the window manager", w.Title, w.ID))
+		cmd := fmt.Sprintf("wmctrl -i -c 0x%x 2>/dev/null || xdotool windowclose %d", w.ID, w.ID)
+		_ = r.deps.Actuator.RunSync(ctx, cmd)
+	}
+	if len(ids) == 0 {
+		return 0, ws
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			break
+		}
+		sleepCtx(ctx, 100*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			break
+		}
+		left := 0
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && ids[w.ID] {
+				left++
+			}
+		}
+		if left == 0 {
+			return len(ids), nil
+		}
+	}
+	var left []x11Window
+	if obs := r.observe(ctx, false); obs != nil {
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && ids[w.ID] {
+				left = append(left, w)
+			}
+		}
+	} else {
+		left = ws
+	}
+	return len(ids) - len(left), left
 }
 
 // toolAvailable reports whether a command-line tool exists on this computer.
@@ -1415,17 +1599,23 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 
 // reconcileWithX11 splits pixel window targets that span several of the
 // window manager's windows into those windows, and adds windows the pixels
-// did not find. Windows of another program than the request's are left out.
-func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Resolution) []*Instance {
+// did not find. When the request is about one program (programID != ""),
+// only that program's windows are considered: another program's window is
+// never added.
+func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Resolution, programID string) []*Instance {
 	xw := x11WindowsOf(obs)
 	if len(xw) == 0 {
 		return targets
 	}
 	var apps []x11Window
 	for _, w := range xw {
-		if w.app() && !w.Minimized && w.Width > 100 && w.Height > 60 && w.Title != "" {
-			apps = append(apps, w)
+		if !w.app() || w.Minimized || w.Width <= 100 || w.Height <= 60 || w.Title == "" {
+			continue
 		}
+		if programID != "" && !r.windowNamesProgram(w, programID) {
+			continue
+		}
+		apps = append(apps, w)
 	}
 	if len(apps) == 0 {
 		return targets
