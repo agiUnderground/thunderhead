@@ -951,6 +951,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	if did, err := r.interpreterStep(ctx, res); did {
 		return err
 	}
+	// Downloading a program ("download gimp installer"): its package fetched
+	// by the distribution's package manager (no install), else its installer
+	// from the official website validated against Wikipedia.
+	if did, err := r.downloadProgramStep(ctx, res); did {
+		return err
+	}
 	// Privacy: before a program that collects data (telemetry, AI features)
 	// is opened, what it sends home is turned off — the concept space knows
 	// the program's own way to do it. (A program that is not installed yet

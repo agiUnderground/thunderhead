@@ -317,6 +317,7 @@ func SeedGraph() *Graph {
 	seedCommonDesktop(g)
 	seedFileManager(g)
 	seedTerminalFilesystem(g)
+	seedProgramDownloads(g)
 	seedLayers(g)
 	seedIntegrity(g)
 	// The window manager's list names every running program, minimized ones
