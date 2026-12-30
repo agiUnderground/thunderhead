@@ -2122,6 +2122,26 @@ type reading struct {
 	Words [][]glyphItem
 }
 
+// lookalikeDigit is the digit a letter's shape stands in for on a key: the
+// oval of an o/O is a 0, the bar of an l/I is a 1, the round S a 5.
+func lookalikeDigit(r rune) rune {
+	switch r {
+	case 'O', 'o':
+		return '0'
+	case 'l', 'I', '|', '!':
+		return '1'
+	case 'Z', 'z':
+		return '2'
+	case 'S', 's':
+		return '5'
+	case 'G', 'g', 'b', 'B':
+		return '8'
+	case 'q':
+		return '9'
+	}
+	return 0
+}
+
 // readLine reads a text line: metrics, segmentation into letters (the
 // cut that reads best), glyph posteriors and word decoding.
 func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
@@ -2168,18 +2188,14 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 					}
 				} else if len(items) == 1 {
 					// A lone key glyph has no word context: in a calculator
-					// the oval of a '0' or the bar of a '1' is that digit.
-					// Digits are the likely alphabet here, so the best digit
-					// reading wins unless a letter explains the shape much
-					// better (a lone "C" stays C: its digit share is tiny).
-					bestR, bestP := rune(0), 0.0
-					for _, rr := range digitAlphabet {
-						if p := glyphProb(it, rr); p > bestP {
-							bestR, bestP = rr, p
+					// the oval of a '0' or the bar of a '1' is that digit,
+					// not its lookalike letter. Only lookalike shapes take
+					// the digit: a "C" key is a C, not a bracket or a plus,
+					// however plausible a sign scores on its pixels.
+					if d := lookalikeDigit(br); d != 0 {
+						if p := glyphProb(it, d); p > 0 && p*12 >= it.s.conf {
+							br = d
 						}
-					}
-					if bestR != 0 && bestP > 0 && (bestR == br || bestP*12 >= it.s.conf) {
-						br = bestR
 					}
 				}
 				raw = append(raw, br)
@@ -2438,7 +2454,31 @@ func lineBackground(px *Pixels, line Rect) rgb {
 			samples = append(samples, px.At(x, y))
 		}
 	}
-	return dominantOf(samples, 24).Color
+	// The background is the cluster of samples that agree with each other
+	// within 12 tones, and its mean is the paper. A looser tolerance lets a
+	// grey halfway between paper and antialiased ink (a 220 between a 242
+	// button and its 194 shadows) match every light sample and win; and
+	// returning one sample of the cluster makes the estimate follow whichever
+	// end of a button's gradient came first.
+	bestN, sr, sg, sb := 0, 0, 0, 0
+	for _, c := range samples {
+		n, r0, g0, b0 := 0, 0, 0, 0
+		for _, o := range samples {
+			if abs64(int(c.R)-int(o.R)) <= 12 && abs64(int(c.G)-int(o.G)) <= 12 && abs64(int(c.B)-int(o.B)) <= 12 {
+				n++
+				r0 += int(o.R)
+				g0 += int(o.G)
+				b0 += int(o.B)
+			}
+		}
+		if n > bestN {
+			bestN, sr, sg, sb = n, r0, g0, b0
+		}
+	}
+	if bestN == 0 {
+		return rgb{}
+	}
+	return rgb{uint8(sr / bestN), uint8(sg / bestN), uint8(sb / bestN)}
 }
 
 // readText reads the words of a text line from pixels.

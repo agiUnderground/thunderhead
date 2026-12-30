@@ -1006,14 +1006,20 @@ func applyMarkPrior(g *glyph, tight Rect, probs map[rune]float64) bool {
 	}
 	midY := float64(tight.Y0+tight.Y1-1) / 2
 	aboveBase := float64(g.m.Base) - midY // how far above the baseline the mark sits
-	degenerate := g.m.Base-g.m.XTop <= 1  // a one-row line (a lone bar or dot)
+	// A line whose whole height is the mark itself (a lone minus or dot
+	// label) has no baseline to place the mark on: position cannot say
+	// "at the baseline" or "above the middle".
+	lineH := g.m.Base - min(g.m.AscTop, g.m.XTop) + 1
+	degenerate := g.m.Base-g.m.XTop <= 1 || (lineH <= 4 && tight.H() >= lineH-1)
 	below := tight.Y1 > g.m.Base+1+max(1, g.m.XH/8)
 	above := !degenerate && tight.Y1 <= g.m.XTop+max(1, g.m.XH/4)
 	atBase := aboveBase <= 0.18*xh
 	// A wide, short bar floating between the baseline and the x-height is a
 	// hyphen/minus; the same bar sitting on the baseline is a period (a
 	// 10 px decimal point is two pixels wide and one tall).
-	if h <= max(2, 0.30*xh) && w > h && w >= max(2, 2*h) && (aboveBase >= 0.18*xh || degenerate) && !below {
+	// A hyphen is a horizontal bar: wider than tall (a 1-px stroke with its
+	// anti-aliased row is 3x2), floating at the middle or the whole line.
+	if h <= max(2, 0.30*xh) && w > h && w*2 >= h*3 && w >= 2 && (aboveBase >= 0.18*xh || degenerate) && !below {
 		probs['-'] = math.Max(probs['-'], 0.85)
 		boostProb(probs, '_', 0.15)
 		boostProb(probs, '.', 0.2)
