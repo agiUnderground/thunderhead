@@ -939,6 +939,18 @@ func (r *Runner) Run(ctx context.Context) error {
 	if did, err := r.artifactStep(ctx, res); did {
 		return err
 	}
+	// Working with the file system ("go to downloads", "list all
+	// directories", "create dir wassup in /etc"): in the terminal that is
+	// open (or named) at its prompt — cd, ls, mkdir — or in the file manager,
+	// walked to the folder and verified before anything is made in it.
+	if did, err := r.filesystemStep(ctx, res); did {
+		return err
+	}
+	// A language's interactive prompt ("open python repl", "open a python
+	// shell"): a terminal running python3, its >>> prompt on screen.
+	if did, err := r.interpreterStep(ctx, res); did {
+		return err
+	}
 	// Privacy: before a program that collects data (telemetry, AI features)
 	// is opened, what it sends home is turned off — the concept space knows
 	// the program's own way to do it. (A program that is not installed yet
@@ -1853,8 +1865,9 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 		}
 	}
 	res := ResolveLocalCtx(r.s.graph, r.deps.Request, ResolveContext{
-		Whole: r.deps.Context,
-		Site:  site,
+		Whole:      r.deps.Context,
+		Site:       site,
+		InTerminal: r.deps.PreferTerminal,
 		OnScreen: func(id string) bool {
 			if obs == nil {
 				return false

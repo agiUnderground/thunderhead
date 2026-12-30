@@ -554,10 +554,11 @@ func primaryAffordance(g *Graph, conceptID string) (string, string, bool) {
 // (a clause is resolved in the light of the task it belongs to), what is on
 // screen, and what the user approved before.
 type ResolveContext struct {
-	Whole    string                  // the whole request
-	OnScreen func(id string) bool    // the concept is identified on screen now
-	History  func(id string) float64 // approved by the user before (0 = never)
-	Site     string                  // the site shown in the browser open now (its domain), "" when none
+	Whole      string                  // the whole request
+	OnScreen   func(id string) bool    // the concept is identified on screen now
+	History    func(id string) float64 // approved by the user before (0 = never)
+	Site       string                  // the site shown in the browser open now (its domain), "" when none
+	InTerminal bool                    // a terminal is the context now (an earlier step of the task opened one)
 }
 
 // ResolveLocal maps a request to a concept and an action with the local
@@ -1301,6 +1302,9 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 	if fixed := workspaceAction(g, res, text); fixed != nil {
 		return withSemantics(g, text, fixed)
+	}
+	if fixed := filesystemResolution(g, text, tokens, res, rc); fixed != nil {
+		res = fixed
 	}
 	return withSemantics(g, text, res)
 }
