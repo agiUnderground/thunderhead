@@ -62,12 +62,11 @@ describe('InventoryView disposable containers', () => {
     await waitFor(() => expect(props.onDeleteServer).toHaveBeenCalledWith('d1'));
   });
 
-  it('enables the create button only when the deployment supports it', async () => {
-    const unavailable = renderView({ disposableAvailable: false });
-    const button = screen.getByRole('button', { name: /Disposable container/ });
-    expect((button as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(button);
-    expect(unavailable.onCreateDisposable).not.toHaveBeenCalled();
+  it('hides the disposable launcher when the deployment does not support it', () => {
+    renderView({ disposableAvailable: false });
+    expect(screen.queryByRole('button', { name: /Start disposable container/i })).toBeNull();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
   });
 
   it('shows a disposable as out of service while it is being destroyed', async () => {
@@ -113,9 +112,19 @@ describe('InventoryView disposable containers', () => {
     expect(screen.getByRole('button', { name: 'Destroy' })).toBeTruthy();
   });
 
-  it('creates a disposable container when the button is used', async () => {
+  it('creates a disposable container with the selected desktop and network state', async () => {
     const props = renderView({ disposableAvailable: true });
-    fireEvent.click(screen.getByRole('button', { name: /Disposable container/ }));
-    await waitFor(() => expect(props.onCreateDisposable).toHaveBeenCalledTimes(1));
+    const kde = screen.getByRole('radio', { name: /KDE/ });
+    const network = screen.getByRole('switch');
+    expect(kde.getAttribute('aria-checked')).toBe('false');
+    expect(network.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(kde);
+    fireEvent.click(network);
+    expect(kde.getAttribute('aria-checked')).toBe('true');
+    expect(network.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: /Start disposable container/i }));
+    await waitFor(() => expect(props.onCreateDisposable).toHaveBeenCalledWith('kde', false));
   });
 });
