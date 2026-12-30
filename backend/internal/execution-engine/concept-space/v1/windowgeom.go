@@ -1157,6 +1157,37 @@ func (r *Runner) coverWindow(ctx context.Context, res *Resolution, actOn string)
 		epRequest(r), src.Title, bestRatio*100, res.ConceptName, bestSide, bestGeom.Actual.X0, bestGeom.Actual.Y0, bestGeom.Actual.W(), bestGeom.Actual.H()))
 }
 
+// maximizeWindowByID maximizes a window through the window manager by its
+// id: the way used when the window's own maximize button cannot be read on
+// screen (a small window whose header shows no button, a phantom button from
+// another window over the same band).
+func (r *Runner) maximizeWindowByID(ctx context.Context, id uint32) bool {
+	if r.deps.Actuator == nil || id == 0 {
+		return false
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("maximize the window (id %d) through the window manager", id))
+	if err := r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -r 0x%x -b add,maximized_vert,maximized_horz", id)); err != nil {
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		for _, w := range x11WindowsOf(obs) {
+			if w.ID == id && w.Maximized {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // maximizeWindowAxis maximizes a window along one axis only: the window
 // keeps its other dimension and position, takes the work area's height
 // (vertical) or width (horizontal), and is verified to span it without

@@ -1,0 +1,402 @@
+//go:build live
+
+package conceptspace
+
+// Complex real-world scenario corpus, run end to end against a live backend
+// on a real X11 desktop (a disposable container is best). Every step is a
+// natural-language request, as a person would type it; after each step a
+// screenshot is saved and the desktop state is checked (files on disk via the
+// container, windows via the window manager, answers in the task detail):
+//
+//	TH_LIVE_URL=http://172.17.0.2:8080 TH_LIVE_CONTAINER=th-live-main \
+//	  go test -tags live -run TestLiveScenarios -v ./internal/execution-engine/concept-space/v1/
+//
+// Environment:
+//
+//	TH_LIVE_URL        backend to drive (default http://localhost:8080)
+//	TH_LIVE_CONTAINER  container running the backend desktop (for file checks
+//	                   via `docker exec`; when empty, file checks are skipped)
+//	TH_LIVE_SCENARIOS  comma separated scenario ids (default: all)
+//	TH_LIVE_TIMEOUT    seconds per step (default 150)
+//	TH_LIVE_OUT        results directory (default testdata/results/live/scenarios-<time>)
+//	TH_LIVE_FAIL       "1": fail the test on a failed scenario (default 0: report only)
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"image/png"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+type scenarioCheck struct {
+	After   int    `json:"after"`
+	Kind    string `json:"kind"` // dir|file|absent|file_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop
+	Path    string `json:"path,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Pattern string `json:"pattern,omitempty"`
+	Class   string `json:"class,omitempty"`
+	Contains string `json:"contains,omitempty"`
+	Count   int    `json:"count"`
+	State   string `json:"state,omitempty"`
+	NotText string `json:"not_text,omitempty"`
+	Desktop int    `json:"desktop"`
+}
+
+type scenario struct {
+	ID    string          `json:"id"`
+	Title string          `json:"title"`
+	Setup []string        `json:"setup,omitempty"`
+	Steps []string        `json:"steps"`
+	Checks []scenarioCheck `json:"checks,omitempty"`
+}
+
+type scenarioStepResult struct {
+	Step    string  `json:"step"`
+	Status  string  `json:"status"`
+	Detail  string  `json:"detail"`
+	Seconds float64 `json:"seconds"`
+	Shot    string  `json:"shot,omitempty"`
+}
+
+type scenarioCheckResult struct {
+	Kind string `json:"kind"`
+	OK   bool   `json:"ok"`
+	Msg  string `json:"msg"`
+}
+
+type scenarioResult struct {
+	ID      string                `json:"id"`
+	Title   string                `json:"title"`
+	Steps   []scenarioStepResult  `json:"steps"`
+	Checks  []scenarioCheckResult `json:"checks,omitempty"`
+	Passed  bool                  `json:"passed"`
+}
+
+type x11WindowInfo struct {
+	Title    string   `json:"title"`
+	Class    string   `json:"class"`
+	Instance string   `json:"instance"`
+	X        int      `json:"x"`
+	Y        int      `json:"y"`
+	Width    int      `json:"width"`
+	Height   int      `json:"height"`
+	Active   bool     `json:"active"`
+	Minimized bool    `json:"minimized"`
+	State    []string `json:"state"`
+}
+
+type x11List struct {
+	Desktop int             `json:"desktop"`
+	Windows []x11WindowInfo `json:"windows"`
+}
+
+func TestLiveScenarios(t *testing.T) {
+	raw, err := os.ReadFile("testdata/prompts/scenarios.json")
+	if err != nil {
+		t.Fatalf("scenario corpus: %v", err)
+	}
+	var corpus struct {
+		Scenarios []scenario `json:"scenarios"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimRight(os.Getenv("TH_LIVE_URL"), "/")
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	container := os.Getenv("TH_LIVE_CONTAINER")
+	timeout := time.Duration(envInt("TH_LIVE_TIMEOUT", 150)) * time.Second
+	out := os.Getenv("TH_LIVE_OUT")
+	if out == "" {
+		out = filepath.Join("testdata", "results", "live", "scenarios-"+time.Now().Format("20060102-150405"))
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	if list := os.Getenv("TH_LIVE_SCENARIOS"); list != "" {
+		for _, id := range strings.Split(list, ",") {
+			want[strings.TrimSpace(id)] = true
+		}
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+
+	dexec := func(cmd string) (string, error) {
+		if container == "" {
+			return "", fmt.Errorf("no TH_LIVE_CONTAINER")
+		}
+		c := exec.Command("docker", "exec", container, "sh", "-c", cmd)
+		b, err := c.CombinedOutput()
+		return string(b), err
+	}
+	getJSON := func(path string, v any) error {
+		resp, err := client.Get(base + path)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		return json.NewDecoder(resp.Body).Decode(v)
+	}
+	windowsFn := func() x11List {
+		var x x11List
+		_ = getJSON("/concept-space/x11", &x)
+		vis := x.Windows[:0]
+		for _, w := range x.Windows {
+			if !w.Minimized {
+				vis = append(vis, w)
+			}
+		}
+		x.Windows = vis
+		return x
+	}
+	saveShot := func(name string) string {
+		resp, err := client.Get(base + "/screenshot")
+		if err != nil {
+			return ""
+		}
+		defer resp.Body.Close()
+		img, err := png.Decode(resp.Body)
+		if err != nil {
+			return ""
+		}
+		f, err := os.Create(filepath.Join(out, name))
+		if err != nil {
+			return ""
+		}
+		_ = png.Encode(f, img)
+		f.Close()
+		return name
+	}
+	runStep := func(session, text string) scenarioStepResult {
+		res := scenarioStepResult{Step: text}
+		t0 := time.Now()
+		b, _ := json.Marshal(map[string]any{"text": text, "sessionId": session, "executionEngine": "Concept space"})
+		resp, err := client.Post(base+"/llm-input", "application/json", bytes.NewReader(b))
+		if err != nil {
+			res.Status, res.Detail, res.Seconds = "error", err.Error(), 0
+			return res
+		}
+		var m any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		resp.Body.Close()
+		taskID, _ := firstTaskID(flatten(m))
+		deadline := time.Now().Add(timeout)
+		for taskID != "" && time.Now().Before(deadline) {
+			time.Sleep(500 * time.Millisecond)
+			var st struct {
+				Tasks []struct {
+					ID     string `json:"id"`
+					Status string `json:"status"`
+					Detail string `json:"detail"`
+				} `json:"tasks"`
+			}
+			if getJSON("/execution-state", &st) != nil {
+				break
+			}
+			for _, tk := range st.Tasks {
+				if tk.ID == taskID {
+					res.Status, res.Detail = tk.Status, tk.Detail
+				}
+			}
+			if res.Status == "completed" || res.Status == "broken" || res.Status == "canceled" {
+				break
+			}
+		}
+		if taskID != "" && res.Status != "completed" && res.Status != "broken" && res.Status != "canceled" {
+			res.Status = "timeout"
+			_, _ = client.Post(base+"/task-cancel?taskId="+url.QueryEscape(taskID), "application/json", nil)
+		}
+		res.Seconds = time.Since(t0).Seconds()
+		time.Sleep(700 * time.Millisecond)
+		return res
+	}
+
+	var results []scenarioResult
+	for _, sc := range corpus.Scenarios {
+		if len(want) > 0 && !want[sc.ID] {
+			continue
+		}
+		for _, cmd := range sc.Setup {
+			_, _ = dexec(cmd)
+		}
+		session := "scen-" + sc.ID
+		sr := scenarioResult{ID: sc.ID, Title: sc.Title}
+		okSteps := true
+		for i, step := range sc.Steps {
+			r := runStep(session, step)
+			r.Shot = saveShot(fmt.Sprintf("%s_%d.png", sc.ID, i+1))
+			if r.Status != "completed" {
+				okSteps = false
+			}
+			sr.Steps = append(sr.Steps, r)
+			t.Logf("[%s] step %d %q -> %s (%.1fs) %s", sc.ID, i+1, step, r.Status, r.Seconds, r.Detail)
+		}
+		okChecks := true
+		for _, chk := range sc.Checks {
+			after := chk.After
+			if after == 0 || after > len(sr.Steps) {
+				after = len(sr.Steps)
+			}
+			detail := sr.Steps[after-1].Detail
+			ok, msg := evalScenarioCheck(chk, detail, windowsFn, dexec)
+			if !ok {
+				okChecks = false
+			}
+			sr.Checks = append(sr.Checks, scenarioCheckResult{Kind: chk.Kind, OK: ok, Msg: msg})
+			t.Logf("[%s] check %s: %s — %s", sc.ID, chk.Kind, map[bool]string{true: "OK", false: "FAIL"}[ok], msg)
+		}
+		sr.Passed = okSteps && okChecks
+		results = append(results, sr)
+	}
+
+	// Report.
+	pass := 0
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# Scenario run — %s\n\n", time.Now().Format("2006-01-02 15:04"))
+	for _, r := range results {
+		if r.Passed {
+			pass++
+		}
+	}
+	fmt.Fprintf(&sb, "%d scenarios: %d passed, %d failed\n\n", len(results), pass, len(results)-pass)
+	for _, r := range results {
+		state := "PASS"
+		if !r.Passed {
+			state = "FAIL"
+		}
+		fmt.Fprintf(&sb, "## %s — %s (%s)\n\n", r.ID, r.Title, state)
+		for i, s := range r.Steps {
+			fmt.Fprintf(&sb, "%d. `%s` — **%s** (%.1fs): %s\n", i+1, s.Step, s.Status, s.Seconds, s.Detail)
+			if s.Shot != "" {
+				fmt.Fprintf(&sb, "   ![](%s)\n", s.Shot)
+			}
+		}
+		for _, c := range r.Checks {
+			mark := "OK"
+			if !c.OK {
+				mark = "FAIL"
+			}
+			fmt.Fprintf(&sb, "- check %s %s: %s\n", c.Kind, mark, c.Msg)
+		}
+		sb.WriteString("\n")
+	}
+	b, _ := json.MarshalIndent(results, "", "  ")
+	_ = os.WriteFile(filepath.Join(out, "results.json"), b, 0o644)
+	_ = os.WriteFile(filepath.Join(out, "report.md"), []byte(sb.String()), 0o644)
+	t.Logf("%d/%d scenarios passed; report: %s", pass, len(results), filepath.Join(out, "report.md"))
+	if os.Getenv("TH_LIVE_FAIL") == "1" {
+		for _, r := range results {
+			if !r.Passed {
+				t.Errorf("scenario %s failed: %s", r.ID, r.Title)
+			}
+		}
+	}
+}
+
+// evalScenarioCheck judges one check against the live desktop and the task detail.
+func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List, dexec func(string) (string, error)) (bool, string) {
+	switch chk.Kind {
+	case "dir", "file", "absent":
+		flag := map[string]string{"dir": "-d", "file": "-e", "absent": "! -e"}[chk.Kind]
+		out, err := dexec(fmt.Sprintf("test %s %q", flag, chk.Path))
+		if err != nil && strings.Contains(out+err.Error(), "no TH_LIVE_CONTAINER") {
+			return true, chk.Kind + " " + chk.Path + " (skipped: no container)"
+		}
+		return err == nil, fmt.Sprintf("%s %s", chk.Kind, chk.Path)
+	case "file_contains":
+		out, _ := dexec(fmt.Sprintf("cat %q 2>/dev/null", chk.Path))
+		ok := strings.Contains(strings.ToLower(out), strings.ToLower(chk.Text))
+		if strings.Contains(out, "no TH_LIVE_CONTAINER") {
+			return true, "skipped: no container"
+		}
+		got := out
+		if len(got) > 120 {
+			got = got[:120]
+		}
+		return ok, fmt.Sprintf("file %s contains %q (got %q)", chk.Path, chk.Text, got)
+	case "detail_contains":
+		ok := strings.Contains(strings.ToLower(detail), strings.ToLower(chk.Text))
+		if ok && chk.NotText != "" && strings.Contains(strings.ToLower(detail), strings.ToLower(chk.NotText)) {
+			ok = false
+		}
+		return ok, fmt.Sprintf("detail contains %q (got %q)", chk.Text, truncate(detail, 200))
+	case "detail_regex":
+		re, err := regexp.Compile("(?i)" + chk.Pattern)
+		if err != nil {
+			return false, "bad pattern: " + err.Error()
+		}
+		return re.MatchString(detail), fmt.Sprintf("detail matches %q (got %q)", chk.Pattern, truncate(detail, 200))
+	case "window":
+		ws := windows().Windows
+		hit := false
+		var titles []string
+		for _, w := range ws {
+			all := strings.ToLower(w.Title + " " + w.Class + " " + w.Instance)
+			if strings.Contains(all, strings.ToLower(chk.Contains)) {
+				hit = true
+			}
+			if w.Title != "" {
+				titles = append(titles, w.Title)
+			}
+		}
+		return hit, fmt.Sprintf("window contains %q (titles: %v)", chk.Contains, titles)
+	case "window_count":
+		ws := windows().Windows
+		n := 0
+		for _, w := range ws {
+			if strings.Contains(strings.ToLower(w.Class+" "+w.Instance), strings.ToLower(chk.Class)) {
+				n++
+			}
+		}
+		return n == chk.Count, fmt.Sprintf("window_count %s == %d (got %d)", chk.Class, chk.Count, n)
+	case "active_window":
+		ws := windows().Windows
+		for _, w := range ws {
+			if w.Active && strings.Contains(strings.ToLower(w.Class+" "+w.Instance), strings.ToLower(chk.Class)) {
+				return true, fmt.Sprintf("active window is %s (%s)", chk.Class, w.Title)
+			}
+		}
+		var active []string
+		for _, w := range ws {
+			if w.Active {
+				active = append(active, w.Class+":"+w.Title)
+			}
+		}
+		return false, fmt.Sprintf("active window is not %s (active: %v)", chk.Class, active)
+	case "window_state":
+		ws := windows().Windows
+		for _, w := range ws {
+			if strings.Contains(strings.ToLower(w.Class+" "+w.Instance), strings.ToLower(chk.Class)) {
+				for _, s := range w.State {
+					if strings.Contains(strings.ToUpper(s), strings.ToUpper(chk.State)) {
+						return true, fmt.Sprintf("%s state has %s", chk.Class, chk.State)
+					}
+				}
+			}
+		}
+		return false, fmt.Sprintf("no %s window with state %s", chk.Class, chk.State)
+	case "desktop":
+		return windows().Desktop == chk.Desktop, fmt.Sprintf("desktop == %d (got %d)", chk.Desktop, windows().Desktop)
+	}
+	return false, "unknown check kind " + chk.Kind
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+var _ = sort.Strings

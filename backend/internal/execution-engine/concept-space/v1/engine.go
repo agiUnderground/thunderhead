@@ -1112,7 +1112,27 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 	}
+	// A minimized window that is to be restored ("restore the terminal
+	// window", "maximize the terminal"): it has nothing on screen to click;
+	// the window manager brings it back by its id.
+	if (res.ActionID == "act.restore" || res.ActionID == "act.maximize") && r.s.graph.IsA(res.ConceptID, "program") {
+		if obs := r.observe(ctx, true); obs != nil && ctx.Err() == nil {
+			if min := r.minimizedWindows(obs, res.ConceptID, ""); len(min) > 0 && len(r.visibleProgramWindows(obs, res.ConceptID)) == 0 {
+				if ok, why := r.restoreMinimizedWindow(ctx, min[0], res.ConceptName); ok {
+					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s was minimized; %s", r.ep.Request, res.ConceptName, why))
+				}
+			}
+		}
+	}
 	if already := r.alreadySo(ctx, res, actOn); already && !wantsAnother(r.deps.Context) {
+		// Open but covered: the program's window is behind another one — a
+		// person brings it to the front ("show me the terminal") instead of
+		// leaving it hidden and claiming nothing is to be done.
+		if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") {
+			if shown, why := r.bringToFront(ctx, res.ConceptID, res.ConceptName); shown {
+				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s was already open; %s", r.ep.Request, res.ConceptName, why))
+			}
+		}
 		what := fmt.Sprintf("already so — %s is on screen, nothing to do", res.ConceptName)
 		switch res.ActionID {
 		case "act.close", "act.close-all", "act.minimize", "act.minimize-all", "act.show-desktop":
@@ -2387,7 +2407,10 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			if lm == nil || inst == nil {
 				return 1
 			}
-			l := lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+			l := lm.FindWindow(x11WindowIDOf(inst))
+			if l == nil {
+				l = lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+			}
 			if l == nil {
 				return 1
 			}
@@ -2797,7 +2820,10 @@ func (r *Runner) occludedNotGone(obs *Observation, inst *Instance, conceptID str
 	if lm == nil {
 		return false
 	}
-	l := lm.OwnerForConcept(inst.Rect, conceptID)
+	l := lm.FindWindow(x11WindowIDOf(inst))
+	if l == nil {
+		l = lm.OwnerForConcept(inst.Rect, conceptID)
+	}
 	if l == nil || !layerConceptMatches(conceptID, l.Kind) {
 		return false
 	}
@@ -2820,7 +2846,16 @@ func (r *Runner) visibleTargetPoint(obs *Observation, inst, sub, acted *Instance
 	if lm == nil {
 		return image.Pt(cx, cy), "", true
 	}
-	owner := lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+	// The window the instance is (by the window manager's id) owns the
+	// rectangle: several maximized windows share one rectangle, and the
+	// rectangle alone would name the bottom one for all of them.
+	var owner *Layer
+	if wid := x11WindowIDOf(inst); wid != 0 {
+		owner = lm.FindWindow(wid)
+	}
+	if owner == nil {
+		owner = lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+	}
 	if sub != nil && sub == r.rep {
 		owner = lm.OwnerForConcept(sub.Rect, sub.ConceptID)
 	}
@@ -2941,7 +2976,24 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			within.Y0 = max(0, within.Y0-60)
 		}
 		sub = r.s.findInside(ctx, r.recogRef, tgt, within)
+		if sub != nil && !within.Pad(80).ContainsPoint(sub.Rect.Center()) {
+			// A part far outside the thing it should be on is another
+			// window's (a maximized window's header buttons sit at the far
+			// right of the screen, over the same band): not this part.
+			r.event("act", tgt, "", fmt.Sprintf("the %s found at %v is outside the %s at %v: not used", shortName(tgt), sub.Rect, res.ConceptName, inst.Rect))
+			sub = nil
+		}
 		if sub == nil {
+			// A window the window manager lists can be maximized by its id
+			// when its maximize button cannot be read from the pixels.
+			if tgt == "desktop.window-button.maximize" && res.ActionID == "act.maximize" {
+				if wid := x11WindowIDOf(inst); wid != 0 && r.maximizeWindowByID(ctx, wid) {
+					att.Outcome = "met"
+					att.Note = fmt.Sprintf("maximized through the window manager (id %d): its maximize button could not be read on screen", wid)
+					r.event("act", inst.ConceptID, "x11.windows", att.Note)
+					return true, att
+				}
+			}
 			att.Outcome = "error"
 			if c, ok := r.s.graph.Get(tgt); ok {
 				att.Note = fmt.Sprintf("no %s found inside the %s", c.Name, res.ConceptName)
@@ -3966,8 +4018,21 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				}
 				if e.Relation == "unmaximized" {
 					for _, w := range x11WindowsOf(obs) {
+						if !w.app() || w.Minimized {
+							continue
+						}
+						// The window that was maximized is the one whose state
+						// matters: by the window manager's id when known (a
+						// restored window is much smaller than its maximized
+						// rectangle, so the old rect cannot be the test).
+						if e.WindowID != 0 && w.ID != e.WindowID {
+							continue
+						}
 						wr := w.rect()
-						if w.app() && !w.Minimized && wr.Intersection(e.Rect).Area()*10 >= e.Rect.Area()*3 && !w.Maximized && !w.Shaded {
+						if e.WindowID == 0 && wr.Intersection(e.Rect).Area()*10 < e.Rect.Area()*3 {
+							continue
+						}
+						if !w.Maximized && !w.Shaded && !w.Fullscreen {
 							e.Status = "met"
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							e.Posterior = 1

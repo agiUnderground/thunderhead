@@ -172,6 +172,21 @@ func (r *Runner) programKindNames(conceptID string) []string {
 	for _, e := range r.s.graph.In(conceptID, RelIs) {
 		names = append(names, r.programNames(e.From)...)
 	}
+	// A program the concept's own commands start is the concept's window
+	// too: "open the text editor" runs mousepad (or gedit on GNOME, kate on
+	// KDE) and the window manager names that window after the program
+	// ("Untitled - Mousepad"), not after the job. Without this the window
+	// the action just opened was not recognised as the concept's, so the
+	// engine opened another editor on every try and never confirmed one.
+	for _, e := range r.s.graph.Out(conceptID, RelDoneBy) {
+		cmd := commandBinary(e.MetaString("cmd"))
+		if cmd == "" || strings.ContainsAny(cmd, "{}") {
+			continue
+		}
+		if pid := programNamedIn(r.s.graph, strings.ToLower(cmd)); pid != "" && pid != conceptID {
+			names = append(names, r.programNames(pid)...)
+		}
+	}
 	return uniqStrings(names)
 }
 

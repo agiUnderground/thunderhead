@@ -1,0 +1,1269 @@
+{
+  "scenarios": [
+    {
+      "id": "fm-create-folder",
+      "title": "create a folder through the file manager",
+      "setup": [
+        "rm -rf /root/reports /root/drafts"
+      ],
+      "steps": [
+        "open a file manager",
+        "create a new folder called reports"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "dir",
+          "path": "/root/reports"
+        }
+      ]
+    },
+    {
+      "id": "fm-create-rename",
+      "title": "create and rename a folder in the file manager",
+      "setup": [
+        "rm -rf /root/drafts /root/finals"
+      ],
+      "steps": [
+        "open a file manager",
+        "create a new folder called drafts",
+        "rename the folder drafts to finals"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "dir",
+          "path": "/root/finals"
+        },
+        {
+          "after": 3,
+          "kind": "absent",
+          "path": "/root/drafts"
+        }
+      ]
+    },
+    {
+      "id": "fm-open-downloads",
+      "title": "open the Downloads folder in the file manager",
+      "setup": [
+        "mkdir -p /root/Downloads && touch /root/Downloads/quarterly-report.txt"
+      ],
+      "steps": [
+        "open the Downloads folder in the file manager"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Downloads"
+        }
+      ]
+    },
+    {
+      "id": "fm-delete-file",
+      "title": "delete a file from the file manager",
+      "setup": [
+        "mkdir -p /root/Downloads && echo junk > /root/Downloads/junk.txt"
+      ],
+      "steps": [
+        "open the Downloads folder in the file manager",
+        "delete the file junk.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/Downloads/junk.txt"
+        }
+      ]
+    },
+    {
+      "id": "fm-create-file",
+      "title": "create an empty file in the file manager",
+      "setup": [
+        "rm -f /root/todo.txt"
+      ],
+      "steps": [
+        "open a file manager",
+        "create a new file called todo.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/todo.txt"
+        }
+      ]
+    },
+    {
+      "id": "term-write-file",
+      "title": "write a file from the terminal",
+      "setup": [
+        "rm -f /root/greeting.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "run the command echo hello world > /root/greeting.txt",
+        "show me the contents of /root/greeting.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file_contains",
+          "path": "/root/greeting.txt",
+          "text": "hello world"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "hello world"
+        }
+      ]
+    },
+    {
+      "id": "term-mkdir",
+      "title": "create a folder from the terminal",
+      "setup": [
+        "rm -rf /root/work"
+      ],
+      "steps": [
+        "open a terminal and create a folder called work in your home folder"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/work"
+        }
+      ]
+    },
+    {
+      "id": "term-rename-file",
+      "title": "rename a file from the terminal",
+      "setup": [
+        "rm -f /root/oldname.txt /root/newname.txt && echo data > /root/oldname.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "rename the file /root/oldname.txt to /root/newname.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/newname.txt"
+        },
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/oldname.txt"
+        }
+      ]
+    },
+    {
+      "id": "term-delete-file",
+      "title": "delete a file from the terminal",
+      "setup": [
+        "echo junk > /root/junk.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "delete the file /root/junk.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/junk.txt"
+        }
+      ]
+    },
+    {
+      "id": "term-count-txt",
+      "title": "count text files from the terminal",
+      "setup": [
+        "mkdir -p /root/samples && rm -f /root/samples/* && touch /root/samples/a.txt /root/samples/b.txt /root/samples/c.md"
+      ],
+      "steps": [
+        "open a terminal and count the .txt files in /root/samples"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "2",
+          "not_text": "no files matching"
+        }
+      ]
+    },
+    {
+      "id": "term-copy-file",
+      "title": "copy a file from the terminal",
+      "setup": [
+        "rm -rf /root/backup && echo keep > /root/keep.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "copy /root/keep.txt to /root/backup/"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/backup/keep.txt"
+        }
+      ]
+    },
+    {
+      "id": "editor-create-note",
+      "title": "write and save a note in the text editor",
+      "setup": [
+        "rm -f /root/notes.txt"
+      ],
+      "steps": [
+        "open the text editor",
+        "type: buy milk and eggs",
+        "save the file as /root/notes.txt"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/notes.txt",
+          "text": "buy milk"
+        }
+      ]
+    },
+    {
+      "id": "editor-read-file",
+      "title": "open an existing text file in the text editor",
+      "setup": [
+        "printf 'shopping list\\napples\\nbananas\\n' > /root/shopping.txt"
+      ],
+      "steps": [
+        "open /root/shopping.txt in a text editor",
+        "what does the file say?"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "shopping"
+        }
+      ]
+    },
+    {
+      "id": "calc-multiply",
+      "title": "multiply in the calculator",
+      "steps": [
+        "open the calculator",
+        "compute 23 times 7",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "161"
+        }
+      ]
+    },
+    {
+      "id": "calc-chain",
+      "title": "chain operations in the calculator",
+      "steps": [
+        "open the calculator",
+        "compute 144 divided by 12",
+        "then add 6 to the result",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "18"
+        }
+      ]
+    },
+    {
+      "id": "two-terminals-tile",
+      "title": "two terminals side by side",
+      "steps": [
+        "open a terminal",
+        "open another terminal",
+        "tile the two terminal windows side by side"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "terminal-minimize-restore",
+      "title": "minimize and restore a window",
+      "steps": [
+        "open a terminal",
+        "minimize the terminal window",
+        "restore the terminal window"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window",
+          "contains": "Terminal"
+        }
+      ]
+    },
+    {
+      "id": "two-terminals-close-left",
+      "title": "close the left terminal of two",
+      "steps": [
+        "open a terminal",
+        "open another terminal",
+        "move one terminal to the left and one to the right",
+        "close the left terminal window"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "window-maximize",
+      "title": "maximize and restore a window",
+      "steps": [
+        "open a file manager",
+        "maximize the window",
+        "unmaximize the window"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "background-color",
+      "title": "set the desktop background color",
+      "steps": [
+        "change the desktop background color to pink",
+        "what color is the desktop background?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "pink"
+        }
+      ]
+    },
+    {
+      "id": "workspace-switch",
+      "title": "switch workspace and come back",
+      "steps": [
+        "switch to workspace 2",
+        "switch back to workspace 1"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "desktop",
+          "desktop": 0
+        }
+      ]
+    },
+    {
+      "id": "remember-folder",
+      "title": "remember a folder and use it later",
+      "setup": [
+        "mkdir -p /root/projects && rm -f /root/projects/notes.txt"
+      ],
+      "steps": [
+        "remember that my project folder is /root/projects",
+        "create a file called notes.txt in my project folder"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/projects/notes.txt"
+        }
+      ]
+    },
+    {
+      "id": "goals-recall",
+      "title": "state a goal and recall it",
+      "steps": [
+        "my goal is to organize my files by project",
+        "what are my goals?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "organize"
+        }
+      ]
+    },
+    {
+      "id": "constraint-keep-terminal",
+      "title": "never close the terminal",
+      "steps": [
+        "never close the terminal window",
+        "open a terminal",
+        "close all windows"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "multi-open",
+      "title": "open several windows in one request",
+      "steps": [
+        "open a terminal and a file manager"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "switch-window",
+      "title": "switch to another open window",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "switch to the terminal window"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "active_window",
+          "class": "xfce4-terminal"
+        }
+      ]
+    },
+    {
+      "id": "find-text-files",
+      "title": "find text files on the machine",
+      "setup": [
+        "mkdir -p /root/docs && rm -f /root/docs/* && touch /root/docs/plan.txt /root/docs/budget.txt /root/docs/photo.png"
+      ],
+      "steps": [
+        "find all .txt files in /root/docs"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "plan.txt",
+          "not_text": "no files matching"
+        }
+      ]
+    },
+    {
+      "id": "undo-open",
+      "title": "undo opening a terminal",
+      "steps": [
+        "open a terminal",
+        "undo that"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "edit-existing-file",
+      "title": "edit an existing file with the text editor",
+      "setup": [
+        "printf 'one\\ntwo\\n' > /root/todo.txt"
+      ],
+      "steps": [
+        "open /root/todo.txt in the text editor",
+        "go to the end and add a new line: three",
+        "save the file"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/todo.txt",
+          "text": "three"
+        }
+      ]
+    },
+    {
+      "id": "browser-open-site",
+      "title": "open a website in the browser",
+      "steps": [
+        "open a browser and go to example.com"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "example"
+        }
+      ]
+    },
+    {
+      "id": "todo-list-editor",
+      "title": "write a todo list in the text editor and save it",
+      "setup": [
+        "rm -f /root/todo.md"
+      ],
+      "steps": [
+        "open the text editor",
+        "write this text: buy milk\ncall mom\nfinish report",
+        "save the file as /root/todo.md"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/todo.md",
+          "text": "finish report"
+        }
+      ]
+    },
+    {
+      "id": "fm-folder-in-folder",
+      "title": "create a folder inside the folder shown",
+      "setup": [
+        "rm -rf /root/notes && mkdir -p /root/notes"
+      ],
+      "steps": [
+        "open /root/notes in the file manager",
+        "create a new folder called archive"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "dir",
+          "path": "/root/notes/archive"
+        }
+      ]
+    },
+    {
+      "id": "rename-then-open-editor",
+      "title": "rename a file then open it in the editor",
+      "setup": [
+        "rm -f /root/old.txt /root/new.txt && echo hello > /root/old.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "rename /root/old.txt to /root/new.txt",
+        "open /root/new.txt in the text editor"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/new.txt"
+        },
+        {
+          "after": 3,
+          "kind": "window",
+          "contains": "new"
+        }
+      ]
+    },
+    {
+      "id": "write-read-terminal",
+      "title": "write a file and read it back in the terminal",
+      "setup": [
+        "rm -f /root/hello.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "write the text hello world into /root/hello.txt",
+        "read /root/hello.txt back to me"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file_contains",
+          "path": "/root/hello.txt",
+          "text": "hello world"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "hello world"
+        }
+      ]
+    },
+    {
+      "id": "move-file-terminal",
+      "title": "move a file to another folder",
+      "setup": [
+        "rm -rf /root/docs && mkdir -p /root/docs && echo data > /root/a.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "move /root/a.txt to /root/docs/"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/docs/a.txt"
+        },
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/a.txt"
+        }
+      ]
+    },
+    {
+      "id": "disk-free",
+      "title": "ask how much disk space is free",
+      "steps": [
+        "open a terminal and tell me how much disk space is free"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_regex",
+          "pattern": "([0-9.]+\\s*[GMK]i?B|[0-9]+%)"
+        }
+      ]
+    },
+    {
+      "id": "list-downloads-terminal",
+      "title": "list the Downloads folder in a terminal",
+      "setup": [
+        "mkdir -p /root/Downloads && rm -f /root/Downloads/* && touch /root/Downloads/alpha.txt /root/Downloads/beta.txt"
+      ],
+      "steps": [
+        "open a terminal and list the files in the Downloads folder"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "alpha.txt"
+        }
+      ]
+    },
+    {
+      "id": "count-lines",
+      "title": "count lines in a file",
+      "setup": [
+        "printf 'one\ntwo\nthree\nfour\nfive\n' > /root/countme.txt"
+      ],
+      "steps": [
+        "open a terminal and count the lines in /root/countme.txt"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "5"
+        }
+      ]
+    },
+    {
+      "id": "nested-mkdir",
+      "title": "create nested folders",
+      "setup": [
+        "rm -rf /root/nest"
+      ],
+      "steps": [
+        "open a terminal",
+        "create the folder /root/nest/a/b/c"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "dir",
+          "path": "/root/nest/a/b/c"
+        }
+      ]
+    },
+    {
+      "id": "cd-and-list",
+      "title": "change into a folder and list it",
+      "setup": [
+        "mkdir -p /root/samples && rm -f /root/samples/* && echo x > /root/samples/note.txt"
+      ],
+      "steps": [
+        "open a terminal, go to /root/samples and list the files there"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "note.txt"
+        }
+      ]
+    },
+    {
+      "id": "switch-window-two",
+      "title": "switch focus between two windows",
+      "steps": [
+        "open a terminal and a text editor",
+        "switch to the terminal window"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "active_window",
+          "class": "xfce4-terminal"
+        }
+      ]
+    },
+    {
+      "id": "close-others-keep-terminal",
+      "title": "close all windows except the terminal",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "close all windows except the terminal"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "tile-two-kinds",
+      "title": "tile a terminal and a file manager side by side",
+      "steps": [
+        "open a terminal and a file manager",
+        "tile them side by side"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "move-window-pixels",
+      "title": "move a window by pixels",
+      "steps": [
+        "open a terminal",
+        "move the terminal window 300 pixels to the right"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Terminal"
+        }
+      ]
+    },
+    {
+      "id": "maximize-then-tile",
+      "title": "maximize then tile a window",
+      "steps": [
+        "open a terminal",
+        "maximize the window",
+        "tile the terminal window to the left"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "background-orange",
+      "title": "change the background to orange",
+      "steps": [
+        "change the desktop background to orange",
+        "what is the background color?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "orange"
+        }
+      ]
+    },
+    {
+      "id": "remember-favorite",
+      "title": "remember a fact and recall it",
+      "steps": [
+        "remember that my favorite color is blue",
+        "what is my favorite color?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "blue"
+        }
+      ]
+    },
+    {
+      "id": "remember-meeting",
+      "title": "remember a meeting and ask",
+      "steps": [
+        "remember that my meeting is at 3pm in room 4",
+        "when is my meeting?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "3pm"
+        }
+      ]
+    },
+    {
+      "id": "what-did-you-do",
+      "title": "ask what the engine did so far",
+      "steps": [
+        "open a terminal",
+        "what did you do?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "terminal"
+        }
+      ]
+    },
+    {
+      "id": "how-many-windows",
+      "title": "ask how many windows are open",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "how many windows are open?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "2"
+        }
+      ]
+    },
+    {
+      "id": "is-terminal-running",
+      "title": "ask whether a program is running",
+      "steps": [
+        "open a terminal",
+        "is the terminal running?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "running"
+        }
+      ]
+    },
+    {
+      "id": "what-time",
+      "title": "ask the time",
+      "steps": [
+        "what time is it?"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": ":"
+        }
+      ]
+    },
+    {
+      "id": "conditional-close",
+      "title": "conditional request: close the terminal if open",
+      "steps": [
+        "open a terminal",
+        "if the terminal is open, close it"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "close-it-pronoun",
+      "title": "follow-up pronoun: close it",
+      "steps": [
+        "open a terminal",
+        "close it"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "maximize-it-pronoun",
+      "title": "follow-up pronoun: maximize it",
+      "steps": [
+        "open a terminal",
+        "maximize it"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Terminal"
+        }
+      ]
+    },
+    {
+      "id": "move-it-pronoun",
+      "title": "follow-up pronoun: move it to the right",
+      "steps": [
+        "open a terminal",
+        "move it to the right"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Terminal"
+        }
+      ]
+    },
+    {
+      "id": "open-not-open",
+      "title": "close a window that is not open",
+      "steps": [
+        "close the file manager"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "script-write-run",
+      "title": "write a shell script in the editor and run it from a terminal",
+      "setup": [
+        "rm -f /root/hello.sh"
+      ],
+      "steps": [
+        "open the text editor",
+        "write this text: #!/bin/sh\necho hello from the script",
+        "save the file as /root/hello.sh",
+        "open a terminal and run /root/hello.sh"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/hello.sh",
+          "text": "hello from the script"
+        }
+      ]
+    },
+    {
+      "id": "delete-folder-term",
+      "title": "delete a folder and its content",
+      "setup": [
+        "rm -rf /root/drafts && mkdir -p /root/drafts && touch /root/drafts/x.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "delete the folder /root/drafts and everything in it"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/drafts"
+        }
+      ]
+    },
+    {
+      "id": "archive-folder",
+      "title": "create a tar archive of a folder",
+      "setup": [
+        "rm -rf /root/samples /root/samples.tar.gz && mkdir -p /root/samples && echo x > /root/samples/f.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "compress the folder /root/samples into /root/samples.tar.gz"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/samples.tar.gz"
+        }
+      ]
+    },
+    {
+      "id": "calc-subtract",
+      "title": "subtract in the calculator",
+      "steps": [
+        "open the calculator",
+        "compute 50 minus 8",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "42"
+        }
+      ]
+    },
+    {
+      "id": "calc-clear",
+      "title": "clear the calculator",
+      "steps": [
+        "open the calculator",
+        "compute 7 times 6",
+        "clear the calculator",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "0"
+        }
+      ]
+    },
+    {
+      "id": "desktop-folder",
+      "title": "create a folder on the desktop",
+      "setup": [
+        "rm -rf /root/Desktop/Projects"
+      ],
+      "steps": [
+        "create a folder called Projects on the desktop"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/Desktop/Projects"
+        }
+      ]
+    },
+    {
+      "id": "drag-window-right",
+      "title": "drag a window to the right side",
+      "steps": [
+        "open a terminal",
+        "drag the terminal window to the right side of the screen"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Terminal"
+        }
+      ]
+    },
+    {
+      "id": "two-then-close-one",
+      "title": "open two windows and close one by name",
+      "steps": [
+        "open a terminal and a file manager",
+        "close the file manager"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "edit-then-save-as",
+      "title": "edit an existing file and save as a new name",
+      "setup": [
+        "printf 'alpha\\nbeta\\n' > /root/source.txt && rm -f /root/copy.txt"
+      ],
+      "steps": [
+        "open /root/source.txt in the text editor",
+        "save the file as /root/copy.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/copy.txt"
+        }
+      ]
+    },
+    {
+      "id": "calculator-in-memory",
+      "title": "use the calculator result in a follow-up",
+      "steps": [
+        "open the calculator",
+        "compute 12 times 12",
+        "add 1 to the result",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "145"
+        }
+      ]
+    },
+    {
+      "id": "grep-file",
+      "title": "search text inside a file from the terminal",
+      "setup": [
+        "printf 'apple\nbanana\ncherry\n' > /root/fruits.txt"
+      ],
+      "steps": [
+        "open a terminal",
+        "search for banana in /root/fruits.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "banana",
+          "not_text": "no files matching"
+        }
+      ]
+    },
+    {
+      "id": "terminal-pwd",
+      "title": "print the working directory in a terminal",
+      "steps": [
+        "open a terminal",
+        "show the current directory"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "/",
+          "not_text": "did not succeed"
+        }
+      ]
+    },
+    {
+      "id": "open-settings-appearance",
+      "title": "open the desktop settings",
+      "steps": [
+        "open the settings"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "ettings"
+        }
+      ]
+    },
+    {
+      "id": "minimize-all",
+      "title": "minimize all windows",
+      "steps": [
+        "open a terminal and a file manager",
+        "minimize all windows"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "maximize-window-fm",
+      "title": "maximize the file manager window",
+      "steps": [
+        "open a file manager",
+        "maximize the window"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_state",
+          "class": "Thunar",
+          "state": "MAXIMIZED"
+        }
+      ]
+    }
+  ]
+}

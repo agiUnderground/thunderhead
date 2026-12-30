@@ -641,6 +641,24 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 				_ = att
 			}
+			// A window whose minimize button was not found: the window
+			// manager minimizes by id, as it closes by id.
+			if !done && !dialogOpen && minimize && r.deps.Actuator != nil {
+				var wid uint32
+				if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" {
+					wid, _ = t.Anchor.Details["id"].(uint32)
+				}
+				if wid == 0 && obs != nil {
+					if w := r.x11WindowFor(obs, t); w != nil {
+						wid = w.ID
+					}
+				}
+				if wid != 0 && r.minimizeWindowByID(ctx, wid) {
+					closed++
+					report = append(report, fmt.Sprintf("%s at (%d,%d) minimized through the window manager (id %d)", t.ConceptName, t.Rect.X0, t.Rect.Y0, wid))
+					done = true
+				}
+			}
 			// Fallback for a window whose close button was not found (an
 			// unfocused window whose controls are not drawn, a window mostly
 			// or wholly off screen, a headerless/CSD window): click a safe
@@ -869,6 +887,100 @@ func panelEntry(obs *Observation, conceptID string) *Evidence {
 		}
 	}
 	return nil
+}
+
+// bringToFront raises a window that is on screen but covered by another one:
+// "open a terminal" with the terminal behind a full-screen editor means the
+// terminal is to be seen, not that nothing is to be done. It reports whether
+// it raised the window (a window already on top or active is left alone).
+func (r *Runner) bringToFront(ctx context.Context, conceptID, name string) (bool, string) {
+	if r.deps.Actuator == nil {
+		return false, ""
+	}
+	obs := r.recogRef
+	if obs == nil {
+		obs = r.observe(ctx, false)
+	}
+	if obs == nil {
+		return false, ""
+	}
+	ws := r.visibleProgramWindows(obs, conceptID)
+	if len(ws) == 0 {
+		return false, ""
+	}
+	// The application window that is on top now (the window manager's
+	// stacking order, higher is above).
+	top := x11Window{}
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if w.StackRank >= top.StackRank && w.StackRank > 0 {
+			top = w
+		}
+	}
+	for _, w := range ws {
+		if w.ID == top.ID || w.Active {
+			return false, "" // its window is the one seen (or focused) already
+		}
+	}
+	best := ws[0]
+	for _, w := range ws[1:] {
+		if w.StackRank > best.StackRank {
+			best = w
+		}
+	}
+	if best.ID == 0 {
+		return false, ""
+	}
+	_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", best.ID, best.ID))
+	sleepCtx(ctx, 400*time.Millisecond)
+	// Confirm it: the window is the active one now.
+	if after := r.observe(ctx, false); after != nil {
+		for _, w := range x11WindowsOf(after) {
+			if w.ID == best.ID && w.Active {
+				cover := top.Title
+				if cover == "" {
+					cover = top.Class
+				}
+				if cover == "" {
+					cover = "another window"
+				}
+				r.event("act", conceptID, "x11.windows", fmt.Sprintf("%s was open but covered by %q: its window is brought to the front", name, cover))
+				return true, fmt.Sprintf("its window is brought to the front (it was covered by %q)", cover)
+			}
+		}
+	}
+	return false, ""
+}
+
+// restoreMinimizedWindow shows a minimized window again through the window
+// manager by its id (wmctrl -a de-iconifies and activates it): "restore the
+// terminal window" when the terminal is minimized has nothing to click on.
+func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name string) (bool, string) {
+	if r.deps.Actuator == nil || w.ID == 0 {
+		return false, ""
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("restore the minimized %s window (id %d) through the window manager", name, w.ID))
+	cmd := fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowmap %d 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID, w.ID)
+	_ = r.deps.Actuator.RunSync(ctx, cmd)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false, ""
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		for _, xw := range x11WindowsOf(obs) {
+			if xw.ID == w.ID && !xw.Minimized {
+				return true, "its window is shown again (restored from minimized)"
+			}
+		}
+	}
+	return false, ""
 }
 
 // showMinimized brings a minimized window back on screen: through its panel
@@ -2286,6 +2398,37 @@ func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
 		}
 		if x11WindowInObs(obs, id) == nil {
 			return true
+		}
+	}
+	return false
+}
+
+// minimizeWindowByID minimizes a window through the window manager by its
+// id: the way a person does when the window's own minimize button cannot be
+// seen (covered, unfocused, a headerless window).
+func (r *Runner) minimizeWindowByID(ctx context.Context, id uint32) bool {
+	if r.deps.Actuator == nil || id == 0 {
+		return false
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("minimize the window (id %d) through the window manager", id))
+	cmd := fmt.Sprintf("xdotool windowminimize %d 2>/dev/null || wmctrl -i -r 0x%x -b add,hidden", id, id)
+	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		for _, w := range x11WindowsOf(obs) {
+			if w.ID == id && (w.Minimized || w.Width == 0 || w.Height == 0) {
+				return true
+			}
 		}
 	}
 	return false
