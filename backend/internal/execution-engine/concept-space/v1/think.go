@@ -983,6 +983,11 @@ func (r *Runner) bringToFront(ctx context.Context, conceptID, name string) (bool
 			top = w
 		}
 	}
+	// Without the window manager's stacking order (a synthetic screen, a
+	// bare X server) there is nothing to say the window is covered.
+	if top.StackRank == 0 {
+		return false, ""
+	}
 	for _, w := range ws {
 		if w.ID == top.ID || w.Active {
 			return false, "" // its window is the one seen (or focused) already
