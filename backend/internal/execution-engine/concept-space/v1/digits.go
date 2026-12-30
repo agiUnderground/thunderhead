@@ -399,25 +399,57 @@ func ReadDigitsIn(obs *Observation, r Rect) string {
 	px := &Pixels{obs: obs, prober: "verify", digits: true, digitsOnly: true}
 	bg := lineBackground(px, r)
 	// A display rect is often the whole display box (its frame lines, empty
-	// field and digits): find the row of ink the digits are on, ignoring the
-	// frame's columns and rules, and read that line. A tight rect around the
-	// digits already is that line.
-	line := digitRowBand(px, r, bg)
-	if line.Empty() {
-		line = r
+	// field and digits): find the rows of ink the lines are on, ignoring the
+	// frame's columns and rules, and read them. A display box may hold more
+	// than the number: xcalc puts its digits on the top line and its mode
+	// labels (DEG DEC, RAD/GRAD, HEX/OCT/BIN) at the bottom of the same box.
+	// The first line that reads as a number wins; a line that reads as
+	// letters (the mode labels) is never taken for the number.
+	bands := digitRowBands(px, r, bg)
+	if len(bands) == 0 {
+		bands = []Rect{r}
 	}
-	text := readLine(px, line, nil).Text
-	return strings.ReplaceAll(text, " ", "")
+	first := ""
+	for _, band := range bands {
+		text := strings.ReplaceAll(readLine(px, band, nil).Text, " ", "")
+		if text == "" {
+			continue
+		}
+		if isNumericReading(text) {
+			return text
+		}
+		if first == "" {
+			first = text
+		}
+	}
+	return first
 }
 
-// digitRowBand returns the tallest row band of ink in a display rect, with
-// frame columns (ink over the whole height) and horizontal rules (ink across
-// the whole width) left out. The band's x extent is the ink's own: the
-// display's digits are the only thing left.
-func digitRowBand(px *Pixels, r Rect, bg rgb) Rect {
+// isNumericReading reports whether a display reading is a number with the
+// signs a calculator shows ("25", "-3.5", "1,234", "5×3"): at least one digit
+// and nothing but digits, signs and separators.
+func isNumericReading(s string) bool {
+	digits := 0
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case strings.ContainsRune(".,+-*/%=()×÷−", r):
+		default:
+			return false
+		}
+	}
+	return digits > 0
+}
+
+// digitRowBands returns the row bands of ink a display rect holds, top to
+// bottom, tallest first (a stable order for equal heights): frame columns
+// (ink over the whole height) and horizontal rules (ink across the whole
+// width) are left out, and a band's x extent is the ink's own.
+func digitRowBands(px *Pixels, r Rect, bg rgb) []Rect {
 	W, H := r.W(), r.H()
 	if W < 2 || H < 2 {
-		return Rect{}
+		return nil
 	}
 	ink := make([]bool, W*H)
 	for y := 0; y < H; y++ {
@@ -453,7 +485,7 @@ func digitRowBand(px *Pixels, r Rect, bg rgb) Rect {
 		}
 	}
 	if nonFrame == 0 {
-		return Rect{}
+		return nil
 	}
 	rows := make([]int, H)
 	rule := make([]bool, H)
@@ -468,42 +500,38 @@ func digitRowBand(px *Pixels, r Rect, bg rgb) Rect {
 		rows[y] = n
 		rule[y] = n*100 >= nonFrame*70
 	}
-	// Tallest contiguous run of ink rows that are not rules.
-	bestY0, bestY1, bestScore := -1, -1, -1
+	// Every contiguous run of ink rows that are not rules: the lines of the
+	// display box.
+	var out []Rect
 	for y := 0; y < H; {
 		if rows[y] == 0 || rule[y] {
 			y++
 			continue
 		}
 		y0 := y
-		inkSum := 0
 		for y < H && rows[y] > 0 && !rule[y] {
-			inkSum += rows[y]
 			y++
 		}
-		span := y - y0
-		score := span*100000 + inkSum
-		if score > bestScore {
-			bestScore, bestY0, bestY1 = score, y0, y
+		if y-y0 < 2 {
+			continue
 		}
-	}
-	if bestY0 < 0 || bestY1-bestY0 < 2 {
-		return Rect{}
-	}
-	// The ink's x extent inside the band.
-	x0, x1 := W, 0
-	for y := bestY0; y < bestY1; y++ {
-		for x := 0; x < W; x++ {
-			if frameCol[x] || !ink[y*W+x] {
-				continue
+		// The ink's x extent inside the band.
+		x0, x1 := W, 0
+		for yy := y0; yy < y; yy++ {
+			for x := 0; x < W; x++ {
+				if frameCol[x] || !ink[yy*W+x] {
+					continue
+				}
+				x0, x1 = min(x0, x), max(x1, x+1)
 			}
-			x0, x1 = min(x0, x), max(x1, x+1)
+		}
+		if x1 > x0 {
+			out = append(out, Rect{X0: r.X0 + x0, Y0: r.Y0 + y0, X1: r.X0 + x1, Y1: r.Y0 + y})
 		}
 	}
-	if x1 <= x0 {
-		return Rect{}
-	}
-	return Rect{X0: r.X0 + x0, Y0: r.Y0 + bestY0, X1: r.X0 + x1, Y1: r.Y0 + bestY1}
+	// Tallest first; the sort is stable, so equal heights stay top to bottom.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].H() > out[j].H() })
+	return out
 }
 
 // glyphShape is what a sign is made of as geometric primitives: strokes

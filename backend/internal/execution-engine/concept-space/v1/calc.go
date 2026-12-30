@@ -135,7 +135,8 @@ type calcResult struct {
 // the display.
 func (r *Runner) calculate(ctx context.Context, expr string) (calcResult, error) {
 	res := calcResult{Expr: expr}
-	res.Value, _ = calcValue(expr)
+	want, _ := calcValue(expr)
+	res.Value = want
 	win, err := r.findCalculator(ctx)
 	if err != nil {
 		return res, err
@@ -219,11 +220,19 @@ func (r *Runner) calculate(ctx context.Context, expr string) (calcResult, error)
 			sleepCtx(ctx, 300*time.Millisecond)
 			if o := r.observe(ctx, true); o != nil {
 				r.ensureCalcDisplay(ctx, o)
-				want := res.Value
 				res.Display, res.Value, res.Verified = r.readResult(o, want)
 				logf("calc: %s again: the display reads %q (verified %v)", expr, res.Display, res.Verified)
 			}
 		}
+	}
+	if !res.Verified {
+		// The display does not read as the result: a number the reader
+		// cannot make out (an unreadable display box, a garbage reading), or
+		// a different number. Never report a completed calculation with a
+		// value the calculator did not show: say plainly that it could not
+		// be read.
+		r.event("judge", "calc.series", "", fmt.Sprintf("%s: the display could not be read as %s (it read %q)", expr, formatCalc(want), res.Display))
+		return res, fmt.Errorf("the calculator's display could not be read as %s (it read %q)", formatCalc(want), res.Display)
 	}
 	r.event("met", "calc.series", "", fmt.Sprintf("%s: the display reads %q", expr, res.Display), 80, 1500, 0)
 	r.s.Memory().RecordEvent("calc-result", "calc.series", "series of calculations", fmt.Sprintf("%s = %s (read from the calculator's display)", expr, res.Display), 0)

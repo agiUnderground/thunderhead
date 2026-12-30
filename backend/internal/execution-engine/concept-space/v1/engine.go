@@ -1519,7 +1519,13 @@ func (r *Runner) Run(ctx context.Context) error {
 				// A menu or dialog the way opened is closed before the next way.
 				r.closeAfter(ctx, plan)
 				if plan.Primitive == "act.run" && n+1 < len(cmds) {
-					notes = append(notes, fmt.Sprintf("%s did not start anything", cmds[n]))
+					// Say which command was really run (the request's color
+					// or image filled in), not the template with {color}.
+					shown := cmds[n]
+					if filled, ferr := r.fillCommand(res, cmds[n]); ferr == nil {
+						shown = filled
+					}
+					notes = append(notes, fmt.Sprintf("%s did not start anything", shown))
 				}
 			}
 		}
@@ -3663,7 +3669,14 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			if host, _ := plan.Params["host"].(bool); host {
 				minMs, maxMs = 400, 8000
 			}
-			exp := &ExpectationState{ConceptID: res.ConceptID, ConceptName: res.ConceptName + " color changed", Relation: "color-changed", Rect: inst.Rect, WantColor: wantHex, MinMs: minMs, MaxMs: maxMs}
+			area := inst.Rect
+			if isBackgroundThing(r.s.graph, res.ConceptID) || isBackgroundThing(r.s.graph, res.ActOn) {
+				// The desktop's surface is the whole screen between the
+				// windows: a 40 px spot of it says nothing when windows cover
+				// the screen (the wallpaper changed, the spot did not).
+				area = obsRectSize(r)
+			}
+			exp := &ExpectationState{ConceptID: res.ConceptID, ConceptName: res.ConceptName + " color changed", Relation: "color-changed", Rect: area, WantColor: wantHex, MinMs: minMs, MaxMs: maxMs}
 			if v, _ := res.Params["value"].(string); v != "" && v != "random" {
 				if c, ok := r.s.graph.Get(v); ok {
 					exp.ConceptID = v
@@ -4830,13 +4843,15 @@ func colorChangedIn(obs, ref *Observation, r Rect, wantHex string) (bool, string
 	if total == 0 {
 		return false, ""
 	}
+	// A share of the samples is enough: on a screen with windows and panels
+	// on it the background (or the thing) is not every sample.
 	if hasWant {
-		if near*4 >= total {
+		if near*100 >= total*15 {
 			return true, fmt.Sprintf("%d of %d samples now show %s (%d changed)", near, total, wantHex, changed)
 		}
 		return false, fmt.Sprintf("%d of %d samples show %s (want %s)", near, total, hexColor(pxA.At(box.X0+box.W()/2, box.Y0+box.H()/2)), wantHex)
 	}
-	if changed*4 >= total {
+	if changed*100 >= total*15 {
 		return true, fmt.Sprintf("%d of %d samples changed color", changed, total)
 	}
 	return false, fmt.Sprintf("%d of %d samples changed color", changed, total)

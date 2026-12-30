@@ -1040,15 +1040,15 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 		{"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/last-image -s {image} --create -t string; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/image-style -s 5 --create -t int", 0.85, "xfce"},
 		{"for d in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E '/backdrop/.*last-image$' | sed -E 's#/last-image$##' | sort -u); do xfconf-query -c xfce4-desktop -p $d/last-image -s {image} --create -t string; xfconf-query -c xfce4-desktop -p $d/image-style -s 5 --create -t int; done", 0.6, "xfce"},
 		{"xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s {image} --create -t string; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/image-style -s 5 --create -t int", 0.4, "xfce"},
-		{"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color-style -s 1 --create -t int; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color1 -s {color} --create -t string", 0.3, "xfce"},
-		{"gsettings set org.gnome.desktop.background picture-options 'none' && gsettings set org.gnome.desktop.background primary-color {color}", 0.8, "gnome"},
-		{"gsettings set org.cinnamon.desktop.background picture-options 'none' && gsettings set org.cinnamon.desktop.background primary-color {color}", 0.7, "cinnamon"},
-		{"gsettings set org.mate.background picture-options 'none' && gsettings set org.mate.background primary-color {color}", 0.6, "mate"},
+		{"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color-style -s 1 --create -t int; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color1 -s '{color}' --create -t string", 0.3, "xfce"},
+		{"gsettings set org.gnome.desktop.background picture-options 'none' && gsettings set org.gnome.desktop.background primary-color '{color}'", 0.8, "gnome"},
+		{"gsettings set org.cinnamon.desktop.background picture-options 'none' && gsettings set org.cinnamon.desktop.background primary-color '{color}'", 0.7, "cinnamon"},
+		{"gsettings set org.mate.background picture-options 'none' && gsettings set org.mate.background primary-color '{color}'", 0.6, "mate"},
 		{"plasma-apply-wallpaperimage {image}", 0.9, "kde"},
 		{"qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'desktops().forEach(function(d){d.wallpaperPlugin=\"org.kde.color\";d.currentConfigGroup=[\"Wallpaper\",\"org.kde.color\",\"General\"];d.writeConfig(\"Color\",\"{color}\");})'", 0.75, "kde"},
-		{"kwriteconfig5 --file plasma-org.kde.plasma.desktop-appletsrc --group Containments --group 1 --group Wallpaper --key plugin org.kde.color && kwriteconfig5 --file plasma-org.kde.plasma.desktop-appletsrc --group Containments --group 1 --group Wallpaper --group org.kde.color --group General --key color {color} && qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'desktops().forEach(function(d){d.reloadConfig()})'", 0.5, "kde"},
+		{"kwriteconfig5 --file plasma-org.kde.plasma.desktop-appletsrc --group Containments --group 1 --group Wallpaper --key plugin org.kde.color && kwriteconfig5 --file plasma-org.kde.plasma.desktop-appletsrc --group Containments --group 1 --group Wallpaper --group org.kde.color --group General --key color '{color}' && qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'desktops().forEach(function(d){d.reloadConfig()})'", 0.5, "kde"},
 		{"gsettings set org.gnome.desktop.background picture-uri file://{image} && gsettings set org.gnome.desktop.background picture-uri-dark file://{image}", 0.5, "gnome"},
-		{"xsetroot -solid {color}", 0.35, ""},
+		{"xsetroot -solid '{color}'", 0.35, ""},
 	} {
 		cmd("background", c.cmd, c.p, c.req)
 	}

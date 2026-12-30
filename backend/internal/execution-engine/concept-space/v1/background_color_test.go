@@ -176,3 +176,142 @@ func TestBackgroundColorDoesNotRightClickWhenCommandIsKnown(t *testing.T) {
 		t.Fatalf("the desktop's command way is not among the ways: %+v", plans)
 	}
 }
+
+// The desktop commands are filled in for the request: every placeholder is
+// substituted (a random color becomes #rrggbb, {image} becomes the flat PNG
+// of that color), and a color passed as a shell argument is quoted — a bare
+// #rrggbb starts a shell comment ("xsetroot -solid #dee65d" ran "xsetroot
+// -solid" and failed with "-solid requires an argument").
+func TestBackgroundCommandsFilledAndColorQuoted(t *testing.T) {
+	s := newTestSpace(t)
+	r := NewRunner(RunnerDeps{Space: s, Request: "change background to random color"})
+	res := &Resolution{ConceptID: "background", ActOn: "background", ActionID: "act.set", ConceptName: "background",
+		Params: map[string]any{"property": "color", "value": "random"}}
+
+	var cmds []string
+	for _, e := range s.graph.Out("background", RelDoneBy) {
+		if c := e.MetaString("cmd"); c != "" {
+			cmds = append(cmds, c)
+		}
+	}
+	if len(cmds) == 0 {
+		t.Fatal("no background commands in the graph")
+	}
+	seen := map[string]bool{}
+	for _, raw := range cmds {
+		filled, err := r.fillCommand(res, raw)
+		if err != nil {
+			t.Fatalf("fillCommand(%q): %v", raw, err)
+		}
+		for _, ph := range []string{"{color}", "{image}", "{name}", "{installer}", "{downloader}", "{browser}", "{url}", "{domain}"} {
+			if strings.Contains(filled, ph) {
+				t.Fatalf("the placeholder %s was left in %q", ph, filled)
+			}
+		}
+		hex, _ := res.Params["valueHex"].(string)
+		if !hexColorRe.MatchString(hex) {
+			t.Fatalf("valueHex = %q, want a #rrggbb color", hex)
+		}
+		// Every color in the command is the request's color.
+		if strings.Contains(raw, "{color}") && !strings.Contains(filled, hex) {
+			t.Errorf("command %q does not carry the color %s", filled, hex)
+		}
+		// A color that is a bare shell argument is quoted: it is never
+		// preceded by whitespace outside quotes.
+		if i := strings.Index(filled, hex); i > 0 && !strings.ContainsAny(filled[i-1:i], `"'\`) {
+			t.Errorf("the color %s is not quoted in %q (a shell reads # as a comment)", hex, filled)
+		}
+		seen[raw] = true
+		// The KDE commands specifically: the color wallpaper script and the
+		// wallpaper image must both get their value.
+		switch {
+		case strings.Contains(raw, "plasma-apply-wallpaperimage"):
+			path := strings.TrimSpace(strings.TrimPrefix(filled, "plasma-apply-wallpaperimage"))
+			if !strings.HasSuffix(path, ".png") {
+				t.Errorf("plasma-apply-wallpaperimage got %q, want the flat PNG of the color", path)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("wallpaper image %q was not written: %v", path, err)
+			}
+		case strings.Contains(raw, "writeConfig"):
+			if !strings.Contains(filled, `"Color","`+hex+`"`) {
+				t.Errorf("the KDE color script got %q, want writeConfig with %s", filled, hex)
+			}
+		case strings.Contains(raw, "xsetroot -solid"):
+			if !strings.Contains(filled, "xsetroot -solid '"+hex+"'") {
+				t.Errorf("xsetroot command = %q, want the color quoted", filled)
+			}
+		}
+	}
+	// The xsetroot command is part of the graph: quoted there.
+	found := false
+	for raw := range seen {
+		if strings.Contains(raw, "xsetroot -solid") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no xsetroot command in the graph")
+	}
+}
+
+// A background that changed is confirmed on the screen itself: with windows
+// covering part of the desktop the change shows in the share between them.
+func TestColorChangedOnBackgroundWithWindowsOnScreen(t *testing.T) {
+	s := newTestSpace(t)
+	desk := func(bg color.RGBA) image.Image {
+		sc := newSynthScreen(1920, 1080).withPanel()
+		fill(sc.img, Rect{0, 27, 1920, 1080}, bg)
+		// A window covering ~60% of the screen (a terminal and a calculator).
+		fill(sc.img, Rect{0, 27, 1300, 1040}, color.RGBA{0x30, 0x30, 0x30, 255})
+		return sc.img
+	}
+	before := s.NewObservation(desk(color.RGBA{0x2f, 0x3a, 0x52, 255}), "", image.Point{}, false, 0)
+	after := s.NewObservation(desk(color.RGBA{0xde, 0xe6, 0x5d, 255}), "", image.Point{}, false, 0)
+	screen := Rect{0, 0, 1920, 1080}
+	if ok, why := colorChangedIn(after, before, screen, ""); !ok {
+		t.Fatalf("a yellow background with windows on the screen was not seen as changed: %s", why)
+	}
+	if ok, why := colorChangedIn(after, before, screen, "#dee65d"); !ok {
+		t.Fatalf("the named color was not seen on the background: %s", why)
+	}
+	// A spot fully under the window did not change: the old 40 px spot could
+	// sit there while the background changed around it.
+	underWindow := Rect{200, 200, 240, 240}
+	if ok, _ := colorChangedIn(after, before, underWindow, ""); ok {
+		t.Fatal("the covered spot reported a change")
+	}
+	// An unchanged screen is not a change.
+	if ok, _ := colorChangedIn(before, before, screen, ""); ok {
+		t.Fatal("an unchanged background reported a change")
+	}
+}
+
+// The color-change expectation of a background request watches the whole
+// screen (not a 40 px spot of it): the background is what lies between the
+// windows.
+func TestBackgroundColorExpectationCoversTheScreen(t *testing.T) {
+	t.Setenv("XDG_CURRENT_DESKTOP", "")
+	t.Setenv("DESKTOP_SESSION", "")
+	t.Setenv("XDG_SESSION_DESKTOP", "")
+	s := newTestSpace(t)
+	r := NewRunner(RunnerDeps{Space: s, Request: "change background to random color"})
+	res := ResolveLocal(s.graph, "change background to random color")
+	if res == nil {
+		t.Fatal("did not resolve")
+	}
+	spot := &Instance{ConceptID: "background", ConceptName: "background", Rect: Rect{940, 520, 980, 560}}
+	exps := r.expectations(res, Plan{Goal: "act.set", Primitive: "act.run", Command: true, Params: map[string]any{"host": true}}, spot)
+	var cc *ExpectationState
+	for _, e := range exps {
+		if e.Relation == "color-changed" {
+			cc = e
+		}
+	}
+	if cc == nil {
+		t.Fatalf("no color-changed expectation: %+v", exps)
+	}
+	if cc.Rect.W() < 1000 || cc.Rect.H() < 600 {
+		t.Fatalf("color-changed expectation rect = %v, want the whole screen", cc.Rect)
+	}
+}
