@@ -292,6 +292,35 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		if obs == nil && ctx.Err() != nil {
 			return r.cancel(ctx)
 		}
+		// A program whose window was asked to close may put up its own
+		// confirmation dialog ("Close window? There is still a process
+		// running."): a person answers it with its positive button and the
+		// window then closes. It is answered first — and it is never itself a
+		// target to close (its own close button cancels the close it asks
+		// about).
+		if !minimize && r.deps.Actuator != nil && obs != nil {
+			if d := r.closeConfirmDialogFor(ctx, obs, nil, programID); d != nil {
+				var cid uint32
+				for _, w := range x11WindowsOf(obs) {
+					if w.ID != d.win.ID && w.app() && !w.Minimized && !confirmDialogWindow(w) && r.sameProgramWindow(w, d.win) {
+						cid = w.ID
+						break
+					}
+				}
+				r.event("judge", res.ConceptID, "", fmt.Sprintf("a close-confirmation dialog is open (%q: %q): answering it with %q",
+					d.title, clipText(d.text, 120), clipText(d.caption, 30)))
+				if r.confirmCloseDialog(ctx, d, cid) {
+					closed++
+					report = append(report, fmt.Sprintf("the %q close dialog was confirmed and the window closed", d.title))
+					if next := r.observe(ctx, true); next != nil {
+						obs = next
+					}
+					if count > 0 && closed >= count {
+						break
+					}
+				}
+			}
+		}
 		var targets []*Instance
 		ev := r.s.NewEvaluator(obs)
 		// Where the request says the thing is ("the right terminal window")
@@ -458,6 +487,32 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 		}
 		targets = uniq
+		// A close-confirmation dialog is not a window to close: its own close
+		// button cancels the close it asks about (it is answered instead).
+		if !minimize && obs != nil {
+			dialogs := r.closeConfirmDialogsOn(ctx, obs, "")
+			if len(dialogs) > 0 {
+				kept := targets[:0]
+				for _, t := range targets {
+					isDialog := false
+					tid := x11WindowIDOf(t)
+					for _, d := range dialogs {
+						if tid != 0 && d.win.ID == tid {
+							isDialog = true
+							break
+						}
+						if tid == 0 && (d.win.rect().ContainsRect(t.Rect) || d.win.rect().IoU(t.Rect) >= 0.5) {
+							isDialog = true
+							break
+						}
+					}
+					if !isDialog {
+						kept = append(kept, t)
+					}
+				}
+				targets = kept
+			}
+		}
 		r.recogRef = obs // each thing's controls are looked for on the frame it was found on
 		{
 			var named []string
@@ -484,7 +539,30 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			ways := r.s.Plans(goal, t.ConceptID)
 			done := false
 			coveredByOther := false
-			if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" && !minimize {
+			// A close-confirmation dialog for this window is already open
+			// ("Close window? There is still a process running."): answer it
+			// with its positive button. Its own controls are not clicked (its
+			// close button cancels the close it asks about).
+			dialogOpen := false
+			if !minimize && r.deps.Actuator != nil && obs != nil {
+				if d := r.closeConfirmDialogFor(ctx, obs, t, programID); d != nil {
+					dialogOpen = true
+					tid := x11WindowIDOf(t)
+					if tid == 0 {
+						if w := r.x11WindowFor(obs, t); w != nil {
+							tid = w.ID
+						}
+					}
+					r.event("judge", t.ConceptID, "", fmt.Sprintf("a close-confirmation dialog is open for the %s (%q: %q): answering it with %q",
+						t.ConceptName, d.title, clipText(d.text, 120), clipText(d.caption, 30)))
+					if r.confirmCloseDialog(ctx, d, tid) {
+						closed++
+						report = append(report, fmt.Sprintf("%s at (%d,%d) closed after confirming its %q dialog", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title))
+						done = true
+					}
+				}
+			}
+			if !dialogOpen && t.Anchor != nil && t.Anchor.ProberID == "x11.windows" && !minimize {
 				selfID, _ := t.Anchor.Details["id"].(uint32)
 				all := x11WindowsOf(obs)
 				// Stacked instances of one program lie at the same place: a
@@ -543,7 +621,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				// and the window manager's own close.
 			}
 			for _, way := range ways {
-				if done || coveredByOther {
+				if done || coveredByOther || dialogOpen {
 					break // already closed above (Alt+F4 on the focused window): one thing once
 				}
 				// Keys go to whatever has focus: with several things open, a
@@ -571,7 +649,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			// there, send Alt+F4; and when it cannot be focused or is off the
 			// screen, close it through the window manager by its id — the
 			// window manager knows every window it lists.
-			if !done && !minimize && (t.ConceptID == CWindow || t.ConceptID == "desktop.dialog") && r.deps.Actuator != nil {
+			if !done && !dialogOpen && !minimize && (t.ConceptID == CWindow || t.ConceptID == "desktop.dialog") && r.deps.Actuator != nil {
 				var wid uint32
 				if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" {
 					wid, _ = t.Anchor.Details["id"].(uint32)
@@ -599,6 +677,26 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						closed++
 						report = append(report, fmt.Sprintf("%s at (%d,%d) closed through the window manager (id %d)", t.ConceptName, t.Rect.X0, t.Rect.Y0, wid))
 						done = true
+					}
+				}
+			}
+			// The close may have raised the program's own confirmation dialog
+			// ("Close window? There is still a process running."): answer it
+			// with its positive button and confirm the window closes.
+			if !done && !minimize && r.deps.Actuator != nil {
+				if fresh := r.observe(ctx, true); fresh != nil {
+					if d := r.closeConfirmDialogFor(ctx, fresh, t, programID); d != nil {
+						tid := x11WindowIDOf(t)
+						if tid == 0 {
+							if w := r.x11WindowFor(fresh, t); w != nil {
+								tid = w.ID
+							}
+						}
+						if r.confirmCloseDialog(ctx, d, tid) {
+							closed++
+							report = append(report, fmt.Sprintf("%s at (%d,%d) closed after confirming its %q dialog", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title))
+							done = true
+						}
 					}
 				}
 			}
@@ -933,13 +1031,13 @@ func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Re
 	ev := r.s.NewEvaluator(obs)
 	if programID != "" {
 		if wins := r.x11ProgramWindows(obs, programID); len(wins) > 0 {
-			n := 0
+			var rem []x11Window
 			for _, w := range wins {
 				if !w.Minimized && inScreenRegion(w.rect(), where, screen) {
-					n++
+					rem = append(rem, w)
 				}
 			}
-			return n
+			return r.countRealWindows(ctx, obs, rem)
 		}
 		n := 0
 		seen := map[Rect]bool{}
@@ -960,13 +1058,13 @@ func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Re
 		return n
 	}
 	if ws := x11WindowsOf(obs); len(ws) > 0 {
-		n := 0
+		var rem []x11Window
 		for _, w := range ws {
 			if w.app() && !w.Minimized && inScreenRegion(w.rect(), where, screen) {
-				n++
+				rem = append(rem, w)
 			}
 		}
-		return n
+		return r.countRealWindows(ctx, obs, rem)
 	}
 	n := 0
 	for _, w := range ev.Evaluate(ctx, CWindow, 24) {

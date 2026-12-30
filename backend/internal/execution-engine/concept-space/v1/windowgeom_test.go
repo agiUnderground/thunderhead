@@ -20,26 +20,44 @@ import (
 // it (frame geometry, maximized state, minimum size) and what its pixels
 // look like.
 type wdWin struct {
-	id         uint32
-	title      string
-	class      string
-	instance   string
-	rect       Rect
-	maximized  bool
-	fullscreen bool
-	minimized  bool
-	saved      Rect // the frame before maximizing
-	minW, minH int  // the window manager's minimum frame size
-	active     bool
-	stackRank  int
-	noButtons  bool // the header is drawn without window buttons (unfocused theme)
+	id           uint32
+	title        string
+	class        string
+	instance     string
+	rect         Rect
+	maximized    bool
+	fullscreen   bool
+	minimized    bool
+	saved        Rect // the frame before maximizing
+	minW, minH   int  // the window manager's minimum frame size
+	active       bool
+	stackRank    int
+	noButtons    bool       // the header is drawn without window buttons (unfocused theme)
+	confirmClose bool       // closing it raises the program's own confirmation dialog first
+	dialogOf     uint32     // for a dialog window: the id of the window it asks about
+	texts        []wdText   // readable text lines drawn on the window (a dialog's words)
+	buttons      []wdButton // readable buttons drawn on the window (a dialog's answers)
+}
+
+// wdText is a line of text drawn on a fake window (read by the letter reader).
+type wdText struct {
+	text string
+	x, y int
+}
+
+// wdButton is a button drawn on a fake window with a readable caption.
+type wdButton struct {
+	label    string
+	rect     Rect
+	positive bool
 }
 
 type wdDesktop struct {
-	wins      []*wdWin
-	docks     []Rect // panel/dock windows the window manager lists (e.g. a bottom taskbar)
-	w, h      int
-	topPanelH int
+	wins         []*wdWin
+	docks        []Rect // panel/dock windows the window manager lists (e.g. a bottom taskbar)
+	w, h         int
+	topPanelH    int
+	dialogClicks []string // captions of the dialog buttons clicked, in order
 }
 
 func newWD() *wdDesktop { return &wdDesktop{w: 1920, h: 1080, topPanelH: 27} }
@@ -97,6 +115,15 @@ func drawWDWindow(img *image.RGBA, w *wdWin, sw, sh int) {
 	hdr := Rect{X0: vis.X0, Y0: vis.Y0, X1: vis.X1, Y1: min(vis.Y1, vis.Y0+28)}.Clamp(sw, sh)
 	if hdr.Area() > 0 {
 		fill(img, hdr, windowHeader)
+	}
+	if raw := wdFontBytes(); raw != nil {
+		for _, t := range w.texts {
+			drawWDText(img, 18, t.text, t.x, t.y)
+		}
+		for _, b := range w.buttons {
+			fill(img, b.rect, buttonFace)
+			drawWDText(img, 15, b.label, b.rect.X0+8, b.rect.Y0+5)
+		}
 	}
 	if w.noButtons {
 		return
@@ -254,12 +281,12 @@ func (d *wdDesktop) onCommand(cmd string) {
 	}
 	if m := wdCloseRe.FindStringSubmatch(cmd); m != nil {
 		if id, err := strconv.ParseUint(m[1], 16, 32); err == nil {
-			d.remove(uint32(id))
+			d.closeRequested(uint32(id))
 		}
 	}
 	if m := wdXdClose.FindStringSubmatch(cmd); m != nil {
 		if id, err := strconv.Atoi(m[1]); err == nil {
-			d.remove(uint32(id))
+			d.closeRequested(uint32(id))
 		}
 	}
 }
@@ -271,13 +298,38 @@ type wdActuator struct {
 
 func (a *wdActuator) Click(ctx context.Context, x, y int) error {
 	_ = a.fakeActuator.Click(ctx, x, y)
-	// a click on a window's close button closes it (as a person would)
+	// a dialog's answer button: the positive one closes the window it asks
+	// about; the negative one only closes the dialog (leaves the window open)
 	for _, w := range a.d.wins {
-		if w.minimized || w.noButtons {
+		if w.minimized || w.dialogOf == 0 {
+			continue
+		}
+		for _, b := range w.buttons {
+			if b.rect.ContainsPoint(x, y) {
+				a.d.dialogClicks = append(a.d.dialogClicks, b.label)
+				comp := w.dialogOf
+				a.d.remove(w.id)
+				if b.positive {
+					a.d.remove(comp)
+				}
+				return nil
+			}
+		}
+		// the dialog's own close button cancels the close it asks about
+		if closeButtonRect(w.rect).Pad(2).ContainsPoint(x, y) {
+			a.d.dialogClicks = append(a.d.dialogClicks, "(dialog close)")
+			a.d.remove(w.id)
+			return nil
+		}
+	}
+	// a click on a window's close button closes it (or raises its own
+	// confirmation dialog first, as xfce4-terminal does with a running process)
+	for _, w := range a.d.wins {
+		if w.minimized || w.noButtons || w.dialogOf != 0 {
 			continue
 		}
 		if closeButtonRect(w.rect).Pad(2).ContainsPoint(x, y) {
-			a.d.remove(w.id)
+			a.d.closeRequested(w.id)
 			return nil
 		}
 	}
@@ -296,6 +348,55 @@ func (a *wdActuator) Click(ctx context.Context, x, y int) error {
 	return nil
 }
 
+// closeRequested closes a window the way the window manager or its own close
+// button does: a window with work still running puts up its confirmation
+// dialog instead of closing.
+func (d *wdDesktop) closeRequested(id uint32) {
+	w := d.byID(id)
+	if w == nil {
+		return
+	}
+	if w.dialogOf != 0 {
+		d.remove(id) // the dialog's own close button cancels it
+		return
+	}
+	if w.confirmClose {
+		d.openCloseDialog(w)
+		return
+	}
+	d.remove(id)
+}
+
+// openCloseDialog puts up the program's close-confirmation dialog for w: the
+// "Warning" dialog with its "Close window? There is still a process running."
+// text and its Cancel / Close Window answers.
+func (d *wdDesktop) openCloseDialog(w *wdWin) {
+	for _, o := range d.wins {
+		if o.dialogOf == w.id {
+			return
+		}
+	}
+	dlg := Rect{X0: w.rect.X0 + 150, Y0: w.rect.Y0 + 120, X1: w.rect.X0 + 590, Y1: w.rect.Y0 + 320}
+	cancel := Rect{X0: dlg.X0 + 170, Y0: dlg.Y1 - 56, X1: dlg.X0 + 270, Y1: dlg.Y1 - 16}
+	closeBtn := Rect{X0: dlg.X0 + 290, Y0: dlg.Y1 - 56, X1: dlg.X0 + 430, Y1: dlg.Y1 - 16}
+	dw := &wdWin{
+		id: 900 + w.id, title: "Warning", class: w.class, instance: w.instance,
+		rect: dlg, dialogOf: w.id, active: true, stackRank: 40,
+		texts: []wdText{
+			{"Close window?", dlg.X0 + 24, dlg.Y0 + 44},
+			{"There is still a process running.", dlg.X0 + 24, dlg.Y0 + 82},
+		},
+		buttons: []wdButton{
+			{label: "Cancel", rect: cancel, positive: false},
+			{label: "Close Window", rect: closeBtn, positive: true},
+		},
+	}
+	d.wins = append(d.wins, dw)
+	for _, o := range d.wins {
+		o.active = o.id == dw.id
+	}
+}
+
 // TapKey models the window manager's shortcut: Alt+F4 closes the focused window.
 func (a *wdActuator) TapKey(ctx context.Context, key string, mods []string) error {
 	_ = a.fakeActuator.TapKey(ctx, key, mods)
@@ -304,10 +405,22 @@ func (a *wdActuator) TapKey(ctx context.Context, key string, mods []string) erro
 			if m == "alt" {
 				for _, w := range a.d.wins {
 					if w.active {
-						a.d.remove(w.id)
+						a.d.closeRequested(w.id)
 						return nil
 					}
 				}
+			}
+		}
+	}
+	if key == "enter" {
+		// Enter answers the dialog with its default (positive) button
+		for _, w := range a.d.wins {
+			if w.dialogOf != 0 && w.active {
+				a.d.dialogClicks = append(a.d.dialogClicks, "(enter)")
+				comp := w.dialogOf
+				a.d.remove(w.id)
+				a.d.remove(comp)
+				return nil
 			}
 		}
 	}
