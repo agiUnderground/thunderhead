@@ -239,6 +239,11 @@ func TestLiveScenarios(t *testing.T) {
 		if len(want) > 0 && !want[sc.ID] {
 			continue
 		}
+		// A fresh desktop per scenario: windows left by the previous scenario
+		// would change what "the window" or "how many windows" means.
+		if container != "" && os.Getenv("TH_LIVE_RESET") != "0" {
+			_, _ = dexec("pkill -x mousepad; pkill -x thunar; pkill -x xfce4-terminal; pkill -x galculator; pkill -x xfce4-settings-manager; sleep 1")
+		}
 		for _, cmd := range sc.Setup {
 			_, _ = dexec(cmd)
 		}
