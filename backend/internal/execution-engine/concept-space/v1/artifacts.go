@@ -78,6 +78,11 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 	low := strings.ToLower(r.deps.Request)
 	file, _ := res.Params["file"].(string)
 	path, _ := res.Params["path"].(string)
+	if path != "" {
+		// The path a request names may be written from home ("~/Downloads"):
+		// it is expanded here, before anything stats or opens it.
+		path = filepath.Clean(expandPath(path))
+	}
 	// Unpack the downloaded archive: the verb is unpacking ("unpack",
 	// "extract", "untar"), not the adjective of the folder unpacked before it
 	// ("go to the unpacked folder").
@@ -169,19 +174,30 @@ func (r *Runner) showFolder(ctx context.Context, path string) error {
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is open in the file manager (%s); files there: %s", path, fm.Title, strings.Join(names, ", ")))
 }
 
-// fileManagerWindow is the file manager window on screen now (nil when none).
+// fileManagerWindow is the file manager's main window on screen now (nil
+// when none). A dialog of the file manager (the rename dialog, a delete
+// confirmation, the new-folder name field) is a window of its own and is
+// never taken for the main window: its title is not a folder and its pixels
+// are not the folder's file list.
 func (r *Runner) fileManagerWindow(ctx context.Context) *x11Window {
 	obs := r.observe(ctx, false)
 	if obs == nil {
 		return nil
 	}
+	var best *x11Window
 	for _, w := range r.x11ProgramWindows(obs, "desktop.file-manager") {
-		if !w.Minimized && w.Width > 100 && w.Height > 80 {
+		if w.Minimized || w.Width <= 100 || w.Height <= 80 {
+			continue
+		}
+		if fmIsDialog(w) {
+			continue
+		}
+		if best == nil || w.Width*w.Height > best.Width*best.Height {
 			ww := w
-			return &ww
+			best = &ww
 		}
 	}
-	return nil
+	return best
 }
 
 // focusWindow brings a window forward by clicking its header away from the

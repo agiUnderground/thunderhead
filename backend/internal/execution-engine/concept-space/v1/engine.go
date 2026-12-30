@@ -86,8 +86,11 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// what it names ("which user is logged in?" is not about the last window).
 	// Nor is a statement that only keeps something ("remember that my
 	// favorite color is blue", "never close the terminal"): its "that" is not
-	// the previous window.
-	if task.PreviousMessage != "" && task.PreviousMessage != request && !semanticOnlyKind(frame) && parseQuestion(request, "", "") == nil {
+	// the previous window. Neither is a request that creates its own named
+	// thing: "create a new file called todo.txt" after "open a file manager"
+	// names its own object (appending the previous subject made a file called
+	// "todo.txt file manager").
+	if task.PreviousMessage != "" && task.PreviousMessage != request && !semanticOnlyKind(frame) && parseQuestion(request, "", "") == nil && !namesOwnItem(request) {
 		if effective, ok := CompleteFollowupWith(s.graph, s.Memory(), request, task.PreviousMessage); ok {
 			logf("follow-up %q read as %q (subject from the previous request or memory)", request, effective)
 			request = effective
@@ -391,6 +394,22 @@ func replacePronoun(clause, name string) string {
 		}
 	}
 	return clause + " " + name
+}
+
+// namesOwnItem reports whether a request creates a thing it names itself
+// ("create a new file called todo.txt", "make a folder named reports"): it
+// has its own object and takes no subject from the previous request.
+func namesOwnItem(request string) bool {
+	low := strings.ToLower(request)
+	if !strings.Contains(low, "create") && !strings.Contains(low, "make") && !strings.Contains(low, "new") {
+		return false
+	}
+	for _, phrase := range []string{" called ", " named ", " with the name "} {
+		if strings.Contains(low, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // replaceItsWindow puts the thing the previous step was about in place of
@@ -3474,6 +3493,14 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	r.setPhase(PhaseVerify)
 	var names []string
 	for i := range exps {
+		if exps[i].Optional {
+			// A dialog the way opens: expected (never an interruption), but
+			// not awaited on its own — the way fills it in and confirms.
+			exps[i].Status = "optional"
+			names = append(names, exps[i].ConceptName+" expected")
+			r.event("expect", exps[i].ConceptID, "", exps[i].ConceptName+" is expected (a dialog the way opens; not awaited on its own)", 0, 0, 0)
+			continue
+		}
 		exps[i].Status = "waiting"
 		what := exps[i].ConceptName
 		if exps[i].Gone {
@@ -3900,7 +3927,59 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			out = append(out, &ExpectationState{ConceptID: "change", ConceptName: c.Name, MinMs: 50, MaxMs: 1500})
 		}
 	}
+	// A way that opens a dialog says so (meta "expect" on its means edge: the
+	// dialog concept). The dialog is expected — not an interruption to
+	// dismiss (interrupt.go) — and it is not awaited on its own: the way
+	// goes on to fill it in, confirm it, and the outcome is verified.
+	for _, dlg := range planExpectedDialogs(plan) {
+		name := "dialog"
+		if c, ok := r.s.graph.Get(dlg); ok && c.Name != "" {
+			name = c.Name
+		}
+		out = append(out, &ExpectationState{ConceptID: dlg, ConceptName: name, Group: planExpectGroup(plan), Optional: true, Status: "optional"})
+	}
 	return out
+}
+
+// planExpectedDialogs lists the dialog concepts a way declared it opens: the
+// meta "expect" on its means edge (one concept id or a list of them).
+func planExpectedDialogs(plan Plan) []string {
+	v, ok := plan.Params["expect"]
+	if !ok || v == nil {
+		return nil
+	}
+	var out []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	switch x := v.(type) {
+	case string:
+		for _, p := range strings.Split(x, ",") {
+			add(p)
+		}
+	case []string:
+		for _, s := range x {
+			add(s)
+		}
+	case []any:
+		for _, s := range x {
+			if ss, ok := s.(string); ok {
+				add(ss)
+			}
+		}
+	}
+	return out
+}
+
+// planExpectGroup is the group a way's expected dialog belongs to ("dialog"
+// unless the way said otherwise): expectations of one group are alternatives.
+func planExpectGroup(plan Plan) string {
+	if g, _ := plan.Params["expectGroup"].(string); g != "" {
+		return g
+	}
+	return "dialog"
 }
 
 // verify watches the screen until every expectation is met or its time
@@ -4865,11 +4944,11 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 // than one possible place — met when any of them is.
 func meetAlternatives(exps []*ExpectationState) {
 	for _, a := range exps {
-		if a.Status != "met" || a.Gone {
+		if a.Status != "met" || a.Gone || a.Optional {
 			continue
 		}
 		for _, b := range exps {
-			if b == a || b.Status != "waiting" || b.Gone {
+			if b == a || b.Status != "waiting" || b.Gone || b.Optional {
 				continue
 			}
 			// Expectations of one group are alternative outcomes of the same
@@ -5070,7 +5149,7 @@ func x11WindowCount(obs *Observation) int {
 func pendingExpectations(exps []*ExpectationState) []*ExpectationState {
 	var out []*ExpectationState
 	for _, e := range exps {
-		if e.Status == "waiting" {
+		if e.Status == "waiting" && !e.Optional {
 			out = append(out, e)
 		}
 	}
@@ -5079,6 +5158,9 @@ func pendingExpectations(exps []*ExpectationState) []*ExpectationState {
 
 func allMet(exps []*ExpectationState) bool {
 	for _, e := range exps {
+		if e.Optional {
+			continue // expected, never awaited on its own
+		}
 		if e.Status != "met" {
 			return false
 		}

@@ -500,6 +500,17 @@ func seedFileManager(g *Graph) {
 			if w.note != "" {
 				meta["note"] = w.note
 			}
+			// The ways that open a dialog say which dialog they expect: it
+			// is never an interruption to dismiss (interrupt.go), and the way
+			// goes on to fill it in and confirm it.
+			switch {
+			case f.id == "fn.rename-file":
+				meta["expect"], meta["expectGroup"] = "fm.rename-dialog", "dialog"
+			case f.id == "fn.delete-file":
+				meta["expect"], meta["expectGroup"] = "fm.delete-confirmation", "dialog"
+			case f.id == "fn.create-folder":
+				meta["expect"], meta["expectGroup"] = "fm.create-folder-dialog", "dialog"
+			}
 			means(f.id, w.prim, w.p, w.scope, meta)
 		}
 	}
@@ -577,6 +588,27 @@ func seedFileManager(g *Graph) {
 	e("fm.entry.properties", "fm.properties-dialog", RelCauses, 0.95, nil)
 	e("fm.entry.empty-trash", "fm.empty-trash-confirmation", RelCauses, 0.9, nil)
 	e("fm.create-folder-dialog", "desktop.dialog", RelIsA, 0.95, nil)
+	// The rename dialog (Thunar asks for the new name in a dialog titled
+	// Rename "name") and the delete confirmation (Thunar: Attention — Are you
+	// sure that you want to delete "name"?). Unlike the inline rename field,
+	// these are windows of their own: the window manager lists them as
+	// dialogs and they take the keyboard focus.
+	addc("fm.rename-dialog", "rename dialog", "the file manager's dialog asking for a new name: Thunar's Rename \"name\" window with an entry holding the old name and Rename / Cancel buttons", KindDesktop,
+		aliases("rename dialog", "rename file dialog", "rename folder dialog"))
+	e("fm.rename-dialog", "desktop.dialog", RelIsA, 0.95, nil)
+	e("fm.rename-dialog", "fm.rename-field", RelHasPart, 0.9, map[string]any{"optional": true})
+	e("fm.rename-dialog", "desktop.entry.ok", RelHasPart, 0.8, map[string]any{"optional": true})
+	e("fm.rename-dialog", "desktop.entry.cancel", RelHasPart, 0.8, map[string]any{"optional": true})
+	e("act.rename", "fm.rename-dialog", RelCauses, 0.7, nil)
+	e("fm.entry.rename", "fm.rename-dialog", RelCauses, 0.5, map[string]any{"note": "some file managers rename in place (inline), others in a dialog"})
+	addc("fm.delete-confirmation", "delete confirmation", "the file manager's dialog asking to confirm deleting a file: Thunar's Attention window (Are you sure that you want to permanently delete \"name\"?) with Cancel and Delete buttons", KindDesktop,
+		aliases("delete confirmation", "delete dialog", "confirm delete", "trash confirmation"))
+	e("fm.delete-confirmation", "desktop.dialog", RelIsA, 0.95, nil)
+	e("fm.delete-confirmation", "desktop.entry.ok", RelHasPart, 0.8, map[string]any{"optional": true})
+	e("fm.delete-confirmation", "desktop.entry.cancel", RelHasPart, 0.8, map[string]any{"optional": true})
+	e("act.delete", "fm.delete-confirmation", RelCauses, 0.6, nil)
+	e("fm.entry.delete", "fm.delete-confirmation", RelCauses, 0.6, nil)
+	e("fm.entry.delete-permanently", "fm.delete-confirmation", RelCauses, 0.7, nil)
 	e("fm.properties-dialog", "desktop.dialog", RelIsA, 0.95, nil)
 	e("fm.empty-trash-confirmation", "desktop.dialog", RelIsA, 0.95, nil)
 	e("fm.name-conflict", "desktop.dialog", RelIsA, 0.9, nil)
@@ -887,4 +919,29 @@ func seedFileManager(g *Graph) {
 	// The file manager's own command and its aliases to the program.
 	e("desktop.file-manager", "fm.window", RelExpect, 0.85, map[string]any{"after": []string{"act.open"}, "minMs": 300, "maxMs": 5000})
 	e("file", "fm.file-name", RelShows, 0.85, nil)
+
+	// Ways that open a dialog expect that dialog: F2 opens the rename dialog,
+	// Delete asks for confirmation, the new-folder key/button asks for the
+	// name. It is expected — never an interruption to dismiss — and the way
+	// fills it in, confirms it and verifies the result.
+	expectMeans := func(goal, to, dlg string, only func(*Edge) bool) {
+		for _, ed := range g.Out(goal, RelMeans) {
+			if ed.To != to || (only != nil && !only(ed)) {
+				continue
+			}
+			if ed.Meta == nil {
+				ed.Meta = map[string]any{}
+			}
+			ed.Meta["expect"] = dlg
+			ed.Meta["expectGroup"] = "dialog"
+		}
+	}
+	keyIs := func(k string) func(*Edge) bool {
+		return func(ed *Edge) bool { return strings.TrimPrefix(ed.MetaString("key"), "+") == k }
+	}
+	expectMeans("act.rename", "act.key", "fm.rename-dialog", keyIs("f2"))
+	expectMeans("act.delete", "act.key", "fm.delete-confirmation", keyIs("delete"))
+	expectMeans("act.create", "act.type", "fm.create-folder-dialog", keyIs("ctrl+shift+n"))
+	expectMeans("act.create", "act.key", "fm.create-folder-dialog", keyIs("ctrl+shift+n"))
+	expectMeans("act.create", "act.click", "fm.create-folder-dialog", func(ed *Edge) bool { return ed.MetaString("target") == "fm.new-folder-button" })
 }

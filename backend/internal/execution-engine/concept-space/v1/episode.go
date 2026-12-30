@@ -76,27 +76,32 @@ type Attempt struct {
 
 // ExpectationState tracks one expected consequence of an action over time.
 type ExpectationState struct {
-	ConceptID   string    `json:"conceptId"`
-	ConceptName string    `json:"conceptName"`
-	Relation    string    `json:"relation,omitempty"`
-	Group       string    `json:"group,omitempty"`    // expectations of one group are alternatives: any one met is enough
-	Target      string    `json:"target,omitempty"`   // for "window-of": the program whose window is expected
-	Gone        bool      `json:"gone,omitempty"`     // the concept must have disappeared
-	Hidden      bool      `json:"hidden,omitempty"`   // a minimized window: still listed by the window manager, but not shown
-	WindowID    uint32    `json:"windowId,omitempty"` // the window manager's id of the window the concept is (gone is judged by id then, never by place)
-	MatchSize   bool      `json:"matchSize,omitempty"`   // at-rect also matches the window's width and height
-	InsideWork  bool      `json:"insideWork,omitempty"`  // at-rect: the window must stay whole inside the screen work area (panels excluded)
-	Want        string    `json:"want,omitempty"`     // the text the thing should show after the action (the digit a calculator's display shows after its key)
-	WantColor   string    `json:"wantColor,omitempty"` // the #rrggbb color the thing should now show (a named color given to the background)
-	MayHold     bool      `json:"mayHold,omitempty"`   // the thing may also show what it showed (an operation key holds the number)
-	MinMs       int64     `json:"minMs"`
-	MaxMs       int64     `json:"maxMs"`
-	Status      string    `json:"status"` // pending | waiting | met | missed
-	ActualMs    int64     `json:"actualMs"`
-	Posterior   float64   `json:"posterior"`
-	Rect        Rect      `json:"rect"`
-	Test        *TestView `json:"test,omitempty"` // sequential confirmation state
-	Polls       int       `json:"polls"`
+	ConceptID   string `json:"conceptId"`
+	ConceptName string `json:"conceptName"`
+	Relation    string `json:"relation,omitempty"`
+	Group       string `json:"group,omitempty"`      // expectations of one group are alternatives: any one met is enough
+	Target      string `json:"target,omitempty"`     // for "window-of": the program whose window is expected
+	Gone        bool   `json:"gone,omitempty"`       // the concept must have disappeared
+	Hidden      bool   `json:"hidden,omitempty"`     // a minimized window: still listed by the window manager, but not shown
+	WindowID    uint32 `json:"windowId,omitempty"`   // the window manager's id of the window the concept is (gone is judged by id then, never by place)
+	MatchSize   bool   `json:"matchSize,omitempty"`  // at-rect also matches the window's width and height
+	InsideWork  bool   `json:"insideWork,omitempty"` // at-rect: the window must stay whole inside the screen work area (panels excluded)
+	Want        string `json:"want,omitempty"`       // the text the thing should show after the action (the digit a calculator's display shows after its key)
+	WantColor   string `json:"wantColor,omitempty"`  // the #rrggbb color the thing should now show (a named color given to the background)
+	MayHold     bool   `json:"mayHold,omitempty"`    // the thing may also show what it showed (an operation key holds the number)
+	// Optional: the thing is expected (a dialog the way opens — F2 rename,
+	// the new-folder name field, the delete confirmation) but it is not
+	// awaited on its own: the dialog is not an interruption (interrupt.go)
+	// and the way goes on to fill it in and confirm.
+	Optional  bool      `json:"optional,omitempty"`
+	MinMs     int64     `json:"minMs"`
+	MaxMs     int64     `json:"maxMs"`
+	Status    string    `json:"status"` // pending | waiting | met | missed
+	ActualMs  int64     `json:"actualMs"`
+	Posterior float64   `json:"posterior"`
+	Rect      Rect      `json:"rect"`
+	Test      *TestView `json:"test,omitempty"` // sequential confirmation state
+	Polls     int       `json:"polls"`
 }
 
 // TimelineEvent is a dated step of an episode; expectation events carry the

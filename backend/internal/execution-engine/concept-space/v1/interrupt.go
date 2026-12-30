@@ -22,7 +22,10 @@ import (
 //     dialog or a window the plan did not ask for is recognized as such,
 //     recorded in the timeline and in working memory, dismissed with Escape
 //     (never by its own buttons), and the way is tried again against the new
-//     state of the screen.
+//     state of the screen. A dialog the way expects (its expectation names a
+//     dialog concept or a dialog group: F2 opens the rename dialog, Delete
+//     asks to confirm, Ctrl+Shift+N asks for the folder's name) is that what
+//     the way was for — never an interruption.
 //
 // Nothing of the unexpected thing is clicked: it is not trusted.
 
@@ -42,11 +45,31 @@ func (r *Runner) detectInterruption(ctx context.Context, obs *Observation, exps 
 	if obs == nil {
 		return nil
 	}
-	// The plan's own expectation of a dialog (or of a dialog kind) is not an
-	// interruption: that is what the way was for.
+	// isDialogExpectation reports whether an expectation allows for a dialog:
+	// it names a dialog, or it is a way's declared expectation of the dialog
+	// it opens (Optional: the meta "expect" of its means edge — the rename
+	// dialog after F2, the delete confirmation, the new-folder name field).
+	// A program that has a dialog among its kinds is not one: the
+	// applications button is expected to open a menu, and the Application
+	// Finder being a program that is also a kind of run dialog must not make
+	// every error dialog expected.
+	isDialogExpectation := func(e *ExpectationState) bool {
+		if e == nil || e.ConceptID == "" {
+			return false
+		}
+		if e.ConceptID == "desktop.dialog" {
+			return true
+		}
+		if e.Optional && r.s.graph.IsA(e.ConceptID, "desktop.dialog") {
+			return true
+		}
+		return !r.s.graph.IsA(e.ConceptID, "program") && r.s.graph.IsA(e.ConceptID, "desktop.dialog")
+	}
+	// The plan's own expectation of a dialog is not an interruption: that is
+	// what the way was for.
 	expectsDialog := func() bool {
 		for _, e := range exps {
-			if e.ConceptID == "desktop.dialog" || r.s.graph.IsA(e.ConceptID, "desktop.dialog") {
+			if isDialogExpectation(e) {
 				return true
 			}
 		}
@@ -57,7 +80,12 @@ func (r *Runner) detectInterruption(ctx context.Context, obs *Observation, exps 
 	// a dialog the applications button may open).
 	expectedWindow := func(w x11Window) bool {
 		for _, e := range exps {
-			if e.ConceptID == "desktop.dialog" {
+			// A way that opens a dialog declares it (its expectation of a
+			// dialog concept — "expect" on its means edge, Optional): a
+			// dialog window that appeared is what the way was for (the
+			// rename dialog after F2, the delete confirmation, the new-name
+			// entry), never an interruption.
+			if isDialogExpectation(e) {
 				return true
 			}
 			if r.windowNamesProgram(w, e.ConceptID) {
