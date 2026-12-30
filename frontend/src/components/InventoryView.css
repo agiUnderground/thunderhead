@@ -25,9 +25,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
-  padding-bottom: 24px;
-  margin-bottom: 24px;
-  border-bottom: 1px solid var(--shell-border-subtle, #22262c);
+  margin-bottom: 16px;
 }
 
 .inventory-header-copy {
@@ -36,20 +34,23 @@
 
 .inventory-title-row {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: baseline;
+  gap: 12px;
 }
 
 .inventory-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   color: var(--shell-text-primary, #e7e9ec);
   line-height: 1.2;
 }
 
+/* A quiet meta label, separated by a hairline instead of a pill. */
 .inventory-count-pill {
+  padding-left: 12px;
+  border-left: 1px solid var(--shell-border-default, #2c313a);
   font-size: 11px;
   font-weight: 500;
   color: var(--shell-text-muted, #5f6772);
@@ -58,7 +59,7 @@
 }
 
 .inventory-subtitle {
-  margin: 8px 0 0;
+  margin: 7px 0 0;
   font-size: 12px;
   line-height: 1.5;
   color: var(--shell-text-muted, #5f6772);
@@ -473,7 +474,7 @@
   color: var(--shell-danger, #e0524f);
 }
 
-/* Header action buttons (Add Server + Disposable container) */
+/* Header action */
 .inventory-header-actions {
   display: flex;
   align-items: center;
@@ -584,81 +585,268 @@
   margin-bottom: 16px;
 }
 
-/* One-time KDE desktop build notice under the header. */
-.inventory-disposable-hint {
-  margin: -12px 0 20px;
+/* ==========================================================================
+   Disposable container bar
+   A quiet toolbar under the page header: text-only Xfce/KDE selector,
+   a light mint network switch, and one Start action. No box around it.
+   ========================================================================== */
+.inventory-launcher {
+  --network-on: #a8e6bf;
+  --network-on-track: #1a2d25;
+  --network-on-border: #355e49;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--shell-border-subtle, #22262c);
+}
+
+.inventory-launcher-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  column-gap: 14px;
+}
+
+.inventory-launcher-title {
+  min-width: 0;
   font-size: 12px;
-  line-height: 1.5;
-  color: var(--shell-text-muted, #5f6772);
-}
-
-/** Desktop toggle for a disposable container: Xfce | KDE, one click to switch. */
-.inventory-desktop-toggle {
-  display: inline-flex;
-  align-items: center;
-  margin-right: 8px;
-  border: 1px solid var(--border, #333);
-  border-radius: 999px;
+  font-weight: 600;
+  color: #c9cfd7;
+  white-space: nowrap;
   overflow: hidden;
-}
-.inventory-desktop-toggle-btn {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  padding: 4px 12px;
-  border: none;
-  background: transparent;
-  color: var(--muted-foreground, #9a9a9a);
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.inventory-desktop-toggle-btn:hover:not(:disabled) {
-  color: var(--foreground, #eee);
-}
-.inventory-desktop-toggle-btn.is-active {
-  background: var(--accent, #e0a83a);
-  color: #111;
-}
-.inventory-desktop-toggle-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+  text-overflow: ellipsis;
 }
 
-.inventory-network-toggle {
+/* Plain two-state selector: no icons, no sublabels, just Xfce | KDE. */
+.inventory-desktop-select {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--shell-bg-input, #0e1013);
+  border: 1px solid var(--shell-border-subtle, #22262c);
+  border-radius: 6px;
+}
+
+.inventory-desktop-option {
+  height: 28px;
+  min-width: 50px;
+  padding: 0 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--shell-text-secondary, #9aa1ab);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.inventory-desktop-option:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--shell-text-primary, #e7e9ec);
+}
+
+.inventory-desktop-option.is-active {
+  background: #252a31;
+  border-color: #3f4650;
+  color: var(--shell-text-primary, #e7e9ec);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Network switch: light mint when on, neutral grey when off. */
+.inventory-network-field {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-right: 8px;
-  padding: 4px 12px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  border: 1px solid var(--border-color, #2c313a);
-  border-radius: 999px;
-  background: #2a2e35;
-  color: #8b949e;
+  gap: 8px;
+}
+
+.inventory-network-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #7d8591;
+  white-space: nowrap;
+}
+
+.inventory-network-switch {
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: none;
+  color: #7d8591;
+  font-family: 'JetBrains Mono', monospace;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
-.inventory-network-toggle:hover:not(:disabled) {
-  color: #d0d6dd;
+
+.inventory-network-track {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  border: 1px solid var(--shell-border-strong, #3a404b);
+  border-radius: 999px;
+  background: #171a1f;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
 }
-.inventory-network-toggle-dot {
-  width: 7px;
-  height: 7px;
+
+.inventory-network-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
-  background: currentColor;
-  opacity: 0.55;
+  background: #6f7782;
+  transition: left 0.16s ease, background-color 0.16s ease;
 }
-.inventory-network-toggle.is-active {
-  background: var(--success-color, #5fd3a0);
-  border-color: var(--success-color, #5fd3a0);
-  color: #06170e;
+
+.inventory-network-switch:hover:not(:disabled) .inventory-network-track {
+  border-color: #4a515c;
 }
-.inventory-network-toggle.is-active .inventory-network-toggle-dot {
-  opacity: 1;
+
+.inventory-network-switch.is-active .inventory-network-track {
+  background: var(--network-on-track);
+  border-color: var(--network-on-border);
 }
-.inventory-network-toggle:disabled {
+
+.inventory-network-switch.is-active:hover:not(:disabled) .inventory-network-track {
+  border-color: #4a7d64;
+}
+
+.inventory-network-switch.is-active .inventory-network-thumb {
+  left: 16px;
+  background: var(--network-on);
+}
+
+.inventory-network-state {
+  min-width: 18px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  color: #7d8591;
+  transition: color 0.16s ease;
+}
+
+.inventory-network-switch.is-active .inventory-network-state {
+  color: var(--network-on);
+}
+
+.inventory-launch-btn {
+  height: 34px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--shell-bg-elevated, #1f2328);
+  border: 1px solid var(--shell-border-strong, #3a404b);
+  border-radius: 6px;
+  color: var(--shell-text-primary, #e7e9ec);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.inventory-launch-btn:hover:not(:disabled) {
+  background: #262b32;
+  border-color: #4a515c;
+}
+
+.inventory-launch-btn:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: not-allowed;
+}
+
+.inventory-launcher-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+}
+
+.inventory-launcher-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #7d8591;
+}
+
+.inventory-desktop-option:focus-visible,
+.inventory-network-switch:focus-visible,
+.inventory-launch-btn:focus-visible,
+.inventory-primary-btn:focus-visible,
+.inventory-secondary-btn:focus-visible,
+.inventory-action-btn:focus-visible,
+.inventory-search-clear:focus-visible {
+  outline: 2px solid var(--shell-accent, #e7e9ec);
+  outline-offset: 1px;
+}
+
+.inventory-desktop-option:disabled,
+.inventory-network-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 820px) {
+  .inventory-launcher-row {
+    grid-template-columns: auto auto 1fr;
+    row-gap: 10px;
+  }
+
+  .inventory-launcher-title {
+    grid-column: 1 / -1;
+  }
+
+  .inventory-launch-btn {
+    justify-self: end;
+  }
+}
+
+@media (max-width: 560px) {
+  .inventory-view {
+    padding: 28px 20px 44px;
+  }
+
+  .inventory-header {
+    flex-wrap: wrap;
+  }
+
+  .inventory-launcher-row {
+    grid-template-columns: 1fr;
+    row-gap: 10px;
+  }
+
+  .inventory-launcher-title {
+    grid-column: auto;
+  }
+
+  .inventory-desktop-select {
+    width: 100%;
+  }
+
+  .inventory-desktop-option {
+    flex: 1;
+  }
+
+  .inventory-launch-btn {
+    width: 100%;
+    justify-self: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inventory-desktop-option,
+  .inventory-network-track,
+  .inventory-network-thumb,
+  .inventory-network-state,
+  .inventory-launch-btn {
+    transition: none;
+  }
 }

@@ -208,61 +208,6 @@ const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
 
           <div className="inventory-header-actions">
-            <div className="inventory-desktop-toggle" role="radiogroup" aria-label="Desktop of the disposable container">
-              {(['xfce', 'kde'] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  role="radio"
-                  aria-checked={disposableDesktop === d}
-                  className={`inventory-desktop-toggle-btn ${disposableDesktop === d ? 'is-active' : ''}`}
-                  disabled={creatingDisposable}
-                  onClick={() => setDisposableDesktop(d)}
-                  title={d === 'xfce' ? 'Xfce — light, the default desktop' : 'KDE Plasma — the other desktop the backend is built with'}
-                >
-                  {d === 'xfce' ? 'Xfce' : 'KDE'}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={disposableNetwork}
-              className={`inventory-network-toggle ${disposableNetwork ? 'is-active' : ''}`}
-              disabled={creatingDisposable}
-              onClick={() => setDisposableNetwork((v) => !v)}
-              title={
-                disposableNetwork
-                  ? 'Network allowed: the disposable container can use the internet'
-                  : 'No internet: the disposable container has no internet access (still reachable from this inventory)'
-              }
-            >
-              <span className="inventory-network-toggle-dot" aria-hidden="true" />
-              <span>Network {disposableNetwork ? 'ON' : 'OFF'}</span>
-            </button>
-            <button
-              type="button"
-              className="inventory-secondary-btn inventory-disposable-btn"
-              onClick={handleCreateDisposable}
-              disabled={!disposableAvailable || creatingDisposable}
-              title={
-                disposableAvailable
-                  ? 'Start a disposable copy of the backend container and add it to the inventory'
-                  : 'Only available when the app runs in docker compose with a configured container controller'
-              }
-            >
-              {creatingDisposable ? (
-                <span className="inventory-spinner" aria-hidden="true" />
-              ) : (
-                <svg viewBox="0 0 16 16" fill="none" width="14" height="14" aria-hidden="true">
-                  <path d="M2.25 7.25h1.6M5.05 7.25h1.6M7.85 7.25h1.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                  <path d="M3.1 8.6v1.9c0 .7.55 1.25 1.25 1.25h6.3c.95 0 1.8-.55 2.2-1.4l.85-1.7c.13-.26-.06-.57-.36-.57H4.2c-.6 0-1.1.25-1.1.52Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-                  <path d="M5.6 5.2v1.5M7.4 4.6v2.1M9.2 5.5v1.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                </svg>
-              )}
-              <span>{creatingDisposable ? 'Creating…' : '+ Disposable container'}</span>
-            </button>
-
             <button
               type="button"
               className={`inventory-primary-btn ${showForm && !editingId ? 'is-cancel' : ''}`}
@@ -282,17 +227,79 @@ const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         </header>
 
-        {disposableAvailable && disposableDesktop === 'kde' && (
-          <p className="inventory-disposable-hint">
-            The first KDE container builds the Plasma desktop image in the background — this can take several
-            minutes, once. Later KDE containers start in about a second.
-          </p>
-        )}
-        {disposableAvailable && !disposableNetwork && (
-          <p className="inventory-disposable-hint">
-            Networking is off: the new container has no internet access. It is still reachable from this
-            inventory and can be connected to in a workspace.
-          </p>
+        {disposableAvailable && (
+          <section className="inventory-launcher" aria-label="Disposable container">
+            <div className="inventory-launcher-row">
+              <span className="inventory-launcher-title">Disposable container</span>
+
+              <div className="inventory-desktop-select" role="radiogroup" aria-label="Desktop">
+                {(['xfce', 'kde'] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    role="radio"
+                    aria-checked={disposableDesktop === d}
+                    className={`inventory-desktop-option ${disposableDesktop === d ? 'is-active' : ''}`}
+                    disabled={creatingDisposable}
+                    onClick={() => setDisposableDesktop(d)}
+                    title={d === 'xfce' ? 'Xfce desktop' : 'KDE Plasma desktop'}
+                  >
+                    {d === 'xfce' ? 'Xfce' : 'KDE'}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inventory-network-field">
+                <span className="inventory-network-label" id="inventory-network-label">
+                  Network
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={disposableNetwork}
+                  aria-labelledby="inventory-network-label"
+                  className={`inventory-network-switch ${disposableNetwork ? 'is-active' : ''}`}
+                  disabled={creatingDisposable}
+                  onClick={() => setDisposableNetwork((v) => !v)}
+                  title={
+                    disposableNetwork
+                      ? 'Network on: the container can use the internet'
+                      : 'Network off: no internet, but still reachable from this inventory'
+                  }
+                >
+                  <span className="inventory-network-track" aria-hidden="true">
+                    <span className="inventory-network-thumb" />
+                  </span>
+                  <span className="inventory-network-state">{disposableNetwork ? 'On' : 'Off'}</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="inventory-launch-btn"
+                onClick={handleCreateDisposable}
+                disabled={creatingDisposable}
+                aria-label="Start disposable container"
+                title="Start a disposable copy of the backend container and add it to the inventory"
+              >
+                {creatingDisposable && <span className="inventory-spinner" aria-hidden="true" />}
+                <span>{creatingDisposable ? 'Creating…' : 'Start'}</span>
+              </button>
+            </div>
+
+            {(disposableDesktop === 'kde' || !disposableNetwork) && (
+              <div className="inventory-launcher-notes">
+                {disposableDesktop === 'kde' && (
+                  <p className="inventory-launcher-note">
+                    First KDE launch builds the image — several minutes, once.
+                  </p>
+                )}
+                {!disposableNetwork && (
+                  <p className="inventory-launcher-note">No internet access; still reachable from Inventory.</p>
+                )}
+              </div>
+            )}
+          </section>
         )}
 
         {/* Errors from create/destroy happen with the form closed; show them here. */}
