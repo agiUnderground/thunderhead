@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	executionengine "thunderhead/internal/execution-engine"
 	"time"
 
@@ -3069,11 +3070,22 @@ func (r *Runner) widenTerminal(ctx context.Context) *x11Window {
 // truly stuck.
 const visibleCommandTimeout = 20 * time.Minute
 
+// tempSeq numbers the small files a typed command line names (its exit
+// marker, its output), so two commands never share one.
+var tempSeq atomic.Uint64
+
+// tempPath is a short path under /tmp for a file a typed command line names:
+// the whole line is typed into the terminal, and every character is a key
+// that can land twice — shorter names are fewer keys to get wrong.
+func tempPath(prefix string) string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("%s%d-%d", prefix, os.Getpid(), tempSeq.Add(1)))
+}
+
 // exitMarkerPath is where the visible terminal's shell writes the exit code
 // of the command it just ran: the screen alone cannot tell "still working"
 // from "waiting silently", and a quiet terminal is no proof a command ended.
 func exitMarkerPath() string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf(".thunderhead-exit-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	return tempPath(".te-")
 }
 
 // readExitMarker reads the exit code the shell wrote when the command ended.
@@ -3188,9 +3200,12 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 	_ = os.Remove(marker)
 	defer os.Remove(marker)
 	// The person sees the command typed at the prompt; the small echo of its
-	// exit status on the same line is what the wait reads.
+	// exit status on the same line is what the wait reads. A space goes
+	// first: the first key after the click can be lost while the window is
+	// still taking the focus, and a lost space does no harm.
 	line := fmt.Sprintf("%s; echo $? > %s", cmd, marker)
-	if err := r.deps.Actuator.TypeText(ctx, line); err != nil {
+	sleepCtx(ctx, 150*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, " "+line); err != nil {
 		return true, err
 	}
 	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {

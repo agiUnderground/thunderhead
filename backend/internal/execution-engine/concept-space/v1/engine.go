@@ -278,8 +278,19 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				chain.Reporter.UpdateTaskStatus(task.ID, chain.lastStatus, strings.Join(results, "; "))
 				return nil
 			}
-			completeGoalIf(s.Memory(), sub, "done")
-			results = append(results, fmt.Sprintf("%d. %s — done", i+1, clause))
+			// What the clause reported (the count it read, the file's text,
+			// what it made) is kept in the task's answer: "done" alone hides
+			// the very thing the user asked to see.
+			if d := chain.takeClauseDetail(); d != "" {
+				if len(d) > 400 {
+					d = d[:400] + "…"
+				}
+				completeGoalIf(s.Memory(), sub, d)
+				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, d))
+			} else {
+				completeGoalIf(s.Memory(), sub, "done")
+				results = append(results, fmt.Sprintf("%d. %s — done", i+1, clause))
+			}
 		}
 		completeGoalIf(s.Memory(), taskGoal, strings.Join(results, "; "))
 		chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
@@ -370,9 +381,23 @@ type chainReporter struct {
 	ended      bool // a user assist ended the task during a clause (set by steerByAssist)
 	lastStatus string
 	lastDetail string
+	// clauseDetail is what the clause last run reported (its own finish):
+	// kept for the chain's final report (what the clause actually did or
+	// answered — the count read off the terminal, the file's text), never
+	// forwarded as the task's status on its own.
+	clauseDetail string
 }
 
-func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {}
+func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {
+	c.clauseDetail = message
+}
+
+// takeClauseDetail returns what the last clause reported and clears it.
+func (c *chainReporter) takeClauseDetail() string {
+	d := c.clauseDetail
+	c.clauseDetail = ""
+	return d
+}
 
 // hasBarePronoun reports whether a clause says "it", "them" or "that".
 func hasBarePronoun(clause string) bool {
@@ -955,6 +980,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 	if res == nil {
+		// A request no concept was named by may still be a command line or a
+		// file-system job a person does at a shell prompt ("count the lines in
+		// /root/notes.txt"): it is typed into the visible terminal.
+		if did, err := r.terminalCommandStep(ctx, nil); did {
+			return err
+		}
 		r.subtask(1, "Request could not be mapped to a concept", false, nil)
 		return r.fail(ctx, "could not map the request to a known concept; known targets: "+strings.Join(r.taskableNames(), ", "))
 	}
@@ -1025,6 +1056,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	// information, not a change: the engine looks for the answer and reports
 	// it — whatever the words would have resolved to as an action.
 	if res.Question != nil {
+		// A question about the shell itself ("how much disk space is free",
+		// "what is the current directory") is asked at the terminal's prompt,
+		// where the answer is shown and read (df, pwd).
+		if did, err := r.terminalCommandStep(ctx, res); did {
+			return err
+		}
 		return r.answer(ctx, res)
 	}
 	// Installing a program ("install firefox", "install a browser"): the

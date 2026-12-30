@@ -33,6 +33,25 @@ func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, err
 	if res == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
+	// "type ls" in a terminal is the terminal's own act.type: typed at its
+	// prompt, where a person sees it (the terminal's content is what changes).
+	if res.ActionID == "act.type" {
+		text, _ := res.Params["text"].(string)
+		if text == "" {
+			return false, nil
+		}
+		if !isTerminalConcept(r.s.graph, res.ActOn) && !isTerminalConcept(r.s.graph, res.ConceptID) {
+			return false, nil
+		}
+		return true, r.terminalTypeText(ctx, text)
+	}
+	// A command line the user named, or a file-system job done at a shell
+	// prompt (rename, move, copy, delete, count, find, read a file, disk
+	// space, pwd, compress, write text into a file, mkdir/cd on a written
+	// path): typed into the visible terminal, run there, verified.
+	if did, err := r.terminalCommandStep(ctx, res); did {
+		return true, err
+	}
 	term := r.terminalFS()
 	switch res.ActionID {
 	case "act.cd":
@@ -86,17 +105,6 @@ func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, err
 			return false, nil // deleted at the terminal: the shell's way
 		}
 		return true, r.fileManagerDelete(ctx, r.fsPath(res), name)
-	case "act.type":
-		// "type ls" in a terminal: typed at its prompt, where a person sees
-		// it (the terminal's own content is what changes).
-		text, _ := res.Params["text"].(string)
-		if text == "" {
-			return false, nil
-		}
-		if !isTerminalConcept(r.s.graph, res.ActOn) && !isTerminalConcept(r.s.graph, res.ConceptID) {
-			return false, nil
-		}
-		return true, r.terminalTypeText(ctx, text)
 	case "act.open":
 		// "go to /etc" kept its act.open shape when no terminal is named
 		// (desktop.file-manager / act.open on a folder), and "open file
@@ -274,15 +282,20 @@ func (r *Runner) terminalFS() bool {
 }
 
 // requestNamesDirectories reports whether the request asks for folders only
-// ("list all directories", "list the folders").
+// ("list all directories", "show the folders in it"): a folder word is what
+// is to be listed — "list the files in the Downloads folder" names the
+// folder as the place, the files are what is listed.
 func (r *Runner) requestNamesDirectories() bool {
+	folderWord, fileWord := false, false
 	for _, w := range Tokenize(strings.ToLower(r.deps.Request)) {
 		switch w {
 		case "directory", "directories", "folder", "folders", "dir", "dirs", "subdirectory", "subdirectories", "subfolder", "subfolders":
-			return true
+			folderWord = true
+		case "file", "files":
+			fileWord = true
 		}
 	}
-	return false
+	return folderWord && !fileWord
 }
 
 // fsPath is the absolute host path a resolution's folder stands for: its
@@ -350,7 +363,7 @@ func terminalLastLines(obs *Observation, r Rect, n int) []string {
 	}
 	px := &Pixels{obs: obs, prober: "desktop.output"}
 	bg := lineBackground(px, r)
-	bands := textBands(px, r, bg)
+	bands := terminalTextLines(px, r, bg)
 	if len(bands) > n {
 		bands = bands[len(bands)-n:]
 	}
@@ -361,6 +374,103 @@ func terminalLastLines(obs *Observation, r Rect, n int) []string {
 		}
 	}
 	return out
+}
+
+// terminalTextLines cuts the terminal's content area into the lines of text
+// it shows. A terminal's lines sit close together — close enough that the
+// generic text bands merge two or three lines into one, and a band read as
+// one line is a jumble — and its scrollbar runs the full height at the right
+// edge, which makes every row look like it carries ink. So the columns that
+// carry ink in many rows (the scrollbar, a frame) are left out first, the
+// lines are the runs of rows that still carry ink, and each line is trimmed
+// to the rows that carry a fair share of its ink: the few pixels of an
+// ascender top or a descender tip make a band taller than the line and the
+// reader measures the line by its core rows.
+func terminalTextLines(px *Pixels, r Rect, bg rgb) []Rect {
+	cols := max(1, (r.W()+1)/2)
+	nrows := r.H()
+	colInk := make([]int, cols)
+	for i := 0; i < cols; i++ {
+		x := r.X0 + i*2
+		n := 0
+		for y := r.Y0; y < r.Y1; y++ {
+			if dist(px.At(x, y), bg) > 48 {
+				n++
+			}
+		}
+		colInk[i] = n
+	}
+	// A column with ink in a good share of the rows is not text: text covers
+	// only a few rows per column (the scrollbar, a frame, a rule).
+	bar := make([]bool, cols)
+	for i := range bar {
+		bar[i] = colInk[i]*100 >= nrows*30
+	}
+	rowInk := make([]int, nrows)
+	for j := 0; j < nrows; j++ {
+		y := r.Y0 + j
+		n := 0
+		for i := 0; i < cols; i++ {
+			if bar[i] {
+				continue
+			}
+			if dist(px.At(r.X0+i*2, y), bg) > 48 {
+				n++
+			}
+		}
+		rowInk[j] = n
+	}
+	var out []Rect
+	run, blank := -1, 0
+	for j := 0; j < nrows; j++ {
+		// A row with a solid bar across most of the window is a rule or a
+		// filled control, not text.
+		texty := rowInk[j] >= 1 && rowInk[j] <= cols*92/100
+		if texty {
+			if run < 0 {
+				run = j
+			}
+			blank = 0
+		} else if run >= 0 {
+			blank++
+			if blank >= 1 {
+				if j-blank+1-run >= 5 {
+					out = append(out, trimLineRows(r, rowInk, run, j-blank+1))
+				}
+				run = -1
+			}
+		}
+	}
+	if run >= 0 && nrows-run >= 5 {
+		out = append(out, trimLineRows(r, rowInk, run, nrows))
+	}
+	return out
+}
+
+// trimLineRows tightens a band's rows to the rows that carry a fair share of
+// the band's ink (a line's core, without the tips of its ascenders and
+// descenders):
+func trimLineRows(r Rect, rowInk []int, y0, y1 int) Rect {
+	maxInk := 0
+	for j := y0; j < y1; j++ {
+		if rowInk[j] > maxInk {
+			maxInk = rowInk[j]
+		}
+	}
+	thr := max(2, maxInk/4)
+	lo, hi := -1, -1
+	for j := y0; j < y1; j++ {
+		if rowInk[j] >= thr {
+			if lo < 0 {
+				lo = j
+			}
+			hi = j
+		}
+	}
+	if lo < 0 || hi+1-lo < 5 {
+		return Rect{X0: r.X0, Y0: r.Y0 + y0, X1: r.X1, Y1: r.Y0 + y1}
+	}
+	return Rect{X0: r.X0, Y0: r.Y0 + lo, X1: r.X1, Y1: r.Y0 + hi + 1}
 }
 
 // replPromptLine reads the last line at the left edge of the terminal — the
@@ -791,20 +901,34 @@ func (r *Runner) terminalShowsFolder(ctx context.Context, path string) bool {
 	if term == nil {
 		return true
 	}
-	// The prompt is the last line the terminal shows.
-	lines := terminalLastLines(obs, term.rect(), 1)
+	// The prompt is the line that says where the shell is (the typed command
+	// line names the folder too, so only prompt lines count).
+	lines := terminalLastLines(obs, term.rect(), 4)
 	if len(lines) == 0 {
 		return true // the prompt cannot be read: the pwd check is the proof
 	}
-	last := strings.ToLower(lines[0])
-	if base != "" && base != "/" && strings.Contains(last, strings.ToLower(base)) {
-		return true
+	readPrompt := false
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !shellPromptLine(lines[i]) {
+			continue
+		}
+		readPrompt = true
+		last := strings.ToLower(lines[i])
+		if base != "" && base != "/" && strings.Contains(last, strings.ToLower(base)) {
+			return true
+		}
+		if home != "" && path == filepath.Clean(home) && strings.Contains(last, "~") {
+			return true
+		}
+		// The prompt names a folder: it must be the one asked for.
+		if strings.Contains(last, strings.ToLower(path)) {
+			return true
+		}
 	}
-	if home != "" && path == filepath.Clean(home) && strings.Contains(last, "~") {
-		return true
+	if !readPrompt {
+		return true // no prompt line could be read: the pwd check is the proof
 	}
-	// The prompt names a folder: it must be the one asked for.
-	return strings.Contains(last, strings.ToLower(path))
+	return false
 }
 
 // terminalTypeText types text at the terminal's prompt the way a person does
@@ -877,11 +1001,10 @@ func (r *Runner) terminalLooksLikeCommand(text string) bool {
 func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) error {
 	dir := path
 	if dir == "" {
-		if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
-			if p, ok := f.Value.(string); ok {
-				dir = p
-			}
-		}
+		// "list the files there": the folder the terminal's shell is really
+		// in — asked of the shell, not assumed from what an earlier task left
+		// in memory (another task may have cd'ed elsewhere).
+		dir = r.terminalCwd(ctx)
 	}
 	if dir != "" {
 		st, err := os.Stat(dir)
@@ -894,7 +1017,7 @@ func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) e
 	if dirsOnly {
 		listCmd = "ls -d */ 2>/dev/null || echo '(no directories)'"
 	}
-	outFile := filepath.Join(os.TempDir(), fmt.Sprintf(".thunderhead-list-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	outFile := tempPath(".tl-") // short: the whole line is typed into the terminal
 	defer os.Remove(outFile)
 	cmd := listCmd
 	if dir != "" {
@@ -990,25 +1113,45 @@ func expectedNames(dir string, dirsOnly bool) []string {
 }
 
 // terminalCreateFolder makes a folder in the terminal: mkdir at its prompt,
-// its exit status and the folder on disk the proof it worked.
+// the exit status and the folder on disk the proof it worked. The folder it
+// is made in is always known — the one the request named ("in your home
+// folder", "in /root/…"), or the one the terminal's shell is in, asked of
+// the shell itself — and the folder is checked on disk before anything is
+// reported: never claimed without checking.
 func (r *Runner) terminalCreateFolder(ctx context.Context, path, name string) error {
-	dir := path
-	if dir == "" {
-		if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
-			if p, ok := f.Value.(string); ok {
-				dir = p
-			}
+	// "a folder called work in your home folder": the name is "work", the
+	// folder is ~ (what the request called the thing can carry the place);
+	// "notes in the terminal" is just the name notes.
+	if base, dir := splitCreateNameFolder(name); base != name {
+		name = base
+		if dir != "" && path == "" {
+			path = dir
 		}
 	}
-	target := name
-	if dir != "" {
-		target = filepath.Join(dir, name)
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(expandPath(dir), name)
+	// "the folder /root/nest/a/b/c": the whole target is written as a path.
+	if p, ok := pathToken(name); ok && (strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~")) {
+		abs := expandPath(p)
+		path, name = filepath.Dir(abs), filepath.Base(abs)
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == "/" {
+		return r.fail(ctx, "no folder name was given to make")
+	}
+	dir := ""
+	if path != "" {
+		dir = expandPath(path)
+	}
+	if dir == "" {
+		// The folder the terminal's shell is in: asked of the shell, so the
+		// folder made can be checked on disk afterwards.
+		dir = r.terminalCwd(ctx)
+		if dir == "" {
+			return r.fail(ctx, fmt.Sprintf("could not tell which folder the terminal is in to make %s in", name))
 		}
-		if st, err := os.Stat(target); err == nil && st.IsDir() {
-			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the folder %s already exists in %s", name, dir))
-		}
+	}
+	target := filepath.Join(dir, name)
+	if st, err := os.Stat(target); err == nil && st.IsDir() {
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the folder %s already exists in %s", name, dir))
 	}
 	r.ensureTerminalFront(ctx)
 	q := shellQuote(target)
@@ -1017,9 +1160,6 @@ func (r *Runner) terminalCreateFolder(ctx context.Context, path, name string) er
 	r.event("act", "desktop.terminal", "desktop.terminal", fmt.Sprintf("%s: %s", what, cmd))
 	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
 	done := func() bool {
-		if dir == "" {
-			return true // the shell's own folder: the exit status is the proof
-		}
 		st, err := os.Stat(target)
 		return err == nil && st.IsDir()
 	}
@@ -1030,11 +1170,103 @@ func (r *Runner) terminalCreateFolder(ctx context.Context, path, name string) er
 	if err != nil {
 		return r.fail(ctx, err.Error())
 	}
-	r.s.Memory().SetFact("last.created", "folder", name, 0.95, "action", 0)
-	if dir != "" {
-		r.s.Memory().SetFact("last.folder", "folder", dir, 0.95, "action", 30*time.Minute)
+	if st, serr := os.Stat(target); serr != nil || !st.IsDir() {
+		return r.fail(ctx, fmt.Sprintf("made the folder %s in the terminal but it is not there on disk", target))
 	}
+	r.s.Memory().SetFact("terminal.cwd", "folder", dir, 0.95, "action", 30*time.Minute)
+	r.s.Memory().SetFact("last.created", "folder", name, 0.95, "action", 0)
+	r.s.Memory().SetFact("last.folder", "folder", dir, 0.95, "action", 30*time.Minute)
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the folder %s in %s (mkdir at the terminal, and it is there)", name, dirLabel(dir)))
+}
+
+// terminalCwd asks the terminal's shell which folder it is in (pwd written
+// to a small file): the folder is read from the shell itself, never assumed.
+func (r *Runner) terminalCwd(ctx context.Context) string {
+	outFile := tempPath(".tp-")
+	defer os.Remove(outFile)
+	ran, err := r.runVisible(ctx, fmt.Sprintf("pwd > %s", shellQuote(outFile)), "asking the terminal which folder it is in",
+		func() bool { _, err := os.Stat(outFile); return err == nil })
+	if !ran || err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(outFile)
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimSpace(string(b))
+	if p != "" && filepath.IsAbs(p) && hostDir(p) {
+		return p
+	}
+	return ""
+}
+
+// splitCreateNameFolder splits what a request called the thing to make
+// ("work in your home folder") into the name itself and the folder it goes
+// in: a person says "a folder called work in your home folder" — the name is
+// "work", the folder is "~".
+func splitCreateNameFolder(name string) (string, string) {
+	low := strings.ToLower(name)
+	// "create a folder called notes in the terminal": the place the folder
+	// is made in is the terminal itself, not a folder named "terminal".
+	for _, suf := range []string{" in the terminal", " in a terminal", " in the shell", " in a console"} {
+		if strings.HasSuffix(low, suf) {
+			return strings.TrimSpace(name[:len(name)-len(suf)]), ""
+		}
+	}
+	for _, sep := range []string{" in ", " inside ", " under ", " at ", " on "} {
+		i := strings.Index(low, sep)
+		if i <= 0 {
+			continue
+		}
+		base := strings.TrimSpace(name[:i])
+		place := strings.TrimSpace(name[i+len(sep):])
+		if base == "" || strings.ContainsAny(base, "/\\") {
+			continue
+		}
+		if dir := folderPhrasePath(place); dir != "" {
+			return base, dir
+		}
+	}
+	return name, ""
+}
+
+// folderPhrasePath turns the words a request uses for a folder into a path:
+// "your home folder" / "my home directory" / "home" → "~", "the desktop" →
+// "~/Desktop", "the Downloads folder" → "~/Downloads", a written path as it
+// is written. "" when the words name no folder.
+func folderPhrasePath(phrase string) string {
+	p := strings.ToLower(strings.Trim(strings.TrimSpace(phrase), ".,;:"))
+	for _, pre := range []string{"the ", "my ", "your ", "our ", "their ", "a ", "an "} {
+		p = strings.TrimPrefix(p, pre)
+	}
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "/") {
+		return p
+	}
+	if p == "home" || strings.HasPrefix(p, "home folder") || strings.HasPrefix(p, "home directory") || strings.HasPrefix(p, "home dir") {
+		return "~"
+	}
+	switch strings.TrimSuffix(p, " folder") {
+	case "desktop":
+		return "~/Desktop"
+	case "downloads":
+		return "~/Downloads"
+	case "documents":
+		return "~/Documents"
+	case "pictures":
+		return "~/Pictures"
+	case "music":
+		return "~/Music"
+	case "videos":
+		return "~/Videos"
+	case "templates":
+		return "~/Templates"
+	case "public":
+		return "~/Public"
+	case "tmp", "temporary":
+		return "/tmp"
+	}
+	return ""
 }
 
 // ---- The file manager's side -----------------------------------------------

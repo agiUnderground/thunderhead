@@ -75,6 +75,14 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 	if res == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
+	// A command line the user named ("run the command echo hi > /root/x",
+	// "run /root/hello.sh") or a file-system job done at a shell prompt
+	// (count the .txt files in … — a folder with "files" in its words used
+	// to be opened in the file manager instead of counted; find, read a
+	// file, rename/move/copy/delete): done in the visible terminal.
+	if did, err := r.terminalCommandStep(ctx, res); did {
+		return true, err
+	}
 	low := strings.ToLower(r.deps.Request)
 	file, _ := res.Params["file"].(string)
 	path, _ := res.Params["path"].(string)

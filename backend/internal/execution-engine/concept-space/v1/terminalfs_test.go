@@ -270,6 +270,7 @@ func shellUnquote(s string) string {
 // writes the exit status to the marker when the line asks for it.
 func (d *fakeFSDesktop) runLine(line string) {
 	term := d.term
+	line = strings.TrimLeft(line, " ") // the engine types a leading space
 	core := line
 	marker := ""
 	if i := strings.Index(line, "; echo $? > "); i >= 0 {
@@ -279,6 +280,15 @@ func (d *fakeFSDesktop) runLine(line string) {
 	exit := 0
 	before := term.cwd
 	term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ %s", before, core))
+	if extra, ex, ok := d.fakeShellExtra(core); ok {
+		term.lines = append(term.lines, extra...)
+		term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ ", term.cwd))
+		if marker != "" {
+			_ = os.WriteFile(marker, []byte(fmt.Sprintf("%d\n", ex)), 0o644)
+		}
+		d.trim()
+		return
+	}
 	switch {
 	case core == "python3" || core == "python":
 		if d.noPython {
