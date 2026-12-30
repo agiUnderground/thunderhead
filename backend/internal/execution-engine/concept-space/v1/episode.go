@@ -58,7 +58,8 @@ type Attempt struct {
 	Posterior  float64      `json:"posterior"`
 	ActionID   string       `json:"actionId"`
 	At         time.Time    `json:"at"`
-	Outcome    string       `json:"outcome"` // met | missed | error
+	Outcome    string       `json:"outcome"`            // met | missed | error
+	NoEffect   bool         `json:"noEffect,omitempty"` // a pointer action after which the screen was exactly as before
 	Note       string       `json:"note,omitempty"`
 	Chain      []*ChainItem `json:"chain,omitempty"`
 	PlanEdge   string       `json:"planEdge,omitempty"` // the way (means edge) this attempt used; what a verdict teaches

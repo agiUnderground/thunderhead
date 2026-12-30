@@ -272,6 +272,17 @@ func (s *Space) findInside(ctx context.Context, obs *Observation, conceptID stri
 		if within.Pad(3).ContainsRect(inst.Rect) {
 			return inst
 		}
+		// A part drawn at the edge of its whole may stick out by a few pixels
+		// (a close button drawn to the window's border, a title bar one pixel
+		// wider than the detected body): its centre is in the extent and most
+		// of it lies there — that is the part inside the whole.
+		cx, cy := inst.Rect.Center()
+		if within.Pad(8).ContainsPoint(cx, cy) && within.ContainmentOf(inst.Rect) >= 0.6 {
+			if best == nil {
+				best = inst
+			}
+			continue
+		}
 		if within.IoU(inst.Rect) >= 0.5 && (best == nil || within.IoU(inst.Rect) > within.IoU(best.Rect)) {
 			best = inst
 		}

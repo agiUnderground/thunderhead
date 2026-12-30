@@ -3245,6 +3245,11 @@ func (p deltaWindowProber) Probe(ctx context.Context, obs *Observation, px *Pixe
 		if (r.Y0 <= 4 || r.Y1 >= obs.H-4) && r.H() < obs.H/6 && r.W() >= obs.W*6/10 {
 			continue
 		}
+		// A cluster that is now the empty desktop is a window that went away,
+		// not one that appeared: a hole is not a window.
+		if isDesktopHole(px, scope, r) {
+			continue
+		}
 		conf := clamp(0.68+0.25*density, 0.68, 0.94)
 		out = append(out, &Evidence{
 			ConceptID: CWindow, ProberID: p.ID(), Conf: round(conf, 2), Rect: r, At: time.Now(),
@@ -3252,6 +3257,38 @@ func (p deltaWindowProber) Probe(ctx context.Context, obs *Observation, px *Pixe
 		})
 	}
 	return out, nil
+}
+
+// isDesktopHole reports whether a changed rectangle now shows the desktop
+// itself: the background continues across its edges, so the change was a
+// window disappearing, not one appearing. A new window has a boundary — its
+// body is not what lies just outside it. The comparison is local (a few
+// pixels inside each edge against a few just outside it), so it holds on a
+// gradient wallpaper too.
+func isDesktopHole(px *Pixels, _ Scope, r Rect) bool {
+	if px == nil || px.obs == nil || r.W() < 40 || r.H() < 40 {
+		return false
+	}
+	same, total := 0, 0
+	probe := func(x0, y0, x1, y1 int) {
+		x0, y0 = max(0, min(px.obs.W-1, x0)), max(0, min(px.obs.H-1, y0))
+		x1, y1 = max(0, min(px.obs.W-1, x1)), max(0, min(px.obs.H-1, y1))
+		total++
+		if dist(px.At(x0, y0), px.At(x1, y1)) <= 30 {
+			same++
+		}
+	}
+	for gy := 1; gy < 7; gy++ {
+		y := r.Y0 + gy*r.H()/7
+		probe(r.X0+4, y, r.X0-8, y)
+		probe(r.X1-4, y, r.X1+8, y)
+	}
+	for gx := 1; gx < 7; gx++ {
+		x := r.X0 + gx*r.W()/7
+		probe(x, r.Y0+4, x, r.Y0-8)
+		probe(x, r.Y1-4, x, r.Y1+8)
+	}
+	return total > 0 && same*100 >= total*70
 }
 
 // lockScreenProber recognizes a lock screen from pixels alone: the panel and

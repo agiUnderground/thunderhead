@@ -712,6 +712,8 @@ type Runner struct {
 	x11Before              []x11Window     // the window manager's windows before the action of the current attempt
 	termOwned              bool            // a terminal window this runner opened for visible commands: closed when done
 	lastSessionDialogCheck time.Time       // the session-dialog check runs at most once a second
+	interrupted            *interruption   // something the plan did not open appeared during the action
+	interruptDismissed     bool            // the unexpected dialog was already dismissed once for this attempt
 }
 
 // NewRunner creates a runner for one task.
@@ -898,7 +900,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.findInFilesystem(ctx, res)
 	}
 	// Showing the time / panel clock ("show time", "show time on the panel", "what time is it").
-	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time") && (res.ActionID == "act.open" || res.ActionID == "act.click") {
+	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time" || res.ConceptID == "fn.show-time") && (res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "act.ask") {
 		return r.showTime(ctx, res)
 	}
 	// Closing everything or closing/minimizing N windows.
@@ -1028,7 +1030,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	// firefox" on a computer without it becomes "install firefox, open
 	// firefox"; typing into a terminal with none open opens one first.
 	facts := r.planFacts(r.s.LatestFrame())
-	if _, missing := r.goalExecutable(res, facts); missing != "" || len(r.usablePlans(plans, res, actOn)) == 0 {
+	// A goal that removes something never plans to produce its target: opening
+	// the window one asked to close would create the very thing the request
+	// wants gone. If it is not there, the ways below say so plainly.
+	if _, missing := r.goalExecutable(res, facts); (missing != "" || len(r.usablePlans(plans, res, actOn)) == 0) && !removingGoal(res.ActionID) {
 		if path := r.planPath(res, facts); len(path) > 0 {
 			var reqs []string
 			for _, st := range path {
@@ -1125,6 +1130,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			if plan.Primitive == "act.run" {
 				tries = max(2, len(cmds)) // …or one try per known command
 			}
+			interruptedTries := 0
 			for n := 0; n < tries; n++ {
 				if timedOut() {
 					break
@@ -1232,7 +1238,13 @@ func (r *Runner) Run(ctx context.Context) error {
 				if inst == nil {
 					r.subtask(2, fmt.Sprintf("No instance of %s identified", res.ConceptName), false, nil)
 					if len(notes) == 0 {
-						notes = append(notes, fmt.Sprintf("no instance of %q on screen (%s)", res.ConceptName, r.bestReason))
+						if r.s.graph.IsA(actOn, "program") && r.s.graph.HasPartTo(actOn, CWindow) {
+							// A program is on screen through its window: with no
+							// window there is nothing of it to see.
+							notes = append(notes, fmt.Sprintf("no window of the %s on screen", res.ConceptName))
+						} else {
+							notes = append(notes, fmt.Sprintf("no instance of %q on screen (%s)", res.ConceptName, r.bestReason))
+						}
 					}
 					break
 				}
@@ -1265,6 +1277,15 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				if ctx.Err() != nil {
 					return r.cancel(ctx)
+				}
+				if att.Outcome == "interrupted" && interruptedTries < 2 {
+					// The screen changed under the way (a dialog appeared, a
+					// prompt took the focus): the way is tried again against
+					// the fresh state instead of being blamed for it.
+					interruptedTries++
+					r.event("recover", res.ConceptID, "", fmt.Sprintf("the screen changed under the way (%s): the screen is looked at again and the same way is retried", att.Note))
+					n--
+					continue
 				}
 				if att.Note != "" {
 					notes = append(notes, att.Note)
@@ -2237,10 +2258,44 @@ func (r *Runner) wasFailed(rect Rect) bool {
 
 // actAndVerify performs one plan on an instance and verifies the expected
 // consequence within its time window.
+// actAndVerify performs the action of a way and waits for its expectation. A
+// pointer action that changed nothing at all — the screen is exactly as it
+// was — is sent once more before the attempt is given up: a window manager
+// can take the first press only to focus the window, and clicking again is
+// what a person does.
 func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, inst *Instance, attempt int) (bool, Attempt) {
+	ok, att := r.actAndVerifyOnce(ctx, res, plan, inst, attempt)
+	if ok || !att.NoEffect || ctx.Err() != nil || r.deps.Actuator == nil {
+		return ok, att
+	}
+	r.event("recover", res.ConceptID, "", fmt.Sprintf("%s changed nothing at all (only the focus may have been taken): the same action is sent once more", plan.Primitive))
+	ok2, att2 := r.actAndVerifyOnce(ctx, res, plan, inst, attempt)
+	if !ok2 && att2.Note == "" {
+		att2.Note = att.Note
+	}
+	return ok2, att2
+}
+
+func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Plan, inst *Instance, attempt int) (bool, Attempt) {
 	r.setPhase(PhaseAct)
 	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain, PlanEdge: plan.EdgeID,
 		Goal: plan.Goal, ConceptID: inst.ConceptID}
+	// The screen may have changed since the instance was recognized (a person
+	// moved the window, the page scrolled): check the target against a fresh
+	// frame before aiming. A moved thing is aimed at where it is now; a gone
+	// thing stops the attempt instead of clicking where it was.
+	r.interrupted, r.interruptDismissed = nil, false
+	if fresh, note, ok := r.revalidateInstance(ctx, inst.ConceptID, inst); !ok {
+		att.Outcome = "error"
+		att.Note = note
+		r.event("revalidate", inst.ConceptID, "", note)
+		return false, att
+	} else if note != "" {
+		r.event("revalidate", inst.ConceptID, "", note)
+		inst = fresh
+		att.Rect = inst.Rect
+		att.InstanceID = inst.ID
+	}
 	if t, _ := plan.Params["text"].(string); t != "" {
 		att.Text = t
 	} else if t, _ := res.Params["text"].(string); t != "" {
@@ -2322,6 +2377,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	dragDesc := ""
 
 	typedInTerminal := false // the command went into a terminal window, not the host
+	waitedMs := 0            // an explicit wait: the time passing is the confirmation
 	switch plan.Primitive {
 	case "act.move":
 		actErr = r.deps.Actuator.MoveTo(ctx, cx, cy)
@@ -2482,7 +2538,21 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 		payload = map[string]interface{}{"action": "keyTap", "actionSequenceId": 3, "keyTapString": strings.Join(append(mods, key), "+")}
 	case "act.wait":
 		payload = map[string]interface{}{"action": "wait", "actionSequenceId": 3, "duration": 0.3}
-		sleepCtx(ctx, 300*time.Millisecond)
+		if ms := intParam(res.Params, "ms"); ms > 0 {
+			// Wait as long as the request asked, in small steps so a cancel
+			// is seen at once. The wait is the goal: nothing on screen has to
+			// change for it to be done.
+			end := time.Now().Add(time.Duration(ms) * time.Millisecond)
+			for time.Now().Before(end) && ctx.Err() == nil {
+				sleepCtx(ctx, min(250*time.Millisecond, time.Until(end)))
+			}
+			if ctx.Err() == nil {
+				waitedMs = ms
+				payload["duration"] = float64(ms) / 1000.0
+			}
+		} else {
+			sleepCtx(ctx, 300*time.Millisecond)
+		}
 	default:
 		actErr = r.deps.Actuator.Click(ctx, cx, cy)
 		if actErr == nil && inst != nil && !inst.Rect.Empty() {
@@ -2568,6 +2638,13 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 			exps = []*ExpectationState{{ConceptID: "desktop.output", ConceptName: c.Name + " after the command", Relation: "in-terminal", MinMs: 300, MaxMs: 8000, Rect: r.typedRect}}
 		}
 	}
+	if waitedMs > 0 {
+		// The wait itself is the confirmation: the requested time has passed.
+		name := fmt.Sprintf("waited %s", waitLabel(waitedMs))
+		e := &ExpectationState{ConceptID: "time", ConceptName: name, MinMs: 0, MaxMs: int64(waitedMs), Status: "met", ActualMs: int64(waitedMs), Posterior: 1}
+		r.event("met", e.ConceptID, "time", name, e.MinMs, e.MaxMs, e.ActualMs)
+		exps = []*ExpectationState{e}
+	}
 	exitVerified := plan.Primitive == "act.run" && plan.Params["verify"] == "exit" && !typedInTerminal
 	if exitVerified {
 		// The command's exit status is the confirmation: nothing to wait for.
@@ -2593,6 +2670,30 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	}
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
 	met := exitVerified || r.verify(ctx, res, exps, inst, actStart)
+	// A pointer action after which the screen is exactly as it was (nothing
+	// changed anywhere, nor inside the thing's box): the press may have been
+	// taken only to focus the window. The caller retries the same action once.
+	if !met && r.interrupted == nil && (plan.Primitive == "act.click" || plan.Primitive == "act.double-click" || plan.Primitive == "act.right-click") {
+		if cur := r.observe(ctx, false); cur != nil && r.recogRef != nil && cur.W == r.recogRef.W && cur.H == r.recogRef.H {
+			if sentinelDiff(cur, r.recogRef) == 0 && !boxChanged(cur, r.recogRef, inst.Rect.Pad(8)) {
+				att.NoEffect = true
+			}
+		}
+	}
+	if !met && r.interrupted != nil {
+		// Something the plan did not open appeared while waiting (a dialog,
+		// a prompt): the way was not wrong — the screen changed. The attempt
+		// says so; the caller looks again and retries the way in the new state.
+		att.Outcome = "interrupted"
+		att.Note = r.interrupted.Note
+		for _, e := range exps {
+			if e.Status == "waiting" {
+				e.Status = "missed"
+			}
+		}
+		r.s.Memory().RecordEvent("interrupted", r.interrupted.ConceptID, r.interrupted.Concept, r.interrupted.Note, time.Since(actStart).Milliseconds())
+		return false, att
+	}
 	mistake := ""
 	if !met && (plan.Primitive == "act.click" || plan.Primitive == "act.double-click" || plan.Primitive == "act.right-click" || plan.Primitive == "act.drag") && pointerGrabbed() {
 		// Nothing on screen reacts while another client holds the pointer:
@@ -2620,8 +2721,20 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 	// key went to the wrong place): it is looked at once more, honestly.
 	if met && (res.ActionID == "act.close" || res.ActionID == "act.minimize") {
 		if again := r.observe(ctx, true); again != nil {
+			ref := r.actRef
+			if ref == nil {
+				ref = r.recogRef
+			}
 			for _, inst2 := range r.s.NewEvaluator(again).Evaluate(ctx, res.ConceptID, 8) {
 				if inst2.Identified && inst2.Rect.IoU(inst.Rect) >= 0.5 {
+					// Stacked windows: the one closed revealed another at the
+					// same place. Its interior is not the one that was there
+					// before the action, so the window that was closed is
+					// really gone — the one standing there is a different one.
+					if ref != nil && ref.W == again.W && ref.H == again.H && interiorReplaced(again, ref, inst.Rect) {
+						r.event("met", res.ConceptID, "", "the window closed: another window underneath (different interior) now stands at its place")
+						continue
+					}
 					met = false
 					expNote := "the " + res.ConceptName + " is still on screen after " + res.ActionName + " (a dialog may be asking for confirmation)"
 					for _, e := range exps {
@@ -2889,6 +3002,12 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 	for {
 		meetAlternatives(exps)
 		pending := pendingExpectations(exps)
+		{
+			var st []string
+			for _, e := range exps {
+				st = append(st, e.ConceptID+":"+e.Status)
+			}
+		}
 		if len(pending) == 0 {
 			return allMet(exps)
 		}
@@ -2942,6 +3061,37 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 			return false
 		}
 		obs.Hint = hint
+		// Something the plan did not open may have appeared while waiting: an
+		// error dialog, a confirmation prompt, a notification. It is recognized
+		// as such, recorded, dismissed with Escape (never its own buttons), and
+		// the wait is abandoned so the caller re-reads the screen and re-plans.
+		if itr := r.detectInterruption(ctx, obs, exps); itr != nil {
+			r.event("interrupt", itr.ConceptID, itr.Source, itr.Note)
+			r.s.Memory().RecordEvent("interrupt", itr.ConceptID, itr.Concept, itr.Note, 0)
+			r.s.Memory().SetFact("interrupt.last", itr.ConceptID, itr.Note, 0.8, "guard", 2*time.Minute)
+			// An unexpected dialog is not the result that was waited for: the
+			// weak "change" expectation is not met by it.
+			for _, e := range pendingExpectations(exps) {
+				if e.ConceptID == "change" {
+					e.Status = "missed"
+				}
+			}
+			r.interrupted = itr
+			if !r.interruptDismissed {
+				r.interruptDismissed = true
+				if r.dismissInterruption(ctx, itr) {
+					r.event("recover", itr.ConceptID, "", "the unexpected dialog was dismissed with Escape; the screen is looked at again")
+					continue
+				}
+				r.event("recover", itr.ConceptID, "", "the unexpected dialog did not go away with Escape")
+			}
+			for _, e := range pendingExpectations(exps) {
+				if e.Status == "waiting" {
+					e.Status = "missed"
+				}
+			}
+			return false
+		}
 		ev := r.s.NewEvaluator(obs)
 		for pass := 0; pass < 2; pass++ {
 			if pass == 1 {
@@ -2964,7 +3114,8 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					// A window of the program itself: the window manager's entry
 					// names the program (title, class or instance) and the window
 					// is new (it was not on screen before the action).
-					for _, w := range x11WindowsOf(obs) {
+					ws := x11WindowsOf(obs)
+					for _, w := range ws {
 						if !w.app() || w.Minimized || w.Width <= 0 {
 							continue
 						}
@@ -2981,7 +3132,14 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("a window of the %s: %q (%s)", shortName(e.Target), w.Title, w.Class), e.MinMs, e.MaxMs, e.ActualMs)
 						break
 					}
-					continue
+					if e.Status == "met" || len(ws) > 0 {
+						continue // the window manager names the windows; none of them is the program's
+					}
+					// No window manager list names the windows (a bare X
+					// server without a window manager, a synthetic screen):
+					// a new window the pixels identify is all there is, and
+					// it confirms the open.
+					r.event("explore", e.ConceptID, "", "no window manager list to name the window: confirmed from the pixels if a new window appears")
 				}
 				if e.Relation == "unmaximized" {
 					for _, w := range x11WindowsOf(obs) {
@@ -3195,11 +3353,24 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				if e.ConceptID == "change" {
-					if frameChanged(obs) || rectChanged(obs, inst.Rect) {
+					// "Something changed" is the weakest expectation there is.
+					// The change that was meant is inside the thing acted on;
+					// a change elsewhere only counts when it is a large one
+					// (a window, a menu, a dialog opening) — not the clock
+					// ticking or a cursor blinking.
+					met := rectChanged(obs, inst.Rect)
+					why := "the thing acted on changed"
+					if !met {
+						if box, changed, total := sentinelChange(obs); total > 0 && changed >= 18 {
+							met = true
+							why = fmt.Sprintf("the screen changed in a large area (%d cells at %v)", changed, box)
+						}
+					}
+					if met {
 						e.Status = "met"
 						e.ActualMs = time.Since(actStart).Milliseconds()
 						e.Posterior = 1
-						r.event("met", e.ConceptID, "", "screen changed", e.MinMs, e.MaxMs, e.ActualMs)
+						r.event("met", e.ConceptID, "", why, e.MinMs, e.MaxMs, e.ActualMs)
 					}
 					continue
 				}
@@ -3331,6 +3502,8 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 								stackedClosed = true
 							}
 						}
+					}
+					if e.Polls < 2 {
 					}
 					if (!still || stackedClosed) && elapsed >= time.Duration(e.MinMs)*time.Millisecond {
 						e.Status = "met"
@@ -3695,21 +3868,6 @@ func sentinelDiff(a, b *Observation) int {
 		}
 	}
 	return changed
-}
-
-func frameChanged(obs *Observation) bool {
-	ref := obs.Prev()
-	if ref == nil || ref.W != obs.W || ref.H != obs.H {
-		return false
-	}
-	a, b := obs.Sentinel(), ref.Sentinel()
-	changed := 0
-	for i := range a {
-		if dist(a[i], b[i]) > 40 {
-			changed++
-		}
-	}
-	return changed >= 6
 }
 
 // rectChanged reports whether pixels inside r (e.g. a selected icon, checkbox,
@@ -4450,4 +4608,37 @@ func boolF(b bool) float64 {
 		return 1
 	}
 	return 0
+}
+
+// waitLabel names a wait duration for a person ("1 minute 30 seconds").
+func waitLabel(ms int) string {
+	total := ms / 1000
+	if total <= 0 {
+		return fmt.Sprintf("%d ms", ms)
+	}
+	h := total / 3600
+	m := (total % 3600) / 60
+	sec := total % 60
+	var parts []string
+	if h > 0 {
+		parts = append(parts, fmt.Sprintf("%d h", h))
+	}
+	if m > 0 {
+		parts = append(parts, fmt.Sprintf("%d min", m))
+	}
+	if sec > 0 || len(parts) == 0 {
+		parts = append(parts, fmt.Sprintf("%d s", sec))
+	}
+	return strings.Join(parts, " ")
+}
+
+// removingGoal reports whether the goal takes something away (closing or
+// hiding a window): such a goal is never reached by bringing its target on
+// screen first.
+func removingGoal(actionID string) bool {
+	switch actionID {
+	case "act.close", "act.minimize", "act.close-all", "act.minimize-all", "act.show-desktop":
+		return true
+	}
+	return false
 }

@@ -254,7 +254,18 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				if inScreenRegion(a, where, screen) != inScreenRegion(b, where, screen) {
 					return inScreenRegion(a, where, screen)
 				}
-				return cornerScore(where, a, obs) > cornerScore(where, b, obs)
+				// A clearly better candidate in the named region comes first; of
+				// equally good ones (and when no region is named) reading order
+				// — top to bottom, then left to right — decides, as it does for a
+				// person. Posterior differences of a few thousandths between
+				// identical windows are noise, not a reason to start in the middle.
+				if cs := cornerScore(where, a, obs) - cornerScore(where, b, obs); cs > 0.05 || cs < -0.05 {
+					return cs > 0
+				}
+				if abs64(a.Y0-b.Y0) > 24 {
+					return a.Y0 < b.Y0
+				}
+				return a.X0 < b.X0
 			})
 		}
 		if res.ConceptID != "desktop" && res.ConceptID != "display" && r.s.graph.IsA(res.ConceptID, "program") && len(r.x11ProgramWindows(obs, res.ActOn)) > 0 {
@@ -344,6 +355,13 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		// one patch by the pixels — such a target is split into the windows it
 		// spans, and a window the pixels missed is added.
 		targets = r.reconcileWithX11(targets, obs, res)
+		{
+			var ids []string
+			for _, t := range targets {
+				ids = append(ids, fmt.Sprintf("%v p=%.3f", t.Rect, t.Posterior))
+			}
+			logf("DBG closeWindows round %d targets: %v", round, ids)
+		}
 		if count == 1 && where != "" && len(targets) > 1 {
 			// "the right one" names one window: if that one cannot be closed
 			// the task fails — another window is never closed in its place.

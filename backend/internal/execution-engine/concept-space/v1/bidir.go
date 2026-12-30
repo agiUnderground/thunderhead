@@ -222,17 +222,30 @@ func (r *Runner) planRequirement(res *Resolution, p Plan, f *planFacts) string {
 func (r *Runner) goalExecutable(res *Resolution, f *planFacts) (bool, string) {
 	actOn := res.ActOn
 	best := ""
+	plans := r.s.Plans(res.ActionID, actOn)
+	// A way that needs nothing on screen — a command run where the desktop
+	// runs commands — makes the goal executable whatever is visible: changing
+	// the background colour is a command, the desktop does not have to be a
+	// thing on screen to be changed.
+	for _, p := range plans {
+		if p.Primitive == "act.run" && r.planRequirement(res, p, f) == "" {
+			return true, ""
+		}
+	}
 	// What is acted on must be there, unless the action brings it there
 	// itself (opening, installing) or runs without it (a command on the host,
 	// a key, a question).
 	switch res.ActionID {
 	case "act.open", "act.install", "act.run", "act.key", "act.ask", "act.wait", "act.undo", "act.print":
 	default:
-		if !f.hasThing(actOn) && !(r.s.graph.IsA(actOn, "program") && f.hasThing(CWindow)) {
+		// The thing must be on screen — as itself, or as the icon/launcher
+		// that stands for it when the request is about that icon ("right
+		// click the icon"), which is what the action is then done to.
+		if !f.has(actOn) && !f.hasThing(actOn) && !(r.s.graph.IsA(actOn, "program") && f.hasThing(CWindow)) {
 			return false, actOn
 		}
 	}
-	for _, p := range r.s.Plans(res.ActionID, actOn) {
+	for _, p := range plans {
 		if miss := r.planRequirement(res, p, f); miss == "" {
 			return true, ""
 		} else if best == "" {
