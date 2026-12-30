@@ -101,15 +101,27 @@ type x11List struct {
 }
 
 func TestLiveScenarios(t *testing.T) {
-	raw, err := os.ReadFile("testdata/prompts/scenarios.json")
-	if err != nil {
-		t.Fatalf("scenario corpus: %v", err)
+	// The corpus: scenarios.json plus any scenarios-*.json (one file per
+	// area, so areas can add scenarios without editing one shared file).
+	files, _ := filepath.Glob("testdata/prompts/scenarios*.json")
+	if len(files) == 0 {
+		t.Fatal("no scenario corpus found in testdata/prompts/")
 	}
 	var corpus struct {
 		Scenarios []scenario `json:"scenarios"`
 	}
-	if err := json.Unmarshal(raw, &corpus); err != nil {
-		t.Fatal(err)
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("scenario corpus %s: %v", f, err)
+		}
+		var c struct {
+			Scenarios []scenario `json:"scenarios"`
+		}
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatalf("scenario corpus %s: %v", f, err)
+		}
+		corpus.Scenarios = append(corpus.Scenarios, c.Scenarios...)
 	}
 	base := strings.TrimRight(os.Getenv("TH_LIVE_URL"), "/")
 	if base == "" {
