@@ -351,10 +351,9 @@ func looksLikeIconLabel(px *Pixels, r Rect) bool {
 // profile) to the text's own ink extent: the rows and columns around it
 // that still carry ink of the same line, stopping at a real gap.
 func growLabelToInk(px *Pixels, r Rect) Rect {
+	// Black is a real background (a desktop can be black), so there is no
+	// "empty colour" here: the loops simply do not grow over no ink.
 	bg := lineBackground(px, r.Pad(4))
-	if bg == (rgb{}) {
-		return r
-	}
 	x0, y0, x1, y1 := r.X0, r.Y0, r.X1, r.Y1
 	inkRow := func(y, xa, xb int) int {
 		n := 0
@@ -1345,13 +1344,18 @@ func (p textProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 func (p textProber) probeBand(px *Pixels, band Rect, bg rgb) []*Evidence {
 	sp := px.bandProfile(band, bg, 60)
 	segs := px.segments(sp, 0)
-	// Drop a vertical frame/border column at the extreme left/right of the
-	// band (a window edge is not a glyph).
+	// Drop a vertical frame/border column near the band's left/right edge
+	// (a window edge is not a glyph). The margin scales with the band: the
+	// window's rect can come a few pixels wider or narrower than its frame,
+	// and a frame column that slips past a fixed 3 px margin would join the
+	// display's digits into one wide "label" — taking away their keypad
+	// context (inNumberGrid) and with it the digit reading.
+	margin := max(3, band.H()/2)
 	{
 		var clean []segment
 		for _, sg := range segs {
 			w, h := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
-			if w <= 3 && h*4 >= band.H()*3 && (sg.X0 <= band.X0+3 || sg.X1 >= band.X1-4) {
+			if w <= 8 && h*10 >= band.H()*9 && (sg.X0 <= band.X0+margin || sg.X1 >= band.X1-margin) {
 				continue
 			}
 			clean = append(clean, sg)
