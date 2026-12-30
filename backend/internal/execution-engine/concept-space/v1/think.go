@@ -355,13 +355,6 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		// one patch by the pixels — such a target is split into the windows it
 		// spans, and a window the pixels missed is added.
 		targets = r.reconcileWithX11(targets, obs, res)
-		{
-			var ids []string
-			for _, t := range targets {
-				ids = append(ids, fmt.Sprintf("%v p=%.3f", t.Rect, t.Posterior))
-			}
-			logf("DBG closeWindows round %d targets: %v", round, ids)
-		}
 		if count == 1 && where != "" && len(targets) > 1 {
 			// "the right one" names one window: if that one cannot be closed
 			// the task fails — another window is never closed in its place.
