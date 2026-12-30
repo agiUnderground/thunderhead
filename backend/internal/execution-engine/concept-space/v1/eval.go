@@ -52,6 +52,11 @@ type Instance struct {
 	FirstSeen     time.Time    `json:"firstSeen"` // when the concept started existing on screen
 	LastSeen      time.Time    `json:"lastSeen"`  // last time it was confirmed
 	Confirmations int          `json:"confirmations"`
+	// Sources are the distinct probers whose evidence confirmed the instance
+	// (the one that proposed it and every kind that backed a requirement). Two
+	// independent sources are a confirmation; one alone is a guess.
+	Sources      []string `json:"sources,omitempty"`
+	Corroborated bool     `json:"corroborated,omitempty"`
 }
 
 // Evaluator runs the requirement chain of concepts against one observation.
@@ -163,6 +168,7 @@ func dedupeAnchors(anchors []*Evidence) []*Evidence {
 // is-a path when the candidate comes from a more general concept).
 func (ev *Evaluator) runChain(ctx context.Context, inst *Instance, reqs []*Edge) {
 	L := logit(inst.Prior)
+	optPenalty := 0.0 // total negative contribution of absent optional parts (capped)
 	rejected := false
 	if inst.Anchor != nil {
 		p := ev.s.graph.IsAProbability(inst.ConceptID, inst.Anchor.ConceptID, ev.s.EdgeProb)
@@ -204,15 +210,106 @@ func (ev *Evaluator) runChain(ctx context.Context, inst *Instance, reqs []*Edge)
 			}
 		}
 		if item.Status != StatusAssumed {
-			item.Contribution = ev.contribution(e, conf, evids)
+			c := ev.contribution(e, conf, evids)
+			if e.Optional && item.Status == StatusFailed && c < 0 {
+				// Each absent optional part costs a little, but many of them
+				// together must not sink an otherwise confirmed whole: a ring
+				// of optional anatomy (a dialog's message, title and buttons)
+				// is rarely all visible, and the thing is still what it is.
+				if optPenalty+c < -maxOptionalPenalty {
+					c = -maxOptionalPenalty - optPenalty
+				}
+				optPenalty += c
+			}
+			item.Contribution = c
 		}
 		L += item.Contribution
 		inst.Chain = append(inst.Chain, item)
 	}
 	inst.LogOdds = L
-	inst.Posterior = sigmoid(L)
-	inst.Identified = !rejected && inst.Posterior >= ev.s.config.IdentifyThreshold
+	ev.settle(inst)
 }
+
+// settle finalises an instance after its requirement chain: it counts the
+// independent sources (probers) that confirmed it and grades the belief by
+// corroboration — a candidate held up by the prober that proposed it alone is
+// a guess, one confirmed by other kinds of evidence is a confirmation — and
+// by contradiction: a concept the space says excludes this one, confidently
+// evidenced on the same spot, counts against it.
+func (ev *Evaluator) settle(inst *Instance) {
+	sources := map[string]bool{}
+	if inst.Anchor != nil && inst.Anchor.ProberID != "" {
+		sources[inst.Anchor.ProberID] = true
+	}
+	for _, item := range inst.Chain {
+		if item.Status != StatusSatisfied && item.Status != StatusAssumed {
+			continue
+		}
+		for _, e := range item.Evidence {
+			if e != nil && e.ProberID != "" {
+				sources[e.ProberID] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(sources))
+	for id := range sources {
+		names = append(names, id)
+	}
+	sort.Strings(names)
+	inst.Sources = names
+
+	adjust := 0.0
+	switch {
+	case len(sources) >= 2:
+		inst.Corroborated = true
+		adjust += 0.25 // independent evidence agrees
+	case len(sources) == 1 && inst.Anchor != nil:
+		// Only the proposing prober confirmed the candidate: without another
+		// kind of evidence the belief may not stand on that alone unless the
+		// proposal was very sure and the concept is rarely a false positive.
+		if inst.Anchor.Conf < 0.8 {
+			adjust -= 0.5
+		}
+		if c, ok := ev.s.graph.Get(inst.Anchor.ConceptID); ok && c.FalsePositive >= 0.5 {
+			adjust -= 0.3
+		}
+	}
+	// Contradiction: what the graph says excludes this concept is confidently
+	// evidenced in the same place.
+	contra := false
+	for _, cid := range ev.s.graph.Lineage(inst.ConceptID) {
+		for _, e := range ev.s.graph.Out(cid, RelExcludes) {
+			if e.P <= 0.5 || e.To == "" || e.To == "not-exist" || e.To == cid {
+				continue
+			}
+			for _, evv := range ev.obs.Evidence(e.To) {
+				if evv.Conf < 0.75 || evv.Rect.Empty() {
+					continue
+				}
+				if evv.Rect.IoU(inst.Rect) >= 0.3 || evv.Rect.ContainmentOf(inst.Rect) >= 0.5 || inst.Rect.ContainmentOf(evv.Rect) >= 0.5 {
+					contra = true
+					break
+				}
+			}
+			if contra {
+				break
+			}
+		}
+		if contra {
+			break
+		}
+	}
+	if contra {
+		adjust -= 1.2
+	}
+	inst.LogOdds += adjust
+	inst.Posterior = sigmoid(inst.LogOdds)
+	inst.Identified = !inst.Rejected && inst.Posterior >= ev.s.config.IdentifyThreshold
+}
+
+// maxOptionalPenalty bounds how much all absent optional parts together may
+// cost an instance's belief.
+const maxOptionalPenalty = 0.6
 
 // logLR is the log-likelihood ratio of evidence with confidence c for a
 // requirement that holds with probability p and has false-positive rate f.
@@ -301,7 +398,17 @@ func (ev *Evaluator) check(ctx context.Context, inst *Instance, e *Edge) (float6
 	}
 	best := 0.0
 	var bestEv *Evidence
-	for _, cand := range ev.obs.Evidence(e.To) {
+	// Evidence of the required concept — or of a kind of it when the concept
+	// has few kinds: a requirement on a menu is satisfied by the applications
+	// menu (a menu), while "information" (thousands of kinds) is not expanded
+	// into everything that is information.
+	cands := ev.obs.Evidence(e.To)
+	if subs := ev.s.graph.Subkinds(e.To); len(subs) > 0 && len(subs) <= 12 {
+		for _, sub := range subs {
+			cands = append(cands, ev.obs.Evidence(sub)...)
+		}
+	}
+	for _, cand := range cands {
 		if !cand.Matches(e.MetaWhere()) || !spatiallyRelated(e, inst, cand) {
 			continue
 		}

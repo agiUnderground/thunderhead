@@ -518,6 +518,34 @@ func (g *Graph) IsA(id, ancestor string) bool {
 	return false
 }
 
+// Subkinds lists the concepts that are kinds of id (direct and one level
+// deeper, nearest first), capped so a generic hub ("information", "program")
+// is never expanded into hundreds of names.
+func (g *Graph) Subkinds(id string) []string {
+	const capN = 12
+	seen := map[string]bool{id: true}
+	var out []string
+	frontier := []string{id}
+	for depth := 0; depth < 2 && len(frontier) > 0 && len(out) < capN; depth++ {
+		var next []string
+		for _, cur := range frontier {
+			for _, e := range g.In(cur, RelIsA) {
+				if seen[e.From] {
+					continue
+				}
+				seen[e.From] = true
+				out = append(out, e.From)
+				next = append(next, e.From)
+				if len(out) >= capN {
+					break
+				}
+			}
+		}
+		frontier = next
+	}
+	return out
+}
+
 // Requirements returns the identification links of a concept and its is-a
 // ancestors (requires, has-part, located, has-shape), de-duplicated and
 // ordered by probability: the most probable requirements come first.

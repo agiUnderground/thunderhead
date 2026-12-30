@@ -440,7 +440,10 @@ func TestRunnerClicksApplicationsButton(t *testing.T) {
 		t.Fatalf("expectations = %+v", ep.Expectations)
 	}
 	for _, e := range ep.Expectations {
-		if e.Status != "met" || e.ConceptID != "desktop.applications-menu" {
+		// The applications button may open the menu or the Application Finder
+		// (whichever the desktop has): both are what "open applications menu"
+		// means, and any one of them met confirms the action.
+		if e.Status != "met" || (e.ConceptID != "desktop.applications-menu" && e.ConceptID != "de.appfinder") {
 			t.Fatalf("expectations = %+v", ep.Expectations)
 		}
 	}

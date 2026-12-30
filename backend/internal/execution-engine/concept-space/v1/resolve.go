@@ -648,6 +648,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	for i, w := range tokens {
 		tokens[i] = lemmatize(w, vocab)
 	}
+	// A misspelled word the vocabulary does not know ("mneu", "temirnal") is
+	// read as the word it was one slip away from, when that word is
+	// unambiguous: a request is not refused for a typo.
+	if fixed := correctTypos(tokens, vocab); !sameTokens(fixed, tokens) {
+		tokens = fixed
+	}
 
 	// Goal first: the longest action alias phrase in the request. Knowing the
 	// action span prevents single-word action verbs ("open", "find", "scroll")
@@ -747,6 +753,29 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 		matches = kept
 	}
+	// A wait has a duration, not an object: "wait for 5 minutes" is five
+	// minutes of waiting, not the calculator's 5 key. A number spoken with a
+	// time unit is read as the wait time and not offered as an object.
+	waitMs, hasWait := 0, false
+	if actionID == "act.wait" || actionID == "act.sleep" ||
+		(actionID == "" && len(tokens) > 0 && (tokens[0] == "wait" || tokens[0] == "sleep" || tokens[0] == "pause")) {
+		if ms, ok := waitDurationMs(tokens); ok {
+			waitMs, hasWait = ms, true
+			kept := matches[:0]
+			for _, m := range matches {
+				if len(m.phrase) == 1 && (isNumberToken(m.phrase[0]) || isTimeUnitToken(m.phrase[0])) {
+					continue
+				}
+				kept = append(kept, m)
+			}
+			matches = kept
+			if actionID == "" {
+				if c, ok := g.Get("act.wait"); ok {
+					actionID, actionName = c.ID, c.Name
+				}
+			}
+		}
+	}
 	if actionID == "act.key" || (pressVerb && withModifier) || (actionID == "" && withModifier) {
 		keyish := func(c *match) bool {
 			if len(c.phrase) != 1 {
@@ -845,6 +874,41 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				}
 			}
 		}
+		// An action alias that stole the start of the object's own name is
+		// not the action: "change the desktop background" is not "change
+		// desktop" (switch workspace) followed by "background" — the object's
+		// name ("desktop background") runs past the action phrase. The action
+		// is read again from the aliases that do not overlap the object.
+		if len(objectPhrase) > 0 && len(actionPhrase) > 0 &&
+			actionAt < objectAt+len(objectPhrase) && objectAt < actionAt+len(actionPhrase) &&
+			objectAt+len(objectPhrase) > actionAt+len(actionPhrase) {
+			reID, reName, reAt := "", "", -1
+			var rePhrase []string
+			for _, a := range g.Concepts() {
+				if a.Kind != KindAction {
+					continue
+				}
+				for _, al := range a.Aliases {
+					phrase := lemmatizeAll(Tokenize(al), vocab)
+					if len(phrase) == 0 {
+						continue
+					}
+					at, ok := containsPhrase(tokens, phrase)
+					if !ok {
+						continue
+					}
+					if at < objectAt+len(objectPhrase) && objectAt < at+len(phrase) {
+						continue // it would take words of the object's name
+					}
+					if len(phrase) > len(rePhrase) {
+						reID, reName, rePhrase, reAt = a.ID, a.Name, phrase, at
+					}
+				}
+			}
+			if reID != "" {
+				actionID, actionName, actionPhrase, actionAt = reID, reName, rePhrase, reAt
+			}
+		}
 	}
 
 	// Keys are named by the request only for key goals, for a bare key
@@ -902,6 +966,9 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 
 	params := map[string]any{}
+	if hasWait && waitMs > 0 {
+		params["ms"] = waitMs
+	}
 	if namedPart != "" {
 		params["part"] = namedPart
 	}
@@ -974,8 +1041,20 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			params[k] = v
 		}
 		// A bare side ("to the right") is the middle of that side — unless the
-		// destination already named a corner ("to the bottom right").
-		if _, named := params["corner"]; !named {
+		// destination names a corner ("to the bottom right") or an amount ("to
+		// the left on 300 pixels", "to the right by 1/4 of the screen"),
+		// which is a shift, not a place.
+		_, named := params["corner"]
+		amount := false
+		for _, w := range tokens {
+			if _, ok := pixelCount(w); ok {
+				amount = true
+			}
+			if _, ok := fracTokenValue(w); ok {
+				amount = true
+			}
+		}
+		if !named && !amount {
 			if side, ok := towardsSide(text); ok {
 				params["corner"] = side + "-center"
 				delete(params, "dx")
@@ -1795,4 +1874,175 @@ func uniq(in []string) []string {
 		}
 	}
 	return out
+}
+
+// isNumberToken reports whether a token is a plain or word number.
+func isNumberToken(w string) bool {
+	if _, ok := pixelCount(w); ok {
+		return true
+	}
+	_, ok := wordNumbers[w]
+	return ok
+}
+
+func isTimeUnitToken(w string) bool {
+	switch w {
+	case "second", "seconds", "sec", "minute", "minutes", "min", "hour", "hours", "hr", "millisecond", "milliseconds", "ms":
+		return true
+	}
+	return false
+}
+
+var wordNumbers = map[string]int{
+	"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+	"eight": 8, "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30,
+	"forty": 40, "fifty": 50, "sixty": 60, "a": 1, "an": 1,
+}
+
+// waitDurationMs reads a wait duration from the tokens ("wait for 5 minutes",
+// "wait 30 seconds", "wait a minute"): a time unit, with the number before
+// it when one was spoken (the article of "a minute" is dropped by the
+// tokenizer, so a unit with no number before it counts as one).
+func waitDurationMs(tokens []string) (int, bool) {
+	for i, t := range tokens {
+		var mult int
+		switch t {
+		case "millisecond", "milliseconds", "ms":
+			mult = 1
+		case "second", "seconds", "sec":
+			mult = 1000
+		case "minute", "minutes", "min":
+			mult = 60 * 1000
+		case "hour", "hours", "hr":
+			mult = 60 * 60 * 1000
+		default:
+			continue
+		}
+		n := 1
+		if i > 0 {
+			if v, ok := pixelCount(tokens[i-1]); ok {
+				n = v
+			} else if v, ok := wordNumbers[tokens[i-1]]; ok {
+				n = v
+			}
+		}
+		if n <= 0 {
+			continue
+		}
+		ms := n * mult
+		if ms > 24*60*60*1000 {
+			ms = 24 * 60 * 60 * 1000
+		}
+		return ms, true
+	}
+	return 0, false
+}
+
+// sameTokens reports whether two token lists are identical.
+func sameTokens(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// correctTypos reads a misspelled word as the nearest word the concept space
+// knows, when it is one small slip away (a transposition, a missing or extra
+// letter: "mneu" → menu, "temirnal" → terminal, "chnage" → change) and the
+// nearest word is unambiguous. Words that are already known, numbers, paths,
+// URLs and names carrying symbols are never touched, and a word with two
+// equally near candidates is left as typed.
+func correctTypos(tokens []string, vocab map[string]bool) []string {
+	out := append([]string(nil), tokens...)
+	for i, w := range tokens {
+		if vocab[w] || len(w) < 4 || !isAlphaWord(w) {
+			continue
+		}
+		// Short words get one edit only (a four-letter word must be a
+		// transposition of another four-letter word: "mneu" → menu); long
+		// words may be two slips away.
+		maxD := 2
+		if len(w) <= 6 {
+			maxD = 1
+		}
+		best, bestD, tie := "", maxD+1, false
+		for v := range vocab {
+			if len(v) < 4 || abs64(len(v)-len(w)) > maxD {
+				continue
+			}
+			if len(w) == 4 && len(v) != 4 {
+				continue
+			}
+			d := osaDistance(w, v)
+			switch {
+			case d < bestD:
+				best, bestD, tie = v, d, false
+			case d == bestD && v != best:
+				tie = true
+			}
+		}
+		if best != "" && bestD <= maxD && !tie {
+			out[i] = best
+		}
+	}
+	return out
+}
+
+// osaDistance is the optimal string alignment distance (Levenshtein with an
+// adjacent transposition counted as one edit) — the slips a typed word makes.
+func osaDistance(a, b string) int {
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	prev2 := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			d := min(prev[j]+1, cur[j-1]+1)
+			if v := prev[j-1] + cost; v < d {
+				d = v
+			}
+			if i > 1 && j > 1 && a[i-1] == b[j-2] && a[i-2] == b[j-1] {
+				if v := prev2[j-2] + 1; v < d {
+					d = v
+				}
+			}
+			cur[j] = d
+		}
+		prev2, prev, cur = prev, cur, prev2
+	}
+	return prev[lb]
+}
+
+// isAlphaWord reports whether a token is a plain word of letters: only those
+// are typo-corrected (a key combination "ctrl+c", a path, a number or a name
+// with symbols is something the request means literally).
+func isAlphaWord(w string) bool {
+	if w == "" {
+		return false
+	}
+	for _, r := range w {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	return true
 }
