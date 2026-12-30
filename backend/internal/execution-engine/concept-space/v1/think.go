@@ -2510,17 +2510,19 @@ func (r *Runner) visibleTerminal(ctx context.Context) *x11Window {
 	if obs == nil {
 		return nil
 	}
-	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
-		if !w.Minimized && w.Width > 80 && w.Height > 60 {
-			return &w
-		}
-	}
-	return nil
+	return r.visibleTerminalIn(obs)
 }
 
 // openTerminal starts a terminal program (its own command) and waits for its
 // window: a person opens a terminal first.
 func (r *Runner) openTerminal(ctx context.Context) bool {
+	// The terminals already on screen are not the one this opens: they are
+	// left as they are (a terminal running a program is never typed into,
+	// and stepping between two terminals would only shuffle the stacking).
+	before := map[uint32]bool{}
+	for _, w := range r.terminalWindows(ctx) {
+		before[w.ID] = true
+	}
 	cmds := r.commandsFor(&Resolution{ConceptID: "desktop.terminal", ActOn: "desktop.terminal", ActionID: "act.open"}, Plan{Command: true})
 	for _, c := range cmds {
 		if strings.Contains(c, "{") {
@@ -2530,10 +2532,24 @@ func (r *Runner) openTerminal(ctx context.Context) bool {
 		if err := r.deps.Actuator.Run(ctx, c); err != nil {
 			continue
 		}
+		// Wait for a terminal at a shell prompt (a window that appeared but
+		// still shows its banner, or another terminal running a program, is
+		// not a shell yet). A new window that lands behind another is brought
+		// to the front once: its pixels would otherwise be the covering
+		// window's, and a prompt read there would be the wrong window's.
+		raised := map[uint32]bool{}
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
-			if r.visibleTerminal(ctx) != nil {
+			if t := r.shellTerminal(ctx); t != nil {
 				return true
+			}
+			for _, w := range r.terminalWindows(ctx) {
+				if before[w.ID] || raised[w.ID] {
+					continue
+				}
+				raised[w.ID] = true
+				ww := w
+				r.raiseTerminal(ctx, &ww)
 			}
 			sleepCtx(ctx, 300*time.Millisecond)
 		}
@@ -2602,7 +2618,7 @@ func readTerminalSaid(obs *Observation, r Rect) string {
 // that on xfwm4 and kwin; nothing else is clicked, so a window button is
 // never hit by mistake). It returns the terminal's window afterwards.
 func (r *Runner) widenTerminal(ctx context.Context) *x11Window {
-	term := r.visibleTerminal(ctx)
+	term := r.shellTerminal(ctx)
 	if term == nil || r.deps.Actuator == nil {
 		return term
 	}
@@ -2628,7 +2644,7 @@ func (r *Runner) widenTerminal(ctx context.Context) *x11Window {
 	r.event("act", "desktop.terminal", "", fmt.Sprintf("widen the terminal (double-click its title bar at (%d,%d)) so a command fits on one line", cx, ty))
 	_ = r.deps.Actuator.DoubleClick(ctx, cx, ty)
 	sleepCtx(ctx, 500*time.Millisecond)
-	if cur := r.visibleTerminal(ctx); cur != nil {
+	if cur := r.terminalByID(ctx, term.ID); cur != nil {
 		return cur
 	}
 	return term
@@ -2690,20 +2706,44 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 	if r.deps.Windows == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
-	term := r.visibleTerminal(ctx)
+	// The command goes into a shell at its prompt. A terminal running a
+	// program (a Python REPL) is not a shell — a shell line typed there runs
+	// in the wrong program — so a fresh terminal is opened; when none can be
+	// had the caller runs the command on the host.
+	term := r.shellTerminal(ctx)
 	if term == nil {
+		// A terminal may be covered by another window (its pixels are then
+		// that window's): bring each visible terminal to the front and look
+		// again before deciding none is a shell.
+		for _, w := range r.terminalWindows(ctx) {
+			ww := w
+			r.raiseTerminal(ctx, &ww)
+			if t := r.shellTerminal(ctx); t != nil {
+				term = t
+				break
+			}
+		}
+	}
+	if term == nil {
+		if other := r.visibleTerminal(ctx); other != nil {
+			r.event("explore", "desktop.terminal", "", fmt.Sprintf("the terminal %q is not at a shell prompt (a program is running in it): a fresh terminal is opened instead", other.Title))
+		}
 		if !r.openTerminal(ctx) {
 			return false, nil
 		}
-		term = r.visibleTerminal(ctx)
+		term = r.shellTerminal(ctx)
 		if term == nil {
 			return false, nil
 		}
 		r.termOwned = true
 	}
+	// A covered terminal would take no typing: it is brought to the front.
+	if cur := r.raiseTerminal(ctx, term); cur != nil {
+		term = cur
+	}
 	// A person about to type a long command makes the terminal wider first:
 	// the command then sits on one line instead of wrapping.
-	if wide := r.widenTerminal(ctx); wide != nil {
+	if wide := r.widenTerminal(ctx); wide != nil && wide.ID == term.ID {
 		term = wide
 	}
 	r.event("act", "desktop.terminal", "x11.windows", fmt.Sprintf("%s in the terminal: %s", what, cmd))
@@ -2717,6 +2757,20 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 	tx, ty := tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10)
 	_ = r.deps.Actuator.Click(ctx, tx, ty)
 	sleepCtx(ctx, 200*time.Millisecond)
+	// Keys go to whatever has the keyboard focus: without the focus the
+	// typing would land elsewhere — on the desktop it opens KDE's run dialog
+	// (KRunner), which is not a shell. The terminal's header is clicked once
+	// to focus it; if it still has no focus nothing is typed.
+	if !r.terminalFocused(ctx, tr) {
+		if pt, ok := r.safeFocusPoint(tr); ok {
+			_ = r.deps.Actuator.Click(ctx, pt.X, pt.Y)
+			sleepCtx(ctx, 200*time.Millisecond)
+		}
+	}
+	if !r.terminalFocused(ctx, tr) {
+		r.event("explore", "desktop.terminal", "x11.windows", "the terminal did not take the keyboard focus: the command is not typed (the host runs it instead)")
+		return false, nil
+	}
 	before := r.observe(ctx, false)
 	marker := exitMarkerPath()
 	_ = os.Remove(marker)
@@ -2886,6 +2940,45 @@ func looksLikeMissingIndex(msg string) bool {
 		if strings.Contains(m, s) {
 			return true
 		}
+	}
+	return false
+}
+
+// indexUpdateBudget bounds a package index refresh done on the way to another
+// task (a download): a slow mirror must not hold the task for minutes — when
+// the refresh does not finish in time the caller falls back to another way.
+const indexUpdateBudget = 75 * time.Second
+
+// updatePackageIndexBounded refreshes the package index with a time budget:
+// the distribution's update command (apt-get update, dnf check-update …) run
+// on the host, killed — with its whole process group — when it runs over the
+// budget. It reports whether the refresh finished in time.
+func (r *Runner) updatePackageIndexBounded(ctx context.Context, budget time.Duration) bool {
+	cmds := r.commandsFor(&Resolution{ConceptID: "act.update", ActOn: "act.update", ActionID: "act.update", ConceptName: "update"}, Plan{Command: true})
+	if len(cmds) == 0 || r.deps.Actuator == nil {
+		return false
+	}
+	start := time.Now()
+	for _, cmd := range cmds {
+		if strings.Contains(cmd, "{") {
+			continue
+		}
+		left := budget - time.Since(start)
+		if left <= 0 {
+			return false
+		}
+		r.event("act", "act.update", "", fmt.Sprintf("refresh the package index (at most %s): %s", left.Round(time.Second), cmd))
+		r.subtask(3, fmt.Sprintf("Refreshing the package index (at most %s)", left.Round(time.Second)), true, nil)
+		cctx, cancel := context.WithTimeout(ctx, left)
+		err := r.deps.Actuator.RunSync(cctx, cmd)
+		cancel()
+		if err == nil {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		r.event("explore", "act.update", "", fmt.Sprintf("the package index refresh did not finish (%v)", err))
 	}
 	return false
 }

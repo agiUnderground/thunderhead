@@ -325,7 +325,8 @@ func programNamedIn(g *Graph, hay string) string {
 }
 
 // terminalForCommand is the terminal window a command should be typed in: a
-// visible window the window manager names a terminal (nil when there is none).
+// visible terminal at a shell prompt (nil when there is none — a terminal
+// running a program, a Python REPL, is not a shell).
 func (r *Runner) terminalForCommand(ctx context.Context) *x11Window {
 	obs := r.recogRef
 	if obs == nil {
@@ -333,12 +334,7 @@ func (r *Runner) terminalForCommand(ctx context.Context) *x11Window {
 			return nil
 		}
 	}
-	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
-		if !w.Minimized && w.Width > 80 && w.Height > 60 {
-			return &w
-		}
-	}
-	return nil
+	return r.shellTerminalIn(obs)
 }
 
 // X11WindowView is a window of the window manager's list for the UI/debug.

@@ -87,6 +87,12 @@ func (r *Runner) downloadProgramStep(ctx context.Context, res *Resolution) (bool
 // could be used at all (false: no package for this distribution, the index
 // does not know it, it is only a snap wrapper, or the package manager failed
 // — notes says why, and the website way is tried next).
+//
+// The download is tried DIRECTLY first with the package lists the system has
+// (it works when they are there and fails at once when they are not); only
+// when the lists are missing or stale is the index refreshed — and that
+// refresh has a bounded budget, so a slow mirror never holds the task for
+// minutes.
 func (r *Runner) downloadProgramPackage(ctx context.Context, prog, name string, notes *[]string) (bool, error) {
 	pkg := r.packageNameFor(prog)
 	if pkg == "" {
@@ -96,20 +102,6 @@ func (r *Runner) downloadProgramPackage(ctx context.Context, prog, name string, 
 	tool := downloadToolHere()
 	if tool == "" {
 		*notes = append(*notes, "no package manager (apt-get, dnf, pacman, zypper) is installed")
-		return false, nil
-	}
-	if !r.packageInIndex(ctx, tool, pkg) {
-		// A fresh system (a container) ships with an empty package index:
-		// the person's way is to refresh it first, then look again.
-		if r.updatePackageIndex(ctx) && r.packageInIndex(ctx, tool, pkg) {
-			r.event("act", prog, "", fmt.Sprintf("the package index was refreshed: %s is there now (%s)", pkg, tool))
-		} else {
-			*notes = append(*notes, fmt.Sprintf("%s is not in the %s package index", pkg, tool))
-			return false, nil
-		}
-	}
-	if snapStubPackage(pkg) {
-		*notes = append(*notes, fmt.Sprintf("the %s package is only a snap wrapper, not the program", pkg))
 		return false, nil
 	}
 	dir := downloadsDirOrMake()
@@ -122,31 +114,112 @@ func (r *Runner) downloadProgramPackage(ctx context.Context, prog, name string, 
 		*notes = append(*notes, "no download command is known for "+tool)
 		return false, nil
 	}
-	before := downloadFiles(dir)
-	r.event("act", prog, "", fmt.Sprintf("download the %s package with %s (no install): %s", pkg, tool, cmd))
-	r.subtask(3, fmt.Sprintf("Downloading the %s package (%s) into %s", pkg, tool, dir), true, nil)
-	done := func() bool { return newDownloadFile(dir, before, pkg) != "" }
-	err := r.runInstall(ctx, cmd, "downloading "+pkg, done)
-	if err != nil {
-		*notes = append(*notes, fmt.Sprintf("%s failed: %v", cmd, err))
+	// What the package index says now (apt-cache show, dnf info …), read
+	// once: a package it knows and that is only a snap wrapper is skipped
+	// outright — it is not the program.
+	inIndex := r.packageInIndex(ctx, tool, pkg)
+	if inIndex && snapStubPackage(pkg) {
+		*notes = append(*notes, fmt.Sprintf("the %s package is only a snap wrapper, not the program", pkg))
 		return false, nil
 	}
-	// The file landing in Downloads (non-empty) is the confirmation.
-	file := ""
+	// A fresh system (a container) ships with an empty package list: nothing
+	// can be downloaded until it is refreshed — bounded, on the host, so a
+	// slow mirror never holds the task for minutes.
+	if !inIndex && !packageIndexPresentFn(tool) {
+		if !r.refreshPackageIndexBounded(ctx, tool) {
+			*notes = append(*notes, fmt.Sprintf("the %s package index is empty and refreshing it did not finish within %s", tool, indexUpdateBudget))
+			return false, nil
+		}
+		inIndex = r.packageInIndex(ctx, tool, pkg)
+		if inIndex && snapStubPackage(pkg) {
+			*notes = append(*notes, fmt.Sprintf("the %s package is only a snap wrapper, not the program", pkg))
+			return false, nil
+		}
+	}
+	// The download itself, with the lists the system has now: it works when
+	// they are there and fails at once when they are not (then the website
+	// way is tried).
+	before := downloadFiles(dir)
+	err := r.runPackageDownload(ctx, prog, pkg, tool, cmd, dir, before)
+	if err == nil {
+		return r.finishPackageDownload(pkg, tool, dir, before)
+	}
+	*notes = append(*notes, fmt.Sprintf("%s failed: %v", cmd, err))
+	return false, nil
+}
+
+// refreshPackageIndexBounded refreshes the package index with the bounded
+// budget (see indexUpdateBudget), recording what happened.
+func (r *Runner) refreshPackageIndexBounded(ctx context.Context, tool string) bool {
+	r.event("act", "act.update", "", fmt.Sprintf("refresh the %s package index (at most %s) before trying the download again", tool, indexUpdateBudget))
+	if r.updatePackageIndexBounded(ctx, indexUpdateBudget) {
+		return true
+	}
+	r.event("explore", "act.update", "", fmt.Sprintf("the package index was not refreshed within %s: not waiting longer", indexUpdateBudget))
+	return false
+}
+
+// runPackageDownload runs the download command (visible in a shell terminal
+// when there is one, on the host otherwise) and checks the package file
+// landed in dir.
+func (r *Runner) runPackageDownload(ctx context.Context, prog, pkg, tool, cmd, dir string, before downloadBaseline) error {
+	r.event("act", prog, "", fmt.Sprintf("download the %s package with %s (no install): %s", pkg, tool, cmd))
+	r.subtask(3, fmt.Sprintf("Downloading the %s package (%s) into %s", pkg, tool, dir), true, nil)
+	done := func() bool { return findPackageFile(dir, before, pkg) != "" }
+	if err := r.runInstall(ctx, cmd, "downloading "+pkg, done); err != nil {
+		return err
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		file = newDownloadFile(dir, before, pkg)
-		if file != "" || time.Now().After(deadline) || ctx.Err() != nil {
+		if findPackageFile(dir, before, pkg) != "" {
+			return nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
 			break
 		}
 		sleepCtx(ctx, 250*time.Millisecond)
 	}
+	return fmt.Errorf("no package file appeared in %s", dir)
+}
+
+// finishPackageDownload records the downloaded package as last.downloaded
+// and completes the task with its path.
+func (r *Runner) finishPackageDownload(pkg, tool, dir string, before downloadBaseline) (bool, error) {
+	file := findPackageFile(dir, before, pkg)
 	if file == "" {
-		*notes = append(*notes, fmt.Sprintf("%s ran but no package file appeared in %s", cmd, dir))
 		return false, nil
 	}
 	r.s.Memory().SetFact("last.downloaded", "file", file, 0.95, "action", 30*time.Minute)
 	return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("downloaded %s (%s for this system via %s; not installed)", file, pkg, tool))
+}
+
+// packageIndexPresentFn is packageIndexPresent; tests replace it to simulate
+// a system whose package lists are empty.
+var packageIndexPresentFn = packageIndexPresent
+
+// packageIndexPresent reports whether the package manager has a package
+// index on disk at all: a fresh container has none until it is updated.
+func packageIndexPresent(tool string) bool {
+	has := func(pattern string) bool {
+		matches, _ := filepath.Glob(pattern)
+		for _, m := range matches {
+			if st, err := os.Stat(m); err == nil && !st.IsDir() && st.Size() > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	switch tool {
+	case "apt-get":
+		return has("/var/lib/apt/lists/*_Packages*") || has("/var/lib/apt/lists/*_packages*")
+	case "dnf":
+		return has("/var/cache/dnf/*/repodata/*") || has("/var/cache/dnf/repodata/*")
+	case "pacman":
+		return has("/var/lib/pacman/sync/*.db")
+	case "zypper":
+		return has("/var/cache/zypp/solv/*/solv") || has("/var/cache/zypp/raw/*")
+	}
+	return false
 }
 
 // packageNameFor is the package a program is distributed as: the name of its
@@ -317,25 +390,34 @@ func downloadsDirOrMake() string {
 	return d
 }
 
-// downloadFiles is the set of file names in a folder (before a download).
-func downloadFiles(dir string) map[string]bool {
-	out := map[string]bool{}
+// downloadBaseline is a folder's files with their modification times, taken
+// before a download: what is already there (and unchanged) is not this
+// download.
+type downloadBaseline map[string]time.Time
+
+// downloadFiles records the files in a folder and when they were changed.
+func downloadFiles(dir string) downloadBaseline {
+	out := downloadBaseline{}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return out
 	}
 	for _, e := range entries {
-		if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			out[e.Name()] = true
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if st, err := e.Info(); err == nil {
+			out[e.Name()] = st.ModTime()
 		}
 	}
 	return out
 }
 
 // newDownloadFile finds the file a download added to dir: a new, non-empty,
-// finished file (not a ".part"/".crdownload" in progress), preferring one
+// finished file (not a ".part"/".crdownload" in progress) — or an existing
+// one the download replaced (its modification time moved) — preferring one
 // named after pkg (gimp_3.2.2_amd64.deb) and a package extension.
-func newDownloadFile(dir string, before map[string]bool, pkg string) string {
+func newDownloadFile(dir string, before downloadBaseline, pkg string) string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return ""
@@ -343,7 +425,7 @@ func newDownloadFile(dir string, before map[string]bool, pkg string) string {
 	lowPkg := strings.ToLower(pkg)
 	best, bestScore := "", 0
 	for _, e := range entries {
-		if e.IsDir() || before[e.Name()] || strings.HasPrefix(e.Name(), ".") {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		name := e.Name()
@@ -354,6 +436,9 @@ func newDownloadFile(dir string, before map[string]bool, pkg string) string {
 		st, err := os.Stat(filepath.Join(dir, name))
 		if err != nil || st.Size() == 0 {
 			continue
+		}
+		if prev, existed := before[name]; existed && !st.ModTime().After(prev) {
+			continue // already here before the download and not written since
 		}
 		score := 1
 		if lowPkg != "" && strings.Contains(low, lowPkg) {
@@ -367,6 +452,53 @@ func newDownloadFile(dir string, before map[string]bool, pkg string) string {
 		}
 		if score > bestScore {
 			best, bestScore = filepath.Join(dir, name), score
+		}
+	}
+	return best
+}
+
+// findPackageFile is the package file a successful download left in dir: a
+// new (or rewritten) file, else a package file named after pkg that was
+// already in Downloads — apt-get download keeps the archive's own timestamp,
+// so re-downloading the same version leaves the file looking unchanged.
+func findPackageFile(dir string, before downloadBaseline, pkg string) string {
+	if f := newDownloadFile(dir, before, pkg); f != "" {
+		return f
+	}
+	return existingPackageFile(dir, pkg)
+}
+
+// existingPackageFile is a finished package file named after pkg in dir.
+func existingPackageFile(dir, pkg string) string {
+	lowPkg := strings.ToLower(pkg)
+	if lowPkg == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	best := ""
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		low := strings.ToLower(e.Name())
+		if !strings.Contains(low, lowPkg) {
+			continue
+		}
+		okExt := false
+		for _, ext := range []string{".deb", ".rpm", ".pkg.tar", ".dmg", ".msi", ".exe", ".appimage", ".tar.xz", ".tar.gz", ".flatpak"} {
+			if strings.HasSuffix(low, ext) || strings.Contains(low, ext+".") {
+				okExt = true
+				break
+			}
+		}
+		if !okExt {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && st.Size() > 0 {
+			best = filepath.Join(dir, e.Name())
 		}
 	}
 	return best
@@ -502,14 +634,14 @@ func (r *Runner) runSubRequest(ctx context.Context, request, why string) error {
 
 // waitForNewDownload waits for a file to land in dir (new since before, its
 // size holding between two polls).
-func waitForNewDownload(ctx context.Context, dir string, before map[string]bool, since time.Time, timeout time.Duration) string {
+func waitForNewDownload(ctx context.Context, dir string, before downloadBaseline, since time.Time, timeout time.Duration) string {
 	deadline := time.Now().Add(timeout)
 	sizes := map[string]int64{}
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		entries, err := os.ReadDir(dir)
 		if err == nil {
 			for _, e := range entries {
-				if e.IsDir() || before[e.Name()] || strings.HasPrefix(e.Name(), ".") {
+				if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 					continue
 				}
 				low := strings.ToLower(e.Name())
@@ -518,6 +650,9 @@ func waitForNewDownload(ctx context.Context, dir string, before map[string]bool,
 				}
 				st, err := os.Stat(filepath.Join(dir, e.Name()))
 				if err != nil || st.Size() == 0 {
+					continue
+				}
+				if prev, existed := before[e.Name()]; existed && !st.ModTime().After(prev) {
 					continue
 				}
 				if !since.IsZero() && st.ModTime().Before(since) {

@@ -272,18 +272,241 @@ func replErrorAbove(obs *Observation, term *x11Window) string {
 	return strings.TrimSpace(readLine(px, band, nil).Text)
 }
 
-// visibleTerminalIn is the terminal window of an observation (nil when none).
+// visibleTerminalIn is the terminal window of an observation (nil when none):
+// on the desktop shown now (a window on another virtual desktop is not on
+// screen — a click meant for it would land on the desktop).
 func (r *Runner) visibleTerminalIn(obs *Observation) *x11Window {
 	if obs == nil {
 		return nil
 	}
+	curDesktop, _ := x11Desktops(obs)
 	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
-		if !w.Minimized && w.Width > 80 && w.Height > 60 {
+		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
+			continue
+		}
+		if curDesktop >= 0 && w.Desktop >= 0 && w.Desktop != curDesktop {
+			continue // on another virtual desktop, not on screen
+		}
+		ww := w
+		return &ww
+	}
+	return nil
+}
+
+// terminalByID is the terminal window with the given window-manager id.
+func (r *Runner) terminalByID(ctx context.Context, id uint32) *x11Window {
+	if id == 0 {
+		return nil
+	}
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return nil
+	}
+	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
+		if w.ID == id && !w.Minimized {
 			ww := w
 			return &ww
 		}
 	}
 	return nil
+}
+
+// shellPromptLine reports whether a line read off a terminal is a shell
+// waiting for a command: a prompt ending in "$", "#" or "%" ("user@host:~$",
+// "[user@host ~]$", "root@host:/app#", fish's "user@host:~>"). A program's
+// prompt is not one: Python's ">>> " and a continuation "... ".
+func shellPromptLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if len(line) < 2 || len(line) > 240 {
+		return false
+	}
+	// A block cursor at the end of the prompt is read as a letter (I, l, B…):
+	// the prompt is what is left without it.
+	core := strings.TrimRight(line, "|IlB1 ")
+	if len(core) < 2 {
+		return false
+	}
+	if strings.HasPrefix(core, ">>>") || strings.HasPrefix(core, "...") || strings.HasPrefix(core, ">") {
+		return false
+	}
+	switch core[len(core)-1] {
+	case '$', '#':
+		return true
+	case '%', '>':
+		// zsh's "%" and fish's ">" prompts read as user@host … or [user@host …]:
+		// a bare "100%" is output, not a prompt.
+		return strings.Contains(core, "@") || strings.Contains(core, "[") || strings.Contains(core, ":")
+	}
+	return false
+}
+
+// isProgramPromptLine reports whether a line is a running program's input
+// prompt rather than a shell's: Python's ">>> " and continuation "... ",
+// IPython's "In [1]:".
+func isProgramPromptLine(line string) bool {
+	l := strings.TrimSpace(line)
+	return strings.HasPrefix(l, ">>>") || strings.HasPrefix(l, "...") || strings.HasPrefix(l, "In [") || strings.HasPrefix(l, "Out[")
+}
+
+// terminalAtShellPrompt reports whether the terminal shows a shell prompt on
+// its last readable line. ok is false when no line can be read at all.
+func terminalAtShellPrompt(obs *Observation, term *x11Window) (atPrompt, ok bool) {
+	if obs == nil || term == nil {
+		return false, false
+	}
+	// The last few lines are read: a scrollbar edge or the cursor block can
+	// make a small band below the prompt (Konsole draws one).
+	lines := terminalLastLines(obs, term.rect(), 3)
+	if len(lines) == 0 {
+		return false, false
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if len(line) < 2 {
+			continue
+		}
+		// A program's prompt below any shell prompt is the one that counts:
+		// a terminal running a REPL is not a shell.
+		if isProgramPromptLine(line) {
+			return false, true
+		}
+		if shellPromptLine(line) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// looksLikeShellScript reports whether a command line is a shell script
+// (compound commands, redirection, substitution, a cd/export) rather than a
+// program and its arguments: a desktop's run dialog (KRunner, xfce4-appfinder)
+// starts one program and is not a shell, so such a line is never typed there.
+func looksLikeShellScript(cmd string) bool {
+	c := strings.TrimSpace(cmd)
+	if c == "" {
+		return false
+	}
+	for _, pre := range []string{"cd ", "export ", "eval ", "if ", "for ", "while ", "mkdir ", "rm ", "cp ", "mv ", "chmod "} {
+		if strings.HasPrefix(c, pre) {
+			return true
+		}
+	}
+	return strings.ContainsAny(c, ";&|$`<>\n")
+}
+
+// shellTerminal is a visible terminal at a shell prompt: a place a shell
+// command can be typed into. A terminal running a program (a Python REPL)
+// is not one — typing a shell line there runs it in the wrong program.
+//
+// The frame is captured fresh (not the sentinel's cached one): whether a
+// window that just came to the front shows a prompt must be read from what
+// is on screen now.
+func (r *Runner) shellTerminal(ctx context.Context) *x11Window {
+	obs := r.observe(ctx, false, time.Now())
+	if obs == nil {
+		return nil
+	}
+	return r.shellTerminalIn(obs)
+}
+
+// terminalCovered reports whether another application window may lie over the
+// terminal: the pixels inside the terminal's rect would then be that window's,
+// not the terminal's — a prompt read there would be the wrong window's.
+// With stacking reported it is the window above; without it, any other window
+// over a terminal that does not have the keyboard focus counts (a covered
+// terminal cannot be judged from its pixels).
+func terminalCovered(w x11Window, all []x11Window) bool {
+	if w.Width <= 0 || w.Height <= 0 {
+		return false
+	}
+	wr := w.rect()
+	for _, o := range all {
+		if o.ID == w.ID || !o.app() || o.Minimized {
+			continue
+		}
+		ov := wr.Intersection(o.rect())
+		if ov.Area() <= wr.Area()/5 {
+			continue
+		}
+		if w.StackRank > 0 && o.StackRank > 0 {
+			if o.StackRank > w.StackRank {
+				return true
+			}
+			continue
+		}
+		if !w.Active {
+			return true
+		}
+	}
+	return false
+}
+
+// shellTerminalIn is shellTerminal on an observation already taken.
+func (r *Runner) shellTerminalIn(obs *Observation) *x11Window {
+	if obs == nil {
+		return nil
+	}
+	curDesktop, _ := x11Desktops(obs)
+	all := x11WindowsOf(obs)
+	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
+		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
+			continue
+		}
+		if curDesktop >= 0 && w.Desktop >= 0 && w.Desktop != curDesktop {
+			continue
+		}
+		if terminalCovered(w, all) {
+			continue // its pixels are another window's
+		}
+		ww := w
+		if atPrompt, ok := terminalAtShellPrompt(obs, &ww); ok && atPrompt {
+			return &ww
+		}
+	}
+	return nil
+}
+
+// terminalWindows lists the visible terminal windows of an observation.
+func (r *Runner) terminalWindows(ctx context.Context) []x11Window {
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return nil
+	}
+	curDesktop, _ := x11Desktops(obs)
+	var out []x11Window
+	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
+		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
+			continue
+		}
+		if curDesktop >= 0 && w.Desktop >= 0 && w.Desktop != curDesktop {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// terminalFocused reports whether the keyboard focus is on the terminal: the
+// window manager's active window lies over it. A snapshot with no active
+// window at all (no focus information) cannot tell and returns true.
+func (r *Runner) terminalFocused(ctx context.Context, tr Rect) bool {
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return true
+	}
+	anyActive := false
+	cx, cy := tr.Center()
+	for _, w := range x11WindowsOf(obs) {
+		if !w.Active {
+			continue
+		}
+		anyActive = true
+		wr := w.rect()
+		if wr.ContainsPoint(cx, cy) || wr.IoU(tr) >= 0.5 {
+			return true
+		}
+	}
+	return !anyActive
 }
 
 // raiseTerminal brings the terminal window to the front when another window
@@ -318,7 +541,7 @@ func (r *Runner) raiseTerminal(ctx context.Context, term *x11Window) *x11Window 
 	r.event("act", "desktop.terminal", "", fmt.Sprintf("bring the terminal to the front (another window covers it): window %d", term.ID))
 	_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d", term.ID, term.ID))
 	sleepCtx(ctx, 400*time.Millisecond)
-	if cur := r.visibleTerminal(ctx); cur != nil {
+	if cur := r.terminalByID(ctx, term.ID); cur != nil {
 		return cur
 	}
 	return term

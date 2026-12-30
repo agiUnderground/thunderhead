@@ -70,6 +70,17 @@ func seedTerminalFilesystem(g *Graph) {
 	e("act.cd", "act.run", RelMeans, 0.8, map[string]any{"scope": "desktop.terminal", "host": true, "command": true, "in": "desktop.terminal", "note": "cd in the terminal"})
 	e("act.list", "act.run", RelMeans, 0.8, map[string]any{"scope": "desktop.terminal", "host": true, "command": true, "in": "desktop.terminal", "note": "ls in the terminal"})
 
+	// The terminal programs are terminals: a Konsole (KDE's), GNOME Terminal
+	// or Xfce Terminal window is a terminal window — its window is matched as
+	// one (a terminal at a shell prompt is where a command can be typed).
+	if has("desktop.terminal") {
+		for _, id := range []string{"app.konsole", "app.gnome-terminal", "app.xfce4-terminal", "app.xterm", "app.alacritty", "app.kitty", "app.tilix", "app.terminator"} {
+			if has(id) {
+				e(id, "desktop.terminal", RelIsA, 0.95, nil)
+			}
+		}
+	}
+
 	// ---- Python: a program whose prompt runs in a terminal -------------------
 	// The REPL is what Python shows when started: its ">>>" prompt at the
 	// bottom of a terminal window.

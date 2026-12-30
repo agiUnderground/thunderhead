@@ -610,6 +610,16 @@ func (HostActuator) RunSync(ctx context.Context, command string) error {
 	})
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Env = append(os.Environ(), "DISPLAY="+*config.Display)
+	// A command killed on timeout takes its children with it: sh -c spawns
+	// the tool (apt-get, dnf…), and killing the shell alone would leave the
+	// tool running behind the next step.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s: %v: %s", command, err, strings.TrimSpace(string(out)))
 	}
@@ -3106,6 +3116,13 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			} else {
 				actErr = r.deps.Actuator.Run(ctx, cmd)
 			}
+		} else if looksLikeShellScript(cmd) {
+			// The desktop's run dialog (KDE's KRunner, Xfce's Application
+			// Finder) starts one program: it is not a shell, and a compound
+			// command typed there runs nowhere (or in the wrong program). A
+			// shell command runs on the host instead.
+			r.event("act", "desktop.run-dialog", "", "the run dialog is not a shell: the command is run on the host instead: "+cmd)
+			actErr = r.deps.Actuator.RunSync(ctx, cmd)
 		} else {
 			// Typed where the desktop runs commands: its field has the focus.
 			// The dialog keeps what was typed before (Xfce's Application Finder

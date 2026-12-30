@@ -283,6 +283,12 @@ func TestDownloadProgramViaPackageManager(t *testing.T) {
 	if len(ran) == 0 || !strings.Contains(ran[0], "apt-get download 'gimp'") {
 		t.Fatalf("the package was not downloaded with apt-get download: %v (typed %v)", ran, act.commands)
 	}
+	// With the lists present the download is tried directly: no apt-get update.
+	for _, c := range ran {
+		if strings.Contains(c, "update") {
+			t.Fatalf("the package index was updated although the lists were there: %v", ran)
+		}
+	}
 	if strings.Contains(ran[0], "install") {
 		t.Fatalf("the package was installed, not only downloaded: %q", ran[0])
 	}
@@ -300,12 +306,219 @@ func TestNewDownloadFile(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "old.deb"), []byte("old"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "gimp_3.deb.part"), []byte("part"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "empty"), nil, 0o644)
-	before := map[string]bool{"old.deb": true}
+	before := downloadFiles(dir)
 	if got := newDownloadFile(dir, before, "gimp"); got != "" {
 		t.Fatalf("nothing finished yet, got %q", got)
 	}
 	_ = os.WriteFile(filepath.Join(dir, "gimp_3.2_amd64.deb"), []byte("deb"), 0o644)
 	if got := newDownloadFile(dir, before, "gimp"); got != filepath.Join(dir, "gimp_3.2_amd64.deb") {
 		t.Fatalf("newDownloadFile = %q", got)
+	}
+}
+
+// ---- The package index: direct download first, a bounded update only when
+// the lists are empty -----------------------------------------------------------
+
+func TestDownloadProgramPackageEmptyIndexBoundedUpdate(t *testing.T) {
+	if _, err := exec.LookPath("apt-get"); err != nil {
+		t.Skip("apt-get not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dl := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	probe := &fakeReporter{}
+	probeR := NewRunner(RunnerDeps{Space: s, TaskID: "probe", Reporter: probe, Actuator: &fakeActuator{}, NoSentinel: true})
+	pkg := probeR.packageNameFor("app.vscode")
+	if pkg == "" {
+		t.Fatal("no package name for app.vscode")
+	}
+	if out, err := exec.Command("apt-cache", "show", pkg).Output(); err == nil && strings.Contains(string(out), "Package: "+pkg) {
+		t.Skipf("%s is in the host's package index; cannot simulate an empty index", pkg)
+	}
+	// The package lists are empty (a fresh container).
+	oldPresent := packageIndexPresentFn
+	packageIndexPresentFn = func(string) bool { return false }
+	defer func() { packageIndexPresentFn = oldPresent }()
+
+	var commands []string
+	var updateHadDeadline bool
+	d := newFakeFSDesktop(t, home)
+	d.onRunSync = func(cmd string, ctx context.Context) error {
+		commands = append(commands, cmd)
+		switch {
+		case strings.Contains(cmd, "apt-get update"):
+			_, updateHadDeadline = ctx.Deadline()
+			return nil
+		case strings.Contains(cmd, "apt-get download"):
+			return os.WriteFile(filepath.Join(dl, pkg+"_1.0_amd64.deb"), []byte("!<arch>\ndeb"), 0o644)
+		}
+		return nil
+	}
+	rep := &fakeReporter{}
+	r := NewRunner(RunnerDeps{
+		Space: s, TaskID: "dl-empty", Request: "download vscode", Reporter: rep,
+		Actuator: d.actuator(), NoSentinel: true, BehindTheScenes: true,
+		Capture: func(ctx context.Context) (image.Image, error) { return newSynthScreen(1920, 1080).img, nil },
+		MaxTime: 10 * time.Second, PollBase: time.Millisecond, PollMax: 5 * time.Millisecond,
+	})
+	var notes []string
+	did, err := r.downloadProgramPackage(context.Background(), "app.vscode", "VS Code", &notes)
+	if err != nil || !did {
+		t.Fatalf("downloadProgramPackage = %v, %v (notes %v)", did, err, notes)
+	}
+	// The order: the index was refreshed (bounded), then the package fetched.
+	idxUpdate, pkgDl := -1, -1
+	for i, c := range commands {
+		if strings.Contains(c, "apt-get update") && idxUpdate < 0 {
+			idxUpdate = i
+		}
+		if strings.Contains(c, "apt-get download") && pkgDl < 0 {
+			pkgDl = i
+		}
+	}
+	if idxUpdate < 0 || pkgDl < 0 || idxUpdate > pkgDl {
+		t.Fatalf("commands = %v, want a bounded index refresh before the download", commands)
+	}
+	if !updateHadDeadline {
+		t.Fatalf("apt-get update ran without a time budget: %v", commands)
+	}
+	if f, ok := s.Memory().GetFact("last.downloaded"); !ok || !strings.HasSuffix(f.Value.(string), pkg+"_1.0_amd64.deb") {
+		t.Fatalf("last.downloaded = %+v (ok=%v)", f, ok)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+}
+
+func TestUpdatePackageIndexBoundedTimesOut(t *testing.T) {
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, t.TempDir())
+	var hadDeadline bool
+	d.onRunSync = func(cmd string, ctx context.Context) error {
+		_, hadDeadline = ctx.Deadline()
+		<-ctx.Done() // a slow mirror: never finishes in time
+		return ctx.Err()
+	}
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "upd", Request: "update", Reporter: &fakeReporter{}, Actuator: d.actuator(), NoSentinel: true})
+	start := time.Now()
+	if r.updatePackageIndexBounded(context.Background(), 200*time.Millisecond) {
+		t.Fatal("a blocked index update reported success")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the bounded index update took %s (budget 200ms)", took)
+	}
+	if !hadDeadline {
+		t.Fatal("the update command ran without a context deadline")
+	}
+	// It ran on the host (not typed into a terminal).
+	if len(d.typed) != 0 || len(d.commands) == 0 {
+		t.Fatalf("update commands = %v typed = %v", d.commands, d.typed)
+	}
+}
+
+// Downloading with a terminal that runs python3 (not a shell) and no fresh
+// terminal to be had: the command runs on the host instead, and nothing is
+// typed into the python REPL or onto the desktop.
+func TestDownloadProgramFallsBackToHostWithReplTerminal(t *testing.T) {
+	if _, err := exec.LookPath("apt-get"); err != nil {
+		t.Skip("apt-get not installed")
+	}
+	if out, err := exec.Command("apt-cache", "show", "gimp").Output(); err != nil || !strings.Contains(string(out), "Package: gimp") {
+		t.Skip("apt index does not know gimp")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dl := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	pythonReplTerminal(d)
+	oldTerm := d.term
+	d.failTerminalRun = true // no fresh shell terminal can be opened
+	d.onRunSync = func(cmd string, ctx context.Context) error {
+		if strings.Contains(cmd, "apt-get download 'gimp'") {
+			return os.WriteFile(filepath.Join(dl, "gimp_3.2.2-1_amd64.deb"), []byte("!<arch>\ndeb"), 0o644)
+		}
+		return nil
+	}
+	rep := &fakeReporter{}
+	r := NewRunner(RunnerDeps{
+		Space: s, TaskID: "dl-repl", Request: "download gimp installer", Reporter: rep,
+		Actuator: d.actuator(), NoSentinel: true,
+		Capture: func(ctx context.Context) (image.Image, error) { return d.screen(), nil },
+		Windows: func(ctx context.Context) (string, error) { return d.windowsJSON(), nil },
+		Cursor:  func() (image.Point, bool) { return image.Point{960, 540}, true },
+		MaxTime: 20 * time.Second, PollBase: time.Millisecond, PollMax: 5 * time.Millisecond, RetryDelay: time.Millisecond,
+	})
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if len(oldTerm.typed) != 0 {
+		t.Fatalf("the command was typed into the python3 terminal: %q", oldTerm.typed)
+	}
+	ranDownload := false
+	for _, c := range d.commands {
+		if strings.Contains(c, "apt-get download 'gimp'") {
+			ranDownload = true
+		}
+	}
+	if !ranDownload {
+		t.Fatalf("the download was not run on the host: %v", d.commands)
+	}
+	if f, ok := s.Memory().GetFact("last.downloaded"); !ok {
+		t.Fatalf("last.downloaded not set (%s)", rep.detail)
+	} else if !strings.HasSuffix(f.Value.(string), "gimp_3.2.2-1_amd64.deb") {
+		t.Fatalf("last.downloaded = %v", f.Value)
+	}
+}
+
+// Re-downloading the same package: apt-get download keeps the archive's own
+// timestamp, so the file looks unchanged — the package file in Downloads is
+// still the thing asked for and the task completes.
+func TestDownloadProgramPackageAcceptsAlreadyDownloadedFile(t *testing.T) {
+	if _, err := exec.LookPath("apt-get"); err != nil {
+		t.Skip("apt-get not installed")
+	}
+	if out, err := exec.Command("apt-cache", "show", "gimp").Output(); err != nil || !strings.Contains(string(out), "Package: gimp") {
+		t.Skip("apt index does not know gimp")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dl := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dl, "gimp_3.2.2-1_amd64.deb")
+	if err := os.WriteFile(existing, []byte("!<arch>\ndeb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.onRunSync = func(cmd string, ctx context.Context) error { return nil } // the download "rewrites" nothing
+	rep := &fakeReporter{}
+	r := NewRunner(RunnerDeps{
+		Space: s, TaskID: "dl-again", Request: "download gimp installer", Reporter: rep,
+		Actuator: d.actuator(), NoSentinel: true, BehindTheScenes: true,
+		Capture: func(ctx context.Context) (image.Image, error) { return newSynthScreen(1920, 1080).img, nil },
+		MaxTime: 10 * time.Second, PollBase: time.Millisecond, PollMax: 5 * time.Millisecond,
+	})
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if f, ok := s.Memory().GetFact("last.downloaded"); !ok || f.Value != existing {
+		t.Fatalf("last.downloaded = %+v (ok=%v), want %s", f, ok, existing)
 	}
 }

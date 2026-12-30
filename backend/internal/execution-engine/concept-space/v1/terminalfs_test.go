@@ -68,6 +68,7 @@ type fakeTermWindow struct {
 	cwd   string
 	lines []string
 	repl  bool
+	typed []string // command lines run in this terminal
 }
 
 type fakeFMWindow struct {
@@ -94,6 +95,19 @@ type fakeFSDesktop struct {
 	clicks   [][2]int
 	// runs records the commands the actuator ran on the host (Run/RunSync).
 	lastRunCode int
+	// activeID is the window-manager id of the focused window (0: no focus
+	// information in the window list).
+	activeID int
+	// krunner adds a KDE KRunner-like run dialog window (id 99).
+	krunner bool
+	// newTerminalOnRun opens a fresh terminal window when a terminal
+	// command is run (as a desktop does), even when one is already open.
+	newTerminalOnRun bool
+	// failTerminalRun makes terminal commands fail (no terminal can be had).
+	failTerminalRun bool
+	// onRunSync answers a host command (RunSync) in a test: "" or nil result
+	// means the default behaviour.
+	onRunSync func(cmd string, ctx context.Context) error
 }
 
 func newFakeFSDesktop(t *testing.T, home string) *fakeFSDesktop {
@@ -171,6 +185,7 @@ func (d *fakeFSDesktop) windowsJSON() string {
 		Class      string         `json:"class"`
 		Instance   string         `json:"instance"`
 		Visible    bool           `json:"visible"`
+		Active     bool           `json:"active"`
 		Position   map[string]int `json:"position"`
 		Size       map[string]int `json:"size"`
 		WindowType string         `json:"windowType"`
@@ -178,10 +193,17 @@ func (d *fakeFSDesktop) windowsJSON() string {
 	out := struct {
 		Windows []win `json:"windows"`
 	}{}
+	if d.krunner {
+		out.Windows = append(out.Windows, win{
+			ID: 99, Title: "KRunner", Class: "krunner", Instance: "krunner", Visible: true,
+			Active:   d.activeID == 99,
+			Position: map[string]int{"x": 600, "y": 80}, Size: map[string]int{"width": 700, "height": 160}, WindowType: "NORMAL",
+		})
+	}
 	if d.fm != nil {
 		r := d.fm.rect
 		out.Windows = append(out.Windows, win{
-			ID: 1, Title: d.fmTitle(), Class: "Thunar", Instance: "thunar", Visible: true,
+			ID: 1, Title: d.fmTitle(), Class: "Thunar", Instance: "thunar", Visible: true, Active: d.activeID == 1,
 			Position: map[string]int{"x": r.X0, "y": r.Y0}, Size: map[string]int{"width": r.W(), "height": r.H()}, WindowType: "NORMAL",
 		})
 	}
@@ -192,7 +214,7 @@ func (d *fakeFSDesktop) windowsJSON() string {
 			title = "python3"
 		}
 		out.Windows = append(out.Windows, win{
-			ID: 2, Title: title, Class: "Xfce4-terminal", Instance: "xfce4-terminal", Visible: true,
+			ID: 2, Title: title, Class: "Xfce4-terminal", Instance: "xfce4-terminal", Visible: true, Active: d.activeID == 2,
 			Position: map[string]int{"x": r.X0, "y": r.Y0}, Size: map[string]int{"width": r.W(), "height": r.H()}, WindowType: "NORMAL",
 		})
 	}
@@ -240,6 +262,31 @@ func (d *fakeFSDesktop) runLine(line string) {
 		}
 		d.trim()
 		return
+	case strings.Contains(core, "apt-get download "):
+		// the package manager fetches the .deb into the folder cd'ed to
+		dir := term.cwd
+		if i := strings.Index(core, "cd "); i >= 0 {
+			rest := core[i+3:]
+			if j := strings.Index(rest, " && "); j >= 0 {
+				dir = shellUnquote(rest[:j])
+			}
+		}
+		pkg := ""
+		if i := strings.Index(core, "apt-get download "); i >= 0 {
+			pkg = shellUnquote(strings.TrimSpace(core[i+len("apt-get download "):]))
+		}
+		name := pkg + "_1.0_amd64.deb"
+		term.lines = append(term.lines, fmt.Sprintf("Get:1 http://archive.ubuntu.com %s [%s]", pkg, name))
+		if pkg != "" {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("!<arch>\ndeb"), 0o644); err != nil {
+				term.lines = append(term.lines, "E: "+err.Error())
+				exit = 1
+			} else {
+				term.lines = append(term.lines, "Fetched 7349 kB in 1s (8000 kB/s)")
+			}
+		} else {
+			exit = 1
+		}
 	case strings.HasPrefix(core, "cd "):
 		rest := core[3:]
 		pathPart, tail := rest, ""
@@ -276,6 +323,8 @@ func (d *fakeFSDesktop) runLine(line string) {
 		for _, n := range names {
 			term.lines = append(term.lines, n)
 		}
+	case strings.HasPrefix(core, "echo "):
+		term.lines = append(term.lines, strings.TrimSpace(strings.TrimPrefix(core, "echo ")))
 	case strings.HasPrefix(core, "mkdir -p -- "):
 		rest := strings.TrimPrefix(core, "mkdir -p -- ")
 		target := shellUnquote(rest)
@@ -399,6 +448,7 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 	case term != nil && key == "enter" && a.d.pending != "":
 		line := a.d.pending
 		a.d.pending = ""
+		a.d.term.typed = append(a.d.term.typed, line)
 		a.d.runLine(line)
 	case k == "esc":
 		if fm != nil {
@@ -410,6 +460,14 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 
 func (a *fakeFSActuator) Run(ctx context.Context, command string) error {
 	a.d.commands = append(a.d.commands, command)
+	if a.d.failTerminalRun {
+		return fmt.Errorf("cannot run %s", command)
+	}
+	if a.d.onRunSync != nil {
+		if err := a.d.onRunSync(command, ctx); err != nil {
+			return err
+		}
+	}
 	// Opening the file manager or a terminal creates its window.
 	if a.d.fm == nil && (strings.Contains(command, "thunar") || strings.Contains(command, "nautilus") || strings.Contains(command, "dolphin")) {
 		folder := ""
@@ -424,14 +482,19 @@ func (a *fakeFSActuator) Run(ctx context.Context, command string) error {
 		}
 		a.d.openFileManager(folder)
 	}
-	if a.d.term == nil && (strings.Contains(command, "terminal") || command == "xterm") {
-		a.d.openTerminal(a.d.homeDirOr())
+	if strings.Contains(command, "terminal") || command == "xterm" {
+		if a.d.newTerminalOnRun || a.d.term == nil {
+			a.d.openTerminal(a.d.homeDirOr())
+		}
 	}
 	return nil
 }
 
 func (a *fakeFSActuator) RunSync(ctx context.Context, command string) error {
 	a.d.commands = append(a.d.commands, command)
+	if a.d.onRunSync != nil {
+		return a.d.onRunSync(command, ctx)
+	}
 	if strings.HasPrefix(command, "mkdir -p -- ") {
 		target := shellUnquote(strings.TrimPrefix(command, "mkdir -p -- "))
 		if err := os.MkdirAll(target, 0o755); err != nil {
