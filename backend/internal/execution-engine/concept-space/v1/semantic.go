@@ -262,7 +262,7 @@ func ParseSemantics(g *Graph, text string) *SemanticFrame {
 	text = strings.TrimSpace(text)
 	var res *Resolution
 	if text != "" {
-		res = ResolveLocalCtx(g, text, ResolveContext{})
+		res = ResolveLocalCtx(g, conditionalActionText(g, text), ResolveContext{})
 	}
 	return parseSemanticFrame(g, text, res, true)
 }
@@ -300,14 +300,14 @@ func parseSemanticFrame(g *Graph, text string, res *Resolution, resolveClauses b
 	for i, sg := range segs {
 		sc := SemanticClause{Index: i, Text: sg.Text, Connector: sg.Connector}
 		sc.Negated = clauseNegatedStart(sg.Text)
-		sc.Conditional = clauseConditional(sg.Text)
+		sc.Conditional = clauseConditional(sg.Text) || conditionalClause(sg.Text)
 		explicit := explicitClauseKind(sg.Text)
-		if i == 0 && res != nil {
+		if i == 0 && res != nil && !conditionalClause(sg.Text) {
 			sc.Intent = intentOf(res)
 			sc.Question = res.Question
 		}
 		if resolveClauses && sc.Intent == nil && explicit == "" {
-			if cr := ResolveLocalCtx(g, sg.Text, ResolveContext{Whole: text}); cr != nil {
+			if cr := ResolveLocalCtx(g, conditionalActionText(g, sg.Text), ResolveContext{Whole: text}); cr != nil {
 				sc.Intent = intentOf(cr)
 				sc.Question = cr.Question
 			}
@@ -1780,6 +1780,21 @@ func clauseSegments(text string) []ClauseSegment {
 			conn = "and"
 		}
 		out = append(out, ClauseSegment{Text: strings.TrimSpace(p), Connector: conn})
+	}
+	// A condition ("if the terminal is open") and the step it guards ("close
+	// it") are one clause: the condition is checked against the screen right
+	// before the step is done, not run as a step of its own.
+	if len(out) > 1 {
+		merged := make([]ClauseSegment, 0, len(out))
+		for i := 0; i < len(out); i++ {
+			if i+1 < len(out) && loneCondition(out[i].Text) {
+				merged = append(merged, ClauseSegment{Text: out[i].Text + ", " + out[i+1].Text, Connector: out[i].Connector})
+				i++
+				continue
+			}
+			merged = append(merged, out[i])
+		}
+		out = merged
 	}
 	// A trailing clause without any action word is not a task of its own
 	// ("open terminal and type ls" is; "open terminal and firefox" is one

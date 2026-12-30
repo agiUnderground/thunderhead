@@ -1,6 +1,9 @@
 package conceptspace
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // The file system seen through a terminal (or a file manager): going into
 // another folder, listing what a folder holds, making a folder in it.
@@ -147,6 +150,12 @@ func filesystemResolution(g *Graph, text string, tokens []string, res *Resolutio
 		if !term || (dirID == "" && path == "") {
 			return nil // the file manager / host mkdir step handles creation
 		}
+		// Making a file (not a folder) at the terminal is the shell's own way
+		// (touch): leave the request as the file creation it is, so it is not
+		// turned into the folder's mkdir way.
+		if requestMakesFile(g, text, res) {
+			return nil
+		}
 	case "act.open":
 		isFolderOpen := isFolderConcept(g, res.ActOn) || res.ActOn == "folder" || isFolderConcept(g, res.ConceptID)
 		termOpen := isTerminalConcept(g, res.ActOn) || isTerminalConcept(g, res.ConceptID)
@@ -205,4 +214,36 @@ func filesystemResolution(g *Graph, text string, tokens []string, res *Resolutio
 		}
 	}
 	return res
+}
+
+// requestMakesFile reports whether a create request makes a file rather than
+// a folder: the concept is a file, the request says "file"/"document", or the
+// name carries an extension — unless it names a folder.
+func requestMakesFile(g *Graph, text string, res *Resolution) bool {
+	if res != nil && (res.ConceptID == "file" || res.ActOn == "file" || g.IsA(res.ConceptID, "file") || g.IsA(res.ActOn, "file")) {
+		return true
+	}
+	fileWord, folderWord := false, false
+	for _, w := range wordSplit.FindAllString(strings.ToLower(text), -1) {
+		switch w {
+		case "file", "files", "document", "documents":
+			fileWord = true
+		case "folder", "folders", "directory", "directories", "dir", "dirs", "subfolder", "subfolders", "desktop":
+			folderWord = true
+		}
+	}
+	if folderWord {
+		return false
+	}
+	if fileWord {
+		return true
+	}
+	if res != nil {
+		if name, _ := res.Params["name"].(string); name != "" {
+			if ext := filepath.Ext(cleanEntryName(name)); len(ext) > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -28,11 +28,133 @@ import (
 
 // filesystemStep runs a request about a folder (go to it, list it, make a
 // folder in it) the way a person would. It reports whether the request was
-// such a step (false: the usual ways).
+// such a step (false: the usual ways). What the step changed on disk is
+// remembered for undo, and the window list before and after it is recorded
+// so a window the step opened can be closed again.
 func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, error) {
 	if res == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
+	// The step ends by finishing its episode (inside the branch that did the
+	// work), so what it changed is recorded there: finish() reads these.
+	r.fsStepRes = res
+	r.fsStepWinsBefore = r.appWindowsNow(ctx)
+	defer func() {
+		r.fsStepRes = nil
+		r.fsStepWinsBefore = nil
+	}()
+	return r.filesystemStepRun(ctx, res)
+}
+
+// appWindowsNow lists the window manager's application window ids now.
+func (r *Runner) appWindowsNow(ctx context.Context) []uint32 {
+	if r.deps.Windows == nil {
+		return nil
+	}
+	wj, err := r.deps.Windows(ctx)
+	if err != nil || wj == "" {
+		return nil
+	}
+	return appWindowIDs(x11WindowsOf(&Observation{Windows: wj}))
+}
+
+// recordFSEffect remembers what a file-system step changed, for undo: the
+// folder or file it made, a rename (both paths), a deletion.
+func (r *Runner) recordFSEffect(ctx context.Context, res *Resolution) {
+	if r == nil || res == nil || r.ep == nil {
+		return
+	}
+	folderFact := func() string {
+		if f, ok := r.s.Memory().GetFact("last.folder"); ok {
+			if p, ok := f.Value.(string); ok && p != "" {
+				return p
+			}
+		}
+		if fm := r.fileManagerWindow(ctx); fm != nil {
+			return r.fmCurrentFolder(ctx, fm)
+		}
+		return ""
+	}
+	switch res.ActionID {
+	case "act.create":
+		name := cleanEntryName(strParam(res.Params, "name"))
+		if name == "" {
+			return
+		}
+		dir := strParam(res.Params, "path")
+		if dir == "" {
+			dir = folderFact()
+		}
+		if dir == "" {
+			dir = homeDir()
+		}
+		p := filepath.Join(expandPath(dir), name)
+		st, err := os.Stat(p)
+		if err != nil {
+			return
+		}
+		kind := "file"
+		if st.IsDir() {
+			kind = "folder"
+		}
+		r.ep.Effects = append(r.ep.Effects, EpisodeEffect{Op: "create", Path: p, Kind: kind})
+	case "act.rename":
+		oldName, newName := r.renameNames(res)
+		if oldName == "" || newName == "" {
+			return
+		}
+		dir := r.fsPath(res)
+		if dir == "" {
+			dir = folderFact()
+		}
+		if dir == "" {
+			dir = homeDir()
+		}
+		resolve := func(n string) string {
+			if filepath.IsAbs(n) || strings.HasPrefix(n, "~/") {
+				return filepath.Clean(expandPath(n))
+			}
+			return filepath.Join(expandPath(dir), filepath.Base(n))
+		}
+		from, to := resolve(oldName), resolve(newName)
+		if _, err := os.Stat(to); err != nil {
+			return
+		}
+		r.ep.Effects = append(r.ep.Effects, EpisodeEffect{Op: "rename", Path: from, To: to})
+	case "act.delete":
+		name := r.deleteName(res)
+		if name == "" {
+			return
+		}
+		p := name
+		if filepath.IsAbs(name) || strings.HasPrefix(name, "~/") {
+			p = filepath.Clean(expandPath(name))
+		} else {
+			dir := r.fsPath(res)
+			if dir == "" {
+				dir = folderFact()
+			}
+			if dir == "" {
+				dir = homeDir()
+			}
+			p = filepath.Join(expandPath(dir), filepath.Base(name))
+		}
+		if _, err := os.Lstat(p); err == nil {
+			return // still there: nothing was deleted
+		}
+		r.ep.Effects = append(r.ep.Effects, EpisodeEffect{Op: "delete", Path: p})
+	}
+}
+
+func strParam(params map[string]any, key string) string {
+	if params == nil {
+		return ""
+	}
+	s, _ := params[key].(string)
+	return s
+}
+
+func (r *Runner) filesystemStepRun(ctx context.Context, res *Resolution) (bool, error) {
 	// "type ls" in a terminal is the terminal's own act.type: typed at its
 	// prompt, where a person sees it (the terminal's content is what changes).
 	if res.ActionID == "act.type" {
@@ -79,7 +201,7 @@ func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, err
 		path := r.fsPath(res)
 		if term {
 			if r.requestCreatesFile(res) {
-				return false, nil // a file made at the terminal: the shell's way
+				return true, r.terminalCreateFile(ctx, path, name)
 			}
 			return true, r.terminalCreateFolder(ctx, path, name)
 		}
@@ -1269,6 +1391,49 @@ func folderPhrasePath(phrase string) string {
 		return "/tmp"
 	}
 	return ""
+}
+
+// terminalCreateFile makes an empty file in the terminal: touch at its prompt,
+// its exit status and the file on disk the proof it worked.
+func (r *Runner) terminalCreateFile(ctx context.Context, path, name string) error {
+	dir := path
+	if dir == "" {
+		if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
+			if p, ok := f.Value.(string); ok {
+				dir = p
+			}
+		}
+	}
+	if dir == "" {
+		dir = homeDir()
+	}
+	target := filepath.Join(expandPath(dir), name)
+	if st, err := os.Lstat(target); err == nil {
+		if st.IsDir() {
+			return r.fail(ctx, fmt.Sprintf("%s is a folder in %s, not a file: the file was not created", name, dir))
+		}
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the file %s already exists in %s", name, dir))
+	}
+	r.ensureTerminalFront(ctx)
+	q := shellQuote(target)
+	cmd := fmt.Sprintf("touch -- %s && test -f %s", q, q)
+	what := fmt.Sprintf("making the file %s in the terminal", target)
+	r.event("act", "desktop.terminal", "desktop.terminal", fmt.Sprintf("%s: %s", what, cmd))
+	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
+	done := func() bool {
+		st, err := os.Stat(target)
+		return err == nil && !st.IsDir()
+	}
+	ran, err := r.runVisible(ctx, cmd, what, done)
+	if !ran {
+		return r.fail(ctx, fmt.Sprintf("no terminal window could be opened to make %s", target))
+	}
+	if err != nil {
+		return r.fail(ctx, err.Error())
+	}
+	r.s.Memory().SetFact("last.created", "file", name, 0.95, "action", 0)
+	r.s.Memory().SetFact("last.folder", "folder", dir, 0.95, "action", 30*time.Minute)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the file %s in %s (touch at the terminal, and it is there)", name, dirLabel(dir)))
 }
 
 // ---- The file manager's side -----------------------------------------------

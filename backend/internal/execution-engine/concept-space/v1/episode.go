@@ -119,6 +119,17 @@ type TimelineEvent struct {
 	ActualMs    int64     `json:"actualMs,omitempty"`
 }
 
+// EpisodeEffect is a change a step made to the file system: undo reads it to
+// reverse the step (a created folder or file is removed, a renamed entry is
+// renamed back; a deleted file's content is not kept, so it cannot be
+// restored).
+type EpisodeEffect struct {
+	Op   string `json:"op"`             // create | rename | delete
+	Path string `json:"path"`           // the file or folder (the old path for rename, the deleted path)
+	To   string `json:"to,omitempty"`   // the new path of a rename
+	Kind string `json:"kind,omitempty"` // file | folder (create)
+}
+
 // Episode is one engine run: the request, how it was conceptualized, what
 // was recognized, which actions were tried and what came of them.
 type Episode struct {
@@ -131,6 +142,7 @@ type Episode struct {
 	StartedAt    time.Time           `json:"startedAt"`
 	UpdatedAt    time.Time           `json:"updatedAt"`
 	Target       *Resolution         `json:"target,omitempty"`
+	Effects      []EpisodeEffect     `json:"effects,omitempty"` // file-system changes the episode made (undo reads them)
 	Attempts     []Attempt           `json:"attempts"`
 	Plans        []Plan              `json:"plans,omitempty"`
 	Expectations []*ExpectationState `json:"expectations"`

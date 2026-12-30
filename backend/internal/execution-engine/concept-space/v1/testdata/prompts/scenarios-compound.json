@@ -1,0 +1,461 @@
+{
+  "scenarios": [
+    {
+      "id": "compound-term-home-folder",
+      "title": "open a terminal and make a folder in the home folder",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "rm -rf /root/work"
+      ],
+      "steps": [
+        "open a terminal and create a folder called work in your home folder"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/work"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "terminal"
+        }
+      ]
+    },
+    {
+      "id": "compound-fm-term-list",
+      "title": "file manager creates a folder, then a terminal lists it",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "rm -rf /root/alpha"
+      ],
+      "steps": [
+        "open a file manager and create a folder called alpha, then open a terminal and list it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/alpha"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "thunar"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "terminal"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "/root/alpha"
+        }
+      ]
+    },
+    {
+      "id": "compound-folder-then-file-in-it",
+      "title": "create a folder then a file in it (ordering matters)",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "rm -rf /root/work /root/notes.txt"
+      ],
+      "steps": [
+        "create a folder called work in /root, then create a file called notes.txt in it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/work"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/work/notes.txt"
+        },
+        {
+          "after": 1,
+          "kind": "absent",
+          "path": "/root/notes.txt"
+        }
+      ]
+    },
+    {
+      "id": "compound-folder-and-file-in-it",
+      "title": "create a folder and a file in it in one sentence",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "rm -rf /root/pack"
+      ],
+      "steps": [
+        "create a folder called pack in /root and create a file readme.txt in it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/pack"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/pack/readme.txt"
+        }
+      ]
+    },
+    {
+      "id": "compound-if-open-close",
+      "title": "close the terminal conditionally when it is open",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "open a terminal",
+        "if the terminal is open, close it"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "done"
+        }
+      ]
+    },
+    {
+      "id": "compound-if-closed-noop",
+      "title": "conditional close does nothing when no terminal is open",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "if the terminal is open, close it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "not open"
+        }
+      ]
+    },
+    {
+      "id": "compound-suffix-if-open",
+      "title": "close the terminal if it is open (condition at the end)",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "open a terminal",
+        "close the terminal if it is open"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "compound-suffix-if-closed",
+      "title": "conditional close at the end does nothing when closed",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "close the terminal if it is open"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "not open"
+        }
+      ]
+    },
+    {
+      "id": "compound-if-no-terminal-open",
+      "title": "open a terminal only if none is open",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "if no terminal is open, open one"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "compound-if-no-terminal-open-already",
+      "title": "conditional open does nothing when a terminal is already open",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "open a terminal",
+        "if no terminal is open, open one"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "not done"
+        }
+      ]
+    },
+    {
+      "id": "compound-same-for-fm",
+      "title": "do the same for the file manager (analogy follow-up)",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "open a terminal",
+        "do the same for the file manager"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "compound-middle-step-fails",
+      "title": "middle step fails: clear report, nothing after it runs",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "rm -f /root/nosuchfile.txt /root/x.txt"
+      ],
+      "steps": [
+        "open a file manager, rename the file nosuchfile.txt to x.txt, then open a terminal"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "nosuchfile.txt"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "not tried"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "compound-undo-chain",
+      "title": "undo the last task after a 3 step chain",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "open a terminal, create a folder called work in /root, and create a file called notes.txt in /root/work",
+        "undo the last task"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/work/notes.txt"
+        },
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/work"
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "removed"
+        }
+      ]
+    },
+    {
+      "id": "compound-undo-that-files",
+      "title": "undo that after creating a folder and a file",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "rm -rf /root/work"
+      ],
+      "steps": [
+        "create a folder called work in /root, then create a file called notes.txt in /root/work",
+        "undo that"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/work/notes.txt"
+        },
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/work"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "removed"
+        }
+      ]
+    },
+    {
+      "id": "compound-undo-deleted",
+      "title": "undo after deleting a file says clearly what cannot be undone",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "echo keep > /root/undo-gone.txt"
+      ],
+      "steps": [
+        "delete the file /root/undo-gone.txt",
+        "undo that"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/undo-gone.txt"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "cannot be restored"
+        }
+      ]
+    },
+    {
+      "id": "compound-remember-folder-chain",
+      "title": "remember a folder name, then use it in a chain",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true",
+        "mkdir -p /root/projects && rm -f /root/projects/plan.txt"
+      ],
+      "steps": [
+        "remember that my project folder is /root/projects",
+        "open the file manager at my project folder and create a file called plan.txt"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "file",
+          "path": "/root/projects/plan.txt"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "thunar"
+        }
+      ]
+    },
+    {
+      "id": "compound-4-step-mixed",
+      "title": "4 step chain across terminal and file manager",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "open a terminal and create a folder called mixed in /root, then open the file manager at /root/mixed and create a file called readme.txt"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/mixed"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/mixed/readme.txt"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "terminal"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "thunar"
+        }
+      ]
+    },
+    {
+      "id": "compound-3step-fm-term-file",
+      "title": "file manager creates a folder, terminal creates a file in it",
+      "setup": [
+        "pkill -x xfce4-terminal 2>/dev/null || true; pkill -x thunar 2>/dev/null || true; for id in $(wmctrl -l | awk '/ - Thunar/{print $1}'); do wmctrl -ic $id; done; true"
+      ],
+      "steps": [
+        "open a file manager, create a folder called beta, then open a terminal and create a file called log.txt in /root/beta"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/beta"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/beta/log.txt"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    }
+  ]
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +26,10 @@ import (
 // python3) and draws the terminal's lines on the synthetic screen with a real
 // font: the pixel reader is exercised end to end, with no display.
 
-type textDrawer struct{ face font.Face }
+type textDrawer struct {
+	face font.Face
+	mu   sync.Mutex // the sentinel goroutine draws on the same screen: the font face is not safe for concurrent use
+}
 
 func newTextDrawer(t *testing.T) *textDrawer {
 	t.Helper()
@@ -59,6 +63,8 @@ func newTextDrawer(t *testing.T) *textDrawer {
 }
 
 func (d *textDrawer) draw(img *image.RGBA, x, y int, text string, c color.RGBA) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	dr := &font.Drawer{Dst: img, Face: d.face, Src: image.NewUniform(c), Dot: fixed.P(x, y)}
 	dr.DrawString(text)
 }
@@ -164,7 +170,10 @@ func (d *fakeFSDesktop) fmTitle() string {
 func (d *fakeFSDesktop) screen() image.Image {
 	img := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
 	fill(img, Rect{0, 0, 1920, 1080}, color.RGBA{30, 34, 40, 255})
-	if d.fm != nil {
+	drawFM := func() {
+		if d.fm == nil {
+			return
+		}
 		r := d.fm.rect
 		fill(img, r, color.RGBA{0xf4, 0xf4, 0xf4, 255})
 		fill(img, Rect{r.X0, r.Y0, r.X1, r.Y0 + 28}, color.RGBA{0x88, 0x90, 0x9c, 255})
@@ -178,7 +187,10 @@ func (d *fakeFSDesktop) screen() image.Image {
 			d.draw.draw(img, r.X0+200+col*170, r.Y0+180+row*52, name, color.RGBA{20, 20, 20, 255})
 		}
 	}
-	if d.term != nil {
+	drawTerm := func() {
+		if d.term == nil {
+			return
+		}
 		r := d.term.rect
 		fill(img, r, color.RGBA{24, 24, 24, 255})
 		lines := d.term.lines
@@ -190,6 +202,14 @@ func (d *fakeFSDesktop) screen() image.Image {
 			d.draw.draw(img, r.X0+16, y+14, ln, color.RGBA{232, 232, 232, 255})
 			y += 22
 		}
+	}
+	// The focused window is drawn on top, as the window manager stacks it.
+	if d.activeID == 1 && d.fm != nil && d.term != nil {
+		drawTerm()
+		drawFM()
+	} else {
+		drawFM()
+		drawTerm()
 	}
 	return img
 }
@@ -368,6 +388,18 @@ func (d *fakeFSDesktop) runLine(line string) {
 		}
 	case strings.HasPrefix(core, "echo "):
 		term.lines = append(term.lines, strings.TrimSpace(strings.TrimPrefix(core, "echo ")))
+	case strings.HasPrefix(core, "touch -- "):
+		target := strings.TrimSpace(strings.TrimPrefix(core, "touch -- "))
+		if j := strings.Index(target, " && "); j >= 0 {
+			target = strings.TrimSpace(target[:j])
+		}
+		target = shellUnquote(target)
+		if f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+			term.lines = append(term.lines, "touch: cannot touch: "+err.Error())
+			exit = 1
+		} else {
+			_ = f.Close()
+		}
 	case strings.HasPrefix(core, "mkdir -p -- "):
 		rest := strings.TrimPrefix(core, "mkdir -p -- ")
 		target := shellUnquote(rest)
@@ -580,11 +612,13 @@ func (a *fakeFSActuator) Run(ctx context.Context, command string) error {
 			folder = homeDir()
 		}
 		a.d.openFileManager(folder)
+		a.d.activeID = 1
 	}
 	if strings.Contains(command, "terminal") || command == "xterm" {
 		if a.d.newTerminalOnRun || a.d.term == nil {
 			a.d.openTerminal(a.d.homeDirOr())
 		}
+		a.d.activeID = 2
 	}
 	return nil
 }
@@ -593,6 +627,12 @@ func (a *fakeFSActuator) RunSync(ctx context.Context, command string) error {
 	a.d.commands = append(a.d.commands, command)
 	if a.d.onRunSync != nil {
 		return a.d.onRunSync(command, ctx)
+	}
+	if strings.Contains(command, "wmctrl -i -a 0x2") || strings.Contains(command, "windowactivate 2") {
+		a.d.activeID = 2
+	}
+	if strings.Contains(command, "wmctrl -i -a 0x1") || strings.Contains(command, "windowactivate 1") {
+		a.d.activeID = 1
 	}
 	if strings.HasPrefix(command, "mkdir -p -- ") {
 		target := shellUnquote(strings.TrimPrefix(command, "mkdir -p -- "))

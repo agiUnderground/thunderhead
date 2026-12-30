@@ -71,6 +71,13 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		chain := &chainReporter{Reporter: deps.Reporter}
 		chain.Reporter.UpdateSubtask(task.ID, 1, "Undo the previous task", true, nil)
 		if err := undoPrevious(ctx, task, deps, s); err != nil {
+			// "nothing to take back" is an answer to the undo, not a
+			// failure: the report says plainly what (if anything) could not
+			// be taken back and why.
+			if strings.HasPrefix(err.Error(), "nothing to take back") {
+				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, err.Error())
+				return nil
+			}
 			chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, err.Error())
 			return err
 		}
@@ -172,7 +179,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
 		return nil
 	}
-	if len(clauses) > 1 {
+	if len(clauses) > 1 || hasConditionalClause(clauses) {
 		// The chain is one task: its status is reported once, when the last
 		// clause is done (or a clause failed and the rest were abandoned),
 		// never after the first.
@@ -181,6 +188,9 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		cdeps.Reporter = chain
 		var results []string
 		var last *Resolution
+		// The folder or file a step of the chain just made: the next step can
+		// refer to it with "it" ("create a file in it", "list it").
+		var lastCreated *createdThing
 		// "open terminal and update packages": the terminal the request opened
 		// is where its commands are run, visibly, not on the host in the back.
 		inTerminal := false
@@ -189,6 +199,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		// its result kept; a comparison of them is answered.
 		var calcResults []calcResult
 		for i, clause := range clauses {
+			origClause := clause
 			cFrame := ParseSemantics(s.graph, clause)
 			// A clause that only states something to keep (a preference, a
 			// constraint, a request to remember) is applied to memory between
@@ -227,6 +238,39 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 				return nil
 			}
+			// A conditional clause ("if the terminal is open, close it" /
+			// "close the terminal if it is open"): the condition is checked
+			// against the screen right before its step, and the step is only
+			// done when the condition holds.
+			reportClause := origClause
+			condNote := ""
+			if action, cond, negate, isCond := splitConditionalClause(clause); isCond {
+				holds, subjName, why, ok := conditionHoldsNow(ctx, s, deps, cond, negate, action)
+				if ok {
+					if !holds {
+						sub := subgoalFor(s, task.ID, taskGoal, origClause, ParseSemantics(s.graph, origClause))
+						msg := fmt.Sprintf("not done: %s", why)
+						completeGoalIf(s.Memory(), sub, msg)
+						chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), origClause), true, nil)
+						results = append(results, fmt.Sprintf("%d. %s — %s", i+1, origClause, msg))
+						continue
+					}
+					// The condition holds: do the step it guards, on the thing
+					// the condition is about ("close it" → close the terminal).
+					act := action
+					if hasBarePronoun(act) && subjName != "" {
+						act = replacePronoun(act, subjName)
+					} else if subjName != "" && ResolveLocalCtx(s.graph, act, ResolveContext{Whole: request}) == nil {
+						if eff, ok2 := completeWith(s.graph, act, subjName, ""); ok2 {
+							act = eff
+						}
+					}
+					logf("conditional %q: %s → %q", origClause, why, act)
+					clause = act
+					cFrame = ParseSemantics(s.graph, clause)
+					condNote = " (" + why + ")"
+				}
+			}
 			// "open terminal and using its window cover half of the
 			// calculator": "its window" is the window of the thing the step
 			// before was about (the terminal that was just opened).
@@ -237,8 +281,11 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
-			if last != nil && hasBarePronoun(clause) {
-				clause = replacePronoun(clause, last.ConceptName)
+			if hasBarePronoun(clause) {
+				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" {
+					clause = replacePronoun(clause, tgt)
+					cFrame = ParseSemantics(s.graph, clause)
+				}
 			} else if last != nil && ResolveLocalCtx(s.graph, clause, ResolveContext{Whole: request}) == nil && leadingActionWord(clause) != "" {
 				if eff, ok := completeWith(s.graph, clause, last.ConceptName, whereOf(last)); ok {
 					logf("clause %q read as %q (subject from the step before)", clause, eff)
@@ -246,19 +293,37 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 					cFrame = ParseSemantics(s.graph, clause)
 				}
 			}
+			// The report names the step as it was read once it was completed
+			// ("list it" → "list /root/alpha"), so the user sees what was done.
+			if condNote == "" && clause != origClause {
+				reportClause = clause
+			}
 			sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
 			chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
 			res, err := runOneInContext(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal, request, hints)
-			if res != nil && (res.ConceptID == "desktop.terminal" || r_namesTerminal(s, res)) {
-				inTerminal = true
+			if err == nil {
+				// A step that says done while the file it named is not on disk
+				// did not do its work: stop the chain here instead of letting
+				// the steps after it build on nothing.
+				if verr := verifyStepOnDisk(res); verr != nil {
+					err = verr
+				}
 			}
-			if res != nil {
+			if err == nil && res != nil {
+				if r_namesTerminal(s, res) {
+					inTerminal = true
+				} else if resNamesOtherProgram(s, res) {
+					inTerminal = false
+				}
 				last = res
+				if made := createdThingFrom(s, res); made != nil {
+					lastCreated = made
+				}
 			}
 			if err != nil {
 				failGoalIf(s.Memory(), sub, err.Error())
 				failGoalIf(s.Memory(), taskGoal, err.Error())
-				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, err.Error()))
+				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, reportClause, err.Error()))
 				for j := i + 1; j < len(clauses); j++ {
 					results = append(results, fmt.Sprintf("%d. %s — not tried: the step before it failed", j+1, clauses[j]))
 				}
@@ -286,10 +351,10 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 					d = d[:400] + "…"
 				}
 				completeGoalIf(s.Memory(), sub, d)
-				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, d))
+				results = append(results, fmt.Sprintf("%d. %s — %s%s", i+1, reportClause, d, condNote))
 			} else {
 				completeGoalIf(s.Memory(), sub, "done")
-				results = append(results, fmt.Sprintf("%d. %s — done", i+1, clause))
+				results = append(results, fmt.Sprintf("%d. %s — done%s", i+1, reportClause, condNote))
 			}
 		}
 		completeGoalIf(s.Memory(), taskGoal, strings.Join(results, "; "))
@@ -843,6 +908,8 @@ type RunnerDeps struct {
 type Runner struct {
 	deps                   RunnerDeps
 	ctx                    context.Context // the task's context (steps wait on it)
+	fsStepRes              *Resolution     // the file-system step running now (finish records its effect)
+	fsStepWinsBefore       []uint32        // application windows before that step
 	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
 	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)
 	s                      *Space
@@ -5416,6 +5483,23 @@ func (r *Runner) finish(status, msg string) error {
 	r.recordTaskMemory()
 	r.s.SetVisualHints(nil)
 	r.s.Memory().RecordEvent("task-end", target, targetName, fmt.Sprintf("%s: %s", status, msg), time.Since(r.ep.StartedAt).Milliseconds())
+	// A file-system step remembers what it changed on disk and which windows
+	// were opened, before the episode is written down: undo reads them.
+	if r.fsStepRes != nil && status == executionengine.StatusCompleted {
+		fctx := r.ctx
+		if fctx == nil {
+			fctx = context.Background()
+		}
+		r.recordFSEffect(fctx, r.fsStepRes)
+		switch r.fsStepRes.ActionID {
+		case "act.open", "act.create", "act.rename", "act.delete":
+			att := Attempt{Index: len(r.ep.Attempts) + 1, ActionID: r.fsStepRes.ActionID, Goal: r.fsStepRes.ActionID,
+				ConceptID: r.fsStepRes.ConceptID, Outcome: "met", At: time.Now(),
+				WindowsBefore: r.fsStepWinsBefore, WindowsAfter: r.appWindowsNow(fctx)}
+			r.ep.Attempts = append(r.ep.Attempts, att)
+		}
+		r.fsStepRes = nil
+	}
 	detail, _ := json.Marshal(r.ep)
 	// Everything the engine saw, thought and did during this task is kept
 	// as one file, so the whole execution can be replayed and studied later.

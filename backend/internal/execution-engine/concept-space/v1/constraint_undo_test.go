@@ -175,8 +175,8 @@ func TestUndoClosesOpenedTerminal(t *testing.T) {
 	if len(att.WindowsAfter) != 1 || att.WindowsAfter[0] != 501 {
 		t.Fatalf("windowsAfter = %v, want the terminal window 501", att.WindowsAfter)
 	}
-	steps := s.inverseSteps("open-1")
-	if len(steps) != 1 || !strings.Contains(steps[0].request, "close") || !strings.Contains(strings.ToLower(steps[0].request), "terminal") {
+	steps, skipped := s.inverseSteps("open-1")
+	if len(skipped) != 0 || len(steps) != 1 || !strings.Contains(steps[0].request, "close") || !strings.Contains(strings.ToLower(steps[0].request), "terminal") {
 		t.Fatalf("inverse steps = %+v", steps)
 	}
 

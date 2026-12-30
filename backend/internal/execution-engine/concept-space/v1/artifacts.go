@@ -216,12 +216,26 @@ func (r *Runner) fileManagerWindow(ctx context.Context) *x11Window {
 		if fmIsDialog(w) {
 			continue
 		}
-		if best == nil || w.Width*w.Height > best.Width*best.Height {
+		if best == nil || betterFMWindow(w, *best) {
 			ww := w
 			best = &ww
 		}
 	}
 	return best
+}
+
+// betterFMWindow ranks two file manager windows: the active one first (the
+// window just opened or clicked), then the one on top of the stack, then the
+// larger one. A second Thunar window left open by an earlier task must not
+// hide the one being worked in.
+func betterFMWindow(a, b x11Window) bool {
+	if a.Active != b.Active {
+		return a.Active
+	}
+	if a.StackRank != b.StackRank {
+		return tagRank(a.StackRank) > tagRank(b.StackRank)
+	}
+	return a.Width*a.Height > b.Width*b.Height
 }
 
 // focusWindow brings a window forward by clicking its header away from the

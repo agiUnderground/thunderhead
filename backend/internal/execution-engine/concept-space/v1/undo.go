@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -27,16 +29,25 @@ var undoRe = regexp.MustCompile(`(?i)^\s*(please\s+)?(undo|revert|take (it|that|
 // isUndo reports whether a request asks to take the previous task back.
 func isUndo(request string) bool { return undoRe.MatchString(request) }
 
-// inverseStep is one undo step: what to do and why.
+// inverseStep is one undo step: what to do and why. A step is either a
+// request run through the engine (close the window that was opened, erase
+// typed text, move a window back) or a direct file-system inverse (remove a
+// file or folder the task made, rename an entry back).
 type inverseStep struct {
-	request string
-	why     string
-	erase   int // typed text to erase: backspaces pressed directly
+	request    string
+	why        string
+	erase      int    // typed text to erase: backspaces pressed directly
+	removePath string // a file or folder the task created: removed on undo
+	removeKind string // file | folder
+	renameFrom string // a rename the task made: renamed back to renameTo
+	renameTo   string
 }
 
 // inverseSteps derives the undo of a finished task from its episodes: the
-// actions that succeeded, reversed, each with its inverse.
-func (s *Space) inverseSteps(taskID string) []inverseStep {
+// steps that succeeded, reversed, each with its inverse. skipped lists what
+// the task did that cannot be taken back (a deleted file's content is not
+// kept) so the report says so plainly instead of claiming it is undone.
+func (s *Space) inverseSteps(taskID string) (steps []inverseStep, skipped []string) {
 	s.mu.RLock()
 	var eps []Episode
 	for _, rec := range s.episodes {
@@ -49,18 +60,131 @@ func (s *Space) inverseSteps(taskID string) []inverseStep {
 		}
 	}
 	s.mu.RUnlock()
-	var steps []inverseStep
-	for i := len(eps) - 1; i >= 0; i-- {
+	// The space keeps episodes newest first: walking forward reverses the
+	// chain from its last step back to its first.
+	for i := 0; i < len(eps); i++ {
 		ep := eps[i]
-		atts := ep.Attempts
-		for j := len(atts) - 1; j >= 0; j-- {
-			st, ok := inverseOf(ep, &atts[j])
-			if ok {
+		if ep.Outcome != "" && ep.Outcome != executionengine.StatusCompleted {
+			continue // a step that failed changed nothing to take back
+		}
+		// What the step changed on disk, last change first: created things
+		// are removed, renames are renamed back, deletions are said plainly.
+		for j := len(ep.Effects) - 1; j >= 0; j-- {
+			ef := ep.Effects[j]
+			switch ef.Op {
+			case "create":
+				kind := ef.Kind
+				if kind == "" {
+					kind = "file"
+				}
+				steps = append(steps, inverseStep{removePath: ef.Path, removeKind: kind,
+					why: fmt.Sprintf("removed the %s %s (the task created it)", kind, ef.Path)})
+			case "rename":
+				steps = append(steps, inverseStep{renameFrom: ef.To, renameTo: ef.Path,
+					why: fmt.Sprintf("renamed %s back to %s", ef.To, ef.Path)})
+			case "delete":
+				skipped = append(skipped, fmt.Sprintf("%s was deleted and its content is not kept, so it cannot be restored", ef.Path))
+			}
+		}
+		// A file-system step that did not record an effect: read what its
+		// target named.
+		if len(ep.Effects) == 0 && ep.Target != nil {
+			switch ep.Target.ActionID {
+			case "act.create":
+				if p, kind, ok := createdPathOf(s, ep.Target); ok {
+					steps = append(steps, inverseStep{removePath: p, removeKind: kind,
+						why: fmt.Sprintf("removed the %s %s (the task created it)", kind, p)})
+				} else {
+					skipped = append(skipped, fmt.Sprintf("what %q created could not be found to remove it", ep.Request))
+				}
+			case "act.delete":
+				skipped = append(skipped, fmt.Sprintf("%q deleted a file, and a deleted file's content is not kept, so it cannot be restored", ep.Request))
+			case "act.rename":
+				if from, to, ok := renamedPathsOf(s, ep); ok {
+					steps = append(steps, inverseStep{renameFrom: to, renameTo: from,
+						why: fmt.Sprintf("renamed %s back to %s", to, from)})
+				}
+			}
+		}
+		// Window and typing actions from the attempts, in reverse.
+		for j := len(ep.Attempts) - 1; j >= 0; j-- {
+			switch ep.Attempts[j].Goal {
+			case "act.create", "act.rename", "act.delete":
+				continue // handled through the file-system effects above
+			}
+			if st, ok := inverseOf(ep, &ep.Attempts[j]); ok {
 				steps = append(steps, st)
 			}
 		}
 	}
-	return steps
+	return steps, skipped
+}
+
+// createdPathOf derives the path a create step made from its resolution and
+// the folder the task was working in. The thing must be on disk.
+func createdPathOf(s *Space, res *Resolution) (path, kind string, ok bool) {
+	if res == nil {
+		return "", "", false
+	}
+	name := cleanEntryName(strParam(res.Params, "name"))
+	if name == "" {
+		return "", "", false
+	}
+	dir := strParam(res.Params, "path")
+	if dir == "" {
+		if f, ok := s.Memory().GetFact("last.folder"); ok {
+			if p, ok := f.Value.(string); ok {
+				dir = p
+			}
+		}
+	}
+	if dir == "" {
+		return "", "", false
+	}
+	p := filepath.Join(expandPath(dir), name)
+	st, err := os.Stat(p)
+	if err != nil {
+		return "", "", false
+	}
+	if st.IsDir() {
+		return p, "folder", true
+	}
+	return p, "file", true
+}
+
+// renamedPathsOf derives the old and new paths of a rename step from its
+// resolution and request.
+func renamedPathsOf(s *Space, ep Episode) (from, to string, ok bool) {
+	if ep.Target == nil || s == nil {
+		return "", "", false
+	}
+	r := &Runner{s: s, deps: RunnerDeps{Space: s, Request: ep.Request}}
+	oldName, newName := r.renameNames(ep.Target)
+	if oldName == "" || newName == "" {
+		return "", "", false
+	}
+	dir := r.fsPath(ep.Target)
+	if dir == "" {
+		if f, ok := s.Memory().GetFact("last.folder"); ok {
+			if p, ok := f.Value.(string); ok {
+				dir = p
+			}
+		}
+	}
+	if dir == "" {
+		dir = homeDir()
+	}
+	resolve := func(n string) string {
+		if filepath.IsAbs(n) || strings.HasPrefix(n, "~/") {
+			return filepath.Clean(expandPath(n))
+		}
+		return filepath.Join(expandPath(dir), filepath.Base(n))
+	}
+	from, to = resolve(oldName), resolve(newName)
+	if _, err := os.Stat(to); err != nil {
+		return "", "", false
+	}
+	return from, to, true
 }
 
 // inverseOf is the inverse of one successful action, or none.
@@ -130,8 +254,11 @@ func diffIDs(after, before []uint32) []uint32 {
 // order through the engine (each resolved, acted and verified), and the
 // report says what was taken back.
 func undoPrevious(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space) error {
-	steps := s.inverseSteps(task.PreviousTaskID)
+	steps, skipped := s.inverseSteps(task.PreviousTaskID)
 	if len(steps) == 0 {
+		if len(skipped) > 0 {
+			return fmt.Errorf("nothing to take back: %s", strings.Join(skipped, "; "))
+		}
 		return fmt.Errorf("nothing to take back: the previous task left no action that can be undone")
 	}
 	chain := &chainReporter{Reporter: deps.Reporter}
@@ -143,10 +270,37 @@ func undoPrevious(ctx context.Context, task *executionengine.Task, deps *executi
 			return ctx.Err()
 		}
 		what := st.request
-		if st.erase > 0 {
+		switch {
+		case st.erase > 0:
 			what = fmt.Sprintf("erase %d character(s)", st.erase)
+		case st.removePath != "":
+			what = st.why
+		case st.renameFrom != "":
+			what = st.why
 		}
 		chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Undo %d of %d: %s", i+1, len(steps), what), true, nil)
+		if st.removePath != "" {
+			// A created file or folder is taken away directly: a folder that
+			// still holds something else is not wiped.
+			err := os.Remove(st.removePath)
+			if err != nil && os.IsNotExist(err) {
+				err = nil
+			}
+			if err != nil {
+				skipped = append(skipped, fmt.Sprintf("could not remove %s: %v", st.removePath, err))
+			} else {
+				done = append(done, st.why)
+			}
+			continue
+		}
+		if st.renameFrom != "" {
+			if err := os.Rename(st.renameFrom, st.renameTo); err != nil {
+				skipped = append(skipped, fmt.Sprintf("could not rename %s back to %s: %v", st.renameFrom, st.renameTo, err))
+			} else {
+				done = append(done, st.why)
+			}
+			continue
+		}
 		if st.erase > 0 {
 			nr := NewRunner(RunnerDeps{Space: s, TaskID: task.ID, Request: what, Reporter: chain, Actuator: HostActuator{}, NoSentinel: true})
 			for k := 0; k < st.erase && ctx.Err() == nil; k++ {
@@ -163,6 +317,10 @@ func undoPrevious(ctx context.Context, task *executionengine.Task, deps *executi
 		done = append(done, st.why)
 		sleepCtx(ctx, 200*time.Millisecond)
 	}
-	chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, "took back the previous task: "+strings.Join(done, "; "))
+	msg := "took back the previous task: " + strings.Join(done, "; ")
+	if len(skipped) > 0 {
+		msg += "; could not undo: " + strings.Join(skipped, "; ")
+	}
+	chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, msg)
 	return nil
 }
