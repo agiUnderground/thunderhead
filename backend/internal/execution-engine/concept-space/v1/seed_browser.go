@@ -197,7 +197,9 @@ func seedBrowserAndWeb(g *Graph) {
 		aliases("crash page", "aw snap", "page crash message", "tab crash message",
 			"tab crash reporter", "your tab just crashed", "tab just crashed", "gah your tab just crashed"), probes("pixel.letters"), salient())
 	e("browser.crash-page", "web.error-page", RelIsA, 0.9, nil)
-	e("browser.crash-page", "browser.crash-message", RelHasPart, 0.95, map[string]any{"optional": true})
+	// The crash message is what makes a crash page a crash page: a web page
+	// is not one because a "web page" is recognized (it would be every page).
+	e("browser.crash-page", "browser.crash-message", RelHasPart, 0.95, map[string]any{"hard": true})
 	e("browser.crash-page", "browser.crash-reload-button", RelHasPart, 0.95, map[string]any{"optional": true})
 	e("browser.crash-page", "browser.crash-close-button", RelHasPart, 0.9, map[string]any{"optional": true})
 	e("browser.crash-page", "web.state.crashed", RelHasState, 0.95, nil)
@@ -302,6 +304,9 @@ func seedBrowserAndWeb(g *Graph) {
 	// ---- The address bar (URL bar, omnibox) -----------------------------------
 	addc("browser.url-bar", "browser address bar", "the bar at the top of a browser showing the page's address and taking a new one", KindDesktop,
 		aliases("browser url bar", "omnibox", "address field of the browser", "url field", "browser location bar"), taskable())
+	// The browser window has the address bar: a site is opened in the browser
+	// by its address, typed there.
+	part("desktop.web-browser", "browser.url-bar", "rel.top", 0.95, nil)
 	e("browser.url-bar", "desktop.address-bar", RelIsA, 0.95, nil)
 	e("browser.url-bar", "desktop.text-field", RelIsA, 0.85, nil)
 	e("browser.url-bar", "geo.rectangle", RelRequires, 0.95, map[string]any{"optional": true})
@@ -1211,6 +1216,57 @@ func seedBrowserAndWeb(g *Graph) {
 	e("desktop.window", "act.drag", RelAffords, 0.8, nil)
 
 	e("desktop.window", "state.focused", RelHasState, 0.6, nil)
+
+	// ---- Reading the browser's chrome and a page's links ----------------------
+	// The browser's own chrome is read from the pixels of a browser window:
+	// the tab strip (its tabs and the new-tab button at its right end), the
+	// address bar — whose text is the site shown — and the page under them.
+	for _, id := range []string{"browser.tab-bar", "browser.tab", "browser.tab-new-button", "browser.url-bar", "web.site", "web.page", "browser.viewport"} {
+		if c, ok := g.Get(id); ok && !containsString(c.Probers, "pixel.browser") {
+			c.Probers = append(c.Probers, "pixel.browser")
+		}
+	}
+	// The links on a page are read from its text lines.
+	if c, ok := g.Get("web.page.link"); ok && !containsString(c.Probers, "pixel.page-text") {
+		c.Probers = append(c.Probers, "pixel.page-text")
+	}
+
+	// Opening a site in the browser that is open is done the way a person
+	// does it: a new tab (Ctrl+T), the address bar focused (Ctrl+L), the
+	// address typed and Enter pressed. The way acts on the address bar (the
+	// site is shown there now), which is where the address is written.
+	e("act.open", "act.type", RelMeans, 0.9, map[string]any{
+		"scope": "web.site", "target": "browser.url-bar", "text": "{url}", "enter": true,
+		"keys": []string{"ctrl+t", "ctrl+l"},
+		"note": "a new tab, the address bar focused, the address typed and Enter pressed — as a person does",
+	})
+	// Downloading from a page: clicking the link that downloads the file.
+	e("act.download", "act.click", RelMeans, 0.9, map[string]any{"scope": "web.page.link", "note": "click the link that downloads the file"})
+	e("web.page.link", "file", RelCauses, 0.8, map[string]any{"note": "a link that downloads makes a file exist here"})
+
+	// ---- Software releases: stable, long-term support, mainline ---------------
+	// Which release of a program is out is a general idea: a channel (stable,
+	// long-term support, mainline, release candidate) and a version number.
+	// The words are also what the letter reader corrects a page's release list
+	// with ("stable:" on a release page).
+	addc("release.channel", "release channel", "a track of releases: stable, long-term support (LTS), mainline, release candidate", KindAbstract,
+		aliases("release channel", "release track", "release branch", "release line"))
+	addc("release.stable", "stable release", "a release meant for general use: the stable channel", KindAbstract,
+		aliases("stable", "stable release", "stable channel", "stable version", "production release"))
+	addc("release.lts", "long-term support release", "a release maintained for years: the LTS / longterm channel", KindAbstract,
+		aliases("lts", "long-term support", "long term support", "longterm", "long-term", "long term"))
+	addc("release.mainline", "mainline release", "the newest development release line", KindAbstract,
+		aliases("mainline", "main line", "development release"))
+	addc("release.rc", "release candidate", "a release candidate: nearly final, for testing", KindAbstract,
+		aliases("release candidate", "rc", "pre-release", "prerelease"))
+	addc("release.beta", "beta release", "a test release before the final one", KindAbstract, aliases("beta", "beta release"))
+	addc("release.nightly", "nightly build", "a build made from the latest code every night", KindAbstract,
+		aliases("nightly", "nightly build", "daily build"))
+	for _, id := range []string{"release.stable", "release.lts", "release.mainline", "release.rc", "release.beta", "release.nightly"} {
+		e(id, "release.channel", RelIsA, 0.9, nil)
+	}
+	e("release.channel", "information", RelIsA, 0.85, nil)
+	e("release.channel", "number", RelHasPart, 0.4, map[string]any{"optional": true, "note": "the version number of the release"})
 }
 
 // metaGone is a small helper for "after this action the concept is gone".

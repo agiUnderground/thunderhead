@@ -81,3 +81,36 @@ func TestSnapStubPackageOnThisMachine(t *testing.T) {
 		t.Fatalf("snapStubPackage(firefox) = %v, apt-cache says snapd: %v", got, want)
 	}
 }
+
+// The program's own release archive is preferred over the distribution's
+// package of it: "open a browser" on a machine whose firefox package is only
+// a snap wrapper installs from the archive alone. It used to run
+// `apt-get install -y firefox` (the wrapper: a minute of apt, no browser),
+// then the archive on top of it.
+func TestInstallWaysPreferTheArchive(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // nothing installed: the install ways are listed
+	forgetCommandWorks()
+	s := newTestSpace(t)
+	r := NewRunner(RunnerDeps{Space: s})
+	res := &Resolution{ConceptID: "app.firefox", ActOn: "app.firefox", ActionID: "act.install", ConceptName: "Firefox"}
+	var installs []string
+	for _, c := range r.commandsFor(res, Plan{Command: true}) {
+		if strings.Contains(c, "{installer}") {
+			installs = append(installs, c)
+		}
+	}
+	if len(installs) < 2 {
+		t.Fatalf("install ways = %v, want the archive and the package install", installs)
+	}
+	got := preferArchiveInstalls(installs)
+	if !strings.Contains(got[0], "firefox-latest-ssl") {
+		t.Fatalf("first install way = %q, want the program's own release archive", got[0])
+	}
+	if !installCommandForPackage(got[len(got)-1]) {
+		t.Fatalf("last install way = %q, want the distribution package as the fallback", got[len(got)-1])
+	}
+	// The order within each kind is kept.
+	if len(got) != len(installs) {
+		t.Fatalf("preferArchiveInstalls dropped a way: %v -> %v", installs, got)
+	}
+}

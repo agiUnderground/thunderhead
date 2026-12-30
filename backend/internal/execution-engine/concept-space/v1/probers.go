@@ -49,6 +49,8 @@ func registerProbers(s *Space) {
 	r.Register(&synthProber{})
 	r.Register(&deltaWindowProber{})
 	r.Register(&layerProber{})
+	r.Register(&browserChromeProber{})
+	r.Register(&pageTextProber{})
 }
 
 // lettersProber reads the text of every label from its pixels (geometric
@@ -2316,101 +2318,146 @@ func (p headerButtonsProber) Probe(ctx context.Context, obs *Observation, px *Pi
 // slotButtons finds the window buttons as square slots at the header's right
 // end (a slot with a glyph in its middle is a button), named from the right:
 // close, maximize, minimize, shade. At least two are needed to count.
+// slotButtons finds the window buttons as square slots at the right end of a
+// window header: the buttons' glyphs (the close x, the maximize square, the
+// minimize bar, the shade caret) are the small ink clusters in the header's
+// right part, and each button's slot is the square of the button pitch
+// centred on its own glyph — so the slot's centre is the glyph's centre.
+// Clusters that span the header's height or touch its right edge are the
+// window's border (or the desktop beyond a header a few pixels too wide), not
+// glyphs, and are left out: otherwise such a cluster became the rightmost
+// "button" and every button was named one place off (maximize on close).
 func slotButtons(px *Pixels, hr Rect) []*Evidence {
 	h := hr.H()
-	w := max(14, h)
-	anchor := hr.X1 - w // the close button flush with the right end, unless the glyphs say otherwise
-	// The button width is the spacing of the glyphs at the right end (themes
-	// differ: 23 px on Xfce's Greybird, the header height on others), and the
-	// close button is where the rightmost glyph is.
-	{
-		// Ink columns in the right 45% of the header's middle rows: consecutive
-		// ink columns are one glyph, a gap of 3 px separates glyphs. Measured
-		// directly on the pixels — a gradient header defeats the strip profile.
-		ground := dominantColor(px.obs, hr, 2)
-		var xs []int
-		start := -1
-		xFrom := hr.X0 + hr.W()*55/100
-		for x := xFrom; x <= hr.X1; x++ {
-			ink := false
-			for y := hr.Y0 + 3; y < hr.Y1-3; y += 2 {
-				if dist(px.At(x, y), ground) > 70 {
-					ink = true
-					break
-				}
-			}
-			if ink {
-				if start < 0 {
-					start = x
-				}
-			} else if start >= 0 {
-				gapOpen := true
-				for g := 1; g <= 3 && x+g <= hr.X1; g++ {
-					for y := hr.Y0 + 3; y < hr.Y1-3; y += 2 {
-						if dist(px.At(x+g, y), ground) > 70 {
-							gapOpen = false
-							break
-						}
-					}
-					if !gapOpen {
-						break
-					}
-				}
-				if gapOpen {
-					if width := x - start; width >= 5 && width <= w+8 {
-						xs = append(xs, (start+x-1)/2)
-					}
-					start = -1
-				}
-			}
-		}
-		if start >= 0 && hr.X1-start >= 5 {
-			xs = append(xs, (start+hr.X1-1)/2)
-		}
-		if len(xs) >= 2 {
-			sort.Ints(xs)
-			deltas := map[int]int{}
-			for i := 1; i < len(xs); i++ {
-				d := xs[i] - xs[i-1]
-				if d >= 12 && d <= h+12 {
-					deltas[d]++
-				}
-			}
-			bestD, bestN := 0, 0
-			for d, n := range deltas {
-				if n > bestN || (n == bestN && d < bestD) {
-					bestD, bestN = d, n
-				}
-			}
-			if bestD > 0 {
-				w = bestD
-			}
-			// The rightmost glyph is the close button's: its slot is centered on it
-			// (the anchor is the slot's right edge; the slots run left from it).
-			anchor = xs[len(xs)-1] + w/2
-		}
-	}
-	if hr.W() < 3*w {
+	if hr.W() < 60 || h < 10 {
 		return nil
 	}
-	ground := px.RectEstimate(Rect{X0: hr.X0 + 8, Y0: hr.Y0 + 2, X1: hr.X0 + hr.W()/2, Y1: hr.Y1 - 2}, 24, 24).Color
+	// The header's own color: the glyphs are what differs from it. Measured
+	// directly on the pixels — a gradient header defeats the strip profile.
+	ground := dominantColor(px.obs, hr, 2)
+	type glyphRun struct{ x0, x1, y0, y1 int }
+	var runs []glyphRun
+	xFrom := hr.X0 + hr.W()*55/100
+	// Ink columns in the right 45% of the header's middle rows: consecutive
+	// ink columns are one glyph, a gap of more than 3 px separates glyphs.
+	inkCol := make([]bool, hr.X1-xFrom+1)
+	for x := xFrom; x <= hr.X1; x++ {
+		for y := hr.Y0 + 2; y < hr.Y1-1; y += 2 {
+			if dist(px.At(x, y), ground) > 70 {
+				inkCol[x-xFrom] = true
+				break
+			}
+		}
+	}
+	flush := func(x0, x1 int) {
+		width := x1 - x0 + 1
+		// A glyph is a compact mark: not a line spanning the header's height
+		// (a border) nor the ink at its very right edge.
+		if width < 4 || width > max(24, h) || x1 >= hr.X1-1 {
+			return
+		}
+		// The glyph's own rows: the extent of its ink, read finely (a thin
+		// bar for minimize is two rows high; a sampled row would miss it).
+		y0, y1 := hr.Y1, hr.Y0
+		for x := x0; x <= x1; x++ {
+			for y := hr.Y0; y < hr.Y1; y++ {
+				if dist(px.At(x, y), ground) > 70 {
+					y0 = min(y0, y)
+					y1 = max(y1, y+1)
+				}
+			}
+		}
+		height := y1 - y0
+		if height < 2 || height >= h-2 {
+			return
+		}
+		runs = append(runs, glyphRun{x0, x1, y0, y1})
+	}
+	start, gap := -1, 0
+	for i, ink := range inkCol {
+		if ink {
+			if start < 0 {
+				start = i
+			}
+			gap = 0
+			continue
+		}
+		if start >= 0 {
+			gap++
+			if gap > 3 {
+				flush(xFrom+start, xFrom+i-gap)
+				start = -1
+			}
+		}
+	}
+	if start >= 0 {
+		flush(xFrom+start, xFrom+len(inkCol)-1)
+	}
+	if len(runs) == 0 {
+		return nil
+	}
+	// The buttons are evenly spaced: the pitch is the commonest distance
+	// between neighbouring glyphs (23 px on Xfce's Greybird, the header
+	// height on other themes).
+	center := func(r glyphRun) int { return (r.x0 + r.x1) / 2 }
+	w := max(14, h)
+	if len(runs) >= 2 {
+		deltas := map[int]int{}
+		for i := 1; i < len(runs); i++ {
+			d := center(runs[i]) - center(runs[i-1])
+			if d >= 12 && d <= min(64, h+24) {
+				deltas[d]++
+			}
+		}
+		bestD, bestN := 0, 0
+		for d, n := range deltas {
+			if n > bestN || (n == bestN && d < bestD) {
+				bestD, bestN = d, n
+			}
+		}
+		if bestD > 0 {
+			w = bestD
+		}
+	}
+	// The button group: from the rightmost glyph, the glyphs that follow at
+	// the button pitch; anything further left (the title's words) is not one.
+	group := runs
+	if len(runs) >= 2 {
+		i := len(runs) - 1
+		for i > 0 {
+			d := center(runs[i]) - center(runs[i-1])
+			if d < w*3/4 || d > w*5/4 {
+				break
+			}
+			i--
+		}
+		group = runs[i:]
+	}
+	if len(group) > 4 {
+		group = group[len(group)-4:]
+	}
+	ground2 := px.RectEstimate(Rect{X0: hr.X0 + 8, Y0: hr.Y0 + 2, X1: hr.X0 + hr.W()/2, Y1: hr.Y1 - 2}, 24, 24).Color
 	names := []string{"desktop.window-button.close", "desktop.window-button.maximize", "desktop.window-button.minimize", "desktop.window-button.shade"}
 	confs := []float64{0.9, 0.8, 0.75, 0.65}
 	var out []*Evidence
-	for i := 0; i < 4; i++ {
-		slot := Rect{X0: anchor - (i+1)*w, Y0: hr.Y0, X1: anchor - i*w, Y1: hr.Y1}
-		mid := Rect{X0: slot.X0 + w/4, Y0: slot.Y0 + h/4, X1: slot.X1 - w/4, Y1: slot.Y1 - h/4}
-		if inkDensity(px, mid, ground) < 0.015 {
-			break
+	for i := 0; i < len(group); i++ {
+		run := group[len(group)-1-i] // the rightmost glyph is the close button
+		glyph := Rect{X0: run.x0, Y0: run.y0, X1: run.x1 + 1, Y1: run.y1}
+		cx, cy := glyph.Center()
+		slot := Rect{X0: cx - w/2, Y0: cy - w/2, X1: cx - w/2 + w, Y1: cy - w/2 + w}
+		slot.X0, slot.X1 = max(hr.X0, slot.X0), min(hr.X1, slot.X1)
+		slot.Y0, slot.Y1 = max(hr.Y0, slot.Y0), min(hr.Y1, slot.Y1)
+		if inkDensity(px, glyph, ground2) < 0.015 {
+			continue
 		}
 		out = append(out, &Evidence{ConceptID: "desktop.window-button", ProberID: (headerButtonsProber{}).ID(), Conf: confs[i], Rect: slot, At: time.Now(),
-			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "contentRect": rectDetails(mid), "static": true}})
+			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "contentRect": rectDetails(glyph), "static": true}})
 		out = append(out, &Evidence{ConceptID: names[i], ProberID: (headerButtonsProber{}).ID(), Conf: confs[i], Rect: slot, At: time.Now(),
-			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "order": i, "contentRect": rectDetails(mid), "static": true}})
+			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "slot": i, "order": i, "contentRect": rectDetails(glyph), "static": true}})
 		// The glyph in the slot is the button's icon, and the slot is a rectangle
 		// by construction: what the chain requires of a button is thus met by
 		// the window manager's own header rather than by reading the glyph.
-		out = append(out, &Evidence{ConceptID: CIcon, ProberID: (headerButtonsProber{}).ID(), Conf: 0.8, Rect: mid, At: time.Now(),
+		out = append(out, &Evidence{ConceptID: CIcon, ProberID: (headerButtonsProber{}).ID(), Conf: 0.8, Rect: glyph, At: time.Now(),
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.7, "glyph": true, "static": true}})
 		out = append(out, &Evidence{ConceptID: "geo.rectangle", ProberID: (headerButtonsProber{}).ID(), Conf: 0.85, Rect: slot, At: time.Now(),
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.9, "static": true}})

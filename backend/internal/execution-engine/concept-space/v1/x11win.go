@@ -147,6 +147,12 @@ func (r *Runner) programKindNames(conceptID string) []string {
 	for _, e := range r.s.graph.In(conceptID, RelIsA) {
 		names = append(names, r.programNames(e.From)...)
 	}
+	// A program that is the concept by a statement — Thunar is a file
+	// manager, Firefox a web browser — is its window's name too: the window
+	// manager names the program, and the program is the thing asked for.
+	for _, e := range r.s.graph.In(conceptID, RelIs) {
+		names = append(names, r.programNames(e.From)...)
+	}
 	return uniqStrings(names)
 }
 

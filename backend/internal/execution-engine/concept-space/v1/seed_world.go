@@ -349,9 +349,10 @@ func seedTheWorld(g *Graph) {
 	// own release archive is the way that really puts it on the computer:
 	// the runtime libraries it needs from the package manager, its archive
 	// downloaded, unpacked into /opt and the binary linked into PATH.
-	// Slower and less likely than the package manager, so it is tried after it.
+	// Preferred over the distribution's package: it is the way that works on
+	// every distribution (see installWays).
 	const firefoxRelease = "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
-	e("app.firefox", "command", RelDoneBy, 0.1, map[string]any{
+	e("app.firefox", "command", RelDoneBy, 0.13, map[string]any{
 		"action": "act.install",
 		"cmd": "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends aria2 " +
 			"libasound2t64 libdbus-glib-1-2 libgtk-3-0t64 libx11-xcb1 libxtst6 libxrandr2 libxcomposite1 " +
@@ -381,7 +382,7 @@ func seedTheWorld(g *Graph) {
 		{"file.image", "image", "image,picture,photo,png,jpg,jpeg,gif,svg,webp,bmp,drawing", "app.ristretto"},
 		{"file.audio", "audio", "audio,music,song,mp3,wav,ogg,flac,sound,track", "app.rhythmbox"},
 		{"file.video", "video", "video,movie,film,mp4,mkv,avi,webm,clip,recording", "app.vlc"},
-		{"file.archive", "archive", "archive,zip,tar,gz,bz2,xz,7z,rar,compressed file,bundle", "app.file-roller"},
+		{"file.archive", "archive", "archive,zip,tar,tarball,tarballs,gz,bz2,xz,7z,rar,compressed file,bundle", "app.file-roller"},
 		{"file.iso", "disk image", "iso,disk image,image file", "app.file-roller"},
 		{"file.package", "package file", "deb,rpm,pkg,appimage,flatpakref,snap file,installer", "package-manager"},
 
@@ -739,7 +740,7 @@ func seedTheWorld(g *Graph) {
 		{"act.disable", "disable", "disable,turn off,deactivate,switch off", "make something inactive", "medium"},
 		{"act.toggle", "toggle", "toggle,switch,flip", "switch between two states", ""},
 		{"act.confirm", "confirm", "confirm,accept,agree,ok,yes,proceed,apply", "answer yes to a dialog", ""},
-		{"act.next", "next", "next,continue,go on,forward in dialog,skip", "go to the next step", ""},
+		{"act.next", "next", "next,continue,forward in dialog,skip", "go to the next step", ""},
 		{"act.close-others", "close others", "close others,close other windows,close everything else", "close every window but one", ""},
 		{"act.close-all", "close everything", "close everything,close all windows,close every window,close everything else,close all apps,shut everything", "close every window and menu", ""},
 		{"act.minimize-all", "minimize all", "minimize all,hide all windows,show desktop", "hide every window", ""},
