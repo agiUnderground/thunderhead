@@ -271,10 +271,11 @@ func TestRootBrowserLaunchAddsNoSandbox(t *testing.T) {
 	}
 	runningAsRoot = func() bool { return true }
 	for _, c := range []struct{ in, want string }{
-		{"chromium", "chromium --no-sandbox"},
-		{"google-chrome", "google-chrome --no-sandbox"},
-		{"chromium --incognito", "chromium --incognito --no-sandbox"},
+		{"chromium", "chromium --no-sandbox --test-type"},
+		{"google-chrome", "google-chrome --no-sandbox --test-type"},
+		{"chromium --incognito", "chromium --incognito --no-sandbox --test-type"},
 		{"chromium --no-sandbox", "chromium --no-sandbox"},
+		{"chromium --test-type", "chromium --test-type --no-sandbox"},
 		{"firefox", "firefox"},
 		{"nautilus", "nautilus"},
 	} {

@@ -519,7 +519,9 @@ var runningAsRoot = func() bool { return os.Geteuid() == 0 }
 
 // rootBrowserFlags adds --no-sandbox to a Chromium/Chrome launch command when
 // running as root: without it the browser exits at once ("Running as root
-// without --no-sandbox is not supported") and no window can open.
+// without --no-sandbox is not supported") and no window can open. --test-type
+// keeps the browser from showing its "unsupported command-line flag" warning
+// bar for it. A normal (non-root) session launches the browser unchanged.
 func rootBrowserFlags(cmd string) string {
 	if !runningAsRoot() || strings.Contains(cmd, "--no-sandbox") {
 		return cmd
@@ -527,7 +529,10 @@ func rootBrowserFlags(cmd string) string {
 	bin := filepath.Base(commandBinary(cmd))
 	switch bin {
 	case "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser":
-		return cmd + " --no-sandbox"
+		if strings.Contains(cmd, "--test-type") {
+			return cmd + " --no-sandbox"
+		}
+		return cmd + " --no-sandbox --test-type"
 	}
 	return cmd
 }
