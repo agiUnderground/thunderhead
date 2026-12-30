@@ -320,6 +320,7 @@ func SeedGraph() *Graph {
 	seedProgramDownloads(g)
 	seedLayers(g)
 	seedIntegrity(g)
+	seedWindowPlacement(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.
 	for _, c := range g.Concepts() {
@@ -1484,5 +1485,37 @@ func seedDesktopWorld(g *Graph) {
 	// Everything on screen has a color; the regions probers report it.
 	for _, id := range []string{"desktop.panel", "desktop.window", "desktop.window-header", "desktop.menu", "desktop.button"} {
 		e(id, "color", RelHasColor, 0.98, nil)
+	}
+}
+
+// seedWindowPlacement adds the ways a window is placed the way a person does
+// it: centered by moving its header to the middle of the screen, tiled to
+// half the screen beside another window, put over another window, and
+// maximized along one axis. The geometry is kept whole inside the work area
+// (the screen minus panels/taskbars); the window manager applies it exactly
+// and the resulting frame is read back and verified.
+func seedWindowPlacement(g *Graph) {
+	e := g.AddEdge
+	if _, ok := g.Get("desktop.window"); ok {
+		for _, a := range []string{"act.center", "act.tile", "act.cover", "act.resize", "act.maximize"} {
+			if _, ok := g.Get(a); ok {
+				e("desktop.window", a, RelAffords, 0.85, nil)
+			}
+		}
+	}
+	if _, ok := g.Get("act.center"); ok {
+		e("act.center", "act.drag", RelMeans, 0.85, map[string]any{
+			"scope": "desktop.window", "target": "desktop.window-header", "corner": "center",
+			"note": "a window is centered by dragging its header to the middle of the screen"})
+	}
+	if _, ok := g.Get("act.tile"); ok {
+		e("act.tile", "act.drag", RelMeans, 0.85, map[string]any{
+			"scope": "desktop.window", "target": "desktop.window-header",
+			"note": "windows are placed side by side: each takes half the work area's width, one on the left and one on the right"})
+	}
+	if _, ok := g.Get("act.cover"); ok {
+		e("act.cover", "act.drag", RelMeans, 0.8, map[string]any{
+			"scope": "desktop.window", "target": "desktop.window-header",
+			"note": "a window is put over another: moved and resized to cover half of the other window"})
 	}
 }

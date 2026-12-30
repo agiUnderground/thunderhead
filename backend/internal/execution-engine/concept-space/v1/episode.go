@@ -42,10 +42,10 @@ type Resolution struct {
 	Confidence  float64        `json:"confidence"`
 	Tokens      []string       `json:"tokens,omitempty"`
 	Reason      string         `json:"reason,omitempty"`
-	Params      map[string]any  `json:"params,omitempty"`   // key, mods, text named by the request
-	ActOn       string          `json:"actOn,omitempty"`    // concept acted on when it differs from the named one
-	Question    *Question       `json:"question,omitempty"` // the request asks for information, not a change
-	Semantics   *SemanticFrame  `json:"semantics,omitempty"` // the semantic reading of the request
+	Params      map[string]any `json:"params,omitempty"`    // key, mods, text named by the request
+	ActOn       string         `json:"actOn,omitempty"`     // concept acted on when it differs from the named one
+	Question    *Question      `json:"question,omitempty"`  // the request asks for information, not a change
+	Semantics   *SemanticFrame `json:"semantics,omitempty"` // the semantic reading of the request
 }
 
 // Attempt is one try of acting on a recognized instance and verifying the
@@ -83,6 +83,8 @@ type ExpectationState struct {
 	Gone        bool      `json:"gone,omitempty"`     // the concept must have disappeared
 	Hidden      bool      `json:"hidden,omitempty"`   // a minimized window: still listed by the window manager, but not shown
 	WindowID    uint32    `json:"windowId,omitempty"` // the window manager's id of the window the concept is (gone is judged by id then, never by place)
+	MatchSize   bool      `json:"matchSize,omitempty"`   // at-rect also matches the window's width and height
+	InsideWork  bool      `json:"insideWork,omitempty"`  // at-rect: the window must stay whole inside the screen work area (panels excluded)
 	Want        string    `json:"want,omitempty"`     // the text the thing should show after the action (the digit a calculator's display shows after its key)
 	WantColor   string    `json:"wantColor,omitempty"` // the #rrggbb color the thing should now show (a named color given to the background)
 	MayHold     bool      `json:"mayHold,omitempty"`   // the thing may also show what it showed (an operation key holds the number)

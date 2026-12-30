@@ -231,7 +231,7 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 		if !w.app() {
 			continue
 		}
-		det := map[string]any{"static": true, "title": w.Title, "class": w.Class, "instance": w.Instance, "minimized": w.Minimized}
+		det := map[string]any{"static": true, "title": w.Title, "class": w.Class, "instance": w.Instance, "minimized": w.Minimized, "active": w.Active}
 		conf := 0.95
 		if w.Minimized {
 			conf = 0.9

@@ -449,7 +449,11 @@ func (g *Graph) Get(id string) (*Concept, bool) {
 func (g *Graph) Concepts() []*Concept {
 	out := make([]*Concept, 0, len(g.order))
 	for _, id := range g.order {
-		out = append(out, g.concepts[id])
+		// A concept added concurrently may not be in the map for one read
+		// of the order slice: it is skipped rather than dereferenced as nil.
+		if c := g.concepts[id]; c != nil {
+			out = append(out, c)
+		}
 	}
 	return out
 }

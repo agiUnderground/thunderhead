@@ -5,6 +5,7 @@ import (
 
 	"encoding/json"
 	"fmt"
+	"image"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -429,26 +430,31 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		// Two windows the window manager lists with different ids are two
 		// windows however exactly they lie on one another (instances of one
 		// program opened at the same place): they are never folded into one.
+		// The window manager's own record of it is preferred over a pixel
+		// guess (it carries the id and the whole frame).
+		isX11 := func(i *Instance) bool { return i != nil && i.Anchor != nil && i.Anchor.ProberID == "x11.windows" }
 		var uniq []*Instance
 		for _, t := range targets {
-			dup := false
+			dup := -1
 			tid := x11WindowIDOf(t)
-			for _, u := range uniq {
+			for i, u := range uniq {
 				uid := x11WindowIDOf(u)
 				if tid != 0 && uid != 0 {
 					if tid == uid {
-						dup = true
+						dup = i
 						break
 					}
 					continue
 				}
 				if u.Rect.IoU(t.Rect) >= 0.5 || u.Rect.ContainsRect(t.Rect) || t.Rect.ContainsRect(u.Rect) {
-					dup = true
+					dup = i
 					break
 				}
 			}
-			if !dup {
+			if dup < 0 {
 				uniq = append(uniq, t)
+			} else if isX11(t) && !isX11(uniq[dup]) {
+				uniq[dup] = t
 			}
 		}
 		targets = uniq
@@ -477,6 +483,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 			ways := r.s.Plans(goal, t.ConceptID)
 			done := false
+			coveredByOther := false
 			if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" && !minimize {
 				selfID, _ := t.Anchor.Details["id"].(uint32)
 				all := x11WindowsOf(obs)
@@ -502,9 +509,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				// windows above; a point of it that no other listed window
 				// covers focuses it, and Alt+F4 closes the focused window.
 				px, py, uncovered := uncoveredPoint(t.Rect, all, selfID)
+				onScreen := t.Rect.Intersection(Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H})
 				if done {
 					// closed above through the window manager by its id
-				} else if uncovered && count == 1 && where != "" {
+				} else if uncovered && count == 1 && where != "" && onScreen.Area()*10 >= t.Rect.Area()*6 {
 					r.event("act", t.ConceptID, "x11.windows", fmt.Sprintf("focus the window at (%d,%d) — a point no other window covers — and close it with Alt+F4", px, py))
 					_ = r.deps.Actuator.Click(ctx, px, py)
 					sleepCtx(ctx, 150*time.Millisecond)
@@ -518,17 +526,24 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						report = append(report, fmt.Sprintf("%s at (%d,%d) closed (focused where uncovered, Alt+F4)", t.ConceptName, t.Rect.X0, t.Rect.Y0))
 						done = true
 					}
-				} else if !uncovered {
-					// The named window is wholly under another: nothing else is
-					// closed in its place (its own buttons are under there too).
-					report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
-					break
+				} else if !uncovered && onScreen.Area()*10 >= t.Rect.Area()*6 {
+					if count == 1 && where != "" {
+						// The named window is wholly under another: nothing else is
+						// closed in its place (its own buttons are under there too).
+						report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+						break
+					}
+					// "close all": a covered window is still open — it is closed
+					// through the window manager by its id below, without a
+					// click that would land on the window covering it.
+					coveredByOther = true
 				}
-				// Otherwise (a window not named by its place): its own controls —
-				// the ways below.
+				// Otherwise (a window not named by its place, or one mostly off
+				// screen): its own controls — the ways below, then focus/Alt+F4
+				// and the window manager's own close.
 			}
 			for _, way := range ways {
-				if done {
+				if done || coveredByOther {
 					break // already closed above (Alt+F4 on the focused window): one thing once
 				}
 				// Keys go to whatever has focus: with several things open, a
@@ -548,27 +563,43 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				}
 				_ = att
 			}
-			// Fallback for a headerless/CSD window whose close button wasn't found:
-			// click inside the window's top bar to focus it, then send Alt+F4.
-			if !done && !minimize && t.ConceptID == CWindow && r.deps.Actuator != nil && r.windowFocused(ctx, t.Rect) {
-				fx := t.Rect.X0 + max(20, t.Rect.W()/3)
-				fy := t.Rect.Y0 + min(14, max(4, t.Rect.H()/10))
-				_ = r.deps.Actuator.Click(ctx, fx, fy)
-				sleepCtx(ctx, 120*time.Millisecond)
-				if !r.windowFocused(ctx, t.Rect) {
-					// Alt+F4 goes to whatever has focus: with the target not
-					// focused it would close another window — or, on an empty
-					// desktop, open the session's log out dialog.
-					report = append(report, fmt.Sprintf("%s at (%d,%d) could not be focused for Alt+F4; skipped", t.ConceptName, t.Rect.X0, t.Rect.Y0))
-					break
+			// Fallback for a window whose close button was not found (an
+			// unfocused window whose controls are not drawn, a window mostly
+			// or wholly off screen, a headerless/CSD window): click a safe
+			// point of its frame to focus it (an unfocused window cannot be
+			// closed by a key until it has the focus), verify the focus went
+			// there, send Alt+F4; and when it cannot be focused or is off the
+			// screen, close it through the window manager by its id — the
+			// window manager knows every window it lists.
+			if !done && !minimize && (t.ConceptID == CWindow || t.ConceptID == "desktop.dialog") && r.deps.Actuator != nil {
+				var wid uint32
+				if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" {
+					wid, _ = t.Anchor.Details["id"].(uint32)
 				}
-				keyWay := Plan{Goal: goal, Primitive: "act.key", Params: map[string]any{"key": "alt+f4"}, P: 0.5, Scope: CWindow}
-				r.plan = keyWay
-				ok, _ := r.actAndVerify(ctx, &Resolution{ConceptID: t.ConceptID, ConceptName: t.ConceptName, ActionID: goal, ActionName: shortName(goal), ActOn: t.ConceptID, Params: map[string]any{}}, keyWay, t, 0)
-				if ok {
-					closed++
-					report = append(report, fmt.Sprintf("%s at (%d,%d) closed via focus+Alt+F4", t.ConceptName, t.Rect.X0, t.Rect.Y0))
-					done = true
+				if wid == 0 && obs != nil {
+					if w := r.x11WindowFor(obs, t); w != nil {
+						wid = w.ID
+					}
+				}
+				if pt, ok := r.safeFocusPoint(t.Rect); ok && !coveredByOther {
+					_ = r.deps.Actuator.Click(ctx, pt.X, pt.Y)
+					sleepCtx(ctx, 150*time.Millisecond)
+					if r.windowFocused(ctx, t.Rect) {
+						keyWay := Plan{Goal: goal, Primitive: "act.key", Params: map[string]any{"key": "alt+f4"}, P: 0.5, Scope: CWindow}
+						r.plan = keyWay
+						if ok, _ := r.actAndVerify(ctx, &Resolution{ConceptID: t.ConceptID, ConceptName: t.ConceptName, ActionID: goal, ActionName: shortName(goal), ActOn: t.ConceptID, Params: map[string]any{}}, keyWay, t, 0); ok {
+							closed++
+							report = append(report, fmt.Sprintf("%s at (%d,%d) closed via focus+Alt+F4", t.ConceptName, t.Rect.X0, t.Rect.Y0))
+							done = true
+						}
+					}
+				}
+				if !done && wid != 0 {
+					if r.closeWindowByID(ctx, wid) {
+						closed++
+						report = append(report, fmt.Sprintf("%s at (%d,%d) closed through the window manager (id %d)", t.ConceptName, t.Rect.X0, t.Rect.Y0, wid))
+						done = true
+					}
 				}
 			}
 			if !done {
@@ -811,8 +842,41 @@ func (r *Runner) programInstances(ctx context.Context, obs *Observation, concept
 		return nil
 	}
 	ev := r.s.NewEvaluator(obs)
+	if conceptID == CWindow {
+		out := ev.Evaluate(ctx, CWindow, maxAnchors)
+		// Every application window the window manager lists is a window with
+		// its whole frame (also the one the pixels cannot make out): it stands
+		// beside what the pixels proposed.
+		seen := map[uint32]bool{}
+		for _, w := range x11WindowsOf(obs) {
+			if !w.app() || w.Minimized || w.Width <= 20 || w.Height <= 20 || seen[w.ID] {
+				continue
+			}
+			seen[w.ID] = true
+			out = append(out, x11Instance(w))
+		}
+		return out
+	}
 	if isProgramConcept(r.s.graph, conceptID) {
-		return ev.EvaluateDirect(ctx, conceptID, maxAnchors)
+		out := ev.EvaluateDirect(ctx, conceptID, maxAnchors)
+		// The window manager lists the program's windows with the window's
+		// whole frame. An instance recognized from a word on it (its title
+		// text, a menu line, a taskbar label) is only a fragment of that
+		// window: what moves, resizes or tiles a window must act on the
+		// window itself, so the window manager's window stands beside it.
+		name := conceptID
+		if c, ok := r.s.graph.Get(conceptID); ok && c.Name != "" {
+			name = c.Name
+		}
+		seen := map[uint32]bool{}
+		for _, w := range r.x11ProgramWindows(obs, conceptID) {
+			if w.Minimized || w.Width <= 0 || w.Height <= 0 || seen[w.ID] {
+				continue
+			}
+			seen[w.ID] = true
+			out = append(out, x11ProgramInstance(w, conceptID, name))
+		}
+		return out
 	}
 	return ev.Evaluate(ctx, conceptID, maxAnchors)
 }
@@ -1711,7 +1775,11 @@ func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Re
 	}
 	var apps []x11Window
 	for _, w := range xw {
-		if !w.app() || w.Minimized || w.Width <= 100 || w.Height <= 60 || w.Title == "" {
+		// Every application window the window manager lists is a window —
+		// including one mostly or wholly off screen (only its header, or
+		// nothing, visible) and one the pixels cannot make out (unfocused,
+		// different colors): the window manager's list is the ground truth.
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 || w.Title == "" {
 			continue
 		}
 		if programID != "" && !r.windowNamesProgram(w, programID) {
@@ -1755,6 +1823,15 @@ func (r *Runner) reconcileWithX11(targets []*Instance, obs *Observation, res *Re
 			}
 			continue
 		}
+		if len(inside) == 1 && t.ConceptID != CWindow && t.ConceptID != "desktop.dialog" {
+			// A pixel guess (a "menu" read over an application window's text
+			// lines, a dialog-shaped patch) that lies on an application window
+			// is that window: the window manager's record of it is what is
+			// acted on and closed (it carries the id), not the guess.
+			out = append(out, x11Instance(apps[inside[0]]))
+			covered[inside[0]] = true
+			continue
+		}
 		out = append(out, t)
 		for _, i := range inside {
 			covered[i] = true
@@ -1774,7 +1851,7 @@ func x11Instance(w x11Window) *Instance {
 	_ = c
 	return &Instance{ID: "x11-" + strconv.Itoa(int(w.ID)), ConceptID: CWindow, ConceptName: "window", Rect: w.rect(), Prior: 1, Posterior: 0.9,
 		Identified: true, EvaluatedAt: time.Now(), Anchor: &Evidence{ID: "x11-" + strconv.Itoa(int(w.ID)), ConceptID: CWindow, ProberID: "x11.windows", Conf: 0.9, Rect: w.rect(), At: time.Now(),
-			Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "id": w.ID}}}
+			Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "id": w.ID, "active": w.Active}}}
 }
 
 // x11WindowIDOf returns the window manager's id of an instance the window
@@ -1875,6 +1952,62 @@ func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
 	}
 	for _, w := range x11WindowsOf(obs) {
 		if w.Active && w.rect().Overlaps(rct) {
+			return true
+		}
+	}
+	return false
+}
+
+// safeFocusPoint is a point of the window's frame that is on screen and is
+// not one of its buttons: a click there only gives it the keyboard focus.
+// The header band is used first; when only the body shows (a window partly
+// above the screen) the visible middle of it is used.
+func (r *Runner) safeFocusPoint(rct Rect) (image.Point, bool) {
+	screen := obsRectSize(r)
+	vis := rct.Intersection(screen)
+	if vis.Empty() || vis.W() < 10 || vis.H() < 4 {
+		return image.Point{}, false
+	}
+	band := Rect{X0: rct.X0, Y0: rct.Y0, X1: rct.X1, Y1: min(rct.Y1, rct.Y0+30)}.Intersection(screen)
+	if band.Empty() || band.H() < 4 {
+		band = vis
+	}
+	x := band.X0 + min(band.W()/4, 140)
+	if x < band.X0+6 {
+		x = band.X0 + 6
+	}
+	if x >= band.X1-4 {
+		x = band.X1 - 6
+	}
+	y := band.Y0 + band.H()/2
+	return image.Point{X: x, Y: y}, true
+}
+
+// closeWindowByID closes a window through the window manager (EWMH
+// _NET_CLOSE_WINDOW: wmctrl -i -c or xdotool windowclose) by its id, and
+// confirms the window manager no longer lists it. It works for an unfocused
+// window whose controls the pixels cannot see and for a window mostly or
+// wholly off the screen.
+func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
+	if r.deps.Actuator == nil || id == 0 {
+		return false
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("close the window (id %d) through the window manager", id))
+	cmd := fmt.Sprintf("wmctrl -i -c 0x%x 2>/dev/null || xdotool windowclose %d", id, id)
+	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		if x11WindowInObs(obs, id) == nil {
 			return true
 		}
 	}

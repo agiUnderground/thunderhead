@@ -199,6 +199,13 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 				return nil
 			}
+			// "open terminal and using its window cover half of the
+			// calculator": "its window" is the window of the thing the step
+			// before was about (the terminal that was just opened).
+			if last != nil && strings.Contains(strings.ToLower(clause), "its window") {
+				clause = replaceItsWindow(clause, last.ConceptName)
+				cFrame = ParseSemantics(s.graph, clause)
+			}
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
@@ -359,6 +366,21 @@ func replacePronoun(clause, name string) string {
 		}
 	}
 	return clause + " " + name
+}
+
+// replaceItsWindow puts the thing the previous step was about in place of
+// "its" before "window": "using its window cover half of the calculator"
+// after "open terminal" is using the terminal's window.
+func replaceItsWindow(clause, name string) string {
+	if name == "" {
+		return clause
+	}
+	low := strings.ToLower(clause)
+	i := strings.Index(low, "its window")
+	if i < 0 {
+		return clause
+	}
+	return strings.TrimSpace(clause[:i] + name + " window" + clause[i+len("its window"):])
 }
 
 // runOne executes one task (one clause of a request) on the concept space.
@@ -760,6 +782,7 @@ type Runner struct {
 	lastSessionDialogCheck time.Time       // the session-dialog check runs at most once a second
 	interrupted            *interruption   // something the plan did not open appeared during the action
 	interruptDismissed     bool            // the unexpected dialog was already dismissed once for this attempt
+	lastGeom               *windowGeom     // geometry the window manager reached for the current action (minimum size accepted etc.)
 }
 
 // NewRunner creates a runner for one task.
@@ -1022,6 +1045,19 @@ func (r *Runner) Run(ctx context.Context) error {
 			return err
 		}
 		return nil
+	}
+	// Windows placed relative to each other, one put over another, or
+	// maximized along one axis: read from the window manager's list and
+	// placed/verified together.
+	switch res.ActionID {
+	case "act.tile":
+		return r.tileWindows(ctx, res, actOn)
+	case "act.cover":
+		return r.coverWindow(ctx, res, actOn)
+	case "act.maximize":
+		if axis, _ := res.Params["axis"].(string); axis != "" {
+			return r.maximizeWindowAxis(ctx, res, axis)
+		}
 	}
 	// A program that runs with its window minimized is open: "open it" shows
 	// that window again (its panel entry, else Alt+Tab) instead of starting
@@ -1366,6 +1402,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				r.rep = rep
 				if plan.Primitive == "act.drag" {
+					if r.recogRef != nil {
+						inst = r.windowInstanceFor(r.recogRef, inst)
+					}
 					inst = r.restoreIfMaximized(ctx, res, inst)
 				}
 				ok, att := r.actAndVerify(ctx, res, plan, inst, attempt)
@@ -2302,10 +2341,7 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			return nil
 		}
 		var best *Instance
-		where := ""
-		if r.ep.Target != nil {
-			where, _ = r.ep.Target.Params["where"].(string)
-		}
+		where := r.selectionWhere()
 		lm := obs.Layers()
 		visibleScore := func(inst *Instance) float64 {
 			if lm == nil || inst == nil {
@@ -2320,9 +2356,27 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			}
 			return 1 - 0.5*l.Occlusion
 		}
+		windowLike := r.s.graph.IsA(conceptID, "program") || conceptID == CWindow || r.s.graph.IsA(conceptID, CWindow)
+		realWindow := func(i *Instance) bool {
+			return i != nil && i.Anchor != nil && i.Anchor.ProberID == "x11.windows"
+		}
 		better := func(a, b *Instance) bool {
 			if b == nil {
 				return true
+			}
+			// A window the window manager lists is the window itself; a word
+			// read on it (its title, a menu line, a taskbar label) is only a
+			// fragment of it — and a fragment is never what is moved, resized
+			// or centered.
+			if windowLike && realWindow(a) != realWindow(b) {
+				return realWindow(a)
+			}
+			// With no place named ("the window"), the window in front of the
+			// person (the active one) is the window meant.
+			if where == "" && realWindow(a) && realWindow(b) {
+				if ia, ib := a.Anchor.DetailBool("active"), b.Anchor.DetailBool("active"); ia != ib {
+					return ia
+				}
 			}
 			// A visible instance is preferred to one hidden behind another
 			// layer; between similar candidates the named place decides.
@@ -2398,6 +2452,23 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		}
 	}
 	return nil
+}
+
+// selectionWhere is the screen region a request says the thing is in ("the
+// right terminal window"): only an action that picks among things has one.
+// For a window that is moved, centered, resized or tiled, the place named is
+// the destination, not which window is meant — the window in front (active)
+// is the one a bare "the window" means.
+func (r *Runner) selectionWhere() string {
+	if r.ep == nil || r.ep.Target == nil {
+		return ""
+	}
+	switch r.ep.Target.ActionID {
+	case "act.move", "act.drag", "act.center", "act.resize", "act.tile", "act.cover", "act.maximize":
+		return ""
+	}
+	where, _ := r.ep.Target.Params["where"].(string)
+	return where
 }
 
 // anchorTrust ranks what proposed an instance: a name read on screen or a
@@ -2530,10 +2601,8 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 	}
 	var best *Instance
 	cands := r.programInstances(ctx, r.recogRef, conceptID, 12)
-	where := ""
-	if r.ep.Target != nil {
-		where, _ = r.ep.Target.Params["where"].(string)
-	}
+	where := r.selectionWhere()
+	isActive := func(i *Instance) bool { return i != nil && i.Anchor != nil && i.Anchor.DetailBool("active") }
 	for _, inst := range cands {
 		if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) || (conceptID == CWindow && r.bogusWindow(r.recogRef, inst)) {
 			continue
@@ -2542,9 +2611,23 @@ func (r *Runner) instanceWithPart(ctx context.Context, conceptID string, plan Pl
 		within.Y0 = max(0, within.Y0-60)
 		if r.s.findInside(ctx, r.recogRef, part, within) != nil {
 			// The instance where the request says it is comes first ("the
-			// right terminal window"); only without a place does the largest win.
-			if best == nil || cornerScore(where, inst.Rect, r.recogRef) > cornerScore(where, best.Rect, r.recogRef) ||
-				(cornerScore(where, inst.Rect, r.recogRef) == cornerScore(where, best.Rect, r.recogRef) && inst.Rect.Area() > best.Rect.Area()) {
+			// right terminal window"); with no place named, the window in
+			// front (the active one) is the one meant; only then the largest.
+			if best == nil {
+				best = inst
+				continue
+			}
+			ka, kb := cornerScore(where, inst.Rect, r.recogRef), cornerScore(where, best.Rect, r.recogRef)
+			switch {
+			case ka != kb:
+				if ka > kb {
+					best = inst
+				}
+			case isActive(inst) != isActive(best):
+				if isActive(inst) {
+					best = inst
+				}
+			case inst.Rect.Area() > best.Rect.Area():
 				best = inst
 			}
 		}
@@ -2747,6 +2830,7 @@ func (r *Runner) actAndVerify(ctx context.Context, res *Resolution, plan Plan, i
 
 func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Plan, inst *Instance, attempt int) (bool, Attempt) {
 	r.setPhase(PhaseAct)
+	r.lastGeom = nil
 	att := Attempt{Index: attempt, InstanceID: inst.ID, Rect: inst.Rect, Posterior: round(inst.Posterior, 3), ActionID: plan.Primitive, At: time.Now(), Chain: inst.Chain, PlanEdge: plan.EdgeID,
 		Goal: plan.Goal, ConceptID: inst.ConceptID}
 	// The screen may have changed since the instance was recognized (a person
@@ -2764,6 +2848,17 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		inst = fresh
 		att.Rect = inst.Rect
 		att.InstanceID = inst.ID
+	}
+	// Acting on a window (moving, centering, resizing, tiling): what is acted
+	// on is the whole window the window manager knows, never a word read on it.
+	if plan.Primitive == "act.drag" {
+		if f := r.s.LatestFrame(); f != nil {
+			if up := r.windowInstanceFor(f, inst); up != nil && up != inst {
+				inst = up
+				att.Rect = inst.Rect
+				att.InstanceID = inst.ID
+			}
+		}
 	}
 	if t, _ := plan.Params["text"].(string); t != "" {
 		att.Text = t
@@ -2899,21 +2994,58 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		payload = map[string]interface{}{"action": "scrollSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}, "duration": amount}
 	case "act.drag":
 		dragDesc = ""
-		gx, gy, tx, ty, derr := r.dragGeometry(res, plan, inst)
-		if errors.Is(derr, errAlreadyThere) {
-			// How a person would see it: the window is already where it was asked to be.
-			r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, derr))
-			att.Outcome, att.Note = "met", "already there"
-			return true, att
+		// A window the window manager lists: its geometry (centered, moved, a
+		// corner of the work area, half the screen, a size, one axis
+		// maximized) is set through the window manager — the same result as
+		// dragging its frame, done exactly, and the frame is read back. The
+		// pointer drag stays the way for everything without a window-manager
+		// window (a desktop icon, a bare X server).
+		geomApplied := false
+		if obsG := r.actionObservation(); obsG != nil {
+			if w := r.x11WindowFor(obsG, inst); w != nil {
+				work := desktopWorkArea(obsG)
+				if work.Empty() {
+					work = obsRectSize(r)
+				}
+				target, perr := placeTarget(res, plan, w.rect(), work)
+				if errors.Is(perr, errAlreadyThere) {
+					r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, perr))
+					att.Outcome, att.Note = "met", "already there"
+					return true, att
+				}
+				if perr == nil {
+					g, gerr := r.applyWindowGeometry(ctx, obsG, w.ID, target, res)
+					if gerr == nil {
+						r.lastGeom = &g
+						geomApplied = true
+						dragDesc = fmt.Sprintf("%s: window manager placed the frame at (%d,%d) %dx%d", plan.Goal, g.Actual.X0, g.Actual.Y0, g.Actual.W(), g.Actual.H())
+						cx, cy = g.Actual.Center()
+						payload = map[string]interface{}{"action": "windowGeometry", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
+					} else if !errors.Is(gerr, errGeometryFailed) {
+						actErr = gerr
+					}
+				} else if !errors.Is(perr, errNoTarget) {
+					actErr = perr
+				}
+			}
 		}
-		if derr != nil {
-			actErr = derr
-		} else {
-			dragDesc = fmt.Sprintf("%s: drag (%d,%d) → (%d,%d)", plan.Goal, gx, gy, tx, ty)
-			cx, cy = gx, gy
-			actErr = r.deps.Actuator.DragTo(ctx, gx, gy, tx, ty)
+		if !geomApplied && actErr == nil {
+			gx, gy, tx, ty, derr := r.dragGeometry(res, plan, inst)
+			if errors.Is(derr, errAlreadyThere) {
+				// How a person would see it: the window is already where it was asked to be.
+				r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, derr))
+				att.Outcome, att.Note = "met", "already there"
+				return true, att
+			}
+			if derr != nil {
+				actErr = derr
+			} else {
+				dragDesc = fmt.Sprintf("%s: drag (%d,%d) → (%d,%d)", plan.Goal, gx, gy, tx, ty)
+				cx, cy = gx, gy
+				actErr = r.deps.Actuator.DragTo(ctx, gx, gy, tx, ty)
+			}
+			payload = map[string]interface{}{"action": "dragSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
 		}
-		payload = map[string]interface{}{"action": "dragSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
 	case "act.run":
 		cmd, _ := params["cmd"].(string)
 		var ferr error
@@ -3346,6 +3478,17 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	return met, att
 }
 
+// hasExpectationRel reports whether an expectation with this relation was
+// already derived (the window's own geometry expectation covers resizing).
+func hasExpectationRel(exps []*ExpectationState, rel string) bool {
+	for _, e := range exps {
+		if e != nil && e.Relation == rel {
+			return true
+		}
+	}
+	return false
+}
+
 func intParam(params map[string]any, key string) int {
 	switch v := params[key].(type) {
 	case float64:
@@ -3563,7 +3706,7 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 		// when the window was not maximized, and that is not a restore.
 		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " no longer maximized", Relation: "unmaximized", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
 	}
-	if plan.Goal == "act.resize" || res.ActionID == "act.resize" {
+	if (plan.Goal == "act.resize" || res.ActionID == "act.resize") && !hasExpectationRel(out, "resized") {
 		// Resizing is confirmed by the window's size actually changing: to the
 		// requested size when one was named, otherwise smaller (or larger)
 		// than before — never by "something changed".
@@ -3796,27 +3939,31 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				if e.Relation == "resized" {
-					// The window under the acted rect now has the target size
-					// (±40 px), or — with no size named — is smaller (Posterior 1)
-					// or larger than it was.
+					// The window that was resized now has the size it was asked
+					// to be (or, when the window manager's minimum size kept it
+					// larger, the size the window manager reached — said in the
+					// expectation's name). It is never left maximized.
 					for _, w := range x11WindowsOf(obs) {
-						wr := w.rect()
-						if !w.app() || w.Minimized || wr.Intersection(e.Rect).Area()*10 < e.Rect.Area()*3 {
+						if !w.app() || w.Minimized {
 							continue
 						}
-						okSize := abs64(wr.W()-e.Rect.W()) <= 40 && abs64(wr.H()-e.Rect.H()) <= 40
-						if e.Posterior > 0.5 && (wr.W() <= e.Rect.W()-40 && wr.H() <= e.Rect.H()-40) {
-							okSize = true // smaller than before
+						wr := w.rect()
+						if e.WindowID != 0 {
+							if w.ID != e.WindowID {
+								continue
+							}
+						} else if wr.Intersection(e.Rect).Area()*10 < e.Rect.Area()*3 {
+							continue
 						}
-						if e.Posterior < 0.5 && (wr.W() >= e.Rect.W()+40 || wr.H() >= e.Rect.H()+40) && !okSize {
-							okSize = true // larger than before
-						}
+						okSize := abs64(wr.W()-e.Rect.W()) <= 32 && abs64(wr.H()-e.Rect.H()) <= 32 && !w.Maximized && !w.Fullscreen
 						if okSize {
 							e.Status = "met"
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the window is %dx%d now (was %dx%d)", wr.W(), wr.H(), inst.Rect.W(), inst.Rect.H()), e.MinMs, e.MaxMs, e.ActualMs)
-							break
+						} else if w.Maximized || w.Fullscreen {
+							r.event("missed", e.ConceptID, "x11.windows", "the window is still maximized after resizing", e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
 						}
+						break
 					}
 					continue
 				}
@@ -4086,6 +4233,40 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				if e.Relation == "at-rect" {
+					// A window the window manager tracks: its whole frame is where
+					// the request put it, and where the request keeps it whole
+					// (inside the work area). A word or a fragment of the window
+					// is not the window.
+					if e.WindowID != 0 {
+						for _, w := range x11WindowsOf(obs) {
+							if w.ID != e.WindowID || w.Minimized {
+								continue
+							}
+							wr := w.rect()
+							ok := abs64(wr.X0-e.Rect.X0) <= geomTolerance && abs64(wr.Y0-e.Rect.Y0) <= geomTolerance
+							if e.MatchSize {
+								ok = ok && abs64(wr.W()-e.Rect.W()) <= 32 && abs64(wr.H()-e.Rect.H()) <= 32
+							}
+							if ok && e.InsideWork {
+								work := desktopWorkArea(obs)
+								if work.Empty() {
+									work = Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}
+								}
+								if e.Rect.W() <= work.W() && e.Rect.H() <= work.H() && !insideWork(wr, work) {
+									ok = false
+								}
+							}
+							if ok {
+								e.Status = "met"
+								e.ActualMs = time.Since(actStart).Milliseconds()
+								e.Posterior = 1
+								e.Rect = wr
+								r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("%s at (%d,%d) %dx%d", e.ConceptName, wr.X0, wr.Y0, wr.W(), wr.H()), e.MinMs, e.MaxMs, e.ActualMs)
+							}
+							break
+						}
+						continue
+					}
 					// The window now is where it was moved to (or snapped/tiled
 					// to the target edge), and actually moved from its old rect.
 					for _, cand := range ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors) {
@@ -4282,6 +4463,41 @@ func (r *Runner) restoreIfMaximized(ctx context.Context, res *Resolution, inst *
 		return nil
 	}
 	screen := obsRectSize(r)
+	// A window the window manager lists: its maximized state is its own
+	// (`_NET_WM_STATE_MAXIMIZED_*`), and it is taken out of it through the
+	// window manager — never by clicking a "maximize" button found on the
+	// pixels, which on another theme can be the close button.
+	if obs := r.actionObservation(); obs != nil {
+		if w := r.x11WindowFor(obs, inst); w != nil {
+			inst = windowInstanceOn(inst, *w)
+			if !w.Maximized && !w.Fullscreen && w.rect().Area() < screen.Area()*85/100 {
+				return inst
+			}
+			if r.deps.Actuator != nil {
+				r.event("reach", CWindow, "x11.windows", "the window fills the screen: its maximized state is removed through the window manager so it can be moved")
+				if err := r.deps.Actuator.RunSync(ctx, unmaximizeCommand(w.ID, w.Fullscreen)); err == nil {
+					for i := 0; i < 12; i++ {
+						sleepCtx(ctx, 120*time.Millisecond)
+						if ctx.Err() != nil {
+							return inst
+						}
+						fresh := r.observe(ctx, false)
+						if fresh == nil {
+							break
+						}
+						nw := x11WindowInObs(fresh, w.ID)
+						if nw == nil {
+							break
+						}
+						if !nw.Maximized && !nw.Fullscreen {
+							r.recogRef = fresh
+							return windowInstanceOn(inst, *nw)
+						}
+					}
+				}
+			}
+		}
+	}
 	if inst.Rect.Area() < screen.Area()*85/100 {
 		return inst
 	}

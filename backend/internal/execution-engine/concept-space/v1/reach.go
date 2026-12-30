@@ -675,6 +675,14 @@ func (r *Runner) colorImage(hex string) (string, error) {
 // says: a corner, a point, or a shift.
 func (r *Runner) dragGeometry(res *Resolution, plan Plan, inst *Instance) (gx, gy, tx, ty int, err error) {
 	screen := obsRectSize(r)
+	// A window the window manager lists: its whole frame is what moves or
+	// resizes, kept inside the work area — never a word or a menu line read
+	// on it (a fragment whose height is not the window's).
+	if obs := r.actionObservation(); obs != nil {
+		if w := r.x11WindowFor(obs, inst); w != nil {
+			return r.windowDragGeometry(res, plan, inst, *w, screen)
+		}
+	}
 	// A corner grab resizes: the window's bottom-right corner is dragged to
 	// the requested size (width/height, or smaller), by the requested amount.
 	if grab, _ := plan.Params["grab"].(string); grab == "bottom-right" {
@@ -879,8 +887,121 @@ func buttonsCoverAll(buttons []Rect, header Rect) bool {
 	return true
 }
 
+// windowDragGeometry is where the pointer grabs a window's frame and where
+// that point goes for the window to land at the requested place/size: the
+// whole frame has to be at the requested place, kept inside the work area
+// (the screen minus panels), not a fragment of it.
+func (r *Runner) windowDragGeometry(res *Resolution, plan Plan, inst *Instance, w x11Window, screen Rect) (gx, gy, tx, ty int, err error) {
+	obs := r.actionObservation()
+	work := desktopWorkArea(obs)
+	if work.Empty() {
+		work = screen
+	}
+	cur := w.rect()
+	target, perr := placeTarget(res, plan, cur, work)
+	if errors.Is(perr, errAlreadyThere) {
+		return 0, 0, 0, 0, errAlreadyThere
+	}
+	if perr != nil {
+		return 0, 0, 0, 0, perr
+	}
+	resize := res.ActionID == "act.resize" || plan.Params["grab"] == "bottom-right"
+	if resize {
+		gx, gy = cur.X1-2, cur.Y1-2
+		tx = gx + (target.W() - cur.W())
+		ty = gy + (target.H() - cur.H())
+	} else {
+		gx, gy = r.headerGrabPoint(obs, cur)
+		tx = gx + (target.X0 - cur.X0)
+		ty = gy + (target.Y0 - cur.Y0)
+	}
+	tx = max(4, min(screen.X1-4, tx))
+	ty = max(4, min(screen.Y1-4, ty))
+	plan.Params = geometryParams(res, plan)
+	return gx, gy, tx, ty, nil
+}
+
+// headerGrabPoint is a point on the window's header away from its buttons
+// (the first of a few points along the header that lies on no button).
+func (r *Runner) headerGrabPoint(obs *Observation, win Rect) (int, int) {
+	header := Rect{X0: win.X0, Y0: win.Y0, X1: win.X1, Y1: win.Y0 + min(34, max(12, win.H()/10))}
+	if obs != nil {
+		if h := r.s.findInside(context.Background(), obs, "desktop.window-header", win.Pad(6)); h != nil && h.Rect.W() >= win.W()*60/100 && h.Rect.H() <= max(60, win.H()/2) {
+			header = h.Rect
+		}
+	}
+	_, gy := header.Center()
+	var buttons []Rect
+	if obs != nil {
+		for _, b := range r.s.NewEvaluator(obs).Evaluate(context.Background(), "desktop.window-button", 12) {
+			if b.Identified && header.Pad(6).ContainsRect(b.Rect) {
+				buttons = append(buttons, b.Rect.Pad(6))
+			}
+		}
+	}
+	gx := header.X0
+	for _, fx := range []float64{0.15, 0.3, 0.45, 0.6, 0.75} {
+		x := header.X0 + int(fx*float64(header.W()))
+		free := true
+		for _, b := range buttons {
+			if b.ContainsPoint(x, gy) {
+				free = false
+				break
+			}
+		}
+		if free {
+			gx = x
+			break
+		}
+	}
+	if buttonsCoverAll(buttons, header) {
+		gx, gy = header.Center()
+	}
+	return gx, gy
+}
+
 // dragExpectation is where the window should be after the drag.
 func (r *Runner) dragExpectation(res *Resolution, plan Plan, inst *Instance) *ExpectationState {
+	obs := r.actionObservation()
+	screen := obsRectSize(r)
+	work := desktopWorkArea(obs)
+	if work.Empty() {
+		work = screen
+	}
+	// A window the window manager lists is judged by its whole frame: where
+	// the request put it, whole inside the work area (when the window
+	// manager's minimum size kept it larger than asked, the size it reached
+	// is what is expected, and it is said plainly).
+	if w := r.x11WindowFor(obs, inst); w != nil {
+		target, err := placeTarget(res, plan, w.rect(), work)
+		if errors.Is(err, errAlreadyThere) {
+			target = w.rect()
+			err = nil
+		}
+		if err != nil {
+			return nil
+		}
+		clamped := false
+		if r.lastGeom != nil && r.lastGeom.ID == w.ID && r.lastGeom.Clamped {
+			target = r.lastGeom.Actual
+			clamped = true
+		}
+		resize := res.ActionID == "act.resize" || plan.Params["grab"] == "bottom-right"
+		relation := "at-rect"
+		if resize {
+			relation = "resized"
+		}
+		name := inst.ConceptName
+		if name == "" {
+			name = "window"
+		}
+		if clamped && r.lastGeom.Note != "" {
+			name = name + " " + r.lastGeom.Note
+		}
+		matchSize := resize || res.ActionID == "act.tile" || res.ActionID == "act.maximize" || res.ActionID == "act.center"
+		return &ExpectationState{ConceptID: CWindow, ConceptName: name, Relation: relation, Rect: target,
+			WindowID: w.ID, MatchSize: matchSize, InsideWork: !explicitlyOffscreen(res), MinMs: 200, MaxMs: 3500}
+	}
 	gx, gy, tx, ty, err := r.dragGeometry(res, plan, inst)
 	if err != nil {
 		return nil
