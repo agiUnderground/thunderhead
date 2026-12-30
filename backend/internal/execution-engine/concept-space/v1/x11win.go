@@ -162,6 +162,11 @@ func (r *Runner) programNames(conceptID string) []string {
 // programKindNames adds the names of the programs that are kinds of the
 // concept: a Firefox window is a web browser window too.
 func (r *Runner) programKindNames(conceptID string) []string {
+	if r.kindNames != nil {
+		if names, ok := r.kindNames[conceptID]; ok {
+			return names
+		}
+	}
 	names := r.programNames(conceptID)
 	for _, e := range r.s.graph.In(conceptID, RelIsA) {
 		names = append(names, r.programNames(e.From)...)
@@ -187,7 +192,12 @@ func (r *Runner) programKindNames(conceptID string) []string {
 			names = append(names, r.programNames(pid)...)
 		}
 	}
-	return uniqStrings(names)
+	names = uniqStrings(names)
+	if r.kindNames == nil {
+		r.kindNames = map[string][]string{}
+	}
+	r.kindNames[conceptID] = names
+	return names
 }
 
 // x11ProgramWindows returns the windows the window manager attributes to the

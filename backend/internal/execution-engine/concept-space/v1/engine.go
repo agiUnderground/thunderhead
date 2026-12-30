@@ -779,6 +779,7 @@ type Runner struct {
 	raw                    Actuator        // the actuator under the stepping guard (the guard itself uses it)
 	produced               map[string]bool // things already brought on screen by reaching for them
 	reached                map[string]bool // ways whose missing piece was already reached for once
+	kindNames              map[string][]string // memo of programKindNames (the window manager's names of a concept's programs)
 	plan                   Plan            // the way of the current attempt
 	categoryTried          map[Rect]bool   // menu categories already opened for a representative (one try each)
 	parkedAt               image.Point     // where the pointer waits between actions (a quiet spot)
