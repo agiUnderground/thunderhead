@@ -447,6 +447,32 @@ var cornerForms = map[string][]string{
 // locationOf names the screen region an object is said to be in: a
 // corner, a side, or the middle — only when the request is not a move to
 // it (that is a destination, parsed elsewhere).
+// qualifierSide is the side word that names which window a move/drag acts on
+// ("move the left calculator window to the right side": "left" picks the
+// window, "to the right side" is the destination). It is "" when no side
+// word comes before the destination phrase.
+func qualifierSide(tokens []string) string {
+	dest := len(tokens)
+	for i, t := range tokens {
+		if t == "to" || t == "into" || t == "towards" || t == "toward" || t == "onto" || t == "at" {
+			dest = i
+			break
+		}
+	}
+	for i := 0; i < dest; i++ {
+		switch tokens[i] {
+		case "left", "right", "top", "bottom":
+			if i+1 < dest {
+				switch tokens[i+1] {
+				case "calculator", "calc", "window", "windows", "terminal", "browser", "file", "manager", "editor", "instance", "app", "application", "player":
+					return tokens[i]
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func locationOf(tokens []string) string {
 	joined := strings.Join(tokens, " ")
 	for corner, forms := range cornerForms {
@@ -713,6 +739,17 @@ func neovimEditResolution(g *Graph, text string) *Resolution {
 }
 
 func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
+	// A placement condition ("move the calculator to the right side, where
+	// entropy is low", "where there is space") is not the object of the
+	// request: its words never name the thing acted on ("entropy" is not a
+	// "menu entry"). The condition is kept as a flag, and the object is matched
+	// from the request without it.
+	freePlace := freePlaceRequested(text)
+	if freePlace {
+		if stripped := strings.Trim(strings.TrimSpace(freePlaceRe.ReplaceAllString(text, " ")), " ,;"); stripped != "" {
+			text = stripped
+		}
+	}
 	// Text written after a colon ("type: hello", "write this text: a\nb",
 	// "add a new line: three") is the literal text to type: the words in it
 	// never name concepts or actions. "go to the end" is the caret going to
@@ -1427,6 +1464,11 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		if where := locationOf(tokens); where != "" {
 			params["where"] = where
 		}
+	} else if side := qualifierSide(tokens); side != "" {
+		// "move the left calculator window to the right side": "the left
+		// calculator window" picks which window; "to the right side" is where
+		// it goes.
+		params["where"] = side
 	}
 
 	// A destination for moving ("to the top-left corner", "to 500 300",
@@ -1458,6 +1500,12 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				delete(params, "dx")
 				delete(params, "dy")
 			}
+		}
+		// "where there is space", "where it's empty", "where entropy is low":
+		// the window is placed in the free, quiet part of the named side, not
+		// on top of another window.
+		if freePlace || freePlaceRequested(text) {
+			params["free"] = true
 		}
 	}
 	// "to 717 by 407", "to 717 407", "717x407": two numbers are a size for

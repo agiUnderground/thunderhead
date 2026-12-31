@@ -418,11 +418,51 @@ func ReadDigitsIn(obs *Observation, r Rect) string {
 		if isNumericReading(text) {
 			return text
 		}
+		// The window's menu bar row ("File Edit View Calculator Help") sits
+		// right under the header, and a display box that reaches up over it
+		// reads the menu names: they are never the display's value. A menu-row
+		// reading never overrides the number the display shows.
+		if menuRowReading(text) || bandInMenuBar(obs, band) {
+			continue
+		}
 		if first == "" {
 			first = text
 		}
 	}
 	return first
+}
+
+// menuRowReading reports whether a line read off a display box is a window's
+// menu bar ("File Edit View Calculator Help") rather than a value: several
+// menu names and no digit at all.
+func menuRowReading(text string) bool {
+	if text == "" || isNumericReading(text) {
+		return false
+	}
+	for _, r := range text {
+		if r >= '0' && r <= '9' {
+			return false
+		}
+	}
+	return countMenuWords(text) >= 2
+}
+
+// bandInMenuBar reports whether a row band lies in a menu bar the frame knows
+// (the calculator parts prober marks the window's menu bar row, right under
+// the header).
+func bandInMenuBar(obs *Observation, band Rect) bool {
+	if obs == nil || band.Empty() {
+		return false
+	}
+	for _, e := range obs.Evidence("ui.menu-bar") {
+		if e == nil || e.Rect.Empty() {
+			continue
+		}
+		if band.Intersection(e.Rect).Area()*2 >= band.Area() && band.H() <= e.Rect.H()+10 {
+			return true
+		}
+	}
+	return false
 }
 
 // isNumericReading reports whether a display reading is a number with the

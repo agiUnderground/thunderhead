@@ -689,6 +689,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 			ways := r.s.Plans(goal, t.ConceptID)
 			done := false
+			retryAfterObstruction := false
 			coveredByOther := false
 			// A close-confirmation dialog for this window is already open
 			// ("Close window? There is still a process running."): answer it
@@ -772,6 +773,37 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				// screen): its own controls — the ways below, then focus/Alt+F4
 				// and the window manager's own close.
 			}
+			// An open menu or popup anywhere on the screen grabs the pointer and
+			// the keyboard: a click on the window's close button only dismisses
+			// the menu (or is swallowed by it) and the window cannot close. A
+			// person first clicks the menu away, then presses the button again;
+			// so does the engine. Hypothesis: something on the screen stands in
+			// the way -> investigate -> dismiss it -> try again.
+			if !done && !dialogOpen && !minimize && !popupOnly && r.deps.Actuator != nil {
+				var obsList []screenObstruction
+				for _, ob := range r.screenObstructions(obs, t.Rect, x11WindowIDOf(t)) {
+					if ob.kind == "menu" {
+						obsList = append(obsList, ob)
+					}
+				}
+				if len(obsList) > 0 {
+					r.event("judge", t.ConceptID, "", fmt.Sprintf("before closing the %s: investigating the screen — %s; it is dismissed first, as a person would, and the close is tried after",
+						t.ConceptName, obsList[0].note))
+					for _, ob := range obsList {
+						ok, note := r.dismissObstruction(ctx, ob, t.Rect)
+						if note != "" {
+							report = append(report, note)
+						}
+						if ok {
+							r.event("recover", t.ConceptID, "", "the obstruction is gone: the close is tried again on the clean screen")
+						}
+					}
+					if fresh := r.observe(ctx, true); fresh != nil {
+						obs = fresh
+						r.recogRef = obs
+					}
+				}
+			}
 			for _, way := range ways {
 				if done || coveredByOther || dialogOpen {
 					break // already closed above (Alt+F4 on the focused window): one thing once
@@ -792,6 +824,22 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 					break
 				}
 				_ = att
+			}
+			// The close did not take although a way is a confident one:
+			// investigate the screen for something unusual standing in the way
+			// (an open menu or popup grabbing the input, a dialog over the
+			// window) — the failure is not the way but the obstruction. Get rid
+			// of it, then try the close again on the clean frame (the next
+			// round re-reads the screen and the window).
+			if !done && !dialogOpen && !minimize && !popupOnly && r.deps.Actuator != nil {
+				if cleared, note := r.clearWindowObstructions(ctx, t.Rect, x11WindowIDOf(t), fmt.Sprintf("the close of the %s did not take", t.ConceptName)); cleared {
+					if note != "" {
+						report = append(report, note)
+					}
+					retryAfterObstruction = true
+					done = true // counted as handled for this round; the retry happens next round
+					break
+				}
 			}
 			// A window whose minimize button was not found: the window
 			// manager minimizes by id, as it closes by id.
@@ -869,6 +917,12 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						}
 					}
 				}
+			}
+			if retryAfterObstruction {
+				// the obstruction was cleared: the next round reads the clean
+				// screen and tries the close again (nothing is reported as a
+				// failure yet)
+				break
 			}
 			if !done {
 				report = append(report, fmt.Sprintf("%s at (%d,%d) could not %s", t.ConceptName, t.Rect.X0, t.Rect.Y0, verbFail))
