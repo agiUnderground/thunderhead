@@ -26,10 +26,12 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind  string `json:"kind"`            // time | count | exists | where | what | fact | goal | memory
-	About string `json:"about"`           // concept the question is about ("" = the desktop)
-	Text  string `json:"text,omitempty"`  // the question as asked
-	Query string `json:"query,omitempty"` // what it asks about, when it names something
+	Kind   string `json:"kind"`             // time | count | exists | where | what | fact | goal | memory | tabs
+	About  string `json:"about"`            // concept the question is about ("" = the desktop)
+	Text   string `json:"text,omitempty"`   // the question as asked
+	Query  string `json:"query,omitempty"`  // what it asks about, when it names something
+	Active bool   `json:"active,omitempty"` // tabs: which tab is active
+	Count  bool   `json:"count,omitempty"`  // tabs: how many
 }
 
 // factQuestions names the fact a question asks for by its words: a concept of
@@ -169,6 +171,11 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 		q.About = ""
 	}
 	_ = conceptName
+	// A question about the browser's tabs ("which tab is active?", "what
+	// tabs are open?") is answered from the browser's tab strip.
+	if strings.Contains(t, "tab") && (q.Kind == "what" || q.Kind == "count" || q.Kind == "exists" || q.Kind == "where") {
+		return tabQuestion(q, t)
+	}
 	return q
 }
 
@@ -278,6 +285,8 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.colorAnswer(ctx, q)
 	case "show":
 		text = r.showAnswer(ctx, res, q)
+	case "tabs":
+		text = r.tabsAnswer(ctx, res, q)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}

@@ -1379,13 +1379,45 @@ func (r *Runner) Run(ctx context.Context) error {
 		// Closing a tab of a browser: the tab strip is read from the
 		// browser's pixels and the tab is really gone before reporting it.
 		if r.closingBrowserTab(res, actOn) {
+			if others, _ := res.Params["others"].(bool); others {
+				// "close all tabs except the active one", "close other
+				// tabs": every tab but the one shown goes, one at a time.
+				return r.closeOtherBrowserTabs(ctx, res)
+			}
 			if n, _ := res.Params["count"].(int); n > 1 {
 				previous, _ := res.Params["previous"].(bool)
 				return r.closeBrowserTabs(ctx, res, n, previous)
 			}
+			if sel, _ := res.Params["select"].(string); sel != "" {
+				return r.closeNamedBrowserTab(ctx, res) // "close the tab with kernel"
+			}
+			if pos, _ := res.Params["tabPos"].(string); pos != "" {
+				return r.closeNamedBrowserTab(ctx, res) // "close the last tab", "close the active tab"
+			}
 			return r.closeBrowserTab(ctx, res)
 		}
+	case "act.reopen-closed-tab":
+		// "reopen the closed tab": the browser's own way (Ctrl+Shift+T), the
+		// strip read again afterwards.
+		if r.s.graph.IsA(actOn, "browser.tab") || actOn == "browser.tab" {
+			return r.reopenBrowserTab(ctx, res)
+		}
+	case "act.open-in-new-window":
+		// "open a new window" with a browser on screen and nothing else
+		// named: another window of the browser (Ctrl+N).
+		if (actOn == "display" || actOn == "" || actOn == "desktop.web-browser" || r.s.graph.IsA(actOn, "desktop.web-browser")) && len(r.browserWindows(r.actionObservation())) > 0 {
+			return r.newBrowserWindow(ctx, res)
+		}
+	case "act.click", "act.enable", "act.select":
+		// "switch to the tab with wikipedia", "go to the next tab": the tab
+		// is picked on the strip and shown by a click on its label.
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
+			return r.switchBrowserTab(ctx, res)
+		}
 	case "act.switch-window":
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
+			return r.switchBrowserTab(ctx, res)
+		}
 		return r.switchToWindow(ctx, res, actOn)
 	case "act.switch-workspace":
 		return r.switchWorkspace(ctx, res)
@@ -4867,8 +4899,8 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		obs.Hint = hint
 		prevLook := prevFrame
 		prevFrame = obs
-		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) {
-			continue // the frame did not change: the answer cannot either
+		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) && !settling(pending) {
+			continue // the frame did not change: the answer cannot either — unless what was waited for is the change to stop (a page that finished loading)
 		}
 		// Something the plan did not open may have appeared while waiting: an
 		// error dialog, a confirmation prompt, a notification. It is recognized
@@ -5164,6 +5196,11 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							} else if !loaded {
 								r.event("explore", e.ConceptID, "", fmt.Sprintf("the address bar reads %q but the page has not changed yet: still loading", shown), e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
 							} else {
+								// The page is there and still changing: the next
+								// look that shows the same pixels settles it —
+								// even when that frame is otherwise unchanged
+								// (an unchanged frame is what was waited for).
+								e.Settling = true
 								r.event("explore", e.ConceptID, "", fmt.Sprintf("the address bar reads %q and the page is still changing: still loading", shown), e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
 							}
 						}
@@ -6987,6 +7024,19 @@ func clauseNamesKeyVerb(clause string) bool {
 	for _, w := range Tokenize(clause) {
 		switch w {
 		case "press", "key", "hotkey", "shortcut", "tap", "hit", "type", "click", "push", "enter":
+			return true
+		}
+	}
+	return false
+}
+
+// settling reports whether a pending expectation waits for the screen to stop
+// changing: its thing showed (the address bar reads the site, the page
+// loaded) and the next unchanged frame is the confirmation, so a frame that
+// did not change since the last look must still be looked at.
+func settling(pending []*ExpectationState) bool {
+	for _, e := range pending {
+		if e.Settling && e.Status == "waiting" {
 			return true
 		}
 	}

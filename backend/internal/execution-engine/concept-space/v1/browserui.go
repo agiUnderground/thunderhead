@@ -265,7 +265,33 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 				break
 			}
 		}
+		// The band is a title bar when it holds a centered title (or nothing
+		// but the window's buttons). A browser that draws its own tabs at the
+		// very top of the window (Chromium) has them inside that band too: the
+		// row of tab titles — the new-tab "+" among them, or several labels
+		// spread from the left with no centered title — is the strip itself
+		// and keeps its place, even when the toolbar under it carries several
+		// labels of its own.
+		stripInBand := false
 		if allIn {
+			bigs, titled, plus := 0, false, false
+			for _, it := range clusters[best].items {
+				r := it.Rect
+				if r.W() <= 30 && r.H() <= 28 {
+					if readText != nil && strings.Contains(readText(r), "+") {
+						plus = true
+					}
+					continue
+				}
+				bigs++
+				cx, _ := r.Center()
+				if abs64(cx-centerX) <= wr.W()/5 && leftMates(r) == 0 {
+					titled = true
+				}
+			}
+			stripInBand = plus || (bigs >= 2 && !titled)
+		}
+		if allIn && !stripInBand {
 			for i := best + 1; i < len(clusters); i++ {
 				if len(clusters[i].items) >= 2 && !inHeader(clusters[i].items[0].Rect) {
 					best = i
@@ -325,7 +351,11 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			b := kept[j]
 			if a.Rect.Overlaps(b.Rect) && (a.Rect.IoU(b.Rect) > 0.05 || a.Rect.ContainsRect(b.Rect) || b.Rect.ContainsRect(a.Rect)) {
 				used[j] = true
-				if b.Rect.W() > bestTab.Rect.W() {
+				// The better reading wins (a line merged from a close mark and
+				// the next tab's title reads as marks); of equal readings the
+				// wider box is the tab.
+				if textQuality(b.DetailString("text")) > textQuality(bestTab.DetailString("text")) ||
+					(textQuality(b.DetailString("text")) == textQuality(bestTab.DetailString("text")) && b.Rect.W() > bestTab.Rect.W()) {
 					bestTab = b
 				}
 			}
@@ -487,11 +517,23 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 			sy0, sy1 = wr.Y0+3, titleBottom-1
 		}
 		for _, r := range chromeBandLabels(px, Rect{X0: wr.X0, Y0: sy0, X1: wr.X1, Y1: sy1}, wr.X0+36, wr.X1-110) {
-			if labelRead(labels, r) {
+			txt := readText(r)
+			if l := labelRead(labels, r); l != nil {
+				// The text prober read this label already: its reading is kept
+				// when it is the better one (a tab's title read against its
+				// own fill is often cleaner than against the strip's tint —
+				// the active tab's white face next to the previous tab's
+				// close mark read as one garbled line).
+				if textQuality(l.DetailString("text")) >= textQuality(txt) {
+					continue
+				}
+				l.Rect = r
+				l.Details["text"] = txt
+				l.Details["contentRect"] = rectDetails(r)
 				continue
 			}
 			labels = append(labels, &Evidence{ConceptID: "desktop.label", ProberID: "pixel.text", Conf: 0.7, Rect: r, At: time.Now(),
-				Details: map[string]any{"text": readText(r), "contentRect": rectDetails(r), "note": "read against the strip's own colour"}})
+				Details: map[string]any{"text": txt, "contentRect": rectDetails(r), "note": "read against the strip's own colour"}})
 		}
 		titleBottom, tabLabels, _, newTabMark = browserChromeRows(labels, headers, wr, own, readText)
 	}
@@ -921,14 +963,16 @@ func readAddressBarText(obs *Observation, px *Pixels, r Rect, vocab map[string]b
 	return strings.TrimSpace(readLine(px, r.Pad(2), vocab).Text)
 }
 
-// labelRead reports whether a label of the strip band repeats text the text
-// prober already read: the labels overlapping it cover most of it.
-func labelRead(labels []*Evidence, r Rect) bool {
+// labelRead returns the label of the text prober that already read a label
+// of the strip band: a label of the same extent covers most of it (nil when
+// the band's label is new).
+func labelRead(labels []*Evidence, r Rect) *Evidence {
 	area := r.Area()
 	if area == 0 {
-		return false
+		return nil
 	}
 	covered := 0
+	var best *Evidence
 	for _, l := range labels {
 		// A label that spans several of the strip's labels (the tab row read
 		// as one line) is not a reading of this one: only a label of the same
@@ -938,9 +982,27 @@ func labelRead(labels []*Evidence, r Rect) bool {
 		}
 		if o := l.Rect.Intersection(r); o.Area() > 0 {
 			covered += o.Area()
+			if best == nil || o.Area() > best.Rect.Intersection(r).Area() {
+				best = l
+			}
 		}
 	}
-	return covered*10 >= area*6
+	if best != nil && covered*10 < area*6 {
+		best = nil
+	}
+	return best
+}
+
+// textQuality is how much a reading reads as text: its letters and digits
+// (a garbled line of marks scores near zero).
+func textQuality(s string) int {
+	n := 0
+	for _, r := range s {
+		if isASCIILetter(r) || isASCIIDigit(r) {
+			n++
+		}
+	}
+	return n
 }
 
 // chromeBandLabels finds the lines of ink in a band of a browser's chrome
