@@ -778,7 +778,10 @@ func inkRun(px *Pixels, r Rect, bg rgb) Rect {
 			}
 		}
 	}
-	gapMax := max(6, r.H()/2)
+	// A word gap (a space) is a share of the line's height: a taller
+	// threshold keeps a line of words one run (at 13 px a space is 5-8 px),
+	// while the empty field around a short text is far wider still.
+	gapMax := max(6, r.H())
 
 	best := Rect{}
 	bestW := 0
@@ -906,6 +909,10 @@ func (pageTextProber) Desc() string {
 }
 func (pageTextProber) Needs() []string { return []string{"web.page"} }
 
+// pageRowBudget is how many rows of a page one probe reads: the letter reader
+// is costly and the top rows of the page are what is looked at.
+const pageRowBudget = 20
+
 func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	s := scope.Space
 	if s == nil || ctx.Err() != nil {
@@ -924,7 +931,6 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		return nil, nil
 	}
 	vocab := s.words()
-	tp := textProber{}
 	var out []*Evidence
 	read := 0
 	textBlocks := 0
@@ -935,24 +941,48 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		if band.H() < 6 {
 			continue
 		}
-		if read >= 24 {
+		if read >= pageRowBudget {
 			break // the page is long: the top rows are what is looked at
 		}
-		read++
-		labels := tp.probeBand(px, band, bg)
+		rows := pageBandRows(px, band, bg, vocab)
 		var rowTexts []string
 		type wordBox struct {
 			rect Rect
 			text string
 		}
 		var wordBoxes []wordBox
-		for _, l := range labels {
-			rd := readLine(px, l.Rect, vocab)
+		var blockRect Rect
+		for _, row := range rows {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			if read >= pageRowBudget {
+				break // the page is long: the top rows are what is looked at
+			}
+			read++
+			if row.Box {
+				// A filled box of the page (a button): its label is written on
+				// the box's own fill colour, not on the page's paper, so it is
+				// read against that fill and the box is what is clicked.
+				if row.Label == "" {
+					continue
+				}
+				cc := nearestColorFamily(row.BG)
+				out = append(out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: row.Rect, At: time.Now(),
+					Details: map[string]any{"text": row.Label, "word": row.Label, "line": row.Label, "row": row.Label,
+						"color": cc, "fill": []int{int(row.BG.R), int(row.BG.G), int(row.BG.B)},
+						"contentRect": rectDetails(row.Rect), "note": "a button on the page (a filled box with a label)"}})
+				rowTexts = append(rowTexts, row.Label)
+				blockRect = unionRect(blockRect, row.Rect)
+				continue
+			}
+			rd := readLine(px, row.Rect, vocab)
 			txt := strings.TrimSpace(rd.Text)
 			if txt == "" {
 				continue
 			}
 			rowTexts = append(rowTexts, txt)
+			blockRect = unionRect(blockRect, row.Rect)
 			for _, w := range rd.Words {
 				r := wordRect(w)
 				if r.Area() == 0 {
@@ -971,7 +1001,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		rowText := strings.Join(rowTexts, " ")
 		// The row as a block of page text: where it is and what it says (the
 		// top rows of the page are what is looked at: a page has hundreds).
-		if rowRect := rowTextRect(band, labels); rowRect.Area() > 0 && textBlocks < 8 {
+		if rowRect := blockRect.Pad(2); rowRect.Area() > 0 && textBlocks < 8 {
 			textBlocks++
 			out = append(out, &Evidence{ConceptID: "web.page.text-block", ProberID: p.ID(), Conf: 0.62, Rect: rowRect, At: time.Now(),
 				Details: map[string]any{"text": rowText, "line": rowText, "words": len(wordBoxes),
@@ -1016,19 +1046,362 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	return out, nil
 }
 
-// rowTextRect is the box of a page's text row: the union of its labels.
-func rowTextRect(band Rect, labels []*Evidence) Rect {
-	r := Rect{}
-	for _, l := range labels {
-		if l == nil || l.Rect.Empty() {
+// pageRow is one piece of a page's row band: a line of text read on its own
+// background, or a filled box of the page (a button) with the label written
+// on its fill.
+type pageRow struct {
+	Rect  Rect
+	BG    rgb
+	Box   bool
+	Label string
+}
+
+// pageBandRows cuts one band of the page's rows into its pieces. A row of a
+// wide window holds several separate things — a row of buttons, the columns
+// of a paragraph, the items of a navigation bar — so each is read on its own
+// and a label never spans the whole row. The font size is measured from the
+// line's own ink (its x-height band) first: the gaps that separate the
+// pieces and the width a piece may have follow from it.
+func pageBandRows(px *Pixels, band Rect, pageBg rgb, vocab map[string]bool) []pageRow {
+	band = band.Clamp(px.obs.W, px.obs.H)
+	if band.W() < 4 || band.H() < 4 {
+		return nil
+	}
+	bg := bandBackground(px, band, pageBg)
+	sp := px.bandProfile(band, bg, 60)
+	segs := px.segments(sp, 0)
+	var out []pageRow
+	var textSegs []segment
+	for _, sg := range segs {
+		if box, fill, ok := buttonSegment(px, sg, bg, band); ok {
+			out = append(out, pageRow{Rect: box, BG: fill, Box: true, Label: readButtonLabel(px, box, fill, vocab)})
 			continue
 		}
-		r = unionRect(r, l.Rect)
+		textSegs = append(textSegs, sg)
 	}
-	if r.Empty() {
-		return Rect{}
+	if len(textSegs) == 0 {
+		return out
 	}
-	return r.Pad(2)
+	lh := pageLineHeight(px, textSegs, bg)
+	// Column runs: the pieces that belong together (the words of a heading,
+	// a column of a paragraph). A gap wider than two line heights is a gutter
+	// between the page's columns, not a word gap.
+	split := max(10, 2*lh)
+	var runs [][]segment
+	for _, sg := range textSegs {
+		if n := len(runs); n > 0 && sg.X0-runs[n-1][len(runs[n-1])-1].X1-1 <= split {
+			runs[n-1] = append(runs[n-1], sg)
+			continue
+		}
+		runs = append(runs, []segment{sg})
+	}
+	for _, run := range runs {
+		x0, x1 := run[0].X0, run[0].X1
+		for _, sg := range run {
+			x0, x1 = min(x0, sg.X0), max(x1, sg.X1)
+		}
+		for _, line := range pageRunLines(px, x0, x1, band.Y0, band.Y1, bg, lh) {
+			out = append(out, pageRow{Rect: line, BG: bg})
+		}
+	}
+	return out
+}
+
+// bandBackground is the colour a band of the page is written on: the band's
+// own dominant colour when the band is a filled strip of its own (a coloured
+// navigation bar, a header), else the page's paper.
+func bandBackground(px *Pixels, band Rect, pageBg rgb) rgb {
+	band = band.Clamp(px.obs.W, px.obs.H)
+	if band.W() < 4 || band.H() < 4 {
+		return pageBg
+	}
+	dom := regionColor(px, band)
+	if dist(dom, pageBg) <= 30 {
+		return pageBg
+	}
+	// The strip's colour must cover most of the band: a few coloured
+	// buttons on the paper do not make the paper the buttons' colour.
+	n, hit := 0, 0
+	for j := 0; j < 6; j++ {
+		y := band.Y0 + (2*j+1)*band.H()/12
+		for i := 0; i < 24; i++ {
+			x := band.X0 + (2*i+1)*band.W()/48
+			n++
+			if dist(px.At(x, y), dom) <= 26 {
+				hit++
+			}
+		}
+	}
+	if n > 0 && hit*100 >= n*60 {
+		return dom
+	}
+	return pageBg
+}
+
+// pageLineHeight is the height of one line of the band's text, measured from
+// the ink rows of its segments: the commonest run of ink rows is the x-height
+// band of the line (the body of its lowercase letters, or the capitals of a
+// heading). The icons and pictures beside a line have tall runs and do not
+// count.
+func pageLineHeight(px *Pixels, segs []segment, bg rgb) int {
+	counts := map[int]int{}
+	for _, sg := range segs {
+		for _, h := range segmentRowRuns(px, sg.X0, sg.X1+1, sg.YMin, sg.YMax+1, bg) {
+			if h >= 4 && h <= 40 {
+				counts[h]++
+			}
+		}
+	}
+	if len(counts) == 0 {
+		return 12
+	}
+	best, bestN := 12, 0
+	for h, n := range counts {
+		if n > bestN || (n == bestN && h > best) {
+			best, bestN = h, n
+		}
+	}
+	return best
+}
+
+// segmentRowRuns is the heights of the runs of ink rows inside a box: one per
+// line of text the box holds (a glyph cluster is one line; a column of a
+// paragraph as many lines as it has).
+func segmentRowRuns(px *Pixels, x0, x1, y0, y1 int, bg rgb) []int {
+	x0, x1 = max(0, x0), min(px.obs.W, x1)
+	y0, y1 = max(0, y0), min(px.obs.H, y1)
+	if x1 <= x0 || y1 <= y0 {
+		return nil
+	}
+	var out []int
+	start := -1
+	for y := y0; y < y1; y++ {
+		ink := false
+		for x := x0; x < x1; x++ {
+			if dist(px.At(x, y), bg) > 60 {
+				ink = true
+				break
+			}
+		}
+		if ink {
+			if start < 0 {
+				start = y
+			}
+			continue
+		}
+		if start >= 0 {
+			out = append(out, y-start)
+			start = -1
+		}
+	}
+	if start >= 0 {
+		out = append(out, y1-start)
+	}
+	return out
+}
+
+// pageRunLines cuts one column run of a band into the lines of text it holds:
+// a line is a run of rows carrying ink, tightened to its own ink; the icons
+// and pictures beside a paragraph are tall runs and are not text. A line
+// wider than the row's cap is cut into word-sized chunks.
+func pageRunLines(px *Pixels, x0, x1, y0, y1 int, bg rgb, lh int) []Rect {
+	x0, x1 = max(0, x0), min(px.obs.W-1, x1)
+	y0, y1 = max(0, y0), min(px.obs.H, y1)
+	if x1 < x0 || y1 <= y0 {
+		return nil
+	}
+	rowHasInk := func(y int) bool {
+		for x := x0; x <= x1; x++ {
+			if dist(px.At(x, y), bg) > 60 {
+				return true
+			}
+		}
+		return false
+	}
+	var out []Rect
+	add := func(ya, yb int) {
+		h := yb - ya
+		if h < 4 || h > 48 {
+			return
+		}
+		lx0, lx1 := x1, x0
+		for y := ya; y < yb; y++ {
+			for x := x0; x <= x1; x++ {
+				if dist(px.At(x, y), bg) > 60 {
+					lx0, lx1 = min(lx0, x), max(lx1, x)
+				}
+			}
+		}
+		if lx1 <= lx0 {
+			return
+		}
+		line := Rect{X0: lx0, Y0: ya, X1: lx1 + 1, Y1: yb}
+		out = append(out, pageLineChunks(px, line, bg, lh)...)
+	}
+	start := -1
+	for y := y0; y < y1; y++ {
+		if rowHasInk(y) {
+			if start < 0 {
+				start = y
+			}
+			continue
+		}
+		if start >= 0 {
+			add(start, y)
+			start = -1
+		}
+	}
+	if start >= 0 {
+		add(start, y1)
+	}
+	return out
+}
+
+// pageLineChunks cuts a wide line of the page's text at its word gaps into
+// chunks no wider than a small multiple of the line's height: at a wide window
+// one line can span the screen, and the letter reader reads a word-sized line
+// (a few words) — a screen-wide one it reads poorly.
+func pageLineChunks(px *Pixels, line Rect, bg rgb, lh int) []Rect {
+	line = line.Clamp(px.obs.W, px.obs.H)
+	w, h := line.W(), line.H()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	// The cap is a multiple of the text's own size (the line height measured
+	// from its ink rows), not of the band: a tall band around small text must
+	// not let a chunk grow with the band.
+	if lh <= 0 {
+		lh = h
+	}
+	capW := max(200, 14*lh)
+	if w <= capW {
+		return []Rect{line}
+	}
+	inked := make([]bool, w)
+	for x := 0; x < w; x++ {
+		for y := line.Y0; y < line.Y1; y++ {
+			if dist(px.At(line.X0+x, y), bg) > 60 {
+				inked[x] = true
+				break
+			}
+		}
+	}
+	// Word gaps: blank column runs as wide as a space (not the kerning
+	// between two letters).
+	gapWord := max(3, h/3)
+	type cut struct{ a, b int }
+	var cuts []cut
+	for x := 0; x < w; {
+		if inked[x] {
+			x++
+			continue
+		}
+		s := x
+		for x < w && !inked[x] {
+			x++
+		}
+		if x-s >= gapWord {
+			cuts = append(cuts, cut{s, x})
+		}
+	}
+	var out []Rect
+	chunk := func(a, b int) {
+		for a < b && !inked[a] {
+			a++
+		}
+		for b > a && !inked[b-1] {
+			b--
+		}
+		if b > a {
+			out = append(out, Rect{X0: line.X0 + a, Y0: line.Y0, X1: line.X0 + b, Y1: line.Y1})
+		}
+	}
+	start := 0
+	for {
+		end := w
+		for end > start && !inked[end-1] {
+			end--
+		}
+		if end-start <= capW {
+			chunk(start, end)
+			break
+		}
+		// The last word gap that still fits inside the cap: a chunk is cut
+		// between words, never inside one.
+		cutAt := -1
+		for _, c := range cuts {
+			if c.a <= start {
+				continue
+			}
+			if c.a-start > capW {
+				break
+			}
+			cutAt = c.a
+		}
+		if cutAt <= start {
+			// A single word (or a run without a word gap) wider than the
+			// cap: cut it at the cap, in a blank column when one is near.
+			cutAt = start + capW
+			for cutAt > start && inked[cutAt-1] {
+				cutAt--
+			}
+			if cutAt <= start {
+				cutAt = start + capW
+			}
+		}
+		chunk(start, cutAt)
+		start = cutAt
+	}
+	return out
+}
+
+// buttonSegment reports whether one segment of a band is a filled box of the
+// page — a button: a solid rectangle of a colour that is not the band's
+// background (the page's paper or a coloured bar), of button size, whose
+// corners carry its fill.
+func buttonSegment(px *Pixels, sg segment, bg rgb, area Rect) (Rect, rgb, bool) {
+	r := Rect{X0: sg.X0, Y0: sg.YMin, X1: sg.X1 + 1, Y1: sg.YMax + 1}.Clamp(px.obs.W, px.obs.H)
+	if r.W() < 16 || r.H() < 10 || r.W() > 520 || r.H() > 120 {
+		return Rect{}, rgb{}, false
+	}
+	if area.X0 > r.X0 || area.X1 < r.X1 || area.Y0 > r.Y0 || area.Y1 < r.Y1 {
+		return Rect{}, rgb{}, false
+	}
+	var samples []rgb
+	for j := 0; j < 4; j++ {
+		y := r.Y0 + (2*j+1)*r.H()/8
+		for i := 0; i < 6; i++ {
+			x := r.X0 + (2*i+1)*r.W()/12
+			if c := px.At(x, y); dist(c, bg) > 30 {
+				samples = append(samples, c)
+			}
+		}
+	}
+	if len(samples) < 4 {
+		return Rect{}, rgb{}, false
+	}
+	fill := dominantOf(samples, 26).Color
+	if dist(fill, bg) <= 30 {
+		return Rect{}, rgb{}, false
+	}
+	same := func(c rgb) bool { return dist(c, fill) <= 26 }
+	// The fill covers most of the box with the label's ink on top of it: a
+	// bold heading's letters (the "FS" of "ZFS" is dark ink on paper with the
+	// paper showing between the letters) are ink, not a filled box — their
+	// colour fills only half of their box and the paper the rest.
+	if fillShare(px, r, same) < 0.6 {
+		return Rect{}, rgb{}, false
+	}
+	ok := 0
+	for _, q := range [][2]int{{r.X0 + 2, r.Y0 + 2}, {r.X1 - 3, r.Y0 + 2}, {r.X0 + 2, r.Y1 - 3}, {r.X1 - 3, r.Y1 - 3}} {
+		if same(px.At(q[0], q[1])) {
+			ok++
+		}
+	}
+	if ok < 3 {
+		return Rect{}, rgb{}, false
+	}
+	return r, fill, true
 }
 
 // buttonAround reports whether a word sits inside a filled box of its own

@@ -105,6 +105,81 @@
           "contains": "amd64"
         }
       ]
+    },
+    {
+      "id": "web-wide-maximized-orange-button-amd64",
+      "title": "maximised browser (1920 px): the row of buttons is read at full width — press the orange button amd64 clicks it and the amd64 download page loads",
+      "setup": [
+        "pkill -f chrome-linux/chrome 2>/dev/null; sleep 1"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "press on the orange button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_state",
+          "class": "Chromium-browser",
+          "state": "MAXIMIZED"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "amd64"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "amd64"
+        }
+      ]
+    },
+    {
+      "id": "web-wide-maximized-click-button-amd64",
+      "title": "maximised browser (1920 px): click on the button amd64 — the page's own element found by the page text prober at full width, clicked and the page reacts",
+      "setup": [
+        "pkill -f chrome-linux/chrome 2>/dev/null; sleep 1"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "click on the button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "amd64"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "amd64"
+        }
+      ]
+    },
+    {
+      "id": "web-wide-maximized-show-freebsd-text",
+      "title": "maximised browser (1920 px): show me where you see freeBSD text on the screen — the wide page rows are read and the word is boxed on screen",
+      "setup": [
+        "pkill -f chrome-linux/chrome 2>/dev/null; sleep 1"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "show me where you see freeBSD text on the screen"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "freebsd"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "screen"
+        }
+      ]
     }
   ]
 }
