@@ -83,6 +83,13 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	obs.mu.Lock()
 	kept := obs.evidence[CWindow][:0]
 	for _, e := range obs.evidence[CWindow] {
+		// The window manager's own list is the ground truth of what windows
+		// exist and how big they are: a maximized window covers the screen
+		// and is a window still. Only pixel candidates are cleaned up here.
+		if e.ProberID == "x11.windows" {
+			kept = append(kept, e)
+			continue
+		}
 		// A window does not start in the panel; a candidate that does is not one.
 		if e.ProberID != p.ID() && (e.Rect.Y0 < panelBottom-2 && e.Rect.H() < obs.H-40 || e.Rect.W() >= obs.W*19/20 && e.Rect.H() >= obs.H*3/5 || overlapsAny(e.Rect, fixed)) {
 			continue // starts in the panel, is the whole screen, or was placed anew from its title bar
