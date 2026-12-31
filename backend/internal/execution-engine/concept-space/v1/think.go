@@ -3692,6 +3692,12 @@ func (r *Runner) runVisibleAttempt(ctx context.Context, cmd, what string, done f
 		}
 		if code, ok := readExitMarker(marker); ok {
 			if code == 0 {
+				// The command just changed what the computer has (an install
+				// put a new binary on PATH): the remembered command probes are
+				// dropped before checking that it worked — the check would
+				// otherwise read a "not installed" answer cached seconds
+				// before the install.
+				forgetCommandWorks()
 				if done == nil || done() {
 					return true, nil
 				}
@@ -3892,7 +3898,10 @@ func (r *Runner) runVisiblePlainAttempt(ctx context.Context, cmd, what string, c
 		out = strings.Join(lines, " ")
 		// The shell is back at its prompt: the command ended. A command whose
 		// effect is on disk is checked there; one that prints is read from
-		// the screen; an error the shell printed is a failure.
+		// the screen; an error the shell printed is a failure. The command may
+		// have installed something: the cached command probes are dropped
+		// before the check reads them.
+		forgetCommandWorks()
 		if check != nil && !check() {
 			sleepCtx(ctx, 400*time.Millisecond)
 			if !check() {
