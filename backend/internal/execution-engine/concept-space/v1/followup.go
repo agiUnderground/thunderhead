@@ -58,6 +58,13 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
 		return request, false // it names its own subject
 	}
+	// A click that names what to click on ("click on About", "press Submit"):
+	// the words are the thing on screen (a link, a button, a line of text on
+	// the page), not a missing subject — appending the previous subject would
+	// turn "click on About" into "click on About website".
+	if own != nil && (own.ActionID == "act.click" || own.ActionID == "act.double-click" || own.ActionID == "act.right-click") && clickNamesOwnText(request) {
+		return request, false
+	}
 	if wholeDesktopRequest(request, own) {
 		// "close all", "close everything", "minimize all": every window on
 		// the desktop is meant — giving it the previous subject would scope
@@ -87,6 +94,28 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	return effective, true
+}
+
+// clickNamesOwnText reports whether a click request names the words to click
+// on ("click on About", "press Submit"): the words after the action are a
+// thing on screen, not a subject to take from the previous request. Words
+// that name the browser's own interface ("click on the tab", "the address
+// bar") and pronouns ("click on it") are not such a name.
+func clickNamesOwnText(request string) bool {
+	if pronounRe.MatchString(request) {
+		return false
+	}
+	named := 0
+	for _, tok := range Tokenize(request) {
+		if actionWords_[tok] {
+			continue
+		}
+		if chromeWord(tok) {
+			return false
+		}
+		named++
+	}
+	return named > 0
 }
 
 // wholeDesktopRequest reports whether the request itself is about every
@@ -170,6 +199,13 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 	own := ResolveLocal(g, request)
 	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
 		return request, false // it names its own subject
+	}
+	// A click that names what to click on ("click on About", "press Submit"):
+	// the words are the thing on screen (a link, a button, a line of text on
+	// the page), not a missing subject — appending the previous subject would
+	// turn "click on About" into "click on About website".
+	if own != nil && (own.ActionID == "act.click" || own.ActionID == "act.double-click" || own.ActionID == "act.right-click") && clickNamesOwnText(request) {
+		return request, false
 	}
 	if wholeDesktopRequest(request, own) {
 		return request, false

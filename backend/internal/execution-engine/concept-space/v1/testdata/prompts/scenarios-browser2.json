@@ -1,0 +1,115 @@
+{
+  "scenarios": [
+    {
+      "id": "br2-open-freebsd-and-about",
+      "title": "open freebsd.org and click its About text on the page (not a tab)",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "click on About"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "FreeBSD"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "click on About",
+          "not_text": "browser tab"
+        }
+      ]
+    },
+    {
+      "id": "br2-close-previous-tabs",
+      "title": "close the previous tabs of the browser: tab count and active tab known, each close confirmed",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "open a new tab and go to wikipedia.org",
+        "open a new tab and go to kernel.org",
+        "close previous two tabs"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "closed 2 tab(s)"
+        },
+        {
+          "after": 4,
+          "kind": "window",
+          "contains": "Chromium"
+        }
+      ]
+    },
+    {
+      "id": "br2-search-vlc-official-download",
+      "title": "search what is vlc in the browser, go to its official website and download it",
+      "setup": [],
+      "steps": [
+        "search what is vlc, go to its official website and download it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "vlc"
+        }
+      ]
+    },
+    {
+      "id": "br2-open-vlc",
+      "title": "open vlc installs vlc itself (its own package), never a generic video player",
+      "setup": [],
+      "steps": [
+        "open vlc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "VLC",
+          "not_text": "video player"
+        }
+      ]
+    },
+    {
+      "id": "br2-open-firefox",
+      "title": "open firefox when it is not installed: one coherent install path",
+      "setup": [],
+      "steps": [
+        "open firefox"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "firefox"
+        }
+      ]
+    },
+    {
+      "id": "br2-open-gimp-canvas",
+      "title": "open gimp and create a new canvas, draw a rectangle",
+      "setup": [],
+      "steps": [
+        "open gimp",
+        "create a new canvas and draw a rectangle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "GIMP"
+        }
+      ]
+    }
+  ]
+}

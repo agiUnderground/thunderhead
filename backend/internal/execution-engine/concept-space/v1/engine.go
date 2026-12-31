@@ -3169,6 +3169,17 @@ func (r *Runner) visibleTargetPoint(obs *Observation, inst, sub, acted *Instance
 	if wid := x11WindowIDOf(inst); wid != 0 {
 		owner = lm.FindWindow(wid)
 	}
+	// The layer the target's own evidence was read in: the window that holds
+	// the piece (the browser's window for its address bar). A pixel layer
+	// inferred inside the page (a shape the probers took for a window) lies
+	// under the real window and must not own the browser's own chrome.
+	if owner == nil && inst.Anchor != nil {
+		if id := inst.Anchor.DetailString("layerId"); id != "" {
+			if l := lm.ByID[id]; l != nil && !l.Inferred {
+				owner = l
+			}
+		}
+	}
 	if owner == nil {
 		owner = lm.OwnerForConcept(inst.Rect, inst.ConceptID)
 	}
