@@ -165,6 +165,13 @@ const revisionRestoreLimit = 2000
 // NewSpace creates a space over a store, seeds the graph and loads
 // everything learned for the environment.
 func NewSpace(store Store, env string, cfg Config) (*Space, error) {
+	return newSpace(store, env, cfg, true)
+}
+
+// newSpace is NewSpace with the catalog write optional: tests open a fresh
+// in-memory store per test and never read the seeded catalog back, so
+// skipping the write saves the dominant cost of opening a space.
+func newSpace(store Store, env string, cfg Config, persistCatalog bool) (*Space, error) {
 	if cfg.MaxAnchors <= 0 {
 		cfg.MaxAnchors = 8
 	}
@@ -203,8 +210,10 @@ func NewSpace(store Store, env string, cfg Config) (*Space, error) {
 	}
 	s.memory.SetRevisionLog(s.revisions)
 	registerProbers(s)
-	if err := store.SaveCatalog(s.graph); err != nil {
-		return nil, fmt.Errorf("seed concept space: %w", err)
+	if persistCatalog {
+		if err := store.SaveCatalog(s.graph); err != nil {
+			return nil, fmt.Errorf("seed concept space: %w", err)
+		}
 	}
 	// What the user asked to keep (goals, preferences, constraints,
 	// remembered facts) is user-level, not per environment: it comes back

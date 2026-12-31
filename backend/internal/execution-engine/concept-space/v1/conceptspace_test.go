@@ -15,10 +15,25 @@ import (
 	executionengine "thunderhead/internal/execution-engine"
 )
 
+// openTestSpace opens an in-memory space without writing the seeded catalog
+// to the throwaway database (tests never read it back: the graph is in memory).
+func openTestSpace(env string) (*Space, error) {
+	store, err := OpenSQLiteStore(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	s, err := newSpace(store, env, DefaultConfig(), false)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
 // newTestSpace builds an in-memory space.
 func newTestSpace(t *testing.T) *Space {
 	t.Helper()
-	s, err := Open(":memory:", "1920x1080")
+	s, err := openTestSpace("1920x1080")
 	if err != nil {
 		t.Fatalf("open space: %v", err)
 	}

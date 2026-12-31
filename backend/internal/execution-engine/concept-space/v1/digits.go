@@ -54,7 +54,7 @@ func classifyByMaskFull(g *glyph, signsExpected bool) (r rune, conf float64, sec
 	if maskErr != nil || g == nil || len(g.bmp) == 0 {
 		return 0, 0, 0, 0, nil
 	}
-	r, conf, second, dist, _, probs, ok := classifyRefSet(g, maskRefs, maskRefsByH, false)
+	r, conf, second, dist, _, probs, ok := classifyRefSet(g, maskRefs, maskRefsByH, false, 1)
 	if !ok {
 		// Signs like a 2 px dash or a dot have no matching reference at every
 		// size; their strokes still describe them.
@@ -155,7 +155,7 @@ func classifyByLetters(g *glyph) (r rune, conf float64, second rune, dist float6
 	if raw.H() <= 3 || (raw.H() <= 5 && raw.W() >= raw.H()) {
 		useSize = false
 	}
-	r, conf, second, dist, tight, probs, ok := classifyRefSet(g, letterRefs, letterRefsByH, useSize)
+	r, conf, second, dist, tight, probs, ok := classifyRefSet(g, letterRefs, letterRefsByH, useSize, 2)
 	if !ok {
 		return 0, 0, 0, 0, nil
 	}
@@ -191,7 +191,7 @@ func classifyKeyGlyph(g *glyph) (r rune, conf float64, second rune, dist float64
 	if raw.H() <= 3 || (raw.H() <= 5 && raw.W() >= raw.H()) {
 		useSize = false
 	}
-	r, conf, second, dist, tight, probs, ok := classifyRefSet(g, keyRefs, keyRefsByH, useSize)
+	r, conf, second, dist, tight, probs, ok := classifyRefSet(g, keyRefs, keyRefsByH, useSize, 3)
 	if !ok {
 		return 0, 0, 0, 0, nil
 	}

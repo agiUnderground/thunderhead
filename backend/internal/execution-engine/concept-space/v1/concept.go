@@ -289,6 +289,7 @@ type Graph struct {
 	concepts map[string]*Concept
 	order    []string
 	edges    []*Edge
+	edgeSet  map[string]*Edge // by id: duplicate edges are found without scanning the list
 	out      map[string][]*Edge
 	in       map[string][]*Edge
 	de       atomic.Value // the desktop environment last seen on screen ("kde", "xfce")
@@ -298,6 +299,7 @@ type Graph struct {
 func NewGraph() *Graph {
 	return &Graph{
 		concepts: make(map[string]*Concept),
+		edgeSet:  make(map[string]*Edge),
 		out:      make(map[string][]*Edge),
 		in:       make(map[string][]*Edge),
 	}
@@ -355,12 +357,17 @@ func (g *Graph) AddEdge(from, to, relation string, p float64, meta map[string]an
 			e.Optional = v
 		}
 	}
-	for _, x := range g.edges {
-		if x.ID == e.ID {
-			return x
+	if g.edgeSet == nil {
+		g.edgeSet = make(map[string]*Edge, len(g.edges)+16)
+		for _, x := range g.edges {
+			g.edgeSet[x.ID] = x
 		}
 	}
+	if x, ok := g.edgeSet[e.ID]; ok {
+		return x
+	}
 	g.edges = append(g.edges, e)
+	g.edgeSet[e.ID] = e
 	g.out[from] = append(g.out[from], e)
 	g.in[to] = append(g.in[to], e)
 	return e
@@ -375,6 +382,8 @@ func (g *Graph) RemoveEdge(from, to, relation string) {
 	for _, e := range g.edges {
 		if keep(e) {
 			filtered = append(filtered, e)
+		} else if g.edgeSet != nil {
+			delete(g.edgeSet, e.ID)
 		}
 	}
 	g.edges = filtered
@@ -412,6 +421,9 @@ func (g *Graph) removeEdgeByID(id string) bool {
 		return false
 	}
 	keep := func(e *Edge) bool { return e.ID != id }
+	if g.edgeSet != nil {
+		delete(g.edgeSet, id)
+	}
 	filtered := g.edges[:0]
 	for _, e := range g.edges {
 		if keep(e) {
@@ -466,6 +478,10 @@ func (g *Graph) Edges() []*Edge { return g.edges }
 
 // EdgeByID returns an edge by id.
 func (g *Graph) EdgeByID(id string) (*Edge, bool) {
+	if g.edgeSet != nil {
+		e, ok := g.edgeSet[id]
+		return e, ok
+	}
 	for _, e := range g.edges {
 		if e.ID == id {
 			return e, true
