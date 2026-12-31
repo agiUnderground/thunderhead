@@ -3944,6 +3944,11 @@ func (panelClockProber) Needs() []string { return []string{"desktop.panel"} }
 // clockTimeIn reports whether a text reads a clock time ("16:09", "4:09 pm").
 func clockTimeIn(text string) bool {
 	t := strings.TrimSpace(text)
+	// A zero is read as two strokes "()" now and then ("2():36" on the
+	// panel, a bold 0 on a display): a misread zero is still a zero in a
+	// time.
+	t = strings.ReplaceAll(t, "()", "0")
+	t = strings.NewReplacer("O", "0", "o", "0").Replace(t)
 	for i := 0; i+2 < len(t); i++ {
 		if t[i] != ':' && t[i] != '.' {
 			continue

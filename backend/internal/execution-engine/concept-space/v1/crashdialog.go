@@ -262,7 +262,7 @@ func (r *Runner) dismissCrashReporter(ctx context.Context, cd crashReporter) boo
 		return obs != nil && x11WindowInObs(obs, cd.win.ID) == nil
 	}
 	waitGone := func(d time.Duration) bool {
-		deadline := time.Now().Add(d)
+		deadline := scaledDeadline(d)
 		for time.Now().Before(deadline) {
 			if ctx.Err() != nil {
 				return false

@@ -18,8 +18,9 @@
 #                 ~1 GB, so workers are cut when other work fills the box —
 #                 the kernel's OOM killer otherwise takes a batch mid-run)
 #   BATCHES_PER_WORKER target batches per worker: larger = fewer process
-#                 startups (each pays the one-time glyph reference bank) at the
-#                 cost of a coarser tail; default 4
+#                 startups (each pays the one-time glyph reference bank and
+#                 fills the phase-reference cache on its first tests) at the
+#                 cost of a coarser tail; default 2
 #   RUN           only tests matching this regex (go test -run syntax)
 #   TIMEOUT       per-batch timeout (default 30m)
 set -euo pipefail
@@ -58,7 +59,7 @@ if [ -z "${SHARDS:-}" ] && [ -r /proc/meminfo ]; then
   fi
 fi
 echo "test.sh: ${WORKERS} worker(s) (SHARDS=${SHARDS:-default}, $(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0) MB available)"
-BATCHES_PER_WORKER="${BATCHES_PER_WORKER:-4}"
+BATCHES_PER_WORKER="${BATCHES_PER_WORKER:-2}"
 TMP="$(mktemp -d /tmp/th-test-XXXXXX)"
 TEST_BIN="$TMP/pkg.test"
 go test -c -o "$TEST_BIN" "$PKG"

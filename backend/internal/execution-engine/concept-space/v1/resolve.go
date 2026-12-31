@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"thunderhead/internal/llm"
 )
@@ -295,8 +296,45 @@ func init() {
 	}
 }
 
-// Tokenize splits a request into lower-case words without stop words.
+// Tokenize splits a request into lower-case words without stop words. It is
+// a pure function of its text, and the same aliases and requests are
+// tokenized again for every label a screen shows (matchNames walks every
+// concept's aliases for every line it reads), so the result is memoized.
 func Tokenize(text string) []string {
+	tokenizeMemo.mu.Lock()
+	out, ok := tokenizeMemo.m[text]
+	tokenizeMemo.mu.Unlock()
+	if !ok {
+		out = tokenizeUncached(text)
+		if out == nil {
+			out = []string{}
+		}
+		tokenizeMemo.mu.Lock()
+		if tokenizeMemo.m == nil || len(tokenizeMemo.m) >= tokenizeMemoLimit {
+			tokenizeMemo.m = make(map[string][]string, 256)
+		}
+		tokenizeMemo.m[text] = out
+		tokenizeMemo.mu.Unlock()
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	// A fresh slice every call: the resolver lemmatizes the words in place
+	// (tokens[i] = lemmatize(...)), so the memoized words must never be
+	// handed out mutably.
+	cp := make([]string, len(out))
+	copy(cp, out)
+	return cp
+}
+
+const tokenizeMemoLimit = 8192
+
+var tokenizeMemo struct {
+	mu sync.Mutex
+	m  map[string][]string
+}
+
+func tokenizeUncached(text string) []string {
 	var words []string
 	for _, w := range wordSplit.FindAllString(normalizeMeasures(strings.ToLower(text)), -1) {
 		words = append(words, w)
@@ -721,6 +759,15 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// A file name written out ("notes.txt", "hello.sh") is a file on disk,
 	// not the concepts its words spell ("notes" is not the Notes app).
 	matchText = maskFileNames(g, matchText)
+	// A website address in a request about a tab ("switch to the tab with
+	// python.org", "close the tab with kernel.org", "right click on the tab
+	// with example.com") names that tab, not the site: the address is hidden
+	// from alias matching ("python" in python.org is not the Python app,
+	// "kernel" not the kernel) and read as the tab's selector from the
+	// request's own text (browserTabRequest).
+	if _, _, ok := siteDomainIn(text); ok && tabDomainRequest(text) {
+		matchText = reSiteDomain.ReplaceAllString(matchText, " ")
+	}
 	tokens := Tokenize(matchText)
 	if len(tokens) == 0 {
 		tokens = Tokenize(text)
@@ -757,8 +804,14 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// "open example.com", "download from kernel.org"): the words its address
 	// is made of are not other concepts ("kernel" in "kernel.org" is not the
 	// Linux kernel), so the domain is read before any alias is matched.
-	if domain, url, ok := siteDomainIn(text); ok {
+	if domain, url, ok := siteDomainIn(text); ok && !tabDomainRequest(text) {
 		if res := siteResolution(g, text, domain, url, tokens, rc); res != nil {
+			// "show the python.org tab" names a tab of the strip, not a page
+			// to open (browserTabRequest); other site requests stay as they
+			// are.
+			if fixed := browserTabRequest(g, res, text, rc); fixed != nil {
+				return withSemantics(g, text, fixed)
+			}
 			return res
 		}
 	}
@@ -1009,6 +1062,7 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		for i := range matches {
 			matches[i].route = routeScore(g, matches[i].c, ctxTokens, rc)
 		}
+		pressLike := actionID == "act.press" || actionID == "act.click" || actionID == "act.key" || actionID == "act.double-click"
 		sort.SliceStable(matches, func(i, j int) bool {
 			if len(matches[i].phrase) != len(matches[j].phrase) {
 				return len(matches[i].phrase) > len(matches[j].phrase)
@@ -1026,6 +1080,21 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			// ("the window ... of the screen"); concrete UI objects always
 			// outrank generic backdrop words ("screen", "display", "desktop");
 			// then the later one is the thing itself, the earlier one its modifier.
+			// "press percent", "click the sign": a key the pixels can find
+			// beats a notion sharing its name ("proportion", "percentage").
+			// A number written right after a thing the request names
+			// ("workspace 1", "tab 2") is that thing's own number, not a key:
+			// "click workspace 1 on the panel" clicks the workspace.
+			if pressLike && isPressKey(g, matches[i].c) != isPressKey(g, matches[j].c) {
+				keyM, otherM := &matches[i], &matches[j]
+				if !isPressKey(g, keyM.c) {
+					keyM, otherM = otherM, keyM
+				}
+				ownsNumber := len(keyM.phrase) == 1 && allDigits(keyM.phrase[0]) && otherM.at+len(otherM.phrase) == keyM.at
+				if !ownsNumber {
+					return keyM == &matches[i]
+				}
+			}
 			if matches[i].c.Taskable != matches[j].c.Taskable {
 				return matches[i].c.Taskable
 			}
@@ -1239,6 +1308,50 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 
 	params := map[string]any{}
+	// "<action> the <key> button on the <program>" ("click the 4 button
+	// on the calculator", "press the sqrt button on the calculator"): the
+	// key is what is acted on and the program is where it is — the
+	// program's name at the end of the request must not take it (nor the
+	// generic "button"). Only a key named as a key ("the 4 button", "the
+	// sqrt key") counts: a count ("open two instances of calc") is not
+	// the 2 key, and nothing is opened by a key.
+	if actionID != "" && actionID != "act.open" && target != nil && (g.IsA(target.ID, "program") || target.ID == "desktop.button" || target.ID == "desktop.press-button") {
+		genericAt := -1
+		if target.ID == "desktop.button" || target.ID == "desktop.press-button" {
+			genericAt = objectAt
+		}
+		isKeyWord := func(i int) bool {
+			return i < len(tokens) && (tokens[i] == "button" || tokens[i] == "key" || tokens[i] == "keys")
+		}
+		var key, prog *match
+		for i := range matches {
+			m := &matches[i]
+			if m.c.ID == "desktop.button" || m.c.ID == "desktop.press-button" || m.at == genericAt {
+				continue
+			}
+			if isPressKey(g, m.c) {
+				if isKeyWord(m.at+len(m.phrase)) && (key == nil || m.at > key.at) {
+					key = m
+				}
+			} else if prog == nil && g.IsA(m.c.ID, "program") {
+				prog = m
+			}
+		}
+		if key != nil {
+			if prog == nil && g.IsA(target.ID, "program") {
+				prog = &match{c: target, at: objectAt, phrase: objectPhrase}
+			}
+			if prog != nil {
+				params["in"] = prog.c.ID
+			}
+			var pc *Concept
+			if prog != nil {
+				pc = prog.c
+			}
+			reasonOverride = fmt.Sprintf("the %s of the %s (named on it)", key.c.Name, progName(pc))
+			target, objectPhrase, objectAt = key.c, key.phrase, key.at
+		}
+	}
 	if tabCount > 0 {
 		params["count"] = tabCount
 	}
@@ -1538,7 +1651,10 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// on screen while a browser shows a page is words on the page, not the
 	// program: the page is what the person is looking at.
 	programOffScreen := target != nil && g.IsA(target.ID, "program") && (rc.OnScreen == nil || !rc.OnScreen(target.ID))
-	if (actionID == "act.click" || actionID == "act.double-click") && browserContextOnScreen(g, rc) &&
+	// A request that says "tab" means the browser's tab strip, not the page:
+	// "click on the tab with wikipedia" is the strip's tab (browserTabRequest
+	// keeps the selector), never a "Wikipedia" link of the page.
+	if (actionID == "act.click" || actionID == "act.double-click") && browserContextOnScreen(g, rc) && !containsAnyToken(tokens, "tab", "tabs") &&
 		(target == nil || pageChromeTarget(g, target.ID) || pageContentTarget(g, target.ID) || programOffScreen) {
 		if linkC, ok := g.Get("web.page.link"); ok {
 			var sel []string
@@ -1753,10 +1869,34 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if fixed := browserTabAction(g, res, text, rc); fixed != nil {
 		res = fixed
 	}
+	if fixed := workspaceDestinationAction(g, res, text); fixed != nil {
+		return withSemantics(g, text, fixed)
+	}
+	if fixed := browserTabRequest(g, res, text, rc); fixed != nil {
+		return withSemantics(g, text, fixed)
+	}
 	if fixed := geometryAction(g, res, text); fixed != nil {
 		return withSemantics(g, text, fixed)
 	}
 	return withSemantics(g, text, res)
+}
+
+// progName is the program's name for a reason, or "the program" when none.
+func progName(c *Concept) string {
+	if c != nil && c.Name != "" {
+		return c.Name
+	}
+	return "the program"
+}
+
+// isPressKey reports whether a concept is a key or button the pixels find on
+// screen (a calculator's key, a dialog's button) — the thing "press" or
+// "click" acts on when a notion shares its name.
+func isPressKey(g *Graph, c *Concept) bool {
+	if c == nil || g == nil {
+		return false
+	}
+	return c.ID == "desktop.button" || c.ID == "desktop.press-button" || g.IsA(c.ID, "desktop.press-button") || g.IsA(c.ID, "desktop.button")
 }
 
 // pageOrdinalAction routes "open the first result", "click the second
@@ -2015,6 +2155,58 @@ func randomColorRequested(tokens []string, g *Graph, target *Concept) bool {
 		}
 	}
 	return false
+}
+
+// reWorkspaceDest names a virtual desktop as a destination: "to workspace
+// 2", "to the next workspace", "to another desktop".
+var reWorkspaceDest = regexp.MustCompile(`(?i)\b(?:to|onto|into|on|towards)\s+(?:the\s+|a\s+|an\s+|another\s+|next\s+|previous\s+|other\s+|second\s+|third\s+|fourth\s+)?(?:virtual\s+)?(?:workspace|desktop)\b`)
+
+// workspaceDestinationAction routes "move the file manager to workspace 2",
+// "send the calculator to the next workspace" to switching workspaces with
+// the named window moving along: the destination is a virtual desktop, not
+// a spot on screen (nor a folder for the file manager's move). The window
+// manager moves the window and shows that workspace (switchWorkspace).
+func workspaceDestinationAction(g *Graph, res *Resolution, text string) *Resolution {
+	if res == nil || res.Question != nil {
+		return nil
+	}
+	t := strings.ToLower(strings.TrimSpace(text))
+	if !reWorkspaceDest.MatchString(t) || (!strings.Contains(t, "workspace") && !strings.Contains(t, "desktop")) {
+		return nil
+	}
+	moving := false
+	for _, w := range []string{"move", "send", "put", "take", "bring", "shift"} {
+		if strings.Contains(" "+t+" ", " "+w+" ") {
+			moving = true
+			break
+		}
+	}
+	if !moving {
+		return nil
+	}
+	switch res.ActionID {
+	case "", "act.move", "act.send", "act.drag", "act.move-to-workspace", "act.switch-workspace":
+	default:
+		return nil
+	}
+	id := res.ActOn
+	if id == "" {
+		id = res.ConceptID
+	}
+	if id == "" || id == "workspace" || id == "desktop" || id == "display" || id == "background" {
+		return nil
+	}
+	// Only a window moves to a workspace: a program (its window) or the
+	// window itself, never a folder or a file.
+	if !(id == CWindow || id == "desktop.window" || g.IsA(id, "program")) {
+		return nil
+	}
+	if a, ok := g.Get("act.switch-workspace"); ok {
+		res.ActionID, res.ActionName = a.ID, a.Name
+	}
+	res.Confidence = max(res.Confidence, 0.85)
+	res.Reason += "; the window is moved to that workspace by the window manager"
+	return res
 }
 
 // workspaceAction reads "switch/go/change/select … workspace" as switching
@@ -3138,6 +3330,12 @@ func siteDomainIn(text string) (domain, url string, ok bool) {
 // about a link on that page, not about the word elsewhere in the world.
 func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolution {
 	if len(tokens) == 0 {
+		return nil
+	}
+	// A request about a tab of the browser's strip ("right click on the tab
+	// with wikipedia", "close the tab with kernel") names the strip, not an
+	// element inside the page, even when the page has a link with that word.
+	if containsAnyToken(tokens, "tab", "tabs") {
 		return nil
 	}
 	actionID := ""

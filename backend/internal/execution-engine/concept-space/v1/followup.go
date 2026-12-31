@@ -14,6 +14,8 @@ var pronounRe = regexp.MustCompile(`(?i)\b(it|them|that|this|one|him|her|same on
 
 // previousSubject resolves the thing the previous request was about: the
 // last clause's concept (and where it was), or "" when that named nothing.
+var reFollowupAgain = regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`)
+
 func previousSubject(g *Graph, previous string) (concept, where string) {
 	previous = strings.TrimSpace(previous)
 	if previous == "" {
@@ -68,7 +70,16 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	// "again", "do it again", "repeat that": the previous step once more.
-	if regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`).MatchString(strings.NewReplacer("please", "", "now", "").Replace(lower)) {
+	clean := strings.TrimSpace(strings.NewReplacer("please", "", "now", "").Replace(lower))
+	if reFollowupAgain.MatchString(clean) {
+		clauses := Clauses(strings.TrimSpace(previous))
+		return clauses[len(clauses)-1], true
+	}
+	// "click it again", "press that again": the same click once more — the
+	// thing clicked is the whole previous step (the calculator's button on
+	// the panel, a link, an icon), not the generic word "button" its
+	// resolution happened to name.
+	if regexp.MustCompile(`^(click|press|tap|push|hit|double-click|right-click)\s+(it|that|this|the same thing)\s+again$`).MatchString(clean) {
 		clauses := Clauses(strings.TrimSpace(previous))
 		return clauses[len(clauses)-1], true
 	}
@@ -80,7 +91,7 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		}
 	}
 	own := ResolveLocal(g, request)
-	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
+	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" && !followupOverridesOwn(g, request, own) {
 		return request, false // it names its own subject
 	}
 	// A click that names what to click on ("click on About", "press Submit"):
@@ -140,6 +151,60 @@ func requestNamesOwnFile(request string) bool {
 		}
 		if reOwnFileName.MatchString(w) {
 			return true
+		}
+	}
+	return false
+}
+
+// followupOverridesOwn reports whether a request that names a thing of its
+// own is still about the previous request's subject: a pronoun ("tile it to
+// the right", "make it take the right half", "move it back to workspace 1")
+// names the subject, so another concept the words happen to resolve to — the
+// generic window, the workspace destination, or a homonym the request never
+// writes ("make" resolving to Linux, "snap" to the snap tool) — is not a
+// subject of its own. A request that writes its own thing instead
+// ("maximize firefox", "add 6 to it") is left alone.
+func followupOverridesOwn(g *Graph, request string, own *Resolution) bool {
+	if own == nil || !pronounRe.MatchString(request) {
+		return false
+	}
+	if !requestNamesOwnSubject(g, request, own) {
+		return true
+	}
+	switch own.ActionID {
+	case "act.tile", "act.maximize", "act.restore", "act.minimize", "act.move", "act.drag", "act.center",
+		"act.resize", "act.cover", "act.switch-workspace", "act.move-to-workspace":
+		// A placement or state change: the pronoun is the window/thing that
+		// is placed ("snap it to the left" → the terminal, not the snap tool).
+		return true
+	}
+	return false
+}
+
+// requestNamesOwnSubject reports whether the thing a resolution names is
+// written in the request itself (its name or an alias), rather than a
+// generic window/workspace the words name only as a destination.
+func requestNamesOwnSubject(g *Graph, request string, own *Resolution) bool {
+	if own == nil {
+		return false
+	}
+	switch own.ConceptID {
+	case "display", "desktop", "workspace", CWindow, "background":
+		return false
+	}
+	low := strings.ToLower(request)
+	has := func(s string) bool {
+		s = strings.ToLower(strings.TrimSpace(s))
+		return s != "" && strings.Contains(low, s)
+	}
+	if has(own.ConceptName) {
+		return true
+	}
+	if c, ok := g.Get(own.ConceptID); ok {
+		for _, a := range append([]string{c.Name}, c.Aliases...) {
+			if has(a) {
+				return true
+			}
 		}
 	}
 	return false
@@ -246,7 +311,7 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 		return request, false
 	}
 	own := ResolveLocal(g, request)
-	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
+	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" && !followupOverridesOwn(g, request, own) {
 		return request, false // it names its own subject
 	}
 	// A click that names what to click on ("click on About", "press Submit"):
@@ -289,18 +354,61 @@ var (
 	reCalcMul  = regexp.MustCompile(`(?i)\b(multiply|multiplied|times)\b`)
 	reCalcDiv  = regexp.MustCompile(`(?i)\b(divide|divided|over)\b`)
 	reCalcLast = regexp.MustCompile(`(?i)\b(clear|reset|all clear)\b`)
+	// A calculation continued with the operation alone ("divide by 4",
+	// "multiply by 3", "add 6", "subtract 1", "times 3", "minus 5"): the
+	// number the calculator shows is what it is done to — a person saying
+	// just that means the result before.
+	reCalcBareOp = regexp.MustCompile(`(?i)^(?:please\s+)?(?:(?:then|and|now)\s+)?(divided?|multiply|multiplied|times|add|plus|subtract|minus|take away|less|over)\s*(?:by|to|from|than)?\s*(-?\d+(?:\.\d+)?)\s*[?.!]*$`)
 )
+
+// calcBareOperation reads a request that is only an operation and a number
+// ("divide by 4", "multiply by 3", "add 6", "subtract 1") into the operator
+// and the number; ok is false for anything else.
+func calcBareOperation(request string) (byte, string, bool) {
+	m := reCalcBareOp.FindStringSubmatch(strings.TrimSpace(request))
+	if m == nil {
+		return 0, "", false
+	}
+	var op byte
+	switch strings.ToLower(m[1]) {
+	case "divide", "divided", "over":
+		op = '/'
+	case "multiply", "multiplied", "times":
+		op = '*'
+	case "add", "plus":
+		op = '+'
+	default:
+		op = '-'
+	}
+	return op, m[2], true
+}
 
 // calcFollowup reads a calculation that continues from the result of the one
 // before ("then add 6 to the result", "multiply the result by 2") into the
 // calculation itself ("compute 12 + 6"): the last value the calculator showed
-// is the starting number.
+// is the starting number. A request that is only an operation and a number
+// ("divide by 4") continues the same way.
 func calcFollowup(mem *ConceptMemory, request string) (string, bool) {
 	if mem == nil {
 		return "", false
 	}
 	low := strings.ToLower(strings.TrimSpace(request))
-	if low == "" || reCalcLast.MatchString(low) || !reCalcRef.MatchString(low) {
+	if low == "" || reCalcLast.MatchString(low) {
+		return "", false
+	}
+	if op, num, ok := calcBareOperation(low); ok {
+		f, ok := mem.GetFact("last.calc")
+		if !ok {
+			return "", false
+		}
+		last, _ := f.Value.(string)
+		last = strings.TrimSpace(last)
+		if last == "" || !isNumericReading(last) {
+			return "", false
+		}
+		return fmt.Sprintf("compute %s %c %s", last, op, num), true
+	}
+	if !reCalcRef.MatchString(low) {
 		return "", false
 	}
 	op := ""

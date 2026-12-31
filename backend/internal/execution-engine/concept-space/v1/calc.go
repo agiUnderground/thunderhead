@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,14 +22,29 @@ var (
 	calcNum     = `(\d+(?:\.\d+)?)`
 	calcOpWord  = `(?:\+|plus|plus sign|-|minus|−|\*|x|×|times|multiplied by|/|÷|over|divided by)`
 	calcExprRe  = regexp.MustCompile(`(?i)^` + calcNum + `(?:\s*` + calcOpWord + `\s*` + calcNum + `)+\s*(?:=|\?)?$`)
-	calcLeadRe  = regexp.MustCompile(`(?i)^(?:please\s+)?(?:calculate|compute|evaluate|eval|work out|calc|what is|what's|what does|do|type|enter|press)\s+`)
-	calcHowMuch = regexp.MustCompile(`(?i)^how\s+much\s*(?:(?:is|does|would|will|are|do)\s+)?`)
+	calcBareNum = regexp.MustCompile(`(?i)^-?\s*` + calcNum + `\s*(?:=|\?)?$`)
+	// A number signed at the start or after an operation ("-5 + 3",
+	// "3 * -2"): the minus is part of the number, not a subtraction.
+	calcSignedExprRe = regexp.MustCompile(`(?i)^-?\s*` + calcNum + `(?:\s*` + calcOpWord + `\s*-?\s*` + calcNum + `)+\s*(?:=|\?)?$`)
+	calcLeadRe       = regexp.MustCompile(`(?i)^(?:please\s+)?(?:calculate|compute|evaluate|eval|work out|calc|what is|what's|what does|do|type|enter|press)\s+`)
+	calcHowMuch      = regexp.MustCompile(`(?i)^how\s+much\s*(?:(?:is|does|would|will|are|do)\s+)?`)
+	// The leads that mean "work this out" — a bare number after them is
+	// entered on the calculator ("calculate 100"); after the leads that name
+	// the keys ("press 77832 on the calculator", "type 12 on the calc") a
+	// bare number is pressed, not calculated.
+	calcKeyLeadRe = regexp.MustCompile(`(?i)^(?:please\s+)?(?:type|enter|press|tap|hit|key in)\s+`)
+	// A share of a number ("15 percent of 200", "15% of 200"): so much of a
+	// hundred of it. Adding or taking a percentage ("200 plus 15 percent",
+	// "200 - 15%") is that share of the first number added or taken.
+	calcPercentOfRe = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(?:%|percent|per cent|percentage)\s+of\s+(\d+(?:\.\d+)?)$`)
+	calcPercentOpRe = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(\+|plus|-|minus|−)\s*(\d+(?:\.\d+)?)\s*(?:%|percent|per cent|percentage)$`)
+	calcPercentBare = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(?:%|percent|per cent|percentage)$`)
 	// A comparison of the results of the calculations before it.
 	compareRe = regexp.MustCompile(`(?i)\b(?:compare|comparison|which (?:one |number |result )?(?:is )?(?:bigger|larger|greater|smaller|less|biggest|largest|greatest|smallest|higher|lower)|what is (?:bigger|larger|greater|smaller|less|the biggest|the largest)|the (?:biggest|largest|greatest|smallest) (?:one|number|result))\b`)
 	// Where the keys are pressed ("press 12 + 34 on the calculator", "press
 	// 77832 on the calculator"): the calculator is named after the keys, not
 	// as the object of the request.
-	calcOnCalcRe = regexp.MustCompile(`(?i)\s+(?:on|in|into)\s+(?:the\s+)?(?:calculator|calc|keypad|number pad)\s*[?.!]?\s*$`)
+	calcOnCalcRe = regexp.MustCompile(`(?i)\s+(?:(?:on|in|into)\s+)?(?:the\s+)?(?:calculator|calc|keypad|number pad)\s*[?.!]?\s*$`)
 	// A number pressed on the calculator's keys ("press 77832 on the
 	// calculator", "type 123 on the calc"): a number is one or more digits,
 	// pressed in order — each digit its own key.
@@ -39,24 +55,65 @@ var (
 // "what is 12 / 3", "calc how much 5 * 5", "how much is 5 times 5") into its
 // symbols ("5+5"); ok is false for anything else ("open 3 calculators" has
 // numbers but no operation).
+var reCalcSpaces = regexp.MustCompile(`(?i)\s+`)
+
+var (
+	reCalcDividedBy   = regexp.MustCompile(`\bdivided\s+by\b`)
+	reCalcMultipliedBy = regexp.MustCompile(`\bmultiplied\s+by\b`)
+	reCalcSmaller     = regexp.MustCompile(`(?i)smaller|less|lowest|smallest`)
+)
+
+
+
 func calcExpr(clause string) (string, bool) {
 	t := strings.TrimSpace(clause)
+	bareNumber := false
+	if calcKeyLeadRe.MatchString(t) {
+		// "press 100 on the calculator": the keys are pressed, nothing is
+		// worked out (a bare number is not a calculation after these leads).
+		if stripped := strings.TrimSpace(calcKeyLeadRe.ReplaceAllString(t, "")); stripped != "" && calcBareNum.MatchString(strings.TrimSpace(calcOnCalcRe.ReplaceAllString(stripped, ""))) {
+			return "", false
+		}
+	}
 	t = strings.TrimSpace(calcLeadRe.ReplaceAllString(t, ""))
 	if m := calcHowMuch.FindStringIndex(t); m != nil {
 		t = strings.TrimSpace(t[m[1]:])
 	}
 	// "press 12 + 34 on the calculator": the keys are pressed on the
-	// calculator, which is where, not part of the expression.
+	// calculator, which is where, not part of the expression. The calculator
+	// may also follow without "on" ("calculate 100 calculator": a follow-up
+	// completed with the previous subject).
 	t = strings.TrimSpace(calcOnCalcRe.ReplaceAllString(t, ""))
+	if m := calcPercentOfRe.FindStringSubmatch(t); m != nil {
+		t = m[1] + "/100*" + m[2]
+	} else if m := calcPercentOpRe.FindStringSubmatch(t); m != nil {
+		op := m[2]
+		if strings.EqualFold(op, "plus") {
+			op = "+"
+		} else if op == "−" || strings.EqualFold(op, "minus") {
+			op = "-"
+		}
+		t = m[1] + op + m[1] + "*" + m[3] + "/100"
+	} else if m := calcPercentBare.FindStringSubmatch(t); m != nil {
+		t = m[1] + "/100"
+	}
+	// A bare number after a lead that means working it out ("calculate
+	// 100", "what is 7", "compute 42"): entered on the calculator, = pressed,
+	// the number read back — the calculator shows it, as asked.
+	if calcBareNum.MatchString(t) && !calcKeyLeadRe.MatchString(clause) {
+		bareNumber = true
+	}
 	if !calcExprRe.MatchString(t) {
-		return "", false
+		if !bareNumber && !calcSignedExprRe.MatchString(t) {
+			return "", false
+		}
 	}
 	t = strings.TrimRight(strings.TrimSpace(t), "=?")
-	t = regexp.MustCompile(`(?i)\s+`).ReplaceAllString(t, " ")
+	t = reCalcSpaces.ReplaceAllString(t, " ")
 	// Two-word operators are one symbol ("divided by", "multiplied by").
 	low := strings.ToLower(t)
-	low = regexp.MustCompile(`\bdivided\s+by\b`).ReplaceAllString(low, "/")
-	low = regexp.MustCompile(`\bmultiplied\s+by\b`).ReplaceAllString(low, "*")
+	low = reCalcDividedBy.ReplaceAllString(low, "/")
+	low = reCalcMultipliedBy.ReplaceAllString(low, "*")
 	words := strings.Fields(low)
 	var out []string
 	for _, w := range words {
@@ -75,7 +132,12 @@ func calcExpr(clause string) (string, bool) {
 			out = append(out, w)
 		}
 	}
-	return strings.Join(out, ""), true
+	expr := strings.Join(out, "")
+	// The value must mean something: "-5 + 3" does, "5 + -" does not.
+	if _, ok := calcValue(expr); !ok {
+		return "", false
+	}
+	return expr, true
 }
 
 // calcValue evaluates an expression of numbers and + - * / left to right.
@@ -91,6 +153,32 @@ func calcValue(expr string) (float64, bool) {
 		if strings.ContainsRune("+-*/", rune(c)) && !(i == 0) && len(vals) > 0 && !(len(ops) > 0 && len(vals) == len(ops)) {
 			ops = append(ops, c)
 			i++
+			continue
+		}
+		// A sign that is not an operation ("-5 + 3", "3 * -2", "+7"): it
+		// belongs to the number that follows.
+		if (c == '-' || c == '+') && (len(vals) == 0 || len(ops) == len(vals)) {
+			neg := c == '-'
+			j := i + 1
+			for j < len(expr) && expr[j] == ' ' {
+				j++
+			}
+			k := j
+			for k < len(expr) && (expr[k] >= '0' && expr[k] <= '9' || expr[k] == '.') {
+				k++
+			}
+			if k == j {
+				return 0, false
+			}
+			v, err := strconv.ParseFloat(expr[j:k], 64)
+			if err != nil {
+				return 0, false
+			}
+			if neg {
+				v = -v
+			}
+			vals = append(vals, v)
+			i = k
 			continue
 		}
 		j := i
@@ -267,10 +355,33 @@ func almostEqual(a, b float64) bool {
 
 // calcDisplay is where the calculator's display is on a frame.
 func (r *Runner) calcDisplay(obs *Observation) Rect {
+	var cands []Rect
 	for _, e := range obs.Evidence("calc.display") {
 		if e.Conf >= 0.4 {
+			cands = append(cands, e.Rect)
+		}
+	}
+	// The display is where a number reads: a box the parts prober placed
+	// wrongly (on a calculator resized tall, the keys under its menu row read
+	// as "l__lll__lll") is not the display, while the letter reader's own
+	// display-area (the big digits it read) is. The box that reads a number
+	// wins; else the first box the parts prober placed.
+	reads := func(c Rect) bool {
+		t := strings.TrimSpace(readDisplay(obs, c))
+		return t != "" && isNumericReading(t)
+	}
+	for _, c := range cands {
+		if reads(c) {
+			return c
+		}
+	}
+	for _, e := range obs.Evidence("desktop.display-area") {
+		if e.Conf >= 0.4 && reads(e.Rect) {
 			return e.Rect
 		}
+	}
+	if len(cands) > 0 {
+		return cands[0]
 	}
 	for _, w := range x11WindowsOf(obs) {
 		if w.app() && r.windowNamesProgram(w, "desktop.calculator") {
@@ -312,7 +423,7 @@ func (r *Runner) findCalculator(ctx context.Context) (x11Window, error) {
 		if err := r.raw.Run(ctx, cmd); err != nil {
 			return w, fmt.Errorf("opening the calculator: %w", err)
 		}
-		deadline := time.Now().Add(6 * time.Second)
+		deadline := scaledDeadline(6 * time.Second)
 		for time.Now().Before(deadline) {
 			if w, ok = find(); ok {
 				break
@@ -438,7 +549,7 @@ func compareResults(results []calcResult, clause string) string {
 	if len(results) == 0 {
 		return ""
 	}
-	smaller := regexp.MustCompile(`(?i)smaller|less|lowest|smallest`).MatchString(clause)
+	smaller := reCalcSmaller.MatchString(clause)
 	best := results[0]
 	for _, r := range results[1:] {
 		if (smaller && r.Value < best.Value) || (!smaller && r.Value > best.Value) {
@@ -577,6 +688,11 @@ func calculatorConcept(g *Graph, id string) bool {
 	if g != nil && (g.IsA(id, "desktop.calculator") || g.IsA(id, "app.calculator")) {
 		return true
 	}
+	// A key of the calculator's pad ("<action> the <key> on the calculator"
+	// resolves to the key, the calculator being where it is).
+	if g != nil && strings.HasPrefix(id, "desktop.button-") && (g.IsA(id, "desktop.press-button") || id == "desktop.button") {
+		return true
+	}
 	return false
 }
 
@@ -596,6 +712,19 @@ func calcPressSequence(clause string) (string, bool) {
 // request is not one of those (opening it, computing an expression, clicking
 // its window).
 func (r *Runner) calculatorStep(ctx context.Context, res *Resolution, actOn string) (bool, error) {
+	if res == nil {
+		return false, nil
+	}
+	// A key that works on the number shown at once ("take the square root",
+	// "press percent", "press plus minus on the calculator", "square root of
+	// 16"): pressed on the calculator, the display read back.
+	if key := calcUnaryKeyConcept(r.s.graph, actOn, res); key != "" && !strings.HasPrefix(res.ActionID, "act.ask") {
+		switch res.ActionID {
+		case "act.close", "act.minimize", "act.maximize", "act.restore", "act.move", "act.resize", "act.tile", "act.cover":
+		default:
+			return true, r.pressCalcKey(ctx, res, key)
+		}
+	}
 	if res == nil || (!calculatorConcept(r.s.graph, actOn) && !calculatorConcept(r.s.graph, res.ConceptID)) {
 		return false, nil
 	}
@@ -803,4 +932,261 @@ func (r *Runner) pressOnCalculator(ctx context.Context, res *Resolution, seq str
 	r.s.Memory().SetFact("last.calc", "desktop.calculator", display, 0.95, "action", 30*time.Minute)
 	r.subtask(2, fmt.Sprintf("Pressed %s: the display reads %s", seq, display), false, nil)
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("pressed %s on the calculator: the display reads %s", seq, display))
+}
+
+// ---- Keys that work on the number shown ------------------------------------------
+//
+// "take the square root", "press percent", "press plus minus on the
+// calculator", "square root of 16": a key that works on the number the
+// calculator shows, pressed where its pixels are (else by keyboard), the
+// display read back — against what the key means where that is known (the
+// root, the other sign, 0 after a clear), else as what the calculator shows
+// (a percent key means what its program means by it).
+
+// calcUnaryKeyConcept names the calculator key a request about a function
+// works ("fn.square-root" → the √ key), "" when the request is not about one.
+// The key itself, a kind of it, or the function it does (a function is done
+// by pressing its key: fn.square-root means desktop.button-op-sqrt).
+func calcUnaryKeyConcept(g *Graph, id string, res *Resolution) string {
+	if g == nil {
+		return ""
+	}
+	direct := map[string]string{
+		"desktop.button-op-sqrt": "desktop.button-op-sqrt", "desktop.button-op-percent": "desktop.button-op-percent",
+		"desktop.button-op-negate": "desktop.button-op-negate", "desktop.button-op-all-clear": "desktop.button-op-all-clear",
+		"desktop.button-op-clear": "desktop.button-op-clear", "desktop.button-op-backspace": "desktop.button-op-backspace",
+	}
+	viaFunction := map[string]string{
+		"fn.square-root": "desktop.button-op-sqrt", "fn.percent": "desktop.button-op-percent", "fn.negate": "desktop.button-op-negate",
+		"fn.all-clear": "desktop.button-op-all-clear", "fn.clear-entry": "desktop.button-op-clear", "fn.backspace": "desktop.button-op-backspace",
+	}
+	for _, cand := range []string{id, res.ActOn, res.ConceptID} {
+		if cand == "" {
+			continue
+		}
+		if k, ok := direct[cand]; ok {
+			return k
+		}
+		for key := range direct {
+			if cand != key && g.IsA(cand, key) {
+				return key
+			}
+		}
+		if k, ok := viaFunction[cand]; ok {
+			return k
+		}
+		// A function the graph says is done by pressing one of these keys.
+		for _, e := range g.Out(cand, RelMeans) {
+			if k, ok := direct[e.To]; ok {
+				return k
+			}
+		}
+	}
+	return ""
+}
+
+// calcKeyEffect is what pressing a key does to the number shown: the value
+// expected, or (ok false) nothing fixed — the calculator's own answer is
+// reported.
+func calcKeyEffect(key, display string, v float64) (float64, bool, string) {
+	switch key {
+	case "desktop.button-op-sqrt":
+		if v < 0 {
+			return 0, false, "a negative number has no square root"
+		}
+		return math.Sqrt(v), true, fmt.Sprintf("the square root of %s", display)
+	case "desktop.button-op-negate":
+		return -v, true, fmt.Sprintf("%s with the other sign", display)
+	case "desktop.button-op-all-clear", "desktop.button-op-clear":
+		return 0, true, "cleared"
+	case "desktop.button-op-backspace":
+		d := strings.TrimPrefix(display, "-")
+		if strings.Contains(d, ".") {
+			d = strings.TrimSuffix(d, "0")
+		}
+		if len(d) > 1 {
+			d = d[:len(d)-1]
+		} else {
+			d = "0"
+		}
+		f, err := strconv.ParseFloat(d, 64)
+		if err != nil {
+			return 0, false, ""
+		}
+		if strings.HasPrefix(display, "-") && f != 0 {
+			f = -f
+		}
+		return f, true, "the last digit deleted"
+	}
+	return 0, false, ""
+}
+
+// calcKeyOperand reads the number a request about such a key names ("square
+// root of 16", "negate 5", "what is the square root of 144?"): "" when the
+// number shown is meant.
+var calcKeyOperandRe = regexp.MustCompile(`(?i)(?:\bof\s+|\broot\s+|\bsqrt\s+|\bnegate\s+|\bsquare\s+root\s+|^)\s*(-?\d+(?:\.\d+)?)\s*[?.!]*$`)
+
+// calcUnaryKeyRequest reads a request that is only one of the calculator's
+// keys, with or without a number ("square root of 16", "sqrt 81", "press
+// percent", "negate") into the key's concept; "" for anything else. Such a
+// request has no action of its own in the graph ("square root of 16" names a
+// function and a number), so it is read here, before resolving.
+var calcUnaryKeyRequestRe = regexp.MustCompile(`(?i)^(?:please\s+)?(?:(?:calculate|compute|get|do|take|press|hit|push|what\s+is|what's|what\s+does)\s+)?(?:the\s+)?(square\s+root|sqrt|root|percent|percentage|negate|change\s+sign|plus\s+minus|\+/-|%|√)(?:\s+(?:of|key|button))?(?:\s+(-?\d+(?:\.\d+)?))?(?:\s+(?:the\s+)?(?:number|value|display|result|it|shown|on the calculator|on the calc))?\s*[?.!]*$`)
+
+func calcUnaryKeyRequest(request string) string {
+	m := calcUnaryKeyRequestRe.FindStringSubmatch(strings.TrimSpace(request))
+	if m == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.ReplaceAll(m[1], " ", " ")) {
+	case "square root", "sqrt", "root", "√":
+		return "desktop.button-op-sqrt"
+	case "percent", "percentage", "%":
+		return "desktop.button-op-percent"
+	default:
+		return "desktop.button-op-negate"
+	}
+}
+
+func calcKeyOperand(request string) string {
+	m := calcKeyOperandRe.FindStringSubmatch(strings.TrimSpace(request))
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// calcKeyByName is the keyboard's way to press a key the pixels did not find
+// on a calculator (galculator's own shortcuts; a clear is Escape everywhere).
+func calcKeyKeyboard(key, display string) string {
+	switch key {
+	case "desktop.button-op-sqrt":
+		return "r"
+	case "desktop.button-op-percent":
+		return "shift+5"
+	case "desktop.button-op-all-clear", "desktop.button-op-clear":
+		return "Escape"
+	case "desktop.button-op-backspace":
+		return "BackSpace"
+	case "desktop.button-op-negate":
+		// No key of its own: the number is entered again with the other sign
+		// (0 − n is −n).
+		if !strings.HasPrefix(display, "-") {
+			return "minus"
+		}
+	}
+	return ""
+}
+
+// pressCalcKey presses a key that works on the number shown and reads the
+// display back.
+func (r *Runner) pressCalcKey(ctx context.Context, res *Resolution, key string) error {
+	name := shortName(key)
+	if c, ok := r.s.graph.Get(key); ok && c.Name != "" {
+		name = c.Name
+	}
+	win, err := r.findCalculator(ctx)
+	if err != nil {
+		return r.fail(ctx, err.Error())
+	}
+	r.subtask(2, fmt.Sprintf("Press the %s key", name), true, nil)
+	read := func() (string, float64, bool) {
+		o := r.observe(ctx, true)
+		if o == nil {
+			return "", 0, false
+		}
+		r.ensureCalcDisplay(ctx, o)
+		d := strings.TrimSpace(readDisplay(o, r.calcDisplay(o)))
+		v, perr := strconv.ParseFloat(d, 64)
+		return d, v, perr == nil
+	}
+	// The number the request names ("square root of 16") is entered first.
+	if op := calcKeyOperand(r.deps.Request); op != "" && !calculatorDisplayOnly(key) {
+		if err := r.typeCalc(ctx, win, op); err != nil {
+			return r.fail(ctx, err.Error())
+		}
+		r.event("act", "desktop.calculator", "", fmt.Sprintf("entered %s on the keyboard for the %s key", op, name))
+	}
+	display, v, ok := read()
+	if !ok {
+		return r.fail(ctx, fmt.Sprintf("the calculator's display reads %q, not a number: the %s key has nothing to work on", display, name))
+	}
+	before := display
+	press := func(byKeys bool) {
+		o := r.observe(ctx, true)
+		if byKeys && o != nil {
+			if c := keyRect(o, key); !c.Empty() && r.deps.Actuator != nil {
+				cx, cy := c.Center()
+				r.event("act", key, "", fmt.Sprintf("press the %s key at (%d,%d)", name, cx, cy))
+				_ = r.deps.Actuator.Click(ctx, cx, cy)
+				sleepCtx(ctx, 220*time.Millisecond)
+				return
+			}
+			r.event("judge", key, "", fmt.Sprintf("the %s key is not made out on screen: pressed by keyboard", name))
+		}
+		act := r.deps.Actuator
+		if act == nil {
+			return
+		}
+		if win.ID != 0 && win.Width > 0 && win.Height > 0 {
+			_ = act.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d", win.ID))
+			_ = act.RunSync(ctx, fmt.Sprintf("xdotool mousemove %d %d", win.X+win.Width/2, win.Y+win.Height/2))
+			sleepCtx(ctx, 150*time.Millisecond)
+		}
+		if key == "desktop.button-op-negate" {
+			// Entered again with the other sign.
+			other := "-" + before
+			if strings.HasPrefix(before, "-") {
+				other = before[1:]
+			}
+			_ = r.typeCalc(ctx, win, other)
+			return
+		}
+		if k := calcKeyKeyboard(key, before); k != "" {
+			_ = act.RunSync(ctx, "xdotool key --clearmodifiers "+k)
+			sleepCtx(ctx, 250*time.Millisecond)
+		}
+	}
+	byKeys := true
+	press(byKeys)
+	display, v, ok = read()
+	want, fixed, what := calcKeyEffect(key, before, numOr(before, 0))
+	verified := ok && (!fixed || almostEqual(v, want))
+	r.event("judge", key, "", fmt.Sprintf("the %s key: the display reads %q (want %s)", name, display, formatCalc(want)))
+	if !ok {
+		// The key was not pressed where it was, or its reading is not a
+		// number: done once the other way.
+		press(false)
+		display, v, ok = read()
+		verified = ok && (!fixed || almostEqual(v, want))
+	}
+	if !verified {
+		r.event("judge", key, "", fmt.Sprintf("press %s: the display reads %q, not %s", name, display, formatCalc(want)))
+		return r.fail(ctx, fmt.Sprintf("pressed the %s key: the display reads %q, not %s", name, display, formatCalc(want)))
+	}
+	msg := fmt.Sprintf("pressed the %s key on the calculator: the display reads %s", name, display)
+	if fixed {
+		msg = fmt.Sprintf("pressed the %s key on the calculator: %s — the display reads %s", name, what, display)
+	} else if key == "desktop.button-op-percent" && display == before {
+		msg += fmt.Sprintf(" (unchanged: the %% key works on a pending operation, and none is pending)")
+	}
+	r.event("met", key, "", fmt.Sprintf("the %s key: the display reads %q", name, display), 80, 1500, 0)
+	r.s.Memory().RecordEvent("calc-result", key, "calculator key", fmt.Sprintf("%s: %s → %s", name, before, display), 0)
+	r.s.Memory().SetFact("last.calc", key, display, 0.95, "action", 30*time.Minute)
+	r.subtask(2, fmt.Sprintf("Pressed %s: the display reads %s", name, display), false, nil)
+	return r.finish(executionengine.StatusCompleted, msg)
+}
+
+// calculatorDisplayOnly reports whether a key's operand is the display
+// itself even when the request names a number ("press percent" after a
+// number is on the display): the clear and backspace keys.
+func calculatorDisplayOnly(key string) bool {
+	return key == "desktop.button-op-all-clear" || key == "desktop.button-op-clear" || key == "desktop.button-op-backspace"
+}
+
+func numOr(s string, def float64) float64 {
+	if v, err := strconv.ParseFloat(s, 64); err == nil {
+		return v
+	}
+	return def
 }

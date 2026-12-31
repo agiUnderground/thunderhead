@@ -343,7 +343,12 @@ func (s *Space) LatestProbedFrame() *Observation {
 			return f
 		}
 	}
-	return s.LatestFrame()
+	if len(s.frames) > 0 {
+		// LatestFrame would take the read lock again: a recursive read lock
+		// deadlocks as soon as a writer is waiting.
+		return s.frames[len(s.frames)-1]
+	}
+	return nil
 }
 
 // EvidenceForDebug lists a concept's evidence on the latest frame (for the debugging tools).

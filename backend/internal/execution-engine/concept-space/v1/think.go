@@ -30,6 +30,8 @@ import (
 
 // alreadySo reports whether the goal holds already: the thing to open is
 // on screen, the thing to close is not. Nothing is done then.
+var reOrdinal = regexp.MustCompile(`\b(\d+)(?:st|nd|rd|th)?\b`)
+
 func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) bool {
 	switch res.ActionID {
 	case "act.open":
@@ -299,6 +301,16 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	// biggest there is), like a side or a corner does.
 	size, _ := res.Params["size"].(string)
 	programID := r.closeProgramScope(res)
+	// "close the clock popup", "close the calendar", "close that menu": only
+	// popups are candidates — never the windows of programs, whatever the
+	// pixels make out elsewhere (the calculator under a clock popup stays).
+	// A popup ("the clock popup", "the calendar") is no program's window: the
+	// program a word like "calendar" also names (a calendar program) is not
+	// the scope — popups only are closed.
+	popupOnly := !minimize && res.ConceptID != CWindow && res.ConceptID != "display" && res.ConceptID != "desktop" && popupOnlyRequest(r.deps.Request, res)
+	if popupOnly {
+		programID = ""
+	}
 	// "close all windows except the terminal": the named program's windows are
 	// kept and everything else is closed — the scope is every window, and the
 	// kept program is excluded from the targets.
@@ -445,6 +457,34 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		// windows are the only ones considered: another program's window is
 		// never added.
 		targets = r.reconcileWithX11(targets, obs, res, programID)
+		if popupOnly {
+			// The window manager's own popup windows (a panel's clock
+			// calendar, a menu, a tooltip-like surface) are candidates the
+			// pixels may not have proposed.
+			for _, w := range x11WindowsOf(obs) {
+				if !w.app() && !w.Minimized && popupLikeWindow(w) {
+					targets = append(targets, x11Instance(w))
+				}
+			}
+			kept := targets[:0]
+			for _, t := range targets {
+				if r.popupTarget(obs, t) {
+					kept = append(kept, t)
+				}
+			}
+			targets = kept
+			if len(targets) == 0 {
+				what := "popup"
+				if low := strings.ToLower(r.deps.Request); strings.Contains(low, "calendar") {
+					what = "calendar"
+				} else if strings.Contains(low, "clock") {
+					what = "clock popup"
+				} else if strings.Contains(low, "menu") {
+					what = "menu"
+				}
+				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("close %s: no %s is open — nothing to close", epRequest(r), what))
+			}
+		}
 		if keepID != "" {
 			kept := targets[:0]
 			for _, t := range targets {
@@ -930,6 +970,47 @@ func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x
 		}
 		out = append(out, w)
 	}
+	// The window a side names ranks first, as it does among the windows on
+	// screen: "the window on the right" is the rightmost one even when every
+	// window is minimized (closing the first listed window closed the
+	// terminal beside the calculator that sat further right).
+	if where != "" || len(out) > 1 {
+		sideScore := func(r Rect) int {
+			cx, cy := r.Center()
+			switch where {
+			case "right":
+				return cx
+			case "left":
+				return -cx
+			case "bottom":
+				return cy
+			case "top":
+				return -cy
+			case "top-right":
+				return cx - cy
+			case "top-left":
+				return -cx - cy
+			case "bottom-right":
+				return cx + cy
+			case "bottom-left":
+				return -cx + cy
+			}
+			return 0
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i].rect(), out[j].rect()
+			if inScreenRegion(a, where, screen) != inScreenRegion(b, where, screen) {
+				return inScreenRegion(a, where, screen)
+			}
+			if sa, sb := sideScore(a), sideScore(b); sa != sb {
+				return sa > sb
+			}
+			if abs64(a.Y0-b.Y0) > 24 {
+				return a.Y0 < b.Y0
+			}
+			return a.X0 < b.X0
+		})
+	}
 	return out
 }
 
@@ -1191,7 +1272,10 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 	r.event("act", CWindow, "x11.windows", fmt.Sprintf("restore the minimized %s window (id %d) through the window manager", name, w.ID))
 	cmd := fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowmap %d 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID, w.ID)
 	_ = r.deps.Actuator.RunSync(ctx, cmd)
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
+	restored := false
+	activated := false
+
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false, ""
@@ -1203,8 +1287,19 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 		}
 		for _, xw := range x11WindowsOf(obs) {
 			if xw.ID == w.ID && !xw.Minimized {
-				return true, "its window is shown again (restored from minimized)"
+				if !activated && !xw.Active {
+					// wmctrl -a de-iconified the window but the window manager
+					// did not focus it (the focus was elsewhere): a restored
+					// window is the one in front, xdotool activates it.
+					_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d 2>/dev/null", w.ID))
+					activated = true
+					break
+				}
+				restored = true
 			}
+		}
+		if restored {
+			return true, "its window is shown again (restored from minimized)"
 		}
 	}
 	return false, ""
@@ -1233,7 +1328,7 @@ func (r *Runner) showMinimized(ctx context.Context, conceptID, name string) (boo
 		r.event("act", conceptID, "", "no panel entry names the minimized "+name+": switch windows with Alt+Tab")
 		_ = r.deps.Actuator.TapKey(ctx, "tab", []string{"alt"})
 	}
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := scaledDeadline(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false, via
@@ -1516,7 +1611,7 @@ func (r *Runner) closeMinimized(ctx context.Context, ws []x11Window) (int, []x11
 	if len(ids) == 0 {
 		return 0, ws
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			break
@@ -2164,7 +2259,7 @@ func (r *Runner) switchToWindow(ctx context.Context, res *Resolution, actOn stri
 		return r.fail(ctx, "no way to switch windows here")
 	}
 	_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID))
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := scaledDeadline(4 * time.Second)
 	active := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 200*time.Millisecond)
@@ -2218,7 +2313,7 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 	if prev {
 		target = cur - 1
 	}
-	if m := regexp.MustCompile(`\b(\d+)(?:st|nd|rd|th)?\b`).FindStringSubmatch(text); m != nil {
+	if m := reOrdinal.FindStringSubmatch(text); m != nil {
 		if v, err := strconv.Atoi(m[1]); err == nil && v >= 1 {
 			target = v - 1
 		}
@@ -2318,7 +2413,7 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 		}
 		_ = r.deps.Actuator.TapKey(ctx, key, []string{"ctrl", "alt"})
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if o := r.observe(ctx, false); o != nil {
 			if ref != nil && sentinelDiff(o, ref) >= 12 {
@@ -2406,6 +2501,20 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 			win = &ww
 			break
 		}
+		// A window on another workspace is unmapped and absent from the
+		// on-screen snapshot: the window manager's client list still knows
+		// it ("move it back to workspace 1" while the file manager is on
+		// workspace 2).
+		if win == nil {
+			for _, c := range x11WindowDesktopsFn(*config.Display) {
+				cw := x11Window{ID: c.ID, Class: c.Class, Instance: c.Instance, Title: c.Title, Desktop: c.Desktop, Width: 1, Height: 1}
+				if !r.windowNamesProgram(cw, prog) {
+					continue
+				}
+				win = &cw
+				break
+			}
+		}
 	}
 	if win == nil {
 		r.event("judge", "workspace", "x11.windows", fmt.Sprintf("no window of %s on the desktop to move to workspace %d", prog, target+1))
@@ -2422,7 +2531,7 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 	if err := run(ctx, cmd); err != nil {
 		r.event("judge", "workspace", "", "the window manager could not move the window: "+err.Error())
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return "", false
@@ -2454,7 +2563,7 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 // workspaceNow waits for the workspace to be the given one: the window
 // manager's current desktop, else the switcher's shaded cell.
 func (r *Runner) workspaceNow(ctx context.Context, target, n int) bool {
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if o := r.observe(ctx, false); o != nil {
 			if now, _ := x11Desktops(o); now >= 0 {
@@ -2481,6 +2590,13 @@ func (r *Runner) panelClockOnPanel(ctx context.Context, obs *Observation) *Insta
 	if obs == nil {
 		return nil
 	}
+	// The clock's own prober (the panel item whose text reads a time) is run
+	// here: on a frame that did not change the concepts are kept and their
+	// probers are not run again, and the clock's text may have been
+	// unreadable on the frame that did (a misread at that minute) — a
+	// stale pixel.synth proposal of the workspace switcher would be clicked
+	// instead of the clock.
+	_ = r.s.ensureEvidence(ctx, obs, "de.panel-clock", 0)
 	var panels []Rect
 	for _, pn := range obs.Evidence("desktop.panel") {
 		pr := pn.Rect.Clamp(obs.W, obs.H)
@@ -2686,6 +2802,118 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 		return r.fail(ctx, fmt.Sprintf("open clock did not succeed: clicking the panel clock at (%d,%d) opened no clock popup", cx, cy))
 	}
 	return report()
+}
+
+// closePanelClockPopup closes the panel clock's calendar popup the way a
+// person does: clicking the clock again (or Escape). The panel keeps the
+// popup's open/closed state itself — closing its window through the window
+// manager (wmctrl -c) leaves the panel thinking the calendar is still open,
+// so the next click on the clock shows nothing. handled is false when no
+// panel popup is on screen (the windows path is used then).
+func (r *Runner) closePanelClockPopup(ctx context.Context, res *Resolution) (bool, error) {
+	if r.deps.Actuator == nil {
+		return false, nil
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return false, nil
+	}
+	var popup x11Window
+	havePopup := false
+	for _, w := range x11WindowsOf(obs) {
+		if clockPopupWindow(w) && !w.app() {
+			popup, havePopup = w, true
+			break
+		}
+	}
+	if !havePopup {
+		return false, nil
+	}
+	gone := func() bool {
+		o := r.observe(ctx, false)
+		if o == nil {
+			return false
+		}
+		for _, w := range x11WindowsOf(o) {
+			if w.ID == popup.ID && !w.Minimized {
+				return false
+			}
+		}
+		return true
+	}
+	wait := func() bool {
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if gone() {
+				return true
+			}
+			sleepCtx(ctx, 150*time.Millisecond)
+		}
+		return false
+	}
+	// A person clicks the clock again: the calendar folds away.
+	if clk := r.panelClockOnPanel(ctx, obs); clk != nil {
+		cx, cy := clk.Rect.Center()
+		r.event("act", "desktop.popup", "pixel.panel-clock", fmt.Sprintf("close the clock's popup: click the panel clock again at (%d,%d)", cx, cy))
+		_ = r.deps.Actuator.Click(ctx, cx, cy)
+		if wait() {
+			return true, r.finish(executionengine.StatusCompleted, epRequest(r)+": closed the clock popup (clicked the panel clock again)")
+		}
+	}
+	// Escape closes a panel popup that has the focus.
+	r.event("act", "desktop.popup", "key.escape", "close the popup with Escape")
+	_ = r.deps.Actuator.TapKey(ctx, "Escape", nil)
+	if wait() {
+		return true, r.finish(executionengine.StatusCompleted, epRequest(r)+": closed the clock popup (Escape)")
+	}
+	return false, nil // the windows path closes it through the window manager
+}
+
+// popupOnlyRequest reports whether a close request is about a popup surface
+// (a panel's clock calendar, a menu, "that popup") rather than a program's
+// window or dialog: popups only are closed then — the calculator under a
+// clock popup stays.
+func popupOnlyRequest(request string, res *Resolution) bool {
+	low := strings.ToLower(request)
+	if res == nil {
+		return false
+	}
+	if res.ConceptID == "desktop.popup" || res.ConceptID == "de.panel-clock" || res.ConceptID == CMenu {
+		return true
+	}
+	return strings.Contains(low, "popup") || strings.Contains(low, "calendar") || strings.Contains(low, "clock menu")
+}
+
+// popupLikeWindow reports whether a window the window manager lists is a
+// popup surface — a dialog, utility, popup, menu or combo window, or an
+// override-redirect window — rather than a program's window, a panel, the
+// desktop or a dock.
+func popupLikeWindow(w x11Window) bool {
+	if w.Minimized || w.Width <= 0 || w.Height <= 0 {
+		return false
+	}
+	t := strings.ToLower(w.Type)
+	if strings.Contains(t, "desktop") || strings.Contains(t, "dock") || strings.Contains(t, "panel") {
+		return false
+	}
+	if strings.Contains(t, "dialog") || strings.Contains(t, "utility") || strings.Contains(t, "popup") ||
+		strings.Contains(t, "menu") || strings.Contains(t, "combo") || w.OverrideRedirect {
+		return true
+	}
+	return false
+}
+
+// popupTarget reports whether a close target is a popup (a popup window the
+// window manager lists, a menu or popup the pixels found) — never a
+// program's window.
+func (r *Runner) popupTarget(obs *Observation, t *Instance) bool {
+	if t == nil {
+		return false
+	}
+	if w := r.x11WindowFor(obs, t); w != nil {
+		return popupLikeWindow(*w)
+	}
+	return t.ConceptID == CMenu || t.ConceptID == "desktop.popup"
 }
 
 // clockPopupWindow reports whether a window the window manager lists can be
@@ -2965,7 +3193,7 @@ func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
 	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
 		return false
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false
@@ -3029,7 +3257,7 @@ func (r *Runner) minimizeWindowByID(ctx context.Context, id uint32) bool {
 	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
 		return false
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false
@@ -3364,7 +3592,7 @@ func (r *Runner) openTerminal(ctx context.Context) bool {
 		// to the front once: its pixels would otherwise be the covering
 		// window's, and a prompt read there would be the wrong window's.
 		raised := map[uint32]bool{}
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := scaledDeadline(10 * time.Second)
 		for time.Now().Before(deadline) {
 			if t := r.shellTerminal(ctx); t != nil {
 				return true
@@ -3558,7 +3786,7 @@ func (r *Runner) terminalTookTyping(ctx context.Context, term *x11Window, before
 	if term == nil || before == nil {
 		return true
 	}
-	deadline := time.Now().Add(grace)
+	deadline := scaledDeadline(grace)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return true
@@ -4262,7 +4490,7 @@ func (r *Runner) openMany(ctx context.Context, res *Resolution, actOn string, n 
 		if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
 			return r.fail(ctx, fmt.Sprintf("could not start %s (%s): %v", res.ConceptName, cmd, err))
 		}
-		deadline := time.Now().Add(8 * time.Second)
+		deadline := scaledDeadline(8 * time.Second)
 		for time.Now().Before(deadline) && len(r.x11ProgramWindows(r.observe(ctx, false), actOn)) <= have {
 			sleepCtx(ctx, 250*time.Millisecond)
 		}

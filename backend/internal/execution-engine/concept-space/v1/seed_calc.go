@@ -49,6 +49,8 @@ func seedCalculatorFunctions(g *Graph) {
 		{"desktop.button-op-backspace", "fn.backspace", "⌫ deletes the last digit"},
 		{"desktop.button-op-negate", "fn.negate", "+/- changes the sign of the number being entered"},
 		{"desktop.button-op-decimal", "fn.decimal-point", ". starts the fraction"},
+		{"desktop.button-op-sqrt", "fn.square-root", "pressing √ takes the square root of the number shown"},
+		{"desktop.button-op-percent", "fn.percent", "pressing % turns the number shown into its share of a hundred"},
 	}
 	// The keys not seeded yet: backspace, all clear, negate, decimal point.
 	addThing("desktop.button-op-all-clear", "all clear button", "a calculator key that resets everything (AC)", KindDesktop, aliases("AC", "all clear", "reset"), salient(), probes("pixel.letters"))
@@ -67,6 +69,18 @@ func seedCalculatorFunctions(g *Graph) {
 	e("desktop.button-op-decimal", "desktop.press-button", RelIsA, 0.95, nil)
 	e("desktop.button-op-decimal", "act.click", RelAffords, 0.95, nil)
 	e("desktop.button-op-decimal", "desktop.label", RelShows, 0.8, map[string]any{"text": "."})
+	// The keys that work on the number shown at once: the square root (√,
+	// "sqrt"), the percent (%) and — above — the sign (+/-). A calculator in
+	// its basic mode has them beside its digits (galculator: a column right
+	// of the operation column).
+	addThing("desktop.button-op-sqrt", "square root button", "a calculator key that takes the square root of the number shown (√, sqrt)", KindDesktop, aliases("sqrt", "√", "square root key", "root key"), salient(), probes("pixel.letters"))
+	e("desktop.button-op-sqrt", "desktop.press-button", RelIsA, 0.95, nil)
+	e("desktop.button-op-sqrt", "act.click", RelAffords, 0.95, nil)
+	e("desktop.button-op-sqrt", "desktop.label", RelShows, 0.8, map[string]any{"text": "sqrt"})
+	addThing("desktop.button-op-percent", "percent button", "a calculator key that turns the number shown into its share of a hundred (%)", KindDesktop, aliases("%", "percent key", "percentage key", "percent button"), salient(), probes("pixel.letters"))
+	e("desktop.button-op-percent", "desktop.press-button", RelIsA, 0.95, nil)
+	e("desktop.button-op-percent", "act.click", RelAffords, 0.95, nil)
+	e("desktop.button-op-percent", "desktop.label", RelShows, 0.8, map[string]any{"text": "%"})
 	for _, k := range keys {
 		if _, ok := g.Get(k.btn); ok {
 			g.AddEdge(k.btn, k.fn, RelCauses, 0.95, map[string]any{"note": k.note})

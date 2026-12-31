@@ -102,6 +102,11 @@ type ExpectationState struct {
 	Rect      Rect      `json:"rect"`
 	Test      *TestView `json:"test,omitempty"` // sequential confirmation state
 	Polls     int       `json:"polls"`
+	// Settling: the thing showed what was asked for (a site's address in the
+	// browser's address bar, its page loaded) but had not stopped changing at
+	// the last look; a frame that did not change since is what settles it, so
+	// the look is not skipped on an unchanged frame (not serialized).
+	Settling bool `json:"-"`
 }
 
 // TimelineEvent is a dated step of an episode; expectation events carry the

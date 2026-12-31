@@ -205,6 +205,67 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
 		return nil
 	}
+	// A key of the calculator that works on the number shown ("square root of
+	// 16", "press percent", "negate"): pressed on the calculator, the display
+	// read back — the request names a function, not an action of the graph.
+	if key := calcUnaryKeyRequest(request); key != "" {
+		sub := subgoalFor(s, task.ID, taskGoal, request, frame)
+		rn := calcRunner(s, task.ID, request, deps.Reporter, deps.Session)
+		res := &Resolution{ConceptID: key, ConceptName: shortName(key), ActionID: "act.press", ActionName: "press", ActOn: key, Params: map[string]any{}}
+		if err := rn.pressCalcKey(ctx, res, key); err != nil {
+			failGoalIf(s.Memory(), sub, err.Error())
+			failGoalIf(s.Memory(), taskGoal, err.Error())
+			return err
+		}
+		completeGoalIf(s.Memory(), sub, "pressed")
+		completeGoalIf(s.Memory(), taskGoal, "pressed")
+		return nil
+	}
+	// An operation alone with a number ("divide by 4", "multiply by 3", "add
+	// 6") continues the calculation from what the calculator shows — the
+	// result remembered, else the display itself (opened when none is on
+	// screen), as a person pressing the keys would.
+	if op, num, ok := calcBareOperation(request); ok {
+		sub := subgoalFor(s, task.ID, taskGoal, request, frame)
+		rn := calcRunner(s, task.ID, request, deps.Reporter, deps.Session)
+		start := ""
+		if f, ok := s.Memory().GetFact("last.calc"); ok {
+			if v, _ := f.Value.(string); isNumericReading(strings.TrimSpace(v)) {
+				start = strings.TrimSpace(v)
+			}
+		}
+		if start == "" {
+			if win, err := rn.findCalculator(ctx); err == nil {
+				_ = win
+				if o := rn.observe(ctx, true); o != nil {
+					rn.ensureCalcDisplay(ctx, o)
+					if d := strings.TrimSpace(readDisplay(o, rn.calcDisplay(o))); isNumericReading(d) {
+						start = d
+					}
+				}
+			}
+		}
+		if start == "" {
+			start = "0"
+		}
+		expr := fmt.Sprintf("%s%c%s", start, op, num)
+		if _, ok := calcValue(expr); !ok {
+			return nil
+		}
+		deps.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Calculate %s (from the calculator's display)", expr), true, nil)
+		res, err := rn.calculate(ctx, expr)
+		if err != nil {
+			failGoalIf(s.Memory(), sub, err.Error())
+			failGoalIf(s.Memory(), taskGoal, err.Error())
+			deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, err.Error())
+			return err
+		}
+		completeGoalIf(s.Memory(), sub, res.Display)
+		completeGoalIf(s.Memory(), taskGoal, res.Display)
+		answerCalc(ctx, s, deps, fmt.Sprintf("%s = %s", expr, res.Display))
+		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
+		return nil
+	}
 	if len(clauses) > 1 || hasConditionalClause(clauses) {
 		// The chain is one task: its status is reported once, when the last
 		// clause is done (or a clause failed and the rest were abandoned),
@@ -254,6 +315,29 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				calcResults = append(calcResults, res)
 				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, res.Display))
 				continue
+			}
+			// "calculate 100 then divide by 4": a clause that is only an
+			// operation and a number continues from the result before it.
+			if op, num, ok := calcBareOperation(clause); ok && len(calcResults) > 0 {
+				last := strings.TrimSpace(calcResults[len(calcResults)-1].Display)
+				if isNumericReading(last) {
+					expr := fmt.Sprintf("%s%c%s", last, op, num)
+					sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
+					chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: calculate %s", i+1, len(clauses), expr), true, nil)
+					rn := calcRunner(s, task.ID, "calculate "+expr, cdeps.Reporter, cdeps.Session)
+					res, err := rn.calculate(ctx, expr)
+					if err != nil {
+						failGoalIf(s.Memory(), sub, err.Error())
+						failGoalIf(s.Memory(), taskGoal, err.Error())
+						results = append(results, fmt.Sprintf("%d. %s — %v", i+1, clause, err))
+						chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, strings.Join(results, "; "))
+						return fmt.Errorf("%s", strings.Join(results, "; "))
+					}
+					completeGoalIf(s.Memory(), sub, res.Display)
+					calcResults = append(calcResults, res)
+					results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, res.Display))
+					continue
+				}
 			}
 			if len(calcResults) > 0 && compareRe.MatchString(clause) {
 				chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
@@ -645,6 +729,7 @@ func runOnePart(ctx context.Context, task *executionengine.Task, deps *execution
 		TaskID:          task.ID,
 		Request:         request,
 		Context:         contextOf,
+		Previous:        task.PreviousMessage,
 		PreferTerminal:  inTerminal,
 		BehindTheScenes: behindTheScenes(contextOf),
 		Undo:            undo,
@@ -782,7 +867,14 @@ func (HostActuator) RightClick(ctx context.Context, x, y int) error {
 	if !mouseTo(x, y) {
 		return fmt.Errorf("right-click at (%d,%d) not sent: the mouse could not be moved there", x, y)
 	}
-	return robotgo.Click("right")
+	// The press and the release go out back to back (no pause between them):
+	// Chromium's tab strip opens its context menu on a right click that is
+	// not held — a press held for 10ms or more opens no menu at all
+	// (measured: 0ms opens it, 10/20/40/60ms do not).
+	if err := robotgo.Toggle("right", "down"); err != nil {
+		return robotgo.Click("right")
+	}
+	return robotgo.Toggle("right", "up")
 }
 
 // MoveTo moves the cursor.
@@ -996,6 +1088,7 @@ type RunnerDeps struct {
 	BehindTheScenes bool          // the request asked to work without showing it (in the background): skip the human-observer filter
 	Undo            bool          // the step is the inverse of an action the user asked to take back: done as asked, even against a standing constraint
 	Context         string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
+	Previous        string        // the user's message before this request (a follow-up's subject: "click it again")
 	Hints           *VisualHints  // the appearance the request described ("a little blue rectangle"): a soft prior for the visual probers
 
 	PollBase          time.Duration        // first poll interval while verifying
@@ -1385,6 +1478,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time" || res.ConceptID == "fn.show-time") && (res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "act.ask") {
 		return r.showTime(ctx, res)
 	}
+	// A window's taskbar button on the panel ("click the calculator button
+	// on the panel", "minimize the calculator by clicking its taskbar
+	// button", "click it again"): the button is clicked, never the
+	// applications button beside it.
+	if handled, err := r.taskbarButtonStep(ctx, res, actOn); handled {
+		return err
+	}
 	// Acting on an entry of an open menu ("open applications menu and click
 	// settings", "hover over settings"): the pointer goes into the entry
 	// first, then the entry is clicked or hovered, and the outcome is
@@ -1403,6 +1503,15 @@ func (r *Runner) Run(ctx context.Context) error {
 	case "act.close":
 		if r.closingBrowserTab(res, actOn) {
 			return r.closeBrowserTab(ctx, res)
+		}
+		// "close the clock popup", "close the calendar": a popup is closed
+		// through the windows' path, which closes popups only — never the
+		// program's window under it, whatever the pixels took for a dialog.
+		if actOn != CWindow && actOn != "display" && actOn != "desktop" && popupOnlyRequest(r.deps.Request, res) {
+			if handled, err := r.closePanelClockPopup(ctx, res); handled {
+				return err
+			}
+			return r.closeWindows(ctx, res, 1, false, false)
 		}
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, false, false)
@@ -1424,13 +1533,52 @@ func (r *Runner) Run(ctx context.Context) error {
 		// Closing a tab of a browser: the tab strip is read from the
 		// browser's pixels and the tab is really gone before reporting it.
 		if r.closingBrowserTab(res, actOn) {
+			if others, _ := res.Params["others"].(bool); others {
+				// "close all tabs except the active one", "close other
+				// tabs": every tab but the one shown goes, one at a time.
+				return r.closeOtherBrowserTabs(ctx, res)
+			}
 			if n, _ := res.Params["count"].(int); n > 1 {
 				previous, _ := res.Params["previous"].(bool)
 				return r.closeBrowserTabs(ctx, res, n, previous)
 			}
+			if sel, _ := res.Params["select"].(string); sel != "" {
+				return r.closeNamedBrowserTab(ctx, res) // "close the tab with kernel"
+			}
+			if pos, _ := res.Params["tabPos"].(string); pos != "" {
+				return r.closeNamedBrowserTab(ctx, res) // "close the last tab", "close the active tab"
+			}
 			return r.closeBrowserTab(ctx, res)
 		}
+	case "act.reopen-closed-tab":
+		// "reopen the closed tab": the browser's own way (Ctrl+Shift+T), the
+		// strip read again afterwards.
+		if r.s.graph.IsA(actOn, "browser.tab") || actOn == "browser.tab" {
+			return r.reopenBrowserTab(ctx, res)
+		}
+	case "act.open-in-new-window":
+		// "open a new window" with a browser on screen and nothing else
+		// named: another window of the browser (Ctrl+N).
+		if (actOn == "display" || actOn == "" || actOn == "desktop.web-browser" || r.s.graph.IsA(actOn, "desktop.web-browser")) && len(r.browserWindows(r.actionObservation())) > 0 {
+			return r.newBrowserWindow(ctx, res)
+		}
+	case "act.click", "act.enable", "act.select":
+		// "switch to the tab with wikipedia", "go to the next tab": the tab
+		// is picked on the strip and shown by a click on its label.
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
+			return r.switchBrowserTab(ctx, res)
+		}
+	case "act.right-click":
+		// "right click on the tab with wikipedia": the tab's own menu, opened
+		// by a right click on its label (the generic instance path knows no
+		// tab of the strip by name).
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
+			return r.rightClickBrowserTab(ctx, res)
+		}
 	case "act.switch-window":
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
+			return r.switchBrowserTab(ctx, res)
+		}
 		return r.switchToWindow(ctx, res, actOn)
 	case "act.switch-workspace":
 		return r.switchWorkspace(ctx, res)
@@ -2960,6 +3108,68 @@ func (r *Runner) evaluateTarget(obs *Observation, conceptID string) {
 	}
 }
 
+// keptInstance is the instance of a concept identified on an earlier full
+// look and kept through frames that did not change: its belief is read
+// again from its evidence (the decay over time is for things that may have
+// gone; on an unchanged screen they have not). Nothing when none was kept,
+// or when the one kept was where an attempt failed.
+func (r *Runner) keptInstance(conceptID string, obs *Observation) *Instance {
+	var best *Instance
+	for _, inst := range append(append([]*Instance{}, r.ep.OnScreen...), r.seen...) {
+		if inst == nil || inst.ConceptID != conceptID || !inst.Identified || inst.Rejected || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
+			continue
+		}
+		if obs != nil && !obs.SamePixels && inst.Anchor != nil && inst.Anchor.DetailBool("fullyOccluded") {
+			continue
+		}
+		if best == nil || inst.LogOdds > best.LogOdds {
+			best = inst
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	if best.LogOdds > 0 {
+		best.Posterior = sigmoid(best.LogOdds)
+	}
+	best.EvaluatedAt = time.Now()
+	return best
+}
+
+// probeHere runs the probers of a concept on a frame that carried no pixel
+// evidence (a frame that did not change): the letter reader for what the
+// pixels name (a key, a label), the pad's layout for a calculator's keys.
+// True when something was run.
+func (r *Runner) probeHere(ctx context.Context, obs *Observation, conceptID string) bool {
+	if obs == nil || r.s == nil {
+		return false
+	}
+	c, ok := r.s.graph.Get(conceptID)
+	if !ok {
+		return false
+	}
+	ran := false
+	pads := false
+	for _, p := range c.Probers {
+		if p == "pixel.letters" {
+			obs.ReadText = true
+			if err := r.s.ensureEvidence(ctx, obs, "desktop.label", 0); err == nil {
+				ran = true
+			}
+			if strings.HasPrefix(conceptID, "desktop.button-") {
+				pads = true
+			}
+		} else if err := r.s.ensureEvidence(ctx, obs, conceptID, 0); err == nil {
+			ran = true
+		}
+	}
+	if pads {
+		r.s.padKeysFromDigits(obs)
+	}
+	r.event("recognize", conceptID, "", fmt.Sprintf("the frame carried no evidence (nothing changed): looked for the %s here", c.Name))
+	return ran
+}
+
 // recognize observes until an instance of the concept is identified: the
 // best identified one, or for the background the largest.
 func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
@@ -3102,6 +3312,21 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		var textPick *Instance // the candidate whose own text reads as the selector words
 		textPickScore := 0
 		instances := r.programInstances(ctx, obs, conceptID, maxAnchors)
+		if len(instances) == 0 && i == 0 && !windowLike && len(obs.Evidence(conceptID)) == 0 {
+			// A frame that did not change since the last full look keeps no
+			// pixel evidence (its probers were skipped): what was identified
+			// on it before still is there, at the same place. With nothing
+			// kept, the probers are run on this frame for the concept.
+			if inst := r.keptInstance(conceptID, obs); inst != nil {
+				r.event("recognize", conceptID, "", fmt.Sprintf("the screen did not change: the %s identified before is still at %s", inst.ConceptName, fmtRect(inst.Rect)))
+				r.ep.Instances = []*Instance{inst}
+				r.recogRef = obs
+				return inst
+			}
+			if r.probeHere(ctx, obs, conceptID) {
+				instances = r.programInstances(ctx, obs, conceptID, maxAnchors)
+			}
+		}
 		if lookTarget {
 			// The look prober runs inside the evaluation above (its evidence
 			// is what proposes the described thing), so its boxes are read
@@ -4912,8 +5137,8 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		obs.Hint = hint
 		prevLook := prevFrame
 		prevFrame = obs
-		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) {
-			continue // the frame did not change: the answer cannot either
+		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) && !settling(pending) {
+			continue // the frame did not change: the answer cannot either — unless what was waited for is the change to stop (a page that finished loading)
 		}
 		// Something the plan did not open may have appeared while waiting: an
 		// error dialog, a confirmation prompt, a notification. It is recognized
@@ -5209,6 +5434,11 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							} else if !loaded {
 								r.event("explore", e.ConceptID, "", fmt.Sprintf("the address bar reads %q but the page has not changed yet: still loading", shown), e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
 							} else {
+								// The page is there and still changing: the next
+								// look that shows the same pixels settles it —
+								// even when that frame is otherwise unchanged
+								// (an unchanged frame is what was waited for).
+								e.Settling = true
 								r.event("explore", e.ConceptID, "", fmt.Sprintf("the address bar reads %q and the page is still changing: still loading", shown), e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
 							}
 						}
@@ -5316,7 +5546,12 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					// A thing whose text is the state of what was acted on (a
 					// calculator's display): its text is read before the action
 					// and after; what the concept space says it must show
-					// (Want) has to be in it, and it has to have changed.
+					// (Want) has to be in it, and it has to have changed. The
+					// display's box is looked for on this poll frame (a poll
+					// carries no pixel evidence until asked).
+					if len(obs.Evidence("calc.display")) == 0 && len(obs.Evidence("desktop.display-area")) == 0 {
+						r.ensureCalcDisplay(ctx, obs)
+					}
 					area, ok := displayAreaOf(obs, inst)
 					if !ok {
 						continue
@@ -6291,6 +6526,14 @@ func scaledDur(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * waitScale)
 }
 
+// scaledDeadline returns the deadline of a polling loop that waits for the
+// screen (or a file) to change: d on a real desktop, shortened with waitScale
+// in the tests like the sleeps inside the loop, so a wait that never sees its
+// condition runs its usual number of polls in a fraction of the wall time.
+func scaledDeadline(d time.Duration) time.Time {
+	return time.Now().Add(scaledDur(d))
+}
+
 // scaledWait returns an expectation window in real time.
 func scaledWait(ms int64) time.Duration {
 	if ms <= 0 {
@@ -6587,7 +6830,11 @@ func (s *Space) Snapshot(ep *Episode) *Snapshot {
 		// Light polls carry no evaluation: the labels stay what the last
 		// full look saw, until the next full look replaces them.
 		if len(snap.OnScreen) == 0 {
-			snap.OnScreen = s.SeenOnScreen()
+			// Read under the read lock already held: SeenOnScreen would take
+			// the same read lock a second time, and a recursive read lock
+			// deadlocks as soon as a writer (recordRun, SetCurrentEpisode) is
+			// waiting for the lock.
+			snap.OnScreen = s.seenOnScreen
 		}
 		if snap.Frame == nil && len(s.frames) > 0 {
 			f := s.frames[len(s.frames)-1].Info()
@@ -6848,17 +7095,24 @@ func displayAreaOf(obs *Observation, inst *Instance) (Rect, bool) {
 			}
 		}
 	}
-	for _, e := range obs.Evidence("desktop.display-area") {
-		if e.Conf >= 0.4 && (e.Rect.ContainsRect(inst.Rect) || e.Rect.Pad(8).Overlaps(inst.Rect.Pad(8))) {
-			return e.Rect, true
-		}
-	}
 	var win Rect
 	have := false
 	for _, w := range x11WindowsOf(obs) {
 		if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(inst.Rect) {
 			win, have = w.rect(), true
 			break
+		}
+	}
+	// A key of the calculator lies below its display: the display's box (the
+	// parts prober's) anywhere in the window that holds the key is the
+	// display — the key's own neighbourhood is the number pad.
+	if have {
+		for _, cid := range []string{"calc.display", "desktop.display-area"} {
+			for _, e := range obs.Evidence(cid) {
+				if e.Conf >= 0.4 && win.ContainsRect(e.Rect) {
+					return e.Rect, true
+				}
+			}
 		}
 	}
 	if !have {
@@ -7073,6 +7327,19 @@ func clauseNamesKeyVerb(clause string) bool {
 	for _, w := range Tokenize(clause) {
 		switch w {
 		case "press", "key", "hotkey", "shortcut", "tap", "hit", "type", "click", "push", "enter":
+			return true
+		}
+	}
+	return false
+}
+
+// settling reports whether a pending expectation waits for the screen to stop
+// changing: its thing showed (the address bar reads the site, the page
+// loaded) and the next unchanged frame is the confirmation, so a frame that
+// did not change since the last look must still be looked at.
+func settling(pending []*ExpectationState) bool {
+	for _, e := range pending {
+		if e.Settling && e.Status == "waiting" {
 			return true
 		}
 	}

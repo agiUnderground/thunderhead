@@ -88,6 +88,27 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 	if !ok {
 		return false, nil
 	}
+	// A window moved on screen or to another workspace is not a file moved:
+	// the request's own resolution says what is moved ("move the calculator
+	// to the top right corner", "move the file manager to workspace 2" —
+	// with the file manager open, "move ... to ..." parsed as a file move
+	// and failed "the file calculator is not in /root").
+	if res != nil {
+		switch res.ActionID {
+		case "act.switch-workspace", "act.move-to-workspace", "act.tile", "act.maximize", "act.restore",
+			"act.minimize", "act.center", "act.resize", "act.cover":
+			return false, nil
+		}
+		if res.ActionID == "act.move" || res.ActionID == "act.drag" || res.ActionID == "act.send" {
+			id := res.ActOn
+			if id == "" {
+				id = res.ConceptID
+			}
+			if id == "display" || id == CWindow || id == "desktop.window" || windowish(r.s.graph, id) {
+				return false, nil
+			}
+		}
+	}
 	// Both sides written out as paths: the shell's transfer (transferOp in
 	// the terminal) — or the file manager's when a file manager is open and
 	// the source is a path (the same clipboard way works there too).
@@ -237,7 +258,7 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 	}
 	r.event("act", "desktop.file-manager", "", fmt.Sprintf("open %s in the file manager and paste: Ctrl+V", dstDir))
 	_ = r.deps.Actuator.TapKey(ctx, "v", []string{"ctrl"})
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := scaledDeadline(8 * time.Second)
 	landed := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if _, err := os.Stat(dstPath); err == nil {

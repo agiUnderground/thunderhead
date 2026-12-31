@@ -20,6 +20,7 @@ type closeWin struct {
 	instance  string
 	rect      Rect
 	minimized bool
+	wtype     string // the window manager's type (NORMAL when empty: UTILITY, DIALOG…)
 }
 
 // fakeDesktop is a small stateful desktop for window-closing tests: the
@@ -65,8 +66,11 @@ func (d *fakeDesktop) windowsJSON() string {
 			Visible: !w.minimized, State: state,
 			Position:   map[string]int{"x": w.rect.X0, "y": w.rect.Y0},
 			Size:       map[string]int{"width": w.rect.W(), "height": w.rect.H()},
-			WindowType: "NORMAL",
+			WindowType: w.wtype,
 		})
+		if w.wtype == "" {
+			out.Windows[len(out.Windows)-1].WindowType = "NORMAL"
+		}
 	}
 	b, _ := json.Marshal(out)
 	return string(b)

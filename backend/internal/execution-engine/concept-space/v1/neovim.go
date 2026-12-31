@@ -773,7 +773,7 @@ func (r *Runner) neovimEditStep(ctx context.Context, res *Resolution) (bool, err
 	// buffer shows the change (the screen changed and nvim is still there).
 	// A slow machine (a full load) can take a few seconds to draw the shell
 	// prompt after :qa: wait longer before calling the quit a failure.
-	deadline := time.Now().Add(12 * time.Second)
+	deadline := scaledDeadline(12 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 300*time.Millisecond)
 		cur := r.observe(ctx, false)
