@@ -100,6 +100,38 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 		}
 		return true
 	}
+	// The window's own title bar (what a window manager draws above the
+	// page): its header band. A browser under a window manager's title bar
+	// (Firefox) has that band and the tab strip under it; one that draws its
+	// own tabs at the top of the window (Chromium, with client-side
+	// decorations) has its tab strip inside the band.
+	var hdr []Rect
+	for _, h := range headers {
+		hr := h.Rect
+		if hr.Y0 < wr.Y0-8 || hr.Y0 > wr.Y0+12 || hr.W() < wr.W()*3/4 || hr.H() > 46 || hr.Y1 <= wr.Y0 {
+			continue
+		}
+		hdr = append(hdr, hr)
+	}
+	headerBottom := 0
+	for _, hr := range hdr {
+		headerBottom = max(headerBottom, hr.Y1)
+	}
+	inHeader := func(r Rect) bool {
+		cx, cy := r.Center()
+		for _, hr := range hdr {
+			if hr.Pad(2).ContainsPoint(cx, cy) {
+				return true
+			}
+		}
+		return false
+	}
+	// The window's own icon at the left end of its title bar is a small
+	// picture the text prober may read as a box: it is no tab label and no
+	// left mate of the title.
+	windowIcon := func(r Rect) bool {
+		return inHeader(r) && r.X0 <= wr.X0+48 && r.W() <= 64
+	}
 	// The window title: a line centered in the top of the window (the title
 	// bar is about 28 px high; a tab label is left-aligned, not centered).
 	// A browser that draws its own tab strip at the top of the window has a
@@ -119,6 +151,9 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			}
 			if o.W() <= 30 && o.H() <= 28 {
 				continue // a mark (a window button's glyph, a tab's close x)
+			}
+			if windowIcon(o) {
+				continue // the title bar's own picture, not a tab beside the title
 			}
 			if o.Y1 <= r.Y0 || o.Y0 >= r.Y1 {
 				continue
@@ -161,16 +196,8 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 		titleBottom = title.Y1 + 4
 	}
 	// Else a thin window header band (the window manager's title bar).
-	if titleBottom == 0 {
-		for _, h := range headers {
-			hr := h.Rect
-			if hr.Y0 < wr.Y0-8 || hr.Y0 > wr.Y0+12 || hr.W() < wr.W()*3/4 || hr.H() > 46 || hr.Y1 <= wr.Y0 {
-				continue
-			}
-			if hr.Y1 > titleBottom {
-				titleBottom = hr.Y1
-			}
-		}
+	if titleBottom == 0 && headerBottom > wr.Y0 {
+		titleBottom = headerBottom
 	}
 	if titleBottom == 0 {
 		titleBottom = wr.Y0 + min(30, max(14, wr.H()/12))
@@ -222,6 +249,29 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 		if len(clusters[i].items) >= 2 {
 			best = i
 			break
+		}
+	}
+	// Under a window manager's title bar the topmost row of labels is the
+	// title bar's own (its icon, the window title, the window's buttons): the
+	// tab strip is the row below the header band. Only when every label of
+	// that row lies in the header band and a lower row carries labels is the
+	// lower row the strip (a browser that draws its own tabs at the top has
+	// them inside the band and keeps its row).
+	if best >= 0 && inHeader(clusters[best].items[0].Rect) {
+		allIn := true
+		for _, it := range clusters[best].items {
+			if !inHeader(it.Rect) {
+				allIn = false
+				break
+			}
+		}
+		if allIn {
+			for i := best + 1; i < len(clusters); i++ {
+				if len(clusters[i].items) >= 2 && !inHeader(clusters[i].items[0].Rect) {
+					best = i
+					break
+				}
+			}
 		}
 	}
 	if best < 0 && len(clusters) > 0 {
@@ -287,7 +337,7 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 	// words) is one tab: the pieces sit a few pixels apart in the same row,
 	// while one tab is separated from the next by its close mark and the next
 	// tab's favicon.
-	tabs = mergeCloseLabels(tabs, 24)
+	tabs = mergeCloseLabels(tabs, 18)
 	// The new-tab "+" ends the strip: what lies to its right in the tab row
 	// is the window's own controls (minimize, maximize, close), not a tab.
 	if readText != nil {
@@ -409,7 +459,42 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 	readText := func(r Rect) string {
 		return strings.TrimSpace(readLine(px, r.Pad(2), vocab).Text)
 	}
-	titleBottom, tabLabels, _, newTabMark := browserChromeRows(obs.Evidence("desktop.label"), obs.Evidence("desktop.window-header"), wr, own, readText)
+	labels := obs.Evidence("desktop.label")
+	headers := obs.Evidence("desktop.window-header")
+	titleBottom, tabLabels, _, newTabMark := browserChromeRows(labels, headers, wr, own, readText)
+	if titleBottom-wr.Y0 >= 12 {
+		// The text prober reads a band against one background colour and cuts
+		// its labels at gaps of two line heights: a tinted (gradient) tab
+		// strip with a lighter active tab on it defeats that, and a strip of
+		// many narrow tabs (Firefox closes the gap between two tab titles to
+		// well under two line heights) is read as one line — the strip's
+		// labels are read on their own colours as well (chromeBandLabels) and
+		// the strip is sorted again. The band is the strip's own row: the
+		// rows the tab labels were found on, else the window's top band (a
+		// browser that draws its tabs there, under no title bar of its own).
+		sy0, sy1 := 0, 0
+		for _, l := range tabLabels {
+			if sy0 == 0 || l.Rect.Y0 < sy0 {
+				sy0 = l.Rect.Y0
+			}
+			if l.Rect.Y1 > sy1 {
+				sy1 = l.Rect.Y1
+			}
+		}
+		if sy0 > 0 && sy1 > sy0 {
+			sy0, sy1 = max(wr.Y0, sy0-4), min(wr.Y1, sy1+4)
+		} else {
+			sy0, sy1 = wr.Y0+3, titleBottom-1
+		}
+		for _, r := range chromeBandLabels(px, Rect{X0: wr.X0, Y0: sy0, X1: wr.X1, Y1: sy1}, wr.X0+36, wr.X1-110) {
+			if labelRead(labels, r) {
+				continue
+			}
+			labels = append(labels, &Evidence{ConceptID: "desktop.label", ProberID: "pixel.text", Conf: 0.7, Rect: r, At: time.Now(),
+				Details: map[string]any{"text": readText(r), "contentRect": rectDetails(r), "note": "read against the strip's own colour"}})
+		}
+		titleBottom, tabLabels, _, newTabMark = browserChromeRows(labels, headers, wr, own, readText)
+	}
 	var tabRects []Rect
 	var newTab *Evidence
 	var tabs []*Evidence
@@ -439,7 +524,8 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 	for _, r := range tabRects {
 		tabBottom = max(tabBottom, r.Y1)
 	}
-	for _, l := range obs.Evidence("desktop.label") {
+	toolbarLabels := obs.Evidence("desktop.label")
+	for _, l := range toolbarLabels {
 		r := l.Rect
 		if !mine(r) {
 			continue
@@ -454,6 +540,16 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 		}
 		if txt := readAddressBarText(obs, px, r, vocab); txt != "" {
 			urlCands = append(urlCands, chromeText{rect: r, text: txt})
+		}
+	}
+	if len(urlCands) == 0 && titleBottom-wr.Y0 >= 12 {
+		// The same for the toolbar row: the address bar is a white field on
+		// the toolbar, one block to the text prober; its text is read against
+		// the field's own colour.
+		for _, r := range chromeBandLabels(px, Rect{X0: wr.X0, Y0: titleBottom + 4, X1: wr.X1, Y1: min(wr.Y1, titleBottom+56)}, wr.X0+10, wr.X1-10) {
+			if txt := readAddressBarText(obs, px, r, vocab); txt != "" {
+				urlCands = append(urlCands, chromeText{rect: r, text: txt})
+			}
 		}
 	}
 	var urlLabel *Rect
@@ -825,6 +921,181 @@ func readAddressBarText(obs *Observation, px *Pixels, r Rect, vocab map[string]b
 	return strings.TrimSpace(readLine(px, r.Pad(2), vocab).Text)
 }
 
+// labelRead reports whether a label of the strip band repeats text the text
+// prober already read: the labels overlapping it cover most of it.
+func labelRead(labels []*Evidence, r Rect) bool {
+	area := r.Area()
+	if area == 0 {
+		return false
+	}
+	covered := 0
+	for _, l := range labels {
+		// A label that spans several of the strip's labels (the tab row read
+		// as one line) is not a reading of this one: only a label of the same
+		// extent reads it.
+		if l.Rect.IoU(r) < 0.35 {
+			continue
+		}
+		if o := l.Rect.Intersection(r); o.Area() > 0 {
+			covered += o.Area()
+		}
+	}
+	return covered*10 >= area*6
+}
+
+// chromeBandLabels finds the lines of ink in a band of a browser's chrome
+// that the text prober can miss: a tab strip is a colour gradient (recent
+// Chromium builds tint it) and the active tab a lighter fill on it, so no
+// single background colour separates the glyphs from the strip — a profile
+// against the band's mean colour makes the active tab one wide "ink" block
+// and loses its title with it. Each row's own dominant colour (sampled
+// across the band, where the strip shows between the tabs) is that row's
+// background; a column is ink where it differs from its row's background on
+// enough rows; ink columns close together are one label (a tab's favicon and
+// title, the address). A wide filled block (the active tab, the address
+// field) is read against its own fill the same way. Labels come back left
+// to right.
+func chromeBandLabels(px *Pixels, band Rect, x0, x1 int) []Rect {
+	band = band.Clamp(px.obs.W, px.obs.H)
+	x0, x1 = max(x0, band.X0), min(x1, band.X1)
+	if band.H() < 6 || x1-x0 < 40 {
+		return nil
+	}
+	return bandLabelsOnOwnGround(px, Rect{X0: x0, Y0: band.Y0, X1: x1, Y1: band.Y1}, 0)
+}
+
+// bandLabelsOnOwnRows is chromeBandLabels' worker: the labels of one band
+// (depth 0) or of one filled block in it (depth 1); blocks are not looked
+// for inside a block.
+func bandLabelsOnOwnGround(px *Pixels, band Rect, depth int) []Rect {
+	rows := make([]int, 0, band.H())
+	for y := band.Y0; y < band.Y1; y++ {
+		rows = append(rows, y)
+	}
+	// Each row's ground: its dominant colour across the band (the strip
+	// between the tabs, the field around the address); a row without a clear
+	// one keeps the row's above.
+	ground := make([]rgb, len(rows))
+	prev := regionColor(px, band)
+	for i, y := range rows {
+		samples := make([]rgb, 0, 64)
+		for x := band.X0 + 2; x < band.X1-2; x += max(2, band.W()/64) {
+			samples = append(samples, px.At(x, y))
+		}
+		if cs := dominantOf(samples, 24); cs.Share >= 0.35 {
+			prev = cs.Color
+		}
+		ground[i] = prev
+	}
+	// The ink columns: pixels off their row's ground on enough rows.
+	type col struct{ count, y0, y1 int }
+	cols := make([]col, band.W())
+	for j := range cols {
+		cols[j].y0 = -1
+	}
+	for j := 0; j < band.W(); j++ {
+		x := band.X0 + j
+		for i, y := range rows {
+			if dist(px.At(x, y), ground[i]) <= 40 {
+				continue
+			}
+			cols[j].count++
+			if cols[j].y0 < 0 || y < cols[j].y0 {
+				cols[j].y0 = y
+			}
+			if y > cols[j].y1 {
+				cols[j].y1 = y
+			}
+		}
+	}
+	// Segments of ink columns; a column needs a few rows of ink (a one-row
+	// shade is the gradient, not a glyph).
+	type seg struct{ x0, x1, y0, y1, rows int }
+	var segs []seg
+	for j := 0; j < len(cols); {
+		if cols[j].count < 3 {
+			j++
+			continue
+		}
+		k := j
+		s := seg{x0: band.X0 + j, x1: band.X0 + j, y0: cols[j].y0, y1: cols[j].y1, rows: cols[j].count}
+		for k+1 < len(cols) && cols[k+1].count >= 3 {
+			k++
+			c := cols[k]
+			s.x1 = band.X0 + k
+			s.y0, s.y1 = min(s.y0, c.y0), max(s.y1, c.y1)
+			s.rows = max(s.rows, c.count)
+		}
+		segs = append(segs, s)
+		j = k + 1
+	}
+	var out []Rect
+	var glyphs []seg
+	flush := func() {
+		// Glyphs close together are one label: a tab's favicon and title, an
+		// address; a lone glyph wide enough is one too (the new-tab "+").
+		var group []seg
+		emit := func() {
+			if len(group) == 0 {
+				return
+			}
+			r := Rect{X0: group[0].x0 - 1, X1: group[len(group)-1].x1 + 2, Y0: group[0].y0, Y1: group[0].y1}
+			for _, g := range group[1:] {
+				r.Y0, r.Y1 = min(r.Y0, g.y0), max(r.Y1, g.y1)
+			}
+			if (len(group) >= 2 || r.W() >= 9) && r.W() >= 8 && r.H() >= 6 {
+				out = append(out, r.Clamp(px.obs.W, px.obs.H))
+			}
+			group = nil
+		}
+		for i, g := range glyphs {
+			if i > 0 && g.x0-glyphs[i-1].x1-1 > max(6, g.y1-g.y0+1) {
+				emit()
+			}
+			group = append(group, g)
+		}
+		emit()
+		glyphs = nil
+	}
+	for _, s := range segs {
+		wide := s.x1-s.x0+1 >= 40 && s.rows*10 >= len(rows)*5
+		if wide && depth == 0 {
+			// A filled block of the band (the active tab, the address field):
+			// its labels are read against its own fill.
+			flush()
+			out = append(out, bandLabelsOnOwnGround(px, Rect{X0: s.x0 + 2, Y0: band.Y0, X1: s.x1 - 1, Y1: band.Y1}, depth+1)...)
+			continue
+		}
+		if !wide {
+			// A thin line as tall as the band is a tab's edge or a rule, not
+			// a glyph: what stands on either side of it is a different label
+			// (a tab's close mark beside the next tab's favicon is not one).
+			if s.x1-s.x0+1 <= 3 && s.y1-s.y0+1 >= 13 {
+				flush()
+				continue
+			}
+			glyphs = append(glyphs, s)
+		}
+	}
+	flush()
+	sort.SliceStable(out, func(i, j int) bool { return out[i].X0 < out[j].X0 })
+	// Labels one inside the other (the block and a glyph of its edge) are one.
+	var kept []Rect
+	for i, r := range out {
+		inside := false
+		for j, o := range out {
+			if i != j && o.ContainsRect(r) && (o.Area() > r.Area()) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			kept = append(kept, r)
+		}
+	}
+	return kept
+}
+
 // textSpan is a word (or run of text) read off the screen with its box.
 type textSpan struct {
 	Rect Rect
@@ -1030,6 +1301,154 @@ func addressField(px *Pixels, label, wr Rect) Rect {
 	return field
 }
 
+// pageContentRect returns the page area a browser window shows under its
+// chrome. The browser chrome prober measures the page's true top; before it
+// has run, the chrome is taken as the window's top strip (a tab strip and a
+// toolbar, about 90 px on Chromium at 1920).
+func pageContentRect(obs *Observation, w x11Window) Rect {
+	wr := w.rect().Clamp(obs.W, obs.H)
+	if wr.Area() == 0 {
+		return Rect{}
+	}
+	best := Rect{}
+	for _, e := range obs.Evidence("web.page") {
+		if e.Rect.Empty() || e.Rect.Intersection(wr).Area()*10 < e.Rect.Area()*6 {
+			continue
+		}
+		if best.Empty() || e.Rect.Y0 > best.Y0 {
+			best = e.Rect
+		}
+	}
+	if !best.Empty() {
+		return best
+	}
+	top := wr.Y0 + min(90, wr.H()/3)
+	if top >= wr.Y1-40 {
+		return Rect{}
+	}
+	return Rect{X0: wr.X0, Y0: top, X1: wr.X1, Y1: wr.Y1}
+}
+
+// pageAreas returns the browser page areas on screen: the page the browser
+// chrome prober measured, and the body under the chrome of every browser
+// window the window manager lists.
+func pageAreas(obs *Observation, g *Graph) []Rect {
+	if obs == nil {
+		return nil
+	}
+	// A crash page is read from its labels (the letter reader names the
+	// crash page and its Restore button), so on such an observation the page
+	// is not skipped.
+	if obs.forceLetterPage {
+		return nil
+	}
+	var out []Rect
+	for _, e := range obs.Evidence("web.page") {
+		if !e.Rect.Empty() {
+			out = append(out, e.Rect)
+		}
+	}
+	// The browser windows' bodies are found once per observation: naming a
+	// window's program walks the graph, and this is asked on every label.
+	obs.pageAreasMu.Lock()
+	bodies := obs.pageAreasCache
+	done := obs.pageAreasDone
+	obs.pageAreasMu.Unlock()
+	if !done {
+		bodies = nil
+		if g != nil {
+			for _, w := range x11WindowsOf(obs) {
+				if !w.app() || w.Minimized {
+					continue
+				}
+				name := programNamedBy(g, w)
+				if name == "" || !g.IsA(name, "desktop.web-browser") {
+					continue
+				}
+				if page := pageContentRect(obs, w); !page.Empty() {
+					bodies = append(bodies, page)
+				}
+			}
+		}
+		obs.pageAreasMu.Lock()
+		obs.pageAreasCache = bodies
+		obs.pageAreasDone = true
+		obs.pageAreasMu.Unlock()
+	}
+	return append(out, bodies...)
+}
+
+// rectInAreas reports whether at least six tenths of the box lies in one of
+// the areas.
+func rectInAreas(r Rect, areas []Rect) bool {
+	if r.Empty() {
+		return false
+	}
+	for _, a := range areas {
+		if !a.Empty() && a.Intersection(r).Area()*10 >= r.Area()*6 {
+			return true
+		}
+	}
+	return false
+}
+
+// pageContentCovering returns the browser page area a box lies on (at least
+// six tenths of the box), or the zero Rect when it is not on a browser page.
+// A page's own text and pictures are the page text prober's read; the letter
+// reader and the window probers must leave them to it.
+func pageContentCovering(obs *Observation, g *Graph, r Rect) Rect {
+	if obs == nil || r.Empty() {
+		return Rect{}
+	}
+	for _, a := range pageAreas(obs, g) {
+		if a.Intersection(r).Area()*10 >= r.Area()*6 {
+			return a
+		}
+	}
+	return Rect{}
+}
+
+// pageBodyBox reports whether a pixel-proposed box lies in the body of a
+// browser page on screen: the picture or the paragraph of a site is not a
+// window, however much it looks like a covered patch. A box that is a window
+// the window manager lists stays a window (a dialog shown over the page).
+func pageBodyBox(obs *Observation, g *Graph, r Rect) bool {
+	if obs == nil || r.Empty() {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized {
+			continue
+		}
+		wr := w.rect()
+		if wr.Empty() {
+			continue
+		}
+		if abs64(wr.X0-r.X0) <= 8 && abs64(wr.Y0-r.Y0) <= 8 && abs64(wr.X1-r.X1) <= 8 && abs64(wr.Y1-r.Y1) <= 8 {
+			return false // the box is a window the manager lists
+		}
+	}
+	return rectInAreas(r, pageAreas(obs, g))
+}
+
+// listedWindow reports whether a box is one of the application windows the
+// window manager lists (within a few pixels of its bounds).
+func listedWindow(obs *Observation, r Rect) bool {
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized {
+			continue
+		}
+		wr := w.rect()
+		if wr.Empty() {
+			continue
+		}
+		if abs64(wr.X0-r.X0) <= 8 && abs64(wr.Y0-r.Y0) <= 8 && abs64(wr.X1-r.X1) <= 8 && abs64(wr.Y1-r.Y1) <= 8 {
+			return true
+		}
+	}
+	return false
+}
+
 // pageTextProber reads the text lines of the page a browser shows and finds
 // the links on them: words whose ink is coloured like a link (a saturated
 // blue), or that name a file to download. The page's rows are read together so
@@ -1089,10 +1508,12 @@ func rowHasLinkInk(px *Pixels, r Rect, bg rgb) bool {
 		return false
 	}
 	rAvg, gAvg, bAvg := rs/n, gs/n, bs/n
-	if bAvg < gAvg+10 {
-		return false
+	// Blue/violet link ink, or the site's own accent colour (freebsd.org's
+	// links are a saturated red): a row that carries either holds links.
+	if bAvg >= gAvg+10 && (bAvg >= rAvg+14 || (rAvg >= gAvg+12 && bAvg >= rAvg-12)) {
+		return true
 	}
-	return bAvg >= rAvg+14 || (rAvg >= gAvg+12 && bAvg >= rAvg-12)
+	return rAvg >= gAvg+14 && rAvg >= bAvg+14
 }
 
 func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
@@ -1337,13 +1758,43 @@ func pageBandRows(px *Pixels, band Rect, pageBg rgb, vocab map[string]bool) []pa
 		}
 		runs = append(runs, []segment{sg})
 	}
+	// The band's vertical rules (a table's border, a frame): ink on almost
+	// every row of the band. They are no text and must not make every row
+	// look inky (a bordered table read as one tall block).
+	rule := bandRuleCols(px, band, bg)
 	for _, run := range runs {
 		x0, x1 := run[0].X0, run[0].X1
 		for _, sg := range run {
 			x0, x1 = min(x0, sg.X0), max(x1, sg.X1)
 		}
-		for _, line := range pageRunLines(px, x0, x1, band.Y0, band.Y1, bg, lh) {
+		for _, line := range pageRunLines(px, x0, x1, band.Y0, band.Y1, bg, lh, rule, band.X0) {
 			out = append(out, pageRow{Rect: line, BG: bg})
+		}
+	}
+	return out
+}
+
+// bandRuleCols marks the columns of a band that carry ink on nearly every
+// row: the border of a table or a frame around it. A band shorter than two
+// lines keeps none (a single line's glyph stems are ink on most of its rows).
+func bandRuleCols(px *Pixels, band Rect, bg rgb) []bool {
+	w := band.W()
+	out := make([]bool, w)
+	if w <= 0 || band.H() < 40 {
+		return out
+	}
+	for j := 0; j < w; j++ {
+		x := band.X0 + j
+		n := 0
+		for y := band.Y0; y < band.Y1; y++ {
+			if dist(px.At(x, y), bg) > 60 {
+				n++
+			}
+		}
+		// The middle row of the band is inside any rule that spans it (the
+		// band's edges may be a horizontal rule across the page).
+		if n*10 >= band.H()*9 && narrowInk(px, x, band.Y0+band.H()/2, bg, 60) {
+			out[j] = true
 		}
 	}
 	return out
@@ -1446,14 +1897,24 @@ func segmentRowRuns(px *Pixels, x0, x1, y0, y1 int, bg rgb) []int {
 // a line is a run of rows carrying ink, tightened to its own ink; the icons
 // and pictures beside a paragraph are tall runs and are not text. A line
 // wider than the row's cap is cut into word-sized chunks.
-func pageRunLines(px *Pixels, x0, x1, y0, y1 int, bg rgb, lh int) []Rect {
+func pageRunLines(px *Pixels, x0, x1, y0, y1 int, bg rgb, lh int, rule []bool, ruleX0 int) []Rect {
 	x0, x1 = max(0, x0), min(px.obs.W-1, x1)
 	y0, y1 = max(0, y0), min(px.obs.H, y1)
 	if x1 < x0 || y1 <= y0 {
 		return nil
 	}
+	isRule := func(x int) bool {
+		if len(rule) == 0 {
+			return false
+		}
+		i := x - ruleX0
+		return i >= 0 && i < len(rule) && rule[i]
+	}
 	rowHasInk := func(y int) bool {
 		for x := x0; x <= x1; x++ {
+			if isRule(x) {
+				continue
+			}
 			if dist(px.At(x, y), bg) > 60 {
 				return true
 			}
@@ -1469,6 +1930,9 @@ func pageRunLines(px *Pixels, x0, x1, y0, y1 int, bg rgb, lh int) []Rect {
 		lx0, lx1 := x1, x0
 		for y := ya; y < yb; y++ {
 			for x := x0; x <= x1; x++ {
+				if isRule(x) {
+					continue
+				}
 				if dist(px.At(x, y), bg) > 60 {
 					lx0, lx1 = min(lx0, x), max(lx1, x)
 				}
@@ -1478,7 +1942,7 @@ func pageRunLines(px *Pixels, x0, x1, y0, y1 int, bg rgb, lh int) []Rect {
 			return
 		}
 		line := Rect{X0: lx0, Y0: ya, X1: lx1 + 1, Y1: yb}
-		out = append(out, pageLineChunks(px, line, bg, lh)...)
+		out = append(out, pageLineChunks(px, line, bg, lh, rule, ruleX0)...)
 	}
 	start := -1
 	for y := y0; y < y1; y++ {
@@ -1503,7 +1967,7 @@ func pageRunLines(px *Pixels, x0, x1, y0, y1 int, bg rgb, lh int) []Rect {
 // chunks no wider than a small multiple of the line's height: at a wide window
 // one line can span the screen, and the letter reader reads a word-sized line
 // (a few words) — a screen-wide one it reads poorly.
-func pageLineChunks(px *Pixels, line Rect, bg rgb, lh int) []Rect {
+func pageLineChunks(px *Pixels, line Rect, bg rgb, lh int, rule []bool, ruleX0 int) []Rect {
 	line = line.Clamp(px.obs.W, px.obs.H)
 	w, h := line.W(), line.H()
 	if w <= 0 || h <= 0 {
@@ -1519,8 +1983,18 @@ func pageLineChunks(px *Pixels, line Rect, bg rgb, lh int) []Rect {
 	if w <= capW {
 		return []Rect{line}
 	}
+	isRule := func(x int) bool {
+		if len(rule) == 0 {
+			return false
+		}
+		i := x - ruleX0
+		return i >= 0 && i < len(rule) && rule[i]
+	}
 	inked := make([]bool, w)
 	for x := 0; x < w; x++ {
+		if isRule(line.X0 + x) {
+			continue
+		}
 		for y := line.Y0; y < line.Y1; y++ {
 			if dist(px.At(line.X0+x, y), bg) > 60 {
 				inked[x] = true
@@ -1862,13 +2336,16 @@ func linkColoured(px *Pixels, r Rect, bg rgb) bool {
 	rAvg, gAvg, bAvg := rs/n, gs/n, bs/n
 	// A link is drawn in the link colour: blue when not yet visited, violet
 	// once visited — its ink is coloured, blue over green, never grey.
-	if bAvg < gAvg+10 {
-		return false
+	if bAvg >= gAvg+10 && (bAvg >= rAvg+14 || (rAvg >= gAvg+12 && bAvg >= rAvg-12)) {
+		return true
 	}
-	if bAvg >= rAvg+14 {
-		return true // blue link
-	}
-	return rAvg >= gAvg+12 && bAvg >= rAvg-12 // visited (violet) link
+	// A site may draw its links in an accent colour of its own: freebsd.org's
+	// links are #a33, a saturated red. Ink that is clearly coloured — one
+	// channel far above the other two, never the page's grey/black body
+	// text — is link coloured as well.
+	mx := max(rAvg, max(gAvg, bAvg))
+	mn := min(rAvg, min(gAvg, bAvg))
+	return mx-mn >= 60 && mx <= 235
 }
 
 // wordNamesFile reports whether a word names a file or an archive ("tarball",
@@ -2118,6 +2595,13 @@ func siteShownMatches(shown, want string) bool {
 		return false
 	}
 	if a == b {
+		return true
+	}
+	// A subdomain is still the site: the browser shows www.freebsd.org for
+	// freebsd.org (and the reader misreads the leading "www." as "warw."), and
+	// a site's download.* host is the same site. The extra part must be the
+	// first label only: "notexample.com" is not a subdomain of example.com.
+	if i := strings.IndexByte(a, '.'); i > 0 && i <= 10 && strings.HasSuffix(a, "."+b) {
 		return true
 	}
 	// A misread host is still the same site: one wrong or missing letter on

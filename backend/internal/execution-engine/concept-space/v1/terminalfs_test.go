@@ -70,11 +70,14 @@ func (d *textDrawer) draw(img *image.RGBA, x, y int, text string, c color.RGBA) 
 }
 
 type fakeTermWindow struct {
-	rect  Rect
-	cwd   string
-	lines []string
-	repl  bool
-	typed []string // command lines run in this terminal
+	rect   Rect
+	cwd    string
+	lines  []string
+	repl   bool
+	tui    string   // a terminal-hosted program running in it: "vim", "nvim", "nano"
+	typed  []string // command lines run in this terminal
+	dialog bool     // a failed-child error dialog ("Failed to execute child") sits on it
+	dead   bool     // the child program failed to start: no shell behind the window
 }
 
 type fakeFMWindow struct {
@@ -102,6 +105,7 @@ type fakeFSDesktop struct {
 	draw     *textDrawer
 	home     string
 	noPython bool
+	noVim    bool
 	term     *fakeTermWindow
 	fm       *fakeFMWindow
 	typed    []string
@@ -109,6 +113,8 @@ type fakeFSDesktop struct {
 	keys     []string
 	commands []string
 	clicks   [][2]int
+	// tuiTyped records the keys typed in a TUI program running in a terminal.
+	tuiTyped []string
 	// runs records the commands the actuator ran on the host (Run/RunSync).
 	lastRunCode int
 	// activeID is the window-manager id of the focused window (0: no focus
@@ -145,6 +151,18 @@ func shortTempDir(t *testing.T) string {
 func (d *fakeFSDesktop) openTerminal(cwd string) {
 	d.term = &fakeTermWindow{rect: Rect{40, 200, 1900, 880}, cwd: cwd}
 	d.term.lines = []string{d.prompt()}
+}
+
+// fakeTermDialogRect is where the failed-child dialog of a dead terminal sits
+// (inside the terminal window, as xfce4-terminal puts it).
+var fakeTermDialogRect = Rect{120, 280, 760, 440}
+
+// deadTerminal sets up the failure state: a terminal started with a program
+// that is not installed (a "Failed to execute child process" dialog, no shell
+// behind the window).
+func (d *fakeFSDesktop) deadTerminal(cwd, missing string) {
+	d.term = &fakeTermWindow{rect: Rect{40, 200, 1900, 880}, cwd: cwd, dead: true, dialog: true}
+	_ = missing
 }
 
 func (d *fakeFSDesktop) prompt() string {
@@ -193,6 +211,30 @@ func (d *fakeFSDesktop) screen() image.Image {
 		}
 		r := d.term.rect
 		fill(img, r, color.RGBA{24, 24, 24, 255})
+		if d.term.tui != "" {
+			// A TUI program (vim, neovim, nano) owns the whole screen: its
+			// ~ column down the left edge and its own text on the screen.
+			for i := 0; i < 9; i++ {
+				d.draw.draw(img, r.X0+8, r.Y0+60+i*46, "~", color.RGBA{90, 110, 200, 255})
+			}
+			cx := r.X0 + r.W()/2
+			switch d.term.tui {
+			case "nvim":
+				d.draw.draw(img, cx-60, r.Y0+240, "NVIM v0.11.6", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-230, r.Y0+280, "Nvim is open source and freely distributable", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-190, r.Y0+320, "type :help nvim<Enter> to exit", color.RGBA{232, 232, 232, 255})
+			case "vim":
+				d.draw.draw(img, cx-70, r.Y0+240, "VIM - Vi IMproved", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-100, r.Y0+280, "version 9.1.2141", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-220, r.Y0+320, "Vim is open source and freely distributable", color.RGBA{232, 232, 232, 255})
+			case "nano":
+				d.draw.draw(img, cx-60, r.Y0+60, "GNU nano 8.3", color.RGBA{232, 232, 232, 255})
+			}
+			if len(d.tuiTyped) > 0 {
+				d.draw.draw(img, r.X0+40, r.Y1-60, "keys: "+strings.Join(d.tuiTyped, " "), color.RGBA{232, 232, 232, 255})
+			}
+			return
+		}
 		lines := d.term.lines
 		if len(lines) > 10 {
 			lines = lines[len(lines)-10:]
@@ -201,6 +243,16 @@ func (d *fakeFSDesktop) screen() image.Image {
 		for _, ln := range lines {
 			d.draw.draw(img, r.X0+16, y+14, ln, color.RGBA{232, 232, 232, 255})
 			y += 22
+		}
+		if d.term.dialog {
+			// The failed-child error dialog xfce4-terminal puts over the empty
+			// window: a light box with its message and a Close button.
+			dr := fakeTermDialogRect
+			fill(img, dr, color.RGBA{0xf0, 0xf0, 0xf0, 255})
+			d.draw.draw(img, dr.X0+24, dr.Y0+40, "Failed to execute child", color.RGBA{20, 20, 20, 255})
+			d.draw.draw(img, dr.X0+24, dr.Y0+72, "No such file or directory", color.RGBA{20, 20, 20, 255})
+			fill(img, Rect{dr.X0 + 20, dr.Y1 - 44, dr.X1 - 20, dr.Y1 - 12}, color.RGBA{0xdc, 0xdc, 0xdc, 255})
+			d.draw.draw(img, (dr.X0+dr.X1)/2-24, dr.Y1-22, "Close", color.RGBA{20, 20, 20, 255})
 		}
 	}
 	// The focused window is drawn on top, as the window manager stacks it.
@@ -216,15 +268,16 @@ func (d *fakeFSDesktop) screen() image.Image {
 
 func (d *fakeFSDesktop) windowsJSON() string {
 	type win struct {
-		ID         int            `json:"id"`
-		Title      string         `json:"title"`
-		Class      string         `json:"class"`
-		Instance   string         `json:"instance"`
-		Visible    bool           `json:"visible"`
-		Active     bool           `json:"active"`
-		Position   map[string]int `json:"position"`
-		Size       map[string]int `json:"size"`
-		WindowType string         `json:"windowType"`
+		ID           int            `json:"id"`
+		Title        string         `json:"title"`
+		Class        string         `json:"class"`
+		Instance     string         `json:"instance"`
+		Visible      bool           `json:"visible"`
+		Active       bool           `json:"active"`
+		Position     map[string]int `json:"position"`
+		Size         map[string]int `json:"size"`
+		WindowType   string         `json:"windowType"`
+		TransientFor int            `json:"transientFor,omitempty"`
 	}
 	out := struct {
 		Windows []win `json:"windows"`
@@ -268,8 +321,19 @@ func (d *fakeFSDesktop) windowsJSON() string {
 		}
 		out.Windows = append(out.Windows, win{
 			ID: 2, Title: title, Class: "Xfce4-terminal", Instance: "xfce4-terminal", Visible: true, Active: d.activeID == 2,
-			Position: map[string]int{"x": r.X0, "y": r.Y0}, Size: map[string]int{"width": r.W(), "height": r.H()}, WindowType: "NORMAL",
+			Position: map[string]int{"x": r.X0, "y": r.Y0}, Size: map[string]int{"width": r.W(), "height": r.H()},
+			WindowType: "_NET_WM_WINDOW_TYPE_NORMAL",
 		})
+		if d.term.dialog {
+			// The failed-child dialog as the session's window list describes it:
+			// a dialog of the terminal, transient for it, with NO title.
+			dr := fakeTermDialogRect
+			out.Windows = append(out.Windows, win{
+				ID: 7, Title: "", Class: "Xfce4-terminal", Instance: "xfce4-terminal", Visible: true, Active: d.activeID == 0,
+				Position: map[string]int{"x": dr.X0, "y": dr.Y0}, Size: map[string]int{"width": dr.W(), "height": dr.H()},
+				WindowType: "_NET_WM_WINDOW_TYPE_DIALOG", TransientFor: 2,
+			})
+		}
 	}
 	b, _ := json.Marshal(out)
 	return string(b)
@@ -290,6 +354,9 @@ func shellUnquote(s string) string {
 // writes the exit status to the marker when the line asks for it.
 func (d *fakeFSDesktop) runLine(line string) {
 	term := d.term
+	if term == nil || term.dead {
+		return // no shell behind the window: what is typed there goes nowhere
+	}
 	line = strings.TrimLeft(line, " ") // the engine types a leading space
 	core := line
 	marker := ""
@@ -310,6 +377,21 @@ func (d *fakeFSDesktop) runLine(line string) {
 		return
 	}
 	switch {
+	case core == "vim" || core == "vi" || core == "nvim" || core == "nano" || core == "htop":
+		if d.noVim {
+			term.lines = append(term.lines, "bash: "+core+": command not found")
+			term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ ", term.cwd))
+			exit = 127
+			break
+		}
+		term.tui = core
+		if core == "vi" {
+			term.tui = "vim"
+		}
+		if marker != "" {
+			_ = os.WriteFile(marker, []byte("0\n"), 0o644)
+		}
+		return
 	case core == "python3" || core == "python":
 		if d.noPython {
 			term.lines = append(term.lines, "bash: "+core+": command not found")
@@ -511,6 +593,9 @@ func (a *fakeFSActuator) Click(ctx context.Context, x, y int) error {
 	if fm := a.d.fm; fm != nil && fm.rect.ContainsPoint(x, y) {
 		fm.selected = a.d.fmEntryAt(x, y)
 	}
+	if t := a.d.term; t != nil && t.dialog && fakeTermDialogRect.ContainsPoint(x, y) {
+		t.dialog = false // its Close button
+	}
 	return nil
 }
 
@@ -557,6 +642,14 @@ func (a *fakeFSActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
 
 func (a *fakeFSActuator) TypeText(ctx context.Context, text string) error {
 	a.d.typed = append(a.d.typed, text)
+	// A TUI program reads keys as they are typed: only an ex command (":"…)
+	// or a search ("/"…) waits for Enter.
+	if a.d.term != nil && a.d.term.tui != "" && (a.d.fm == nil) && !strings.HasPrefix(text, ":") && !strings.HasPrefix(text, "/") {
+		if strings.TrimSpace(text) != "" {
+			a.d.tuiTyped = append(a.d.tuiTyped, text)
+		}
+		return nil
+	}
 	a.d.pending += text
 	if a.d.fm != nil {
 		switch {
@@ -574,6 +667,10 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 	a.d.keys = append(a.d.keys, k)
 	fm := a.d.fm
 	term := a.d.term
+	if term != nil && term.dialog && (k == "esc" || k == "escape") {
+		term.dialog = false // Escape dismisses the focused dialog
+		return nil
+	}
 	switch {
 	case fm != nil && k == "ctrl+a" && fm.renameOpen:
 		fm.renameEntry = "" // all selected: typing replaces it
@@ -620,6 +717,27 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 		}
 		fm.createOpen = false
 		fm.entry = ""
+	case term != nil && term.tui != "" && (key == "enter" || k == "esc"):
+		// A TUI program owns the terminal: keys go to it, not to a shell.
+		text := strings.TrimSpace(a.d.pending)
+		a.d.pending = ""
+		if text == "" && k == "esc" {
+			return nil
+		}
+		quit := text == ":q" || text == ":q!" || text == ":wq" || text == ":qa" || text == ":qa!" || text == ":wqa"
+		if term.tui == "nano" {
+			quit = false
+		}
+		if term.tui == "htop" || term.tui == "btop" {
+			quit = text == "q"
+		}
+		if quit {
+			term.tui = ""
+			term.lines = []string{a.d.prompt()}
+			return nil
+		}
+		a.d.term.typed = append(a.d.term.typed, text)
+		a.d.tuiTyped = append(a.d.tuiTyped, text)
 	case term != nil && key == "enter" && a.d.pending != "":
 		line := a.d.pending
 		a.d.pending = ""
@@ -684,6 +802,9 @@ func (a *fakeFSActuator) RunSync(ctx context.Context, command string) error {
 	}
 	if strings.Contains(command, "wmctrl -i -a 0x1") || strings.Contains(command, "windowactivate 1") {
 		a.d.activeID = 1
+	}
+	if strings.Contains(command, "-i -c 0x2") || strings.Contains(command, "windowclose 2") {
+		a.d.term = nil // closed through the window manager
 	}
 	if strings.HasPrefix(command, "mkdir -p -- ") {
 		target := shellUnquote(strings.TrimPrefix(command, "mkdir -p -- "))

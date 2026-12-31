@@ -171,6 +171,13 @@ func (r *Runner) dismissInterruption(ctx context.Context, itr *interruption) boo
 	if r.deps.Actuator == nil || itr == nil {
 		return false
 	}
+	// A crash reporter ("GIMP Crash Debug" saying the program crashed with a
+	// fatal error) is not a dialog to back out of with Escape: it is closed by
+	// its own Close button (never Restart or Send report), the way a person
+	// dismisses it, and the task goes on.
+	if cd, ok := r.crashReporterAt(ctx, itr.Rect); ok {
+		return r.dismissCrashReporter(ctx, cd)
+	}
 	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
 	// A dialog takes a moment to go down (a loaded desktop, a big dialog
 	// GIMP draws): the screen is looked at for up to two seconds rather than

@@ -326,7 +326,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
 			if hasBarePronoun(clause) {
-				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" {
+				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" && !clauseOwnsPronounObject(s.graph, clause) {
 					clause = replacePronoun(clause, tgt)
 					cFrame = ParseSemantics(s.graph, clause)
 				}
@@ -995,7 +995,7 @@ type Runner struct {
 	bestChain              []*ChainItem
 	bestPost               float64
 	bestReason             string
-	selectorMiss           string            // why the request's selector words picked nothing on screen (set by recognize)
+	selectorMiss           string               // why the request's selector words picked nothing on screen (set by recognize)
 	before                 []*Instance          // windows identified before the action of the current attempt
 	seen                   []*Instance          // everything identified on the last full observation (the on-screen summary is a capped view of it)
 	raw                    Actuator             // the actuator under the stepping guard (the guard itself uses it)
@@ -1114,6 +1114,18 @@ func (r *Runner) Run(ctx context.Context) error {
 	// never by looking at the screen for an action to take.
 	if text, ok := r.memoryRecallAnswer(); ok {
 		return r.answerFromMemory(ctx, text)
+	}
+	// A crash-reporter dialog a program left on screen when it crashed after
+	// an earlier task (GIMP's "GIMP Crash Debug" saying it crashed with a
+	// fatal error, a browser's crash reporter) is closed before anything is
+	// resolved or done: the request is about the desktop, not the crash
+	// reporter — and left standing, the dialog would be taken for the window
+	// a request names and the dialog guard would stop every way behind a
+	// dialog the task did not open.
+	if r.deps.Capture != nil && r.deps.Actuator != nil {
+		if obs := r.observe(ctx, false); obs != nil {
+			r.dismissStrayCrashReporters(ctx, obs)
+		}
 	}
 	r.setPhase(PhaseResolve)
 	r.subtask(1, "Resolve request → target concept", true, nil)
@@ -1236,6 +1248,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if res.ActionID == "act.install" && r.s.graph.IsA(actOn, "program") {
 		return r.installProgram(ctx, res, actOn)
 	}
+	// Editing in Neovim when nvim is on screen in a terminal ("delete this
+	// line in neovim" -> dd, "save and quit" -> :wq, "insert hello at the top"
+	// -> ggIhello<Esc>): the keys are typed in the Neovim terminal and the
+	// screen confirms the change.
+	if did, err := r.neovimEditStep(ctx, res); did {
+		return err
+	}
 	// Working with a downloaded file ("unpack the downloaded archive", "go to
 	// the unpacked folder", "list files there"): unpacking happens in the
 	// visible terminal, the folder is shown in the file manager, the files
@@ -1264,6 +1283,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	// A language's interactive prompt ("open python repl", "open a python
 	// shell"): a terminal running python3, its >>> prompt on screen.
 	if did, err := r.interpreterStep(ctx, res); did {
+		return err
+	}
+	// A program that runs inside a terminal (vim, neovim, nano, htop): it has
+	// no window of its own — the window is the terminal's — so it is opened in
+	// a terminal (an idle one reused) and confirmed by its screen inside that
+	// terminal, never by a window named after it.
+	if did, err := r.terminalProgramStep(ctx, res); did {
 		return err
 	}
 	// The official website of a program ("go to VLC's official website"):
@@ -1447,6 +1473,13 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 	}
+	// A terminal whose child failed to start (the "Failed to execute child
+	// process" dialog, or the empty window left after it) is not an open
+	// terminal: the dialog is dismissed and the dead window closed before the
+	// request is judged, so "open a terminal" opens a working one.
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") && isTerminalConcept(r.s.graph, res.ConceptID) && !r.deps.BehindTheScenes {
+		r.recoverDeadTerminals(ctx)
+	}
 	if already := r.alreadySo(ctx, res, actOn); already && !wantsAnother(r.deps.Context) {
 		// Open but covered: the program's window is behind another one — a
 		// person brings it to the front ("show me the terminal") instead of
@@ -1515,6 +1548,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	// crashed.") with a Restore This Tab button: a person restores it before
 	// going on, and so does the engine.
 	r.recoverCrashedTab(ctx, obs0)
+	// A program that crashed after an earlier task left its crash reporter on
+	// screen (GIMP's "GIMP Crash Debug" saying it crashed with a fatal error):
+	// it is closed the way a person does — its Close button, never Restart or
+	// Send report — before anything is tried. Left to stand, the dialog guard
+	// (which trusts no dialog the task did not open) stops every way behind
+	// it: the next request would fail for a dialog it has nothing to do with.
+	if r.dismissStrayCrashReporters(ctx, obs0) {
+		if obs := r.observe(ctx, false); obs == nil && ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+	}
 	// Backward-chain from target goal to current observed state: rank plans by
 	// expected utility (probability / approx cost + risk, accounting for what
 	// is already on screen and which commands are installed locally).
@@ -1596,6 +1640,12 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
 				return r.cancel(ctx)
+			}
+			// A terminal-hosted program (vim, neovim, nano, htop) the path
+			// just installed is opened now: in a terminal, confirmed by its
+			// screen there.
+			if did, err := r.terminalProgramStep(ctx, res); did {
+				return err
 			}
 			plans = r.usablePlans(r.s.Plans(res.ActionID, actOn), res, actOn)
 			if len(plans) == 0 {
@@ -1968,6 +2018,23 @@ func (r *Runner) Run(ctx context.Context) error {
 		notes = append(notes, fmt.Sprintf("gave up after %s of trying", r.deps.MaxTime.Round(time.Second)))
 	}
 	return r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", goal, strings.Join(uniqStrings(notes), "; ")))
+}
+
+// fillPlanCommand fills a command way's template for the request ("{browser}
+// {url}", "{name}", "{color}"…) and keeps the filled command in the plan, so
+// the way is described to the user to with the command it really runs
+// ("open website by run a command (firefox https://freebsd.org)"), never
+// with the template's placeholders.
+func (r *Runner) fillPlanCommand(res *Resolution, plan *Plan) (string, error) {
+	tmpl, _ := plan.Params["cmd"].(string)
+	filled, err := r.fillCommand(res, tmpl)
+	if err != nil {
+		return "", err
+	}
+	if filled != "" && plan.Params != nil {
+		plan.Params["cmd"] = filled
+	}
+	return filled, nil
 }
 
 // describePlan is the text form of a way: the goal, the primitive action
@@ -2625,6 +2692,18 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// letters are the most expensive prober and its answers cannot change).
 	if obs.ReadText {
 		debugDigits = os.Getenv("TH_DEBUG_DIGITS") != ""
+		// A browser page's text is read by the page text prober: find the
+		// page's own bounds first (the browser chrome prober) so the letter
+		// reader skips the page's labels — reading a text-heavy page's
+		// paragraphs line by line a second time took tens of seconds a look.
+		if len(r.browserWindows(obs)) > 0 {
+			_ = r.s.ensureEvidence(context.Background(), obs, "web.page", 0)
+			// The page's text — its links, buttons and rows — is read once
+			// the page is known (a nested look while the browser chrome is
+			// being read found no page evidence yet, so it is asked for
+			// again here rather than depending on the order of evaluation).
+			_ = r.s.ensureProber(context.Background(), obs, "pixel.page-text", "web.page.button", "web.page")
+		}
 		_ = r.s.ensureProber(context.Background(), obs, "pixel.letters", "desktop.label", "desktop.label")
 		// The keys around the digits read, before anything is evaluated: a
 		// key identified only after the on-screen list was built never shows.
@@ -3024,6 +3103,14 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 				r.event("recognize", inst.ConceptID, "", fmt.Sprintf("%s at %s lies in a panel: a launcher, not the desktop's icon", inst.ConceptName, fmtRect(inst.Rect)))
 				continue
 			}
+			// An icon hidden behind a window (a browser page's pictures were
+			// taken for icons) is not an icon on the desktop: acting on it
+			// would click through the window in front. The desktop is shown
+			// and the icon looked for when none is visible.
+			if r.s.graph.IsA(inst.ConceptID, "desktop.icon") && inst.Anchor != nil && inst.Anchor.DetailBool("fullyOccluded") {
+				r.event("recognize", inst.ConceptID, "", fmt.Sprintf("%s at %s lies behind a window: not an icon shown on the desktop", inst.ConceptName, fmtRect(inst.Rect)))
+				continue
+			}
 			if conceptID == CWindow && r.bogusWindow(obs, inst) {
 				continue
 			}
@@ -3065,6 +3152,14 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			r.ep.Instances = []*Instance{best}
 			r.recogRef = obs
 			return best
+		}
+		// A desktop icon hidden behind the windows on the workspace: the
+		// desktop is shown (its windows minimized, what "show desktop" does)
+		// and the icon is looked for again — a request about an icon that is
+		// covered is still about the icon, never an honest "no icon on screen"
+		// while the icon is simply behind a window.
+		if best == nil && i == 0 && r.s.graph.IsA(conceptID, "desktop.icon") && r.uncoverDesktop(ctx) {
+			continue
 		}
 		if i < r.deps.RecognizeAttempts-1 {
 			select {
@@ -3849,9 +3944,8 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			payload = map[string]interface{}{"action": "dragSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
 		}
 	case "act.run":
-		cmd, _ := params["cmd"].(string)
-		var ferr error
-		if cmd, ferr = r.fillCommand(res, cmd); ferr != nil {
+		cmd, ferr := r.fillPlanCommand(res, &plan)
+		if ferr != nil {
 			actErr = ferr
 		} else if cmd == "" {
 			actErr = fmt.Errorf("no command to run")
@@ -4168,6 +4262,31 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	}
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
 	met := exitVerified || r.verify(ctx, res, exps, inst, actStart)
+	// A program that has just been installed or started for the first time
+	// takes longer to put up its window than the usual look (a cold start of
+	// GIMP is tens of seconds): the process is running, so the open is not a
+	// miss — the window is waited for rather than trying the next way (a menu,
+	// an application finder, a second launch) while the program is still
+	// starting.
+	openProg := res.ActOn
+	if openProg == "" {
+		openProg = res.ConceptID
+	}
+	if !met && !exitVerified && r.interrupted == nil && res.ActionID == "act.open" && r.s.graph.IsA(openProg, "program") && !r.s.graph.IsA(openProg, CWindow) && plan.Primitive == "act.run" && r.programProcessRunning(openProg) {
+		r.event("explore", openProg, "", fmt.Sprintf("the %s's process is running but its window is not up yet: waiting for it (up to 45s)", res.ConceptName))
+		r.subtask(4, fmt.Sprintf("Waiting for the %s window to come up", res.ConceptName), true, nil)
+		if r.waitForProgramWindow(ctx, openProg, 45*time.Second) {
+			met = true
+			now := time.Since(actStart).Milliseconds()
+			for _, e := range exps {
+				if e.Status == "waiting" || e.Status == "missed" {
+					e.Status = "met"
+					e.ActualMs = now
+					r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("%s on screen after the slow start", e.ConceptName), e.MinMs, e.MaxMs, now)
+				}
+			}
+		}
+	}
 	// A pointer action after which the screen is exactly as it was (nothing
 	// changed anywhere, nor inside the thing's box): the press may have been
 	// taken only to focus the window. The caller retries the same action once.
@@ -5687,6 +5806,30 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 	}
 	if inst.ID == "concept" || inst.ID == "display" {
 		return
+	}
+	// A window behind another one gets no focus click: the click would land on
+	// the window that covers it (a terminal in front of the browser takes
+	// Ctrl+T). It is raised through the window manager, which also gives it
+	// the keyboard focus.
+	obs := r.recogRef
+	if obs == nil {
+		obs = r.observe(ctx, false)
+	}
+	if cover, self, covered := topWindowOver(obs, inst); covered {
+		if self.ID != 0 {
+			_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", self.ID, self.ID))
+			r.s.Memory().SetFact("focused.rect", inst.ConceptID, inst.Rect, 0.95, "action", 30*time.Second)
+			name := cover.Title
+			if name == "" {
+				name = cover.Class
+			}
+			if name == "" {
+				name = "another window"
+			}
+			r.event("act", inst.ConceptID, "x11.windows", fmt.Sprintf("the %s was covered by %q: its window is brought to the front", inst.ConceptName, name))
+			sleepCtx(ctx, 300*time.Millisecond)
+			return
+		}
 	}
 	if f, ok := r.s.Memory().GetFact("focused.rect"); ok {
 		if prev, ok := f.Value.(Rect); ok && prev.IoU(inst.Rect) >= 0.7 {

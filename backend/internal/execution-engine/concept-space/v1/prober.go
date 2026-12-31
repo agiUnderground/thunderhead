@@ -205,11 +205,34 @@ type Observation struct {
 	readTotal     int
 	thumb         []byte
 
+	// Body areas of the browser windows on screen (cached: the page probes
+	// ask for them on every label of the frame).
+	pageAreasMu    sync.Mutex
+	pageAreasCache []Rect
+	pageAreasDone  bool
+	// forceLetterPage makes the letter reader read the browser page's own
+	// labels on this observation: a browser crash page ("Gah. Your tab just
+	// crashed.", "Restore This Tab") is read from its labels, not from the
+	// ordinary page text the page text prober reads.
+	forceLetterPage bool
+
 	// Layer/occlusion model (built lazily from X11 metadata + evidence).
 	layersMu        sync.Mutex
 	layers          *LayerModel
 	layersAt        int
 	layersAnnounced bool
+}
+
+// deterministicRNGSeed makes the sampled probers use the same points on
+// every run: the tests set it in an init so a sampled reading cannot flake
+// on an unlucky phase, while the engine keeps the time-based seed.
+var deterministicRNGSeed bool
+
+func observationSeed(id int64) int64 {
+	if deterministicRNGSeed {
+		return id * 7919
+	}
+	return id*7919 + int64(time.Now().UnixNano()%1_000_003)
 }
 
 // NewObservation wraps a captured frame.
@@ -221,7 +244,7 @@ func NewObservation(id int64, img image.Image, prev *Observation) *Observation {
 // newObservation wraps an already converted frame: pix may be a buffer shared
 // with the previous observation when the frame did not change (same == true).
 func newObservation(id int64, img image.Image, prev *Observation, pix []rgb, w, h int, same bool) *Observation {
-	seed := id*7919 + int64(time.Now().UnixNano()%1_000_003)
+	seed := observationSeed(id)
 	// Only the previous frame is ever compared against: the chain of frames
 	// is cut here so that history is not kept alive by the newest frame
 	// (every frame holds a full pixel buffer).

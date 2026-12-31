@@ -45,6 +45,10 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			panelBottom = pn.Rect.Y1 + 2
 		}
 	}
+	// The browser pages on screen: a picture or a paragraph of a page is not
+	// a window, however much it looks like a covered patch. Taken before the
+	// evidence lock below (pageAreas reads evidence).
+	areas := pageAreas(obs, s.graph)
 	var fixed []Rect
 	for _, w := range obs.evidenceAll(CWindow) {
 		if w.Rect.H() < 80 || w.Rect.W() < 120 || w.DetailString("from") == "titlebar" && w.Rect.Y0 > 2 {
@@ -52,6 +56,9 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		}
 		if w.Rect.W() >= obs.W*19/20 && w.Rect.H() >= obs.H*3/5 {
 			continue // the whole screen is not a window candidate
+		}
+		if w.ProberID != "x11.windows" && rectInAreas(w.Rect, areas) {
+			continue // a picture or paragraph of the page a browser shows is not a window
 		}
 		parts := []Rect{w.Rect}
 		if w.Rect.W() > 400 {
@@ -91,8 +98,8 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			continue
 		}
 		// A window does not start in the panel; a candidate that does is not one.
-		if e.ProberID != p.ID() && (e.Rect.Y0 < panelBottom-2 && e.Rect.H() < obs.H-40 || e.Rect.W() >= obs.W*19/20 && e.Rect.H() >= obs.H*3/5 || overlapsAny(e.Rect, fixed)) {
-			continue // starts in the panel, is the whole screen, or was placed anew from its title bar
+		if e.ProberID != p.ID() && (e.Rect.Y0 < panelBottom-2 && e.Rect.H() < obs.H-40 || e.Rect.W() >= obs.W*19/20 && e.Rect.H() >= obs.H*3/5 || overlapsAny(e.Rect, fixed) || rectInAreas(e.Rect, areas)) {
+			continue // starts in the panel, is the whole screen, was placed anew from its title bar, or lies in a browser page
 		}
 		kept = append(kept, e)
 	}
@@ -188,6 +195,11 @@ func (p titlebarProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			}
 			win := Rect{X0: bar.X0, Y0: bar.Y0, X1: bar.X1, Y1: windowBottom(px, obs, bar, desktop)}
 			if win.H() < 60 {
+				continue
+			}
+			// A picture or a text block of the browser page is not a window,
+			// however much its top band looks like a title bar.
+			if pageBodyBox(obs, s.graph, bar) || pageBodyBox(obs, s.graph, win) {
 				continue
 			}
 			// The next strips below belong to this window: don't rescan them.

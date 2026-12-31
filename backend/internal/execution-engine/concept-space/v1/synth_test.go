@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"image"
 	"image/color"
+	"unsafe"
 )
 
 // synthScreen builds a simplified XFCE-like screen: black desktop, a light
@@ -27,11 +28,13 @@ func fill(img *image.RGBA, r Rect, c color.RGBA) {
 	}
 	pr, pg, pb, pa := c.RGBA()
 	cr, cg, cb, ca := uint8(pr>>8), uint8(pg>>8), uint8(pb>>8), uint8(pa>>8)
-	n := (x1 - x0) * 4
+	word := uint32(cr) | uint32(cg)<<8 | uint32(cb)<<16 | uint32(ca)<<24
+	n := x1 - x0
 	for y := y0; y < y1; y++ {
 		row := img.Pix[(y-b.Min.Y)*img.Stride+(x0-b.Min.X)*4:]
-		for i := 0; i < n; i += 4 {
-			row[i], row[i+1], row[i+2], row[i+3] = cr, cg, cb, ca
+		words := unsafe.Slice((*uint32)(unsafe.Pointer(&row[0])), n)
+		for i := range words {
+			words[i] = word
 		}
 	}
 }

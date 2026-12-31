@@ -293,6 +293,16 @@ type Graph struct {
 	out      map[string][]*Edge
 	in       map[string][]*Edge
 	de       atomic.Value // the desktop environment last seen on screen ("kde", "xfce")
+
+	// Concepts() is called for every label and every resolution step; the
+	// slice is cached until the graph changes (ver bumps on AddConcept).
+	ver        atomic.Uint64
+	conceptChk atomic.Pointer[conceptSlice]
+}
+
+type conceptSlice struct {
+	ver  uint64
+	list []*Concept
 }
 
 // NewGraph creates an empty concept graph.
@@ -320,6 +330,8 @@ func (g *Graph) AddConcept(c *Concept) *Concept {
 		g.order = append(g.order, c.ID)
 	}
 	g.concepts[c.ID] = c
+	g.ver.Add(1)
+	g.conceptChk.Store(nil)
 	return c
 }
 
@@ -459,6 +471,10 @@ func (g *Graph) Get(id string) (*Concept, bool) {
 
 // Concepts returns all concepts in insertion order.
 func (g *Graph) Concepts() []*Concept {
+	v := g.ver.Load()
+	if cs := g.conceptChk.Load(); cs != nil && cs.ver == v {
+		return cs.list
+	}
 	out := make([]*Concept, 0, len(g.order))
 	for _, id := range g.order {
 		// A concept added concurrently may not be in the map for one read
@@ -466,6 +482,9 @@ func (g *Graph) Concepts() []*Concept {
 		if c := g.concepts[id]; c != nil {
 			out = append(out, c)
 		}
+	}
+	if g.ver.Load() == v {
+		g.conceptChk.Store(&conceptSlice{ver: v, list: out})
 	}
 	return out
 }

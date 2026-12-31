@@ -18,10 +18,11 @@ func toRGB(img image.Image) ([]rgb, int, int) {
 	switch im := img.(type) {
 	case *image.RGBA:
 		for y := 0; y < h; y++ {
-			row := im.Pix[(y+b.Min.Y)*im.Stride:]
+			row := im.Pix[(y+b.Min.Y)*im.Stride+b.Min.X*4:]
+			dst := pix[y*w : (y+1)*w]
 			for x := 0; x < w; x++ {
-				i := (x + b.Min.X) * 4
-				pix[y*w+x] = rgb{row[i], row[i+1], row[i+2]}
+				i := x * 4
+				dst[x] = rgb{row[i], row[i+1], row[i+2]}
 			}
 		}
 	case *image.NRGBA:

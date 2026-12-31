@@ -59,6 +59,19 @@ func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) b
 			if obs == nil {
 				return false
 			}
+			if terminalHostedProgram(r.s.graph, thing) {
+				// A TUI program (vim, neovim, nano, htop) runs inside a
+				// terminal: it is on screen only when a terminal window shows
+				// its own screen (the VIM/NVIM intro, the editor's ~ frame).
+				// A terminal at a shell prompt — or any other window — is not
+				// it, and must never be reported as "already so".
+				if term, ev, ok := r.terminalProgramOnScreen(obs, thing); ok && !r.terminalAtPrompt(obs, term) {
+					r.event("judge", thing, "desktop.output", fmt.Sprintf("%s is on screen already in the terminal: %s", res.ConceptName, ev))
+					return true
+				}
+				r.event("judge", thing, "", fmt.Sprintf("%s is not on screen in any terminal window", res.ConceptName))
+				return false
+			}
 			open := 0
 			for _, w := range x11WindowsOf(obs) {
 				if !w.app() || w.Minimized {
@@ -926,6 +939,12 @@ func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x
 // name no program at all — a browser page titled after Thunar is still the
 // browser's window.
 func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
+	// A crash reporter is never the program being open: "GIMP Crash Debug" is
+	// the dialog a crashed GIMP left behind, not a GIMP window on screen — it
+	// must not make "open gimp" answer "already so — GIMP is on screen".
+	if crashReporterTitle(w) {
+		return false
+	}
 	names := r.programKindNames(conceptID)
 	if len(names) == 0 {
 		return false
@@ -990,6 +1009,46 @@ func (r *Runner) programWindowCountNow(ctx context.Context, conceptID string) in
 	return n
 }
 
+// programProcessRunning reports whether a process of the program (the binary
+// of one of its own commands) is running on this computer now (pgrep -x). It
+// is what tells a slow start (the program is coming up: wait for its window)
+// from an open that did nothing (nothing runs: try another way).
+func (r *Runner) programProcessRunning(conceptID string) bool {
+	if r.s == nil || r.s.graph == nil {
+		return false
+	}
+	for _, cid := range append([]string{conceptID}, r.s.graph.Lineage(conceptID)...) {
+		for _, e := range r.s.graph.Out(cid, RelDoneBy) {
+			cmd := e.MetaString("cmd")
+			if cmd == "" || strings.ContainsAny(cmd, "{}") || e.MetaString("action") != "" {
+				continue
+			}
+			if b := commandBinary(cmd); b != "" && terminalProgramProcessRunning(b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// waitForProgramWindow waits for a window of a program that is starting to
+// appear (its process is running, its window is not up yet — a cold GIMP
+// takes tens of seconds): the window manager's list is looked at every half
+// second up to the timeout. It reports whether a window of the program is on
+// screen now (one more than the baseline before the open).
+func (r *Runner) waitForProgramWindow(ctx context.Context, conceptID string, timeout time.Duration) bool {
+	deadline := time.Now().Add(scaledDur(timeout))
+	for {
+		if r.programWindowCountNow(ctx, conceptID) > r.openBaseline {
+			return true
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return false
+		}
+		sleepCtx(ctx, 500*time.Millisecond)
+	}
+}
+
 // visibleProgramWindows are the program's windows on screen (not minimized).
 func (r *Runner) visibleProgramWindows(obs *Observation, conceptID string) []x11Window {
 	var out []x11Window
@@ -1019,6 +1078,37 @@ func panelEntry(obs *Observation, conceptID string) *Evidence {
 		}
 	}
 	return nil
+}
+
+// topWindowOver reports the application window at the top of the stack and the
+// window at rect when those differ: a window behind another one gets no click
+// (the click lands on whatever covers it) until it is raised.
+func topWindowOver(obs *Observation, inst *Instance) (top x11Window, self x11Window, covered bool) {
+	if obs == nil || inst == nil || inst.Rect.Empty() {
+		return
+	}
+	id := x11WindowIDOf(inst)
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 || w.StackRank == 0 {
+			continue
+		}
+		if w.StackRank >= top.StackRank {
+			top = w
+		}
+		if id != 0 {
+			if w.ID == id {
+				self = w
+			}
+			continue
+		}
+		if w.rect().IoU(inst.Rect) >= 0.5 && w.StackRank > self.StackRank {
+			self = w
+		}
+	}
+	if top.ID == 0 || self.ID == 0 || top.ID == self.ID || self.Active {
+		return top, self, false
+	}
+	return top, self, true
 }
 
 // bringToFront raises a window that is on screen but covered by another one:
@@ -1759,6 +1849,11 @@ func findInstalledApp(name string) (string, bool) {
 	return cmd, ok
 }
 
+// xdgAppDirs are the desktop-entry directories findInstalledApp scans (a
+// test points them at a directory of its own: the machine the tests run on
+// has a browser installed).
+var xdgAppDirs = []string{"/usr/share/applications", "/usr/local/share/applications"}
+
 func findInstalledAppUncached(name string) (string, bool) {
 	raw := strings.TrimSpace(name)
 	if raw == "" {
@@ -1775,7 +1870,7 @@ func findInstalledAppUncached(name string) (string, bool) {
 		}
 	}
 	// Scan XDG desktop entry directories.
-	dirs := []string{"/usr/share/applications", "/usr/local/share/applications"}
+	dirs := append([]string{}, xdgAppDirs...)
 	if h, err := os.UserHomeDir(); err == nil && h != "" {
 		dirs = append(dirs, filepath.Join(h, ".local/share/applications"))
 	}
@@ -2887,6 +2982,41 @@ func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
 	return false
 }
 
+// uncoverDesktop brings the desktop's own icons back into view when the
+// windows on the workspace cover them: every visible application window is
+// minimized (what "show desktop" does), so the icons lie on the desktop
+// again. It reports whether anything was hidden.
+func (r *Runner) uncoverDesktop(ctx context.Context) bool {
+	if r.deps.Actuator == nil || ctx.Err() != nil {
+		return false
+	}
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return false
+	}
+	var ids []uint32
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.OverrideRedirect {
+			continue
+		}
+		if w.Width < 120 || w.Height < 80 {
+			continue
+		}
+		ids = append(ids, w.ID)
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	r.event("act", "desktop.icon", "x11.windows", fmt.Sprintf("the icon is hidden behind %d window(s) on the workspace: showing the desktop to reach it", len(ids)))
+	minimized := 0
+	for _, id := range ids {
+		if r.minimizeWindowByID(ctx, id) {
+			minimized++
+		}
+	}
+	return minimized > 0
+}
+
 // minimizeWindowByID minimizes a window through the window manager by its
 // id: the way a person does when the window's own minimize button cannot be
 // seen (covered, unfocused, a headerless window).
@@ -3020,8 +3150,11 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		// A fresh container ships with an empty package index: every package
 		// is "not available" until the index is refreshed — the person's
 		// way is to update the packages first (the concept space's own
-		// act.update), then try the install once more.
-		if err != nil && r.updatePackageIndex(ctx) {
+		// act.update), then try the install once more. Only when the failure
+		// is about the index (or the index is still empty): a full disk, a
+		// held lock or a broken package is not made better by refreshing the
+		// list, and the refresh would only cost another minute.
+		if err != nil && (looksLikeMissingIndex(err.Error()) || r.packageIndexStale()) && r.updatePackageIndex(ctx) {
 			r.event("act", actOn, "", "the package index was refreshed: retrying the install once more")
 			err = r.runInstall(ctx, cmd, "installing "+res.ConceptName, installed)
 		}
@@ -3407,6 +3540,52 @@ func saidSuffix(s string) string {
 // by closeVisibleTerminal. It reports whether the command ran this way; false
 // means there is no terminal to use and the caller runs it on the host.
 func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() bool) (bool, error) {
+	return r.runVisibleAttempt(ctx, cmd, what, done, true)
+}
+
+// deadTerminalGrace is how long a command typed in a terminal may take to
+// show: a shell echoes it at once. A terminal whose child never started (no
+// shell behind it) leaves the screen as it was, so after this long the
+// terminal is treated as dead and replaced by a fresh one instead of waiting
+// out the command timeout.
+const deadTerminalGrace = 6 * time.Second
+
+// terminalTookTyping reports whether the screen of the terminal changed since
+// before the command was typed (the command echoed, output drawn): a shell
+// echoes it at once, a dead terminal stays as it was (a blinking cursor moves
+// too few sampled pixels to count).
+func (r *Runner) terminalTookTyping(ctx context.Context, term *x11Window, before *Observation, grace time.Duration) bool {
+	if term == nil || before == nil {
+		return true
+	}
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return true
+		}
+		sleepCtx(ctx, 250*time.Millisecond)
+		cur := r.observe(ctx, false)
+		if cur == nil {
+			return true
+		}
+		if regionDiffRatio(cur, before, term.rect()) > 0.001 {
+			return true
+		}
+	}
+	return false
+}
+
+// replaceDeadTerminal clears the terminal that did not take the command (its
+// dialog dismissed, its dead window closed) so the next attempt opens a fresh
+// terminal in its place.
+func (r *Runner) replaceDeadTerminal(ctx context.Context, what string) {
+	r.event("recover", "desktop.terminal", "x11.windows", fmt.Sprintf("%s: the terminal did not take the command (no shell behind it): replacing it with a fresh terminal", what))
+	r.recoverDeadTerminals(ctx)
+}
+
+// runVisibleAttempt is runVisible; mayReplace allows one retry in a fresh
+// terminal when the terminal it typed in turns out to have no working shell.
+func (r *Runner) runVisibleAttempt(ctx context.Context, cmd, what string, done func() bool, mayReplace bool) (bool, error) {
 	if r.deps.Windows == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
@@ -3430,8 +3609,13 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 	}
 	if term == nil {
 		if other := r.visibleTerminal(ctx); other != nil {
-			r.event("explore", "desktop.terminal", "", fmt.Sprintf("the terminal %q is not at a shell prompt (a program is running in it): a fresh terminal is opened instead", other.Title))
+			r.event("explore", "desktop.terminal", "", fmt.Sprintf("the terminal %q is not at a shell prompt (a program is running in it, or its child failed to start): a fresh terminal is opened instead", other.Title))
 		}
+		// A terminal whose child failed to execute (the "Failed to execute
+		// child process" error dialog, or the empty window left after it) is
+		// cleared away — dialog dismissed, dead window closed — before a fresh
+		// terminal is opened in its place.
+		r.recoverDeadTerminals(ctx)
 		if !r.openTerminal(ctx) {
 			return false, nil
 		}
@@ -3491,6 +3675,14 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
 		return true, err
 	}
+	// A shell echoes the command at once. A terminal whose screen has not
+	// changed at all after a few seconds has no working shell behind it (its
+	// child failed to start): it is replaced and the command typed in a fresh
+	// terminal instead of waiting out the command timeout on a dead window.
+	if mayReplace && !r.terminalTookTyping(ctx, term, before, deadTerminalGrace) {
+		r.replaceDeadTerminal(ctx, what)
+		return r.runVisibleAttempt(ctx, cmd, what, done, false)
+	}
 	start := time.Now()
 	lastTick := start
 	for {
@@ -3500,6 +3692,12 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 		}
 		if code, ok := readExitMarker(marker); ok {
 			if code == 0 {
+				// The command just changed what the computer has (an install
+				// put a new binary on PATH): the remembered command probes are
+				// dropped before checking that it worked — the check would
+				// otherwise read a "not installed" answer cached seconds
+				// before the install.
+				forgetCommandWorks()
 				if done == nil || done() {
 					return true, nil
 				}
@@ -3543,9 +3741,15 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 		// A command that takes minutes is fine; keys that never reached the
 		// terminal are not. A screen that did not change at all 15 s after
 		// typing means the command never appeared: stop instead of waiting
-		// out the whole timeout.
+		// out the whole timeout. A terminal with no shell behind it (its
+		// child failed to start) is replaced once and the command typed in a
+		// fresh terminal.
 		if now.Sub(start) > 15*time.Second && before != nil && now.Sub(lastTick) < 2*time.Second {
 			if cur := r.observe(ctx, false); cur != nil && regionDiffRatio(cur, before, term.rect()) < 0.005 {
+				if mayReplace {
+					r.replaceDeadTerminal(ctx, what)
+					return r.runVisibleAttempt(ctx, cmd, what, done, false)
+				}
 				return true, fmt.Errorf("%s: the command did not appear in the terminal (the typing went elsewhere)", what)
 			}
 		}
@@ -3566,6 +3770,13 @@ const plainCommandTimeout = 90 * time.Second
 // effect on disk. Nothing is appended to the line: no cat, no echo $? — the
 // verification is invisible.
 func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check func() bool, readOut bool) (ran bool, out string, err error) {
+	return r.runVisiblePlainAttempt(ctx, cmd, what, check, readOut, true)
+}
+
+// runVisiblePlainAttempt is runVisiblePlain; mayReplace allows one retry in a
+// fresh terminal when the terminal it typed in turns out to have no working
+// shell.
+func (r *Runner) runVisiblePlainAttempt(ctx context.Context, cmd, what string, check func() bool, readOut bool, mayReplace bool) (ran bool, out string, err error) {
 	if r.deps.Windows == nil || r.deps.Actuator == nil {
 		return false, "", nil
 	}
@@ -3581,6 +3792,10 @@ func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check fu
 		}
 	}
 	if term == nil {
+		// A terminal with no working shell (its child failed to execute, the
+		// error dialog was dismissed leaving an empty window) is cleared away
+		// before a fresh terminal is opened in its place.
+		r.recoverDeadTerminals(ctx)
 		if !r.openTerminal(ctx) {
 			return false, "", nil
 		}
@@ -3622,6 +3837,13 @@ func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check fu
 	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
 		return true, "", err
 	}
+	// A terminal whose screen has not changed at all after a few seconds has
+	// no working shell behind it: it is replaced and the command typed in a
+	// fresh terminal.
+	if mayReplace && !r.terminalTookTyping(ctx, term, before, deadTerminalGrace) {
+		r.replaceDeadTerminal(ctx, what)
+		return r.runVisiblePlainAttempt(ctx, cmd, what, check, readOut, false)
+	}
 	start := time.Now()
 	lastChange := time.Now()
 	var prevObs *Observation
@@ -3652,6 +3874,10 @@ func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check fu
 		}
 		prevObs = obs
 		if !changed && now.Sub(start) > 15*time.Second {
+			if mayReplace {
+				r.replaceDeadTerminal(ctx, what)
+				return r.runVisiblePlainAttempt(ctx, cmd, what, check, readOut, false)
+			}
 			return true, "", fmt.Errorf("%s: the command did not appear in the terminal (the typing went elsewhere)", what)
 		}
 		lines, promptBack, echoed, followed := terminalCommandResult(obs, term, cmd)
@@ -3672,7 +3898,10 @@ func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check fu
 		out = strings.Join(lines, " ")
 		// The shell is back at its prompt: the command ended. A command whose
 		// effect is on disk is checked there; one that prints is read from
-		// the screen; an error the shell printed is a failure.
+		// the screen; an error the shell printed is a failure. The command may
+		// have installed something: the cached command probes are dropped
+		// before the check reads them.
+		forgetCommandWorks()
 		if check != nil && !check() {
 			sleepCtx(ctx, 400*time.Millisecond)
 			if !check() {

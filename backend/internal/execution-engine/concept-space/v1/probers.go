@@ -179,6 +179,18 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		return nil, nil
 	}
 	obs.MarkRan(key, ProberRun{ProberID: p.ID(), ConceptID: "desktop.label", Scope: scope.Anchor.ID, At: time.Now()})
+	// A label of the web page a browser shows is page content: the page text
+	// prober reads the page's rows, bars and buttons with the page's own
+	// layout. Reading every line of a text-heavy page again as a desktop
+	// label was the same work twice — tens of seconds per look on a page
+	// like freebsd.org or a search engine's results.
+	var g *Graph
+	if scope.Space != nil {
+		g = scope.Space.graph
+	}
+	if !pageContentCovering(obs, g, r).Empty() {
+		return nil, nil
+	}
 	if isChromeGlyph(obs, r) || looksLikeIconLabel(px, r) {
 		return nil, nil
 	}
@@ -253,7 +265,7 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		if !box.Empty() {
 			for _, c := range scope.Space.graph.Concepts() {
 				l, _ := c.Attributes["iconLabel"].(string)
-				if l != "" && strings.EqualFold(strings.TrimSpace(rd.Text), l) {
+				if l != "" && iconLabelMatches(rd.Text, l) {
 					out = append(out, &Evidence{ConceptID: c.ID, ProberID: p.ID(), Conf: 0.9, Rect: box, At: time.Now(),
 						Details: map[string]any{"static": true, "text": rd.Text, "alias": l, "match": 0.95, "named": true,
 							"contentRect": rectDetails(box), "note": "the desktop icon its label names"}})
@@ -1380,6 +1392,26 @@ func regionColor(px *Pixels, r Rect) rgb {
 	return dominantOf(samples, 24).Color
 }
 
+// narrowInk reports whether the ink at (x,y) is a thin vertical line: the
+// horizontal run of ink through it is at most 6 px wide (a table's border, a
+// frame), never a filled bar or a box.
+func narrowInk(px *Pixels, x, y int, bg rgb, thr int) bool {
+	if x < 0 || y < 0 || x >= px.obs.W || y >= px.obs.H {
+		return false
+	}
+	if dist(px.At(x, y), bg) <= thr {
+		return false
+	}
+	lo, hi := x, x
+	for lo-1 >= 0 && x-lo < 12 && dist(px.At(lo-1, y), bg) > thr {
+		lo--
+	}
+	for hi+1 < px.obs.W && hi-x < 12 && dist(px.At(hi+1, y), bg) > thr {
+		hi++
+	}
+	return hi-lo+1 <= 6
+}
+
 // textBands cuts a window's content into the lines of text it shows: a line
 // is a run of rows carrying ink, ended by two blank rows. A row that is
 // content across almost the whole width is a border or a filled bar, not a
@@ -1388,21 +1420,55 @@ func regionColor(px *Pixels, r Rect) rgb {
 func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 	cols := max(1, (pr.W()+1)/2)
 	// Columns that are ink on most rows are borders or rules: a window's
-	// frame, a separator. They are not text and must not make every row look
-	// like it carries ink (that merged every line of a message into one).
+	// frame, a separator. A column with one long unbroken run of ink is a
+	// vertical rule as well — a table's border (bordered directory listing,
+	// a boxed form) spans only its own rows, so it is not inky over most of
+	// the page, yet it runs through every row of the table: without catching
+	// it every row of the table looks like it carries ink and the whole table
+	// is read as one line (its rows lost). They are not text.
 	colInk := make([]int, cols)
+	colRule := make([]bool, cols)
 	nrows := pr.H()
+	// The band scan samples two pixels per column over the whole area: read
+	// the frame buffer directly when no overlay or pixel recording applies.
+	fast := len(px.hide) == 0 && !(px.obs.space != nil && px.obs.space.recordPixels.Load())
+	sw := px.obs.W
+	frame := px.obs.Pix
 	for i := 0; i < cols; i++ {
 		x := pr.X0 + i*2
-		n := 0
-		for y := pr.Y0; y < pr.Y1; y++ {
-			if dist(px.At(x, y), bg) > 48 {
-				n++
+		n, run, best, bestY := 0, 0, 0, 0
+		if fast {
+			for y := pr.Y0; y < pr.Y1; y++ {
+				if dist(frame[y*sw+x], bg) > 48 {
+					n++
+					run++
+					if run > best {
+						best, bestY = run, y-run/2
+					}
+				} else {
+					run = 0
+				}
+			}
+		} else {
+			for y := pr.Y0; y < pr.Y1; y++ {
+				if dist(px.At(x, y), bg) > 48 {
+					n++
+					run++
+					if run > best {
+						best, bestY = run, y-run/2
+					}
+				} else {
+					run = 0
+				}
 			}
 		}
 		colInk[i] = n
+		// A vertical rule is a long unbroken run of ink that is narrow across
+		// (a table's border, a frame) — never a filled bar or a box, whose
+		// ink run is as wide as the page.
+		colRule[i] = best >= 40 && narrowInk(px, x, bestY, bg, 48)
 	}
-	border := func(i int) bool { return colInk[i]*100 >= nrows*60 }
+	border := func(i int) bool { return colInk[i]*100 >= nrows*60 || colRule[i] }
 	var out []Rect
 	run, blank := -1, 0
 	for y := pr.Y0; y < pr.Y1; y++ {
@@ -1411,7 +1477,11 @@ func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 			if border(i) {
 				continue
 			}
-			if dist(px.At(pr.X0+i*2, y), bg) > 48 {
+			if fast {
+				if dist(frame[y*sw+pr.X0+i*2], bg) > 48 {
+					n++
+				}
+			} else if dist(px.At(pr.X0+i*2, y), bg) > 48 {
 				n++
 			}
 		}
@@ -1435,6 +1505,9 @@ func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 	}
 	if run >= 0 && pr.Y1-run >= 5 {
 		out = append(out, Rect{X0: pr.X0, Y0: run, X1: pr.X1, Y1: pr.Y1})
+	}
+	if fast {
+		px.reads += cols * nrows * 2
 	}
 	return out
 }
@@ -2244,6 +2317,11 @@ func (headerProber) Needs() []string { return []string{"desktop.window"} }
 func (p headerProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	r := scope.Rect.Clamp(obs.W, obs.H)
 	if s := scope.Space; s != nil {
+		// A box in the body of a browser page (a picture or a paragraph of
+		// the site) is not a window: its top band is no window header.
+		if pageBodyBox(obs, s.graph, r) {
+			return nil, nil
+		}
 		_ = s.ensureEvidence(ctx, obs, "desktop.panel", 0)
 	}
 	// A window that reaches the screen's top (a maximized one) has the
@@ -4285,4 +4363,29 @@ func symbolConceptFor(g *Graph, text string) string {
 		}
 	}
 	return ""
+}
+
+// iconLabelMatches reports whether the name read under a desktop icon names
+// the icon's own label ("Home", "File System"): the reader's classic letter
+// misreads (l/I/1, rn/m) are folded and one wrong letter in a word is
+// forgiven, so "FiIe system" still names "File System" while another icon's
+// name never does.
+func iconLabelMatches(read, label string) bool {
+	a, b := readerNorm(read), readerNorm(label)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	aw, bw := strings.Fields(a), strings.Fields(b)
+	if len(aw) != len(bw) || len(aw) == 0 {
+		return false
+	}
+	for i := range aw {
+		if aw[i] != bw[i] && !textWordMatches(aw[i], bw[i]) {
+			return false
+		}
+	}
+	return true
 }

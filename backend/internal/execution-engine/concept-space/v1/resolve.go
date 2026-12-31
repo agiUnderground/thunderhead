@@ -206,6 +206,11 @@ var placementAndRe = regexp.MustCompile(`(?i)\b(?:tile|snap|split|arrange|place|
 // "open a menu and click settings" is two tasks, the second after the first.
 var clauseSplit = regexp.MustCompile(`(?i)\s+(?:and\s+then|and|then|afterwards|after\s+that)\s+|\s*[;,]\s*`)
 
+// listLayoutRe matches a layout phrase in a listing request ("arrange them in
+// table", "in a table", "as table", "in columns", "formatted as a table"): the
+// table (or the columns) says how the listing is laid out, not what is listed.
+var listLayoutRe = regexp.MustCompile(`(?i)\b(?:in|into|as|arrange[ds]?|format(?:ted)?|laid\s+out|layout)\b[\w\s]*\b(?:table|grid|columns?|tabular)\b`)
+
 // debugResolve traces the request resolver.
 var debugResolve = false
 
@@ -627,7 +632,49 @@ func ResolveLocal(g *Graph, text string) *Resolution {
 
 // ResolveLocalCtx maps a request to a concept and an action, routing ambiguous
 // aliases (several concepts share one) by context.
+// ResolveLocalCtx resolves a request (or one clause of it) to the target
+// concept and action. A request that names no concept of the desktop but is
+// an edit in Neovim ("comment this line in neovim", "split the window in
+// neovim", "duplicate this line in neovim") resolves to Neovim with the
+// action its planned keys mean: the editor step types the sequence.
 func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
+	res := resolveLocalCtx(g, text, rc)
+	if res == nil {
+		if nr := neovimEditResolution(g, text); nr != nil {
+			return withSemantics(g, text, nr)
+		}
+	}
+	return res
+}
+
+// neovimEditResolution is the target of a Neovim edit whose words name no
+// desktop concept: app.neovim with the action the planned key sequence does
+// (the keys themselves are typed by the Neovim edit step). Nil when the
+// request does not name Neovim or is not a Neovim edit the planner knows.
+func neovimEditResolution(g *Graph, text string) *Resolution {
+	if !neovimMentioned(text) {
+		return nil
+	}
+	p, ok := neovimPlanFor(text)
+	if !ok {
+		return nil
+	}
+	name, actionName := "Neovim", p.Action
+	if c, ok := g.Get("app.neovim"); ok {
+		name = c.Name
+	}
+	if c, ok := g.Get(p.Action); ok {
+		actionName = c.Name
+	}
+	return &Resolution{
+		ConceptID: "app.neovim", ConceptName: name,
+		ActionID: p.Action, ActionName: actionName,
+		ActOn: "app.neovim", Confidence: 0.85, Params: map[string]any{},
+		By: "local", Reason: "an edit in Neovim: " + p.What,
+	}
+}
+
+func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// Text written after a colon ("type: hello", "write this text: a\nb",
 	// "add a new line: three") is the literal text to type: the words in it
 	// never name concepts or actions. "go to the end" is the caret going to
@@ -852,6 +899,25 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				}
 				matches = append(matches, match{c: c, phrase: phrase, at: at, exact: aliasSurfaceMatch(rawTokens, at, Tokenize(alias))})
 			}
+		}
+	}
+	// "list files but arrange them in table", "list them in columns": the
+	// table (or the columns) is how the listing is laid out, not what is
+	// listed — the files are the object. "table" names a concrete desktop
+	// thing, so without this the later word won over "files".
+	if actionID == "act.list" && len(matches) > 1 && listLayoutRe.MatchString(text) {
+		kept := matches[:0]
+		for _, m := range matches {
+			if len(m.phrase) == 1 {
+				switch m.phrase[0] {
+				case "table", "grid", "tabular", "column", "columns", "rows":
+					continue
+				}
+			}
+			kept = append(kept, m)
+		}
+		if len(kept) > 0 {
+			matches = kept
 		}
 	}
 	target := (*Concept)(nil)

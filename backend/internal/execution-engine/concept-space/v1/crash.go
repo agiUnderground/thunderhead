@@ -133,6 +133,17 @@ func (r *Runner) recoverCrashedTab(ctx context.Context, obs *Observation) bool {
 	if obs == nil || ctx.Err() != nil {
 		return false
 	}
+	// The page's text is read by the page text prober normally (the letter
+	// reader skips the page). A browser crash page is the exception: its
+	// words are read by the letter reader, which names the crash page and
+	// its Restore button. The page text says whether this is one.
+	if s := r.s; s != nil && !obs.forceLetterPage {
+		_ = s.ensureEvidence(ctx, obs, "web.page", 0)
+		_ = s.ensureProber(ctx, obs, "pixel.page-text", "web.page.button", "web.page")
+		if pageTextIsCrash(obs) {
+			obs.forceLetterPage = true
+		}
+	}
 	page, btn := r.crashPageOn(ctx, obs)
 	if page == nil {
 		return false
@@ -203,4 +214,29 @@ func (r *Runner) crashRefreshKey() (string, []string, bool) {
 		return k, m, true
 	}
 	return "", nil, false
+}
+
+// pageTextIsCrash reports whether the text the page text prober read on the
+// browser page is a crashed-tab page ("Gah. Your tab just crashed.", "Aw,
+// Snap!", "Restore This Tab").
+func pageTextIsCrash(obs *Observation) bool {
+	if obs == nil {
+		return false
+	}
+	for _, cid := range []string{"web.page.text-block", "web.page.button", "web.page.link"} {
+		for _, e := range obs.Evidence(cid) {
+			if e == nil {
+				continue
+			}
+			t := strings.ToLower(e.DetailString("text"))
+			if t == "" {
+				continue
+			}
+			if strings.Contains(t, "tab just crashed") || strings.Contains(t, "aw, snap") ||
+				strings.Contains(t, "restore this tab") || strings.Contains(t, "tab crashed") {
+				return true
+			}
+		}
+	}
+	return false
 }
