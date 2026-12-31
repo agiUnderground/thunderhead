@@ -2244,18 +2244,18 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 	obs := r.s.LatestFrame()
 	// The site a browser open now shows (its address bar's text): the current
 	// context a request about the page is read in ("download latest stable
-	// kernel" on kernel.org).
-	site := ""
+	// kernel" on kernel.org, "press on the orange button amd64" on freebsd.org).
 	if obs == nil {
 		obs = r.observe(ctx, false) // nothing looked at yet in this process
 	}
-	if obs != nil {
-		_ = r.s.ensureEvidence(ctx, obs, "web.site", 0)
-		for _, e := range obs.Evidence("web.site") {
-			if v := e.DetailString("site"); v != "" {
-				site = v
-				break
-			}
+	site := r.siteOnScreen(ctx, obs)
+	// Freshness: the newest frame may be the last look of the task before —
+	// covered by the engine's own answer box or highlight box, or taken
+	// before a page loaded. A browser is on screen: look at it as it is now.
+	if site == "" && obs != nil && len(r.browserWindows(obs)) > 0 {
+		if fresh := r.observe(ctx, true); fresh != nil {
+			obs = fresh
+			site = r.siteOnScreen(ctx, obs)
 		}
 	}
 	res := ResolveLocalCtx(r.s.graph, r.deps.Request, ResolveContext{
@@ -2314,6 +2314,39 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 		r.s.RecordLLMFailure(llmCtx.Err())
 	}
 	return res
+}
+
+// siteOnScreen reads the site a browser's address bar shows on an observation,
+// walking back a few frames when the newest one carries no reading: the last
+// task's answer box or highlight box can lie over the address bar, and the
+// site a moment ago is still the site the browser shows.
+func (r *Runner) siteOnScreen(ctx context.Context, obs *Observation) string {
+	read := func(o *Observation) string {
+		if o == nil {
+			return ""
+		}
+		_ = r.s.ensureEvidence(ctx, o, "web.site", 0)
+		for _, e := range o.Evidence("web.site") {
+			if v := e.DetailString("site"); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	if obs == nil {
+		return ""
+	}
+	if s := read(obs); s != "" {
+		return s
+	}
+	for i := int64(1); i <= 8; i++ {
+		if f := r.s.Frame(obs.ID - i); f != nil {
+			if s := read(f); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 // taskableNames lists the concepts a request can target.

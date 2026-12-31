@@ -8,6 +8,7 @@ import (
 	"time"
 
 	executionengine "thunderhead/internal/execution-engine"
+	"thunderhead/internal/config"
 )
 
 // ---- Acting on an entry of an open menu ---------------------------------------
@@ -55,12 +56,42 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	}
 	menus := menuRectsOf(obs)
 	if len(menus) == 0 && obs.SamePixels {
-		// The screen did not change since the frame before: a menu the frame
+		// The screen did not change since the frame before: a menu the frames
 		// before recognized is still there (an unchanged frame is not probed
-		// again, so the new frame carries its evidence only from the window
-		// manager, not the pixels).
-		if prev := r.s.Frame(obs.ID - 1); prev != nil && prev.HasSamePixels(obs) {
-			menus = menuRectsOf(prev)
+		// again, so the new frame carries no pixel evidence of its own). The
+		// frames of the task before are walked back: the menu was recognized
+		// when it opened or was confirmed, and the later frames of that task
+		// (verification polls, the parked pointer) did not re-probe it.
+		for i := int64(1); i <= 12; i++ {
+			prev := r.s.Frame(obs.ID - i)
+			if prev == nil {
+				break
+			}
+			if !prev.HasSamePixels(obs) {
+				break // the screen changed since: the menu it showed is gone
+			}
+			if ms := menuRectsOf(prev); len(ms) > 0 {
+				menus = ms
+				break
+			}
+		}
+	}
+	if len(menus) == 0 {
+		// Nothing in the frames so far: probe for a menu on this very frame
+		// (the window manager's list names an override-redirect popup, or the
+		// pixels show a menu surface with regular text lines).
+		_ = r.s.ensureEvidence(ctx, obs, CMenu, 0)
+		menus = menuRectsOf(obs)
+	}
+	if len(menus) == 0 {
+		// The host's window list names managed clients only: a menu left open
+		// on the desktop (the applications menu, a context menu) is an
+		// override-redirect popup the list does not carry, and the pixels may
+		// not place it as a window either (no title bar to find it by). The X
+		// server's own window tree still has it.
+		menus = x11PopupMenus(obs)
+		if len(menus) > 0 {
+			r.event("explore", CMenu, "x11.windows", fmt.Sprintf("a popup menu is open at %v (the window tree's override-redirect menu)", menus[0]))
 		}
 	}
 	if len(menus) == 0 {
@@ -120,6 +151,43 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 		return true, err
 	}
 	return true, nil
+}
+
+// x11PopupMenus lists the menu popups the X server's window tree has that the
+// host's window list omits: override-redirect popup windows (the desktop
+// shell's launcher menu, a right-click menu) drawn over the desktop. It is
+// only consulted when the frame has a real window list (a live runner), so a
+// synthetic observation never reaches out to an X server.
+func x11PopupMenus(obs *Observation) []Rect {
+	if obs == nil || obs.Windows == "" || len(x11WindowsOf(obs)) == 0 {
+		return nil
+	}
+	snap, err := X11Snapshot(*config.Display)
+	if err != nil || snap == "" {
+		return nil
+	}
+	return popupMenuRects(snap, obs.W, obs.H)
+}
+
+// popupMenuRects lists the rectangles of the override-redirect menu popups in
+// an X11 snapshot JSON: the surfaces the window manager does not manage.
+func popupMenuRects(snap string, w, h int) []Rect {
+	var o Observation
+	o.Windows = snap
+	var out []Rect
+	for _, win := range x11WindowsOf(&o) {
+		if !win.OverrideRedirect || win.Minimized || win.Width < 60 || win.Height < 40 {
+			continue
+		}
+		t := strings.ToLower(win.Type)
+		if !strings.Contains(t, "menu") && !strings.Contains(t, "popup") && !strings.Contains(t, "dropdown") {
+			continue
+		}
+		if r := win.rect().Clamp(w, h); !r.Empty() {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // menuRectsOf lists the open menu surfaces of a frame: what the menu prober

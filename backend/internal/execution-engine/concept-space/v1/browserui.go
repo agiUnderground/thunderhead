@@ -683,19 +683,31 @@ func readAddressBarText(obs *Observation, px *Pixels, r Rect, vocab map[string]b
 		return ""
 	}
 	bg := lineBackground(px, r)
-	ink := inkRun(px, r, bg)
-	if ink.W() < 8 || ink.H() < 4 {
-		ink = r
-	}
-	if ink.H() <= 16 {
-		if sub := scaledObservation(obs, ink.Pad(3), 2); sub != nil {
-			sp := &Pixels{obs: sub}
-			if t := strings.TrimSpace(readLine(sp, Rect{0, 0, sub.W, sub.H}, vocab).Text); t != "" {
-				return t
+	readInk := func(ink Rect) string {
+		if ink.W() < 8 || ink.H() < 4 {
+			return ""
+		}
+		if ink.H() <= 16 {
+			if sub := scaledObservation(obs, ink.Pad(3), 2); sub != nil {
+				sp := &Pixels{obs: sub}
+				if t := strings.TrimSpace(readLine(sp, Rect{0, 0, sub.W, sub.H}, vocab).Text); t != "" {
+					return t
+				}
 			}
 		}
+		if t := strings.TrimSpace(readLine(px, ink.Pad(2), vocab).Text); t != "" {
+			return t
+		}
+		return ""
 	}
-	if t := strings.TrimSpace(readLine(px, ink.Pad(2), vocab).Text); t != "" {
+	// The address field carries its own glyphs beside the address (the tune
+	// icon, a lock or "Not secure"): a tight run keeps the address alone. The
+	// address is what has a host in it; a placeholder ("Search with
+	// DuckDuckGo...") is one run of words, read whole by the wider run.
+	if ink := inkRunTight(px, r, bg); hostInReading(readInk(ink)) != "" {
+		return readInk(ink)
+	}
+	if t := readInk(inkRun(px, r, bg)); t != "" {
 		return t
 	}
 	return strings.TrimSpace(readLine(px, r.Pad(2), vocab).Text)
@@ -762,9 +774,25 @@ func spansOfReading(rd reading, scale, offX, offY int) []textSpan {
 }
 
 // inkRun is the widest horizontal run of ink columns inside r (gaps up to
-// half the box height bridged), tightened to the ink rows: where the text of
-// a label that spans a whole field actually is.
+// the box height bridged), tightened to the ink rows: where the text of a
+// label that spans a whole field actually is.
 func inkRun(px *Pixels, r Rect, bg rgb) Rect {
+	// A word gap (a space) is a share of the line's height: a taller
+	// threshold keeps a line of words one run (at 13 px a space is 5-8 px),
+	// while the empty field around a short text is far wider still.
+	return inkRunGap(px, r, bg, max(6, r.H()))
+}
+
+// inkRunTight bridges only glyph-sized gaps (a sixth of the box height): a
+// field that carries a small icon beside its text (the browser's address bar)
+// keeps the icon and the address apart, so the address is a run of its own.
+func inkRunTight(px *Pixels, r Rect, bg rgb) Rect {
+	return inkRunGap(px, r, bg, max(4, r.H()/6))
+}
+
+// inkRunGap is the widest horizontal run of ink columns inside r (gaps up to
+// gapMax bridged), tightened to the ink rows.
+func inkRunGap(px *Pixels, r Rect, bg rgb, gapMax int) Rect {
 	r = r.Clamp(px.obs.W, px.obs.H)
 	if r.W() <= 0 || r.H() <= 0 {
 		return Rect{}
@@ -778,10 +806,6 @@ func inkRun(px *Pixels, r Rect, bg rgb) Rect {
 			}
 		}
 	}
-	// A word gap (a space) is a share of the line's height: a taller
-	// threshold keeps a line of words one run (at 13 px a space is 5-8 px),
-	// while the empty field around a short text is far wider still.
-	gapMax := max(6, r.H())
 
 	best := Rect{}
 	bestW := 0
