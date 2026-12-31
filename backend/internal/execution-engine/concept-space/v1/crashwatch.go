@@ -99,8 +99,14 @@ func (w *crashWatch) tick(ctx context.Context, s *Space, capture func(context.Co
 	if !w.changed(img) {
 		return // the screen is what was looked at last: nothing new to see
 	}
-	obs := s.NewObservation(img, win, image.Point{}, false, 0)
-	obs.ReadText = true
+	// A private observation: the watcher runs on its own goroutine, and a
+	// task that starts meanwhile reads the latest frame of the shared ring —
+	// two goroutines probing one observation's evidence is a race. Nothing
+	// but this tick looks at it, so it is not put in the ring.
+	if s.tasksActive.Load() > 0 {
+		return
+	}
+	obs := s.NewPrivateObservation(img, win)
 	prev := s.CurrentEpisode()
 	r := NewRunner(RunnerDeps{Space: s, Request: "restore crashed tab", Capture: capture, Windows: windows, Actuator: actuator})
 	ok := r.recoverCrashedTab(ctx, obs)

@@ -233,6 +233,26 @@ func inAnyRect(rects []Rect, x, y int) bool {
 	return false
 }
 
+// insideMenu reports whether something lies in an open menu: its center is in
+// the menu and most of it is too. A panel button the menu's bounding box
+// merely touches (the Applications button above the dropdown that hangs from
+// it) is not an entry of the menu.
+func insideMenu(rects []Rect, r Rect) bool {
+	if r.Empty() {
+		return false
+	}
+	cx, cy := r.Center()
+	for _, m := range rects {
+		if !m.ContainsPoint(cx, cy) {
+			continue
+		}
+		if int64(m.Intersection(r).Area())*10 >= int64(r.Area())*6 {
+			return true
+		}
+	}
+	return false
+}
+
 // menuEntryRect returns the menu-entry row the label sits in (the whole row
 // is the clickable menu item), else the label's own rect.
 func menuEntryRect(obs *Observation, label Rect, menus []Rect) Rect {
@@ -404,8 +424,7 @@ func (r *Runner) menuEntryInstance(ctx context.Context, obs *Observation, res *R
 			if e == nil || e.Conf < 0.35 || e.Rect.Empty() {
 				continue
 			}
-			cx, cy := e.Rect.Center()
-			if !inAnyRect(menus, cx, cy) {
+			if !insideMenu(menus, e.Rect) {
 				continue
 			}
 			name := id
@@ -426,8 +445,7 @@ func (r *Runner) menuEntryInstance(ctx context.Context, obs *Observation, res *R
 			if !inst.Identified {
 				continue
 			}
-			cx, cy := inst.Rect.Center()
-			if inAnyRect(menus, cx, cy) {
+			if insideMenu(menus, inst.Rect) {
 				return inst
 			}
 		}
