@@ -266,21 +266,58 @@ func TestRootBrowserLaunchAddsNoSandbox(t *testing.T) {
 	old := runningAsRoot
 	defer func() { runningAsRoot = old }()
 	runningAsRoot = func() bool { return false }
-	if got := rootBrowserFlags("chromium"); got != "chromium" {
-		t.Fatalf("not root: %q, want the plain command", got)
+	if got := rootBrowserFlags("chromium"); got != "chromium --no-first-run" {
+		t.Fatalf("not root: %q, want only the fresh-profile flag", got)
 	}
 	runningAsRoot = func() bool { return true }
 	for _, c := range []struct{ in, want string }{
-		{"chromium", "chromium --no-sandbox --test-type"},
-		{"google-chrome", "google-chrome --no-sandbox --test-type"},
-		{"chromium --incognito", "chromium --incognito --no-sandbox --test-type"},
-		{"chromium --no-sandbox", "chromium --no-sandbox"},
-		{"chromium --test-type", "chromium --test-type --no-sandbox"},
+		{"chromium", "chromium --no-first-run --no-sandbox --test-type"},
+		{"google-chrome", "google-chrome --no-first-run --no-sandbox --test-type"},
+		{"chromium --incognito", "chromium --incognito --no-first-run --no-sandbox --test-type"},
+		{"chromium --no-sandbox", "chromium --no-sandbox --no-first-run"},
+		{"chromium --test-type", "chromium --test-type --no-first-run --no-sandbox"},
+		{"chromium --no-first-run", "chromium --no-first-run --no-sandbox --test-type"},
+		{"chromium --no-first-run https://example.com", "chromium --no-first-run https://example.com --no-sandbox --test-type"},
+		{"chromium https://example.com", "chromium https://example.com --no-first-run --no-sandbox --test-type"},
 		{"firefox", "firefox"},
 		{"nautilus", "nautilus"},
 	} {
 		if got := rootBrowserFlags(c.in); got != c.want {
 			t.Errorf("rootBrowserFlags(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A fresh Chromium profile opens on the full-screen "Start Chromium" welcome
+// screen (no tab strip, no address bar): every launch command the engine
+// runs — root or not — carries --no-first-run so the browser opens as a
+// usable window; the flag is never added twice and never to another program.
+func TestBrowserLaunchSkipsFirstRunWelcome(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"chromium", "chromium --no-first-run"},
+		{"chromium-browser https://example.com", "chromium-browser https://example.com --no-first-run"},
+		{"google-chrome-stable", "google-chrome-stable --no-first-run"},
+		{"chromium --no-first-run", "chromium --no-first-run"},
+		{"chromium --no-first-run --incognito", "chromium --no-first-run --incognito"},
+		{"firefox", "firefox"},
+		{"mousepad /root/notes.txt", "mousepad /root/notes.txt"},
+		{"exo-open --launch WebBrowser", "exo-open --launch WebBrowser"},
+	} {
+		if got := browserLaunchFlags(c.in); got != c.want {
+			t.Errorf("browserLaunchFlags(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	// The open-website ways (the program's command with the address) carry
+	// the flag too, root or not, so a fresh install opens the site.
+	old := runningAsRoot
+	defer func() { runningAsRoot = old }()
+	runningAsRoot = func() bool { return false }
+	for _, c := range []struct{ in, want string }{
+		{"chromium {url}", "chromium {url} --no-first-run"},
+		{"google-chrome {url}", "google-chrome {url} --no-first-run"},
+	} {
+		if got := rootBrowserFlags(c.in); got != c.want {
+			t.Errorf("not root, site way %q -> %q, want %q", c.in, got, c.want)
 		}
 	}
 }
