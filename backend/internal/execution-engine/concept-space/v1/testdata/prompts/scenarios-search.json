@@ -1,0 +1,172 @@
+{
+  "scenarios": [
+    {
+      "id": "srch-what-is-vlc",
+      "title": "search what is vlc: the browser opens the search engine's results page and the task completes once (no retry loop)",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "search what is vlc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "searched the web"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "DuckDuckGo"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "Chromium-browser",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "srch-open-first-result",
+      "title": "search what is vlc, open the first result: the result rows are read as page links and the first one is clicked (the site opens)",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "search what is vlc",
+        "open the first result"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "DuckDuckGo"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "first result"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "VideoLAN"
+        }
+      ]
+    },
+    {
+      "id": "srch-go-back-second-result",
+      "title": "open the first result, go back to the results, then open the second result",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "search what is vlc",
+        "open the first result",
+        "go back",
+        "open the second result"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "DuckDuckGo"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "VideoLAN"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "back"
+        },
+        {
+          "after": 3,
+          "kind": "window",
+          "contains": "DuckDuckGo"
+        },
+        {
+          "after": 4,
+          "kind": "window",
+          "contains": "Wikipedia"
+        }
+      ]
+    },
+    {
+      "id": "srch-click-result-title",
+      "title": "click on <result title words>: the link word of the title row is picked on the page and opens the result",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "search what is vlc",
+        "click on VLC media player"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "DuckDuckGo"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "click"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "VLC"
+        }
+      ]
+    },
+    {
+      "id": "srch-linux-kernel-official",
+      "title": "search for linux kernel and open the official website: a web search (not a disk search), then kernel.org opens",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "search for linux kernel and open the official website"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "kernel.org"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Kernel"
+        }
+      ]
+    },
+    {
+      "id": "srch-gimp-official",
+      "title": "search what is gimp, open its official website: the search results lead to gimp.org",
+      "setup": [
+        "rm -rf /root/.config/chromium/Default/Sessions"
+      ],
+      "steps": [
+        "search what is gimp, open its official website"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "gimp.org"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "GIMP"
+        }
+      ]
+    }
+  ]
+}

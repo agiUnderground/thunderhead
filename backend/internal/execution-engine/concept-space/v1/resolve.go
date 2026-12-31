@@ -1427,7 +1427,11 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				params["query"] = q
 			}
 		}
-		if q != "" && webSearchWanted(text, q, params["path"]) {
+		// A request whose other clause names a website ("search for linux
+		// kernel and open the official website") is a web search: the
+		// results are where that website is found.
+		webWhole := rc.Whole != "" && rc.Whole != text && mentionsWebsite(rc.Whole) && params["path"] == nil
+		if q != "" && (webSearchWanted(text, q, params["path"]) || webWhole) {
 			params["web"] = true
 			if c, ok := g.Get("desktop.web-browser"); ok {
 				target = c
@@ -1450,8 +1454,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// link, a button, a line of text — never a tab of the browser's own
 	// strip (the tab bar is chrome, the page is what the person is looking
 	// at). The page-text prober reads the page and finds the words' box.
+	// A program the request names ("click on vlc media player") that is not
+	// on screen while a browser shows a page is words on the page, not the
+	// program: the page is what the person is looking at.
+	programOffScreen := target != nil && g.IsA(target.ID, "program") && (rc.OnScreen == nil || !rc.OnScreen(target.ID))
 	if (actionID == "act.click" || actionID == "act.double-click") && browserContextOnScreen(g, rc) &&
-		(target == nil || pageChromeTarget(g, target.ID) || pageContentTarget(g, target.ID)) {
+		(target == nil || pageChromeTarget(g, target.ID) || pageContentTarget(g, target.ID) || programOffScreen) {
 		if linkC, ok := g.Get("web.page.link"); ok {
 			var sel []string
 			for _, tok := range tokens {
@@ -1659,6 +1667,9 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if fixed := filesystemResolution(g, text, tokens, res, rc); fixed != nil {
 		res = fixed
 	}
+	if fixed := pageOrdinalAction(g, res, text, rc); fixed != nil {
+		res = fixed
+	}
 	if fixed := browserTabAction(g, res, text, rc); fixed != nil {
 		res = fixed
 	}
@@ -1666,6 +1677,96 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		return withSemantics(g, text, fixed)
 	}
 	return withSemantics(g, text, res)
+}
+
+// pageOrdinalAction routes "open the first result", "click the second
+// result", "open the 3rd link" to the links of the page the browser shows:
+// the ordinal picks the row in reading order. "result" alone is the
+// terminal's output concept — with a page open, the results of a search are
+// the links on that page.
+func pageOrdinalAction(g *Graph, res *Resolution, text string, rc ResolveContext) *Resolution {
+	if res == nil || res.Question != nil {
+		return nil
+	}
+	if !browserContextOnScreen(g, rc) {
+		return nil
+	}
+	if res.ActionID != "act.open" && res.ActionID != "act.click" && res.ActionID != "act.follow" && res.ActionID != "" {
+		return nil
+	}
+	// The words as written: the tokenizer folds some ordinals into measure
+	// words ("third" -> "f333"), so the ordinal is read from the plain words.
+	words := strings.Fields(strings.ToLower(text))
+	for i, w := range words {
+		words[i] = strings.Trim(w, ".,;:!?()")
+	}
+	has := func(want ...string) bool {
+		for _, t := range words {
+			for _, w := range want {
+				if t == w {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// A tab, a window or a workspace has its own place: those ordinals are
+	// not page rows.
+	if has("tab", "tabs", "window", "windows", "workspace", "desktop", "menu", "icon", "icons", "button", "field") {
+		return nil
+	}
+	names := has("result", "results", "hit", "hits", "entry", "entries", "link", "links", "match", "matches", "one")
+	if !names {
+		return nil
+	}
+	nth := 0
+	ordinals := map[string]int{"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "last": -1}
+	for _, t := range words {
+		if n, ok := ordinals[t]; ok && nth == 0 {
+			nth = n
+		}
+	}
+	if nth == 0 {
+		// "result 2", "link 3": a number right after the word.
+		for i, t := range words {
+			if (t == "result" || t == "results" || t == "link" || t == "links" || t == "hit" || t == "entry") && i+1 < len(words) {
+				if n, err := strconv.Atoi(words[i+1]); err == nil && n >= 1 && n <= 12 {
+					nth = n
+				}
+			}
+		}
+	}
+	if nth == 0 {
+		return nil
+	}
+	a, ok := g.Get("act.click")
+	c, ok2 := g.Get("web.page.link")
+	if !ok || !ok2 {
+		return nil
+	}
+	if res.Params == nil {
+		res.Params = map[string]any{}
+	}
+	res.ActionID, res.ActionName = a.ID, a.Name
+	res.ConceptID, res.ConceptName = c.ID, c.Name
+	res.ActOn = c.ID
+	res.Params["nth"] = nth
+	res.Params["select"] = ""
+	res.Params["query"] = ""
+	res.Reason = fmt.Sprintf("the %s result link of the page the browser shows (its links in reading order)", ordinalName(nth))
+	return res
+}
+
+// ordinalName names a 1-based (or last, -1) row.
+func ordinalName(n int) string {
+	if n < 0 {
+		return "last"
+	}
+	names := []string{"", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"}
+	if n < len(names) {
+		return names[n]
+	}
+	return fmt.Sprintf("%dth", n)
 }
 
 // browserTabAction routes the browser's own tab strip and navigation to the
@@ -2531,6 +2632,19 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 		score += min(2, rc.History(c.ID))
 	}
 	return round(score, 3)
+}
+
+// mentionsWebsite reports whether a request names a website ("open the
+// official website", "the web site of ..."): a search in the same request is
+// then looked up on the web, not on this computer's disk.
+func mentionsWebsite(text string) bool {
+	low := strings.ToLower(text)
+	for _, w := range []string{"official website", "official site", "official web site", "website", "web site", "homepage", "home page", "online", "the web", "on the internet", "google "} {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // carriesWebWords reports whether a search query still carries the words

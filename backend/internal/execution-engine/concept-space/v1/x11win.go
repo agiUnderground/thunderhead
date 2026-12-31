@@ -362,6 +362,25 @@ func programNamedBy(g *Graph, w x11Window) string {
 	return programNamedIn(g, strings.ToLower(w.Title))
 }
 
+// programWindowOnScreen reports whether a window of the program is on
+// screen: the program itself is there. Its name read in a web page's text
+// (pixel.letters naming a concept the page mentions) is page content, not the
+// program.
+func programWindowOnScreen(g *Graph, obs *Observation, id string) bool {
+	if g == nil || obs == nil || id == "" {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if w.Minimized || w.Width < 40 || w.Height < 40 {
+			continue
+		}
+		if p := programNamedBy(g, w); p != "" && (p == id || g.IsA(p, id) || g.IsA(id, p)) {
+			return true
+		}
+	}
+	return false
+}
+
 // programNamedByIdentity returns the program concept named by the window's
 // WM_CLASS class or instance; "" when none.
 func programNamedByIdentity(g *Graph, w x11Window) string {
