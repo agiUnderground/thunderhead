@@ -380,24 +380,19 @@ func coverageFromRGBA(im *image.RGBA, bg rgb) ([]float64, int, int, int, int, bo
 	offY := (b.Min.Y - im.Rect.Min.Y) * im.Stride
 	ix0, iy0, ix1, iy1 := w, h, 0, 0
 	maxTone := 0
-	for y := 0; y < h; y++ {
-		row := im.Pix[offY+y*im.Stride : offY+y*im.Stride+offX+w*4]
-		for x := 0; x < w; x++ {
-			p := row[offX+x*4:]
-			d1 := int(p[0]) - bgR
-			if d1 < 0 {
-				d1 = -d1
-			}
-			d2 := int(p[1]) - bgG
-			if d2 < 0 {
-				d2 = -d2
-			}
-			d3 := int(p[2]) - bgB
-			if d3 < 0 {
-				d3 = -d3
-			}
-			d := max(d1, max(d2, d3))
-			if d > 0 {
+	white := bgR == 255 && bgG == 255 && bgB == 255
+	if white {
+		// Black on white paper (the reference renders): a background pixel
+		// is one test, and the tone is 255 - min(r,g,b) (the same max channel
+		// distance as below, without the three absences).
+		for y := 0; y < h; y++ {
+			row := im.Pix[offY+y*im.Stride+offX : offY+y*im.Stride+offX+w*4]
+			for x := 0; x < w; x++ {
+				p := row[x*4 : x*4+3]
+				if p[0]&p[1]&p[2] == 0xff {
+					continue
+				}
+				d := 255 - min(int(p[0]), min(int(p[1]), int(p[2])))
 				if x < ix0 {
 					ix0 = x
 				}
@@ -415,30 +410,78 @@ func coverageFromRGBA(im *image.RGBA, bg rgb) ([]float64, int, int, int, int, bo
 				}
 			}
 		}
+	} else {
+		for y := 0; y < h; y++ {
+			row := im.Pix[offY+y*im.Stride : offY+y*im.Stride+offX+w*4]
+			for x := 0; x < w; x++ {
+				p := row[offX+x*4:]
+				d1 := int(p[0]) - bgR
+				if d1 < 0 {
+					d1 = -d1
+				}
+				d2 := int(p[1]) - bgG
+				if d2 < 0 {
+					d2 = -d2
+				}
+				d3 := int(p[2]) - bgB
+				if d3 < 0 {
+					d3 = -d3
+				}
+				d := max(d1, max(d2, d3))
+				if d > 0 {
+					if x < ix0 {
+						ix0 = x
+					}
+					if x+1 > ix1 {
+						ix1 = x + 1
+					}
+					if y < iy0 {
+						iy0 = y
+					}
+					if y+1 > iy1 {
+						iy1 = y + 1
+					}
+					if d > maxTone {
+						maxTone = d
+					}
+				}
+			}
+		}
 	}
 	if maxTone < 22 || ix1 <= ix0 || iy1 <= iy0 {
 		return nil, 0, 0, 0, 0, false
 	}
 	bw, bh := ix1-ix0, iy1-iy0
 	vals := make([]int, bw*bh)
-	for y := 0; y < bh; y++ {
-		row := im.Pix[offY+(iy0+y)*im.Stride+offX+ix0*4:]
-		valsRow := vals[y*bw : (y+1)*bw]
-		for x := 0; x < bw; x++ {
-			p := row[x*4:]
-			d1 := int(p[0]) - bgR
-			if d1 < 0 {
-				d1 = -d1
+	if white {
+		for y := 0; y < bh; y++ {
+			row := im.Pix[offY+(iy0+y)*im.Stride+offX+ix0*4:]
+			valsRow := vals[y*bw : (y+1)*bw]
+			for x := 0; x < bw; x++ {
+				p := row[x*4 : x*4+3]
+				valsRow[x] = 255 - min(int(p[0]), min(int(p[1]), int(p[2])))
 			}
-			d2 := int(p[1]) - bgG
-			if d2 < 0 {
-				d2 = -d2
+		}
+	} else {
+		for y := 0; y < bh; y++ {
+			row := im.Pix[offY+(iy0+y)*im.Stride+offX+ix0*4:]
+			valsRow := vals[y*bw : (y+1)*bw]
+			for x := 0; x < bw; x++ {
+				p := row[x*4:]
+				d1 := int(p[0]) - bgR
+				if d1 < 0 {
+					d1 = -d1
+				}
+				d2 := int(p[1]) - bgG
+				if d2 < 0 {
+					d2 = -d2
+				}
+				d3 := int(p[2]) - bgB
+				if d3 < 0 {
+					d3 = -d3
+				}
+				valsRow[x] = max(d1, max(d2, d3))
 			}
-			d3 := int(p[2]) - bgB
-			if d3 < 0 {
-				d3 = -d3
-			}
-			valsRow[x] = max(d1, max(d2, d3))
 		}
 	}
 	cov, sw, sh, bx0, by0, ok := coverageFromVals(vals, bw, bh, maxTone)
@@ -528,10 +571,17 @@ func maskDistance(a, b glyphFeatures) float64 {
 	if !a.valid || !b.valid {
 		return 1e9
 	}
-	var sum int64
-	for i := 0; i < glyphGridN; i++ {
-		d := int(a.dense[i]) - int(b.dense[i])
-		sum += int64(d * d)
+	var sum int32
+	for i := 0; i < glyphGridN; i += 8 {
+		d0 := int32(a.dense[i]) - int32(b.dense[i])
+		d1 := int32(a.dense[i+1]) - int32(b.dense[i+1])
+		d2 := int32(a.dense[i+2]) - int32(b.dense[i+2])
+		d3 := int32(a.dense[i+3]) - int32(b.dense[i+3])
+		d4 := int32(a.dense[i+4]) - int32(b.dense[i+4])
+		d5 := int32(a.dense[i+5]) - int32(b.dense[i+5])
+		d6 := int32(a.dense[i+6]) - int32(b.dense[i+6])
+		d7 := int32(a.dense[i+7]) - int32(b.dense[i+7])
+		sum += d0*d0 + d1*d1 + d2*d2 + d3*d3 + d4*d4 + d5*d5 + d6*d6 + d7*d7
 	}
 	d := float64(sum) / float64(glyphGridN*255*255)
 	da := a.aspect - b.aspect
@@ -875,20 +925,36 @@ func isLetterRune(r rune) bool {
 	return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'
 }
 
+// shapeScale is the observed line's scale, computed once per classification:
+// shapeDistance adds the size/class/height priors for every reference and
+// the observed side of those ratios does not change between them.
+type shapeScale struct {
+	xh, lineH          int
+	ratioXH, ratioLine float64
+	hasXH              bool
+}
+
+func newShapeScale(g *glyph) shapeScale {
+	if g == nil || g.m.XH <= 0 {
+		return shapeScale{}
+	}
+	xh := g.m.XH
+	lineH := g.m.Base - min(g.m.AscTop, g.m.XTop) + 1
+	if lineH < 1 {
+		lineH = xh
+	}
+	return shapeScale{xh: xh, lineH: lineH, ratioXH: 1, ratioLine: 1, hasXH: true}
+}
+
 // shapeDistance is the shape distance between an observed glyph feature and
 // one reference feature: ink distribution plus size/class/height priors that
 // stop a same-shaped glyph at another font size or case winning a tie.
-func shapeDistance(f glyphFeatures, g *glyph, ref maskRef, rf glyphFeatures) float64 {
+func (sc shapeScale) shapeDistance(f glyphFeatures, ref maskRef, rf glyphFeatures) float64 {
 	d := maskDistance(f, rf) + 0.005*float64(abs64(f.h-rf.h))
-	if g != nil && g.m.XH > 0 {
-		xh := g.m.XH
-		lineH := g.m.Base - min(g.m.AscTop, g.m.XTop) + 1
-		if lineH < 1 {
-			lineH = xh
-		}
+	if sc.hasXH {
 		// Prefer the reference whose x-height/cap-height is closest to the
 		// observed line scale.
-		sizeDelta := min(abs64(ref.xh-xh), abs64(ref.capH-lineH))
+		sizeDelta := min(abs64(ref.xh-sc.xh), abs64(ref.capH-sc.lineH))
 		if sizeDelta > 1 {
 			d += 0.003 * float64(sizeDelta-1)
 		}
@@ -899,8 +965,8 @@ func shapeDistance(f glyphFeatures, g *glyph, ref maskRef, rf glyphFeatures) flo
 		// and signs are exempt: their glyphs are often one pixel taller than
 		// the font's cap-height, and a numeric line has no lowercase band.
 		if isLetterRune(ref.r) {
-			ratioXH := float64(f.h) / float64(max(1, xh))
-			ratioLine := float64(f.h) / float64(max(1, lineH))
+			ratioXH := float64(f.h) / float64(max(1, sc.xh))
+			ratioLine := float64(f.h) / float64(max(1, sc.lineH))
 			refXH := float64(rf.h) / float64(max(1, ref.xh))
 			refCap := float64(rf.h) / float64(max(1, ref.capH))
 			classDelta := math.Min(math.Abs(ratioXH-refXH), math.Abs(ratioLine-refCap))
@@ -994,6 +1060,7 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 	// match returns the best distance per rune and, for each rune, up to two
 	// closest sizes of every font. Keeping the font identity lets the phase
 	// shortlist stay diverse instead of filling up with monospaced clones.
+	scale := newShapeScale(g)
 	estPx := 0
 	if g != nil && g.m.XH > 0 {
 		lineH := g.m.Base - min(g.m.AscTop, g.m.XTop) + 1
@@ -1001,9 +1068,13 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 			estPx = int(math.Round(float64(lineH) / 0.72))
 		}
 	}
-	match := func(applySize bool) (map[rune]float64, map[rune]map[string][]candRef, float64) {
-		bestByRune := map[rune]float64{}
-		byFont := map[rune]map[string][]candRef{}
+	type fontCands struct {
+		font string
+		list []candRef
+	}
+	match := func(applySize bool) (map[rune]float64, map[rune][]fontCands, float64) {
+		bestByRune := make(map[rune]float64, 96)
+		byFont := make(map[rune][]fontCands, 96)
 		dist := math.Inf(1)
 		for _, ii := range idxs {
 			ref := refs[ii]
@@ -1015,16 +1086,24 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 			if !applySize && useSize && estPx > 0 && abs64(ref.px-estPx) > 4 {
 				continue
 			}
-			d := shapeDistance(f, g, ref, ref.f)
+			d := scale.shapeDistance(f, ref, ref.f)
 			if old, seen := bestByRune[ref.r]; !seen || d < old {
 				bestByRune[ref.r] = d
 			}
-			fm := byFont[ref.r]
-			if fm == nil {
-				fm = map[string][]candRef{}
-				byFont[ref.r] = fm
+			fcs := byFont[ref.r]
+			gi := -1
+			for i := range fcs {
+				if fcs[i].font == ref.font {
+					gi = i
+					break
+				}
 			}
-			list := fm[ref.font]
+			if gi < 0 {
+				fcs = append(fcs, fontCands{font: ref.font})
+				gi = len(fcs) - 1
+				byFont[ref.r] = fcs
+			}
+			list := fcs[gi].list
 			pos := len(list)
 			for i := range list {
 				if d < list[i].d {
@@ -1033,13 +1112,12 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 				}
 			}
 			if pos < 3 {
-				list = append(list, candRef{})
+				if len(list) < 3 {
+					list = append(list, candRef{})
+				}
 				copy(list[pos+1:], list[pos:])
 				list[pos] = candRef{d: d, idx: ii}
-				if len(list) > 3 {
-					list = list[:3]
-				}
-				fm[ref.font] = list
+				fcs[gi].list = list
 			}
 			if d < dist {
 				dist = d
@@ -1094,12 +1172,12 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 			list []candRef
 		}
 		groups := make([]fontGroup, 0, len(fm))
-		for name, list := range fm {
+		for _, fc := range fm {
 			d := math.Inf(1)
-			for _, cr := range list {
+			for _, cr := range fc.list {
 				d = math.Min(d, cr.d)
 			}
-			groups = append(groups, fontGroup{name: name, d: d, list: list})
+			groups = append(groups, fontGroup{name: fc.font, d: d, list: fc.list})
 		}
 		sort.Slice(groups, func(i, j int) bool {
 			if groups[i].d != groups[j].d {
@@ -1118,7 +1196,7 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 					if !rf.valid {
 						continue
 					}
-					dd := shapeDistance(f, g, ref, rf)
+					dd := scale.shapeDistance(f, ref, rf)
 					if dd < bestRefined {
 						bestRefined = dd
 					}
