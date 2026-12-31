@@ -939,6 +939,12 @@ func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x
 // name no program at all — a browser page titled after Thunar is still the
 // browser's window.
 func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
+	// A crash reporter is never the program being open: "GIMP Crash Debug" is
+	// the dialog a crashed GIMP left behind, not a GIMP window on screen — it
+	// must not make "open gimp" answer "already so — GIMP is on screen".
+	if crashReporterTitle(w) {
+		return false
+	}
 	names := r.programKindNames(conceptID)
 	if len(names) == 0 {
 		return false
@@ -1001,6 +1007,46 @@ func (r *Runner) programWindowCountNow(ctx context.Context, conceptID string) in
 		}
 	}
 	return n
+}
+
+// programProcessRunning reports whether a process of the program (the binary
+// of one of its own commands) is running on this computer now (pgrep -x). It
+// is what tells a slow start (the program is coming up: wait for its window)
+// from an open that did nothing (nothing runs: try another way).
+func (r *Runner) programProcessRunning(conceptID string) bool {
+	if r.s == nil || r.s.graph == nil {
+		return false
+	}
+	for _, cid := range append([]string{conceptID}, r.s.graph.Lineage(conceptID)...) {
+		for _, e := range r.s.graph.Out(cid, RelDoneBy) {
+			cmd := e.MetaString("cmd")
+			if cmd == "" || strings.ContainsAny(cmd, "{}") || e.MetaString("action") != "" {
+				continue
+			}
+			if b := commandBinary(cmd); b != "" && terminalProgramProcessRunning(b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// waitForProgramWindow waits for a window of a program that is starting to
+// appear (its process is running, its window is not up yet — a cold GIMP
+// takes tens of seconds): the window manager's list is looked at every half
+// second up to the timeout. It reports whether a window of the program is on
+// screen now (one more than the baseline before the open).
+func (r *Runner) waitForProgramWindow(ctx context.Context, conceptID string, timeout time.Duration) bool {
+	deadline := time.Now().Add(scaledDur(timeout))
+	for {
+		if r.programWindowCountNow(ctx, conceptID) > r.openBaseline {
+			return true
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return false
+		}
+		sleepCtx(ctx, 500*time.Millisecond)
+	}
 }
 
 // visibleProgramWindows are the program's windows on screen (not minimized).
@@ -1772,6 +1818,11 @@ func findInstalledApp(name string) (string, bool) {
 	return cmd, ok
 }
 
+// xdgAppDirs are the desktop-entry directories findInstalledApp scans (a
+// test points them at a directory of its own: the machine the tests run on
+// has a browser installed).
+var xdgAppDirs = []string{"/usr/share/applications", "/usr/local/share/applications"}
+
 func findInstalledAppUncached(name string) (string, bool) {
 	raw := strings.TrimSpace(name)
 	if raw == "" {
@@ -1788,7 +1839,7 @@ func findInstalledAppUncached(name string) (string, bool) {
 		}
 	}
 	// Scan XDG desktop entry directories.
-	dirs := []string{"/usr/share/applications", "/usr/local/share/applications"}
+	dirs := append([]string{}, xdgAppDirs...)
 	if h, err := os.UserHomeDir(); err == nil && h != "" {
 		dirs = append(dirs, filepath.Join(h, ".local/share/applications"))
 	}
@@ -3033,8 +3084,11 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		// A fresh container ships with an empty package index: every package
 		// is "not available" until the index is refreshed — the person's
 		// way is to update the packages first (the concept space's own
-		// act.update), then try the install once more.
-		if err != nil && r.updatePackageIndex(ctx) {
+		// act.update), then try the install once more. Only when the failure
+		// is about the index (or the index is still empty): a full disk, a
+		// held lock or a broken package is not made better by refreshing the
+		// list, and the refresh would only cost another minute.
+		if err != nil && (looksLikeMissingIndex(err.Error()) || r.packageIndexStale()) && r.updatePackageIndex(ctx) {
 			r.event("act", actOn, "", "the package index was refreshed: retrying the install once more")
 			err = r.runInstall(ctx, cmd, "installing "+res.ConceptName, installed)
 		}

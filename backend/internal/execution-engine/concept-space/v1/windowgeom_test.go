@@ -34,6 +34,8 @@ type wdWin struct {
 	stackRank    int
 	noButtons    bool       // the header is drawn without window buttons (unfocused theme)
 	confirmClose bool       // closing it raises the program's own confirmation dialog first
+	crashDialog  bool       // a crash reporter: its Close button closes it, Restart/Send do not
+	kind         string     // the window manager's type ("normal" when empty; "dialog" for a dialog)
 	dialogOf     uint32     // for a dialog window: the id of the window it asks about
 	desktop      int        // virtual desktop the window is on (0-based)
 	texts        []wdText   // readable text lines drawn on the window (a dialog's words)
@@ -200,8 +202,12 @@ func (d *wdDesktop) windowsJSON() string {
 		if w.minimized {
 			state = append(state, "_NET_WM_STATE_HIDDEN")
 		}
+		kind := w.kind
+		if kind == "" {
+			kind = "normal"
+		}
 		out.Windows = append(out.Windows, winJSON{
-			ID: w.id, Title: w.title, Class: w.class, Instance: w.instance, Type: "normal",
+			ID: w.id, Title: w.title, Class: w.class, Instance: w.instance, Type: kind,
 			X: w.rect.X0, Y: w.rect.Y0, Width: w.rect.W(), Height: w.rect.H(),
 			Visible: !w.minimized, Active: w.active, State: state, StackRank: w.stackRank, Desktop: w.desktop,
 		})
@@ -351,12 +357,18 @@ func (a *wdActuator) Click(ctx context.Context, x, y int) error {
 	// a dialog's answer button: the positive one closes the window it asks
 	// about; the negative one only closes the dialog (leaves the window open)
 	for _, w := range a.d.wins {
-		if w.minimized || w.dialogOf == 0 {
+		if w.minimized || (w.dialogOf == 0 && !w.crashDialog) {
 			continue
 		}
 		for _, b := range w.buttons {
 			if b.rect.ContainsPoint(x, y) {
 				a.d.dialogClicks = append(a.d.dialogClicks, b.label)
+				if w.crashDialog {
+					if b.positive {
+						a.d.remove(w.id) // "Close" closes the reporter; Restart/Send do not
+					}
+					return nil
+				}
 				comp := w.dialogOf
 				a.d.remove(w.id)
 				if b.positive {

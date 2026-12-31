@@ -1381,7 +1381,19 @@ func (s *Space) tuneFromX11(obs *Observation) {
 // stranger: it is dismissed with Escape — never with its own buttons — and if
 // it stays, the task stops with the reason instead of acting through it.
 func (r *Runner) guardDialog() error {
-	if r.deps.Capture == nil || r.raw == nil || r.ctx == nil || time.Since(r.lastDialogCheck) < scaledDur(1500*time.Millisecond) {
+	if r.deps.Capture == nil || r.raw == nil || r.ctx == nil {
+		return nil
+	}
+	// A crash-reporter dialog left by a program that crashed (an earlier
+	// task's GIMP, a browser, an editor) is closed by its Close button before
+	// anything is acted on — even before the engine has acted once, so the
+	// first action of a task does not land on the crash dialog.
+	if r.namedCrashReporterWindow(r.ctx) != "" {
+		if obs := r.observe(r.ctx, false); obs != nil && r.dismissStrayCrashReporters(r.ctx, obs) {
+			return nil
+		}
+	}
+	if time.Since(r.lastDialogCheck) < scaledDur(1500*time.Millisecond) {
 		return nil
 	}
 	r.lastDialogCheck = time.Now()
@@ -1390,6 +1402,13 @@ func (r *Runner) guardDialog() error {
 	}
 	obs := r.observe(r.ctx, false)
 	if obs == nil {
+		return nil
+	}
+	// A crash-reporter dialog (a program that crashed — an earlier task's
+	// GIMP, a browser, an editor) is not a stranger to back out of with
+	// Escape: its Close button is clicked (never Restart or Send report) and
+	// the action goes on as if the screen had been clean.
+	if r.dismissStrayCrashReporters(r.ctx, obs) {
 		return nil
 	}
 	box, changed, total := sentinelChange(obs)
@@ -1417,6 +1436,12 @@ func (r *Runner) guardDialog() error {
 	sleepCtx(r.ctx, 700*time.Millisecond)
 	if again := r.observe(r.ctx, false); again != nil {
 		if box2, ch2, tot2 := sentinelChange(again); tot2 > 0 && ch2*50 >= tot2 && !box2.Empty() {
+			// A crash reporter that ignored Escape is closed by its Close
+			// button (the way a person dismisses it), not left to stop the task.
+			if r.dismissStrayCrashReporters(r.ctx, again) {
+				r.event("guard", "desktop.dialog", "", "the crash reporter is gone: the action goes on")
+				return nil
+			}
 			r.s.Memory().RecordEvent("guard", "desktop.dialog", "dialog", fmt.Sprintf("something is still on screen at %v after Escape: the task stops rather than acting through it", box2), 0)
 			return fmt.Errorf("a dialog or popup is open on screen (at %v) that this task did not open and did not go away — close it and try again", box2)
 		}
