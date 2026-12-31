@@ -318,6 +318,7 @@ func SeedGraph() *Graph {
 	seedCommonDesktop(g)
 	seedFileManager(g)
 	seedTerminalFilesystem(g)
+	seedArchives(g)
 	seedProgramDownloads(g)
 	seedLayers(g)
 	seedIntegrity(g)
@@ -1182,7 +1183,7 @@ func seedDesktopWorld(g *Graph) {
 
 	// ---- Actions: goals and primitives -----------------------------------------
 	add("act.open", "open", "make something start to exist on screen or run", KindAction, aliases("open", "launch", "start", "run", "show", "display", "go to"))
-	add("act.close", "close", "make something stop being shown", KindAction, aliases("close", "dismiss", "hide", "cancel", "quit"))
+	add("act.close", "close", "make something stop being shown", KindAction, aliases("close", "dismiss", "hide", "cancel", "quit", "exit"))
 	add("act.select", "select", "choose or highlight an item on screen", KindAction, aliases("select", "pick", "choose", "highlight", "focus"))
 	add("act.minimize", "minimize", "hide a window but keep its program running", KindAction, aliases("minimize"))
 	add("act.maximize", "maximize", "make a window fill the screen", KindAction, aliases("maximize"))

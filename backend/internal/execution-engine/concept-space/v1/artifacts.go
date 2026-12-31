@@ -1,9 +1,11 @@
 package conceptspace
 
 import (
+	"archive/zip"
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -103,10 +105,18 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 	}
 	if res.ActionID == "act.extract" || unpackVerb {
 		if file == "" {
-			file = r.artifactPath("last.downloaded")
+			file = r.archiveForUnpackRequest(path)
 		}
 		if file != "" {
 			return true, r.extractArchive(ctx, file)
+		}
+		// Still an unpacking request with no archive to unpack: say what is
+		// missing instead of falling through to a way that cannot work ("no
+		// way to extract file"). A request that only borrows the word
+		// ("extract the text from the image") is left to its own way.
+		if res.ActionID == "act.extract" || strings.Contains(low, "archive") || strings.Contains(low, "downloaded") ||
+			strings.Contains(low, "zip") || strings.Contains(low, "tar") || strings.Contains(low, "compress") {
+			return true, r.fail(ctx, "no archive file was found to unpack: there is no archive in the Downloads folder")
 		}
 	}
 	// Go to the (unpacked) folder and list what is there: opening a folder
@@ -128,13 +138,275 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 	return false, nil
 }
 
+// archiveForUnpackRequest finds the archive an unpacking request means when
+// the request does not name the file directly ("unpack downloaded archive",
+// "extract the archive", "unzip it"): the path the request wrote out, the
+// file a download left (last.downloaded), else the newest archive in the
+// Downloads folder. "" when there is no archive to unpack.
+func (r *Runner) archiveForUnpackRequest(pathParam string) string {
+	candidates := []string{}
+	if pathParam != "" {
+		candidates = append(candidates, pathParam)
+	}
+	candidates = append(candidates, pathsIn(r.deps.Request)...)
+	if p := r.artifactPath("last.downloaded"); p != "" {
+		candidates = append(candidates, p)
+	}
+	for _, c := range candidates {
+		p := filepath.Clean(expandPath(c))
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		if isArchiveFile(p) || c == pathParam {
+			return p
+		}
+	}
+	return newestArchiveInDownloads()
+}
+
+// downloadsFolders lists the folders a download lands in on this computer
+// (the XDG download folder, ~/Downloads).
+func downloadsFolders() []string {
+	var out []string
+	add := func(d string) {
+		if d != "" && !containsString(out, d) {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				out = append(out, d)
+			}
+		}
+	}
+	if d := downloadsDir(); d != "" {
+		add(d)
+	}
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		add(filepath.Join(h, "Downloads"))
+	}
+	return out
+}
+
+// newestArchiveInDownloads returns the most recently written archive file in
+// the Downloads folders: what "the downloaded archive" is when no download
+// was recorded in this session. "" when there is none.
+func newestArchiveInDownloads() string {
+	best, bestTime := "", time.Time{}
+	for _, dir := range downloadsFolders() {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || strings.HasPrefix(name, ".") || !isArchiveFile(name) {
+				continue
+			}
+			if strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".crdownload") || strings.HasSuffix(name, ".tmp") {
+				continue
+			}
+			p := filepath.Join(dir, name)
+			st, err := os.Stat(p)
+			if err != nil || st.Size() == 0 {
+				continue
+			}
+			if best == "" || st.ModTime().After(bestTime) {
+				best, bestTime = p, st.ModTime()
+			}
+		}
+	}
+	return best
+}
+
+// archiveSuffixes are the archive file suffixes, longest first so that
+// ".tar.gz" is stripped before ".gz".
+var archiveSuffixes = []string{
+	".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz", ".tar.lzma",
+	".tgz", ".txz", ".tbz2", ".tbz", ".tar",
+	".zip", ".jar", ".7z", ".rar", ".deb", ".rpm",
+	".gz", ".xz", ".bz2", ".zst",
+}
+
+// archiveStem is the name an archive unpacks to: its file name without the
+// archive suffix ("test.tar.gz" → "test", "pkg.deb" → "pkg").
+func archiveStem(base string) string {
+	low := strings.ToLower(base)
+	for _, suf := range archiveSuffixes {
+		if strings.HasSuffix(low, suf) && len(base) > len(suf) {
+			return base[:len(base)-len(suf)]
+		}
+	}
+	if i := strings.LastIndex(base, "."); i > 0 {
+		return base[:i]
+	}
+	return base
+}
+
+// archiveEntries lists the entries an archive holds: a zip is read with
+// Go's zip reader, a tarball with tar's own listing (tar -tf). nil when the
+// archive cannot be listed (not an archive, a format with no reader here).
+func archiveEntries(path string) []string {
+	low := strings.ToLower(path)
+	if strings.HasSuffix(low, ".zip") || strings.HasSuffix(low, ".jar") {
+		zr, err := zip.OpenReader(path)
+		if err != nil {
+			return nil
+		}
+		defer zr.Close()
+		var out []string
+		for _, f := range zr.File {
+			out = append(out, f.Name)
+		}
+		return out
+	}
+	if isTarArchive(low) && commandWorksCached("tar") {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "tar", "-tf", path).Output()
+		if err != nil {
+			return nil
+		}
+		var names []string
+		for _, ln := range strings.Split(string(out), "\n") {
+			if ln = strings.TrimSpace(ln); ln != "" {
+				names = append(names, ln)
+			}
+		}
+		return names
+	}
+	return nil
+}
+
+// archiveTopDir reads the entries of an archive and reports the one folder
+// every entry is inside (a tarball of a source tree: linux-6.1.197), "" when
+// the entries sit loose at the top level (or the archive cannot be listed).
+func archiveTopDir(path string) string {
+	names := archiveEntries(path)
+	top := ""
+	for _, n := range names {
+		n = strings.TrimPrefix(n, "./")
+		n = strings.TrimPrefix(n, "/")
+		if n == "" || n == "." {
+			continue
+		}
+		if i := strings.IndexByte(n, '/'); i > 0 {
+			first := n[:i]
+			if top == "" {
+				top = first
+			} else if top != first {
+				return ""
+			}
+			continue
+		}
+		// A loose file at the top level: the archive does not unpack into
+		// one folder of its own.
+		if !strings.HasSuffix(n, "/") {
+			return ""
+		}
+	}
+	return top
+}
+
+// countFilesIn counts the regular files below dir (recursively), stopping
+// once limit is reached.
+func countFilesIn(dir string, limit int) int {
+	n := 0
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			n++
+			if limit > 0 && n >= limit {
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return n
+}
+
+// archiveUnpackLine returns the shell line that unpacks the archive at
+// archive into the folder dest (made with mkdir -p when missing), using a
+// tool that is installed on this computer: tar for tarballs, unzip (or a
+// 7-Zip, or Python's zipfile) for a zip, dpkg-deb for a .deb, 7z for a 7z,
+// unrar for a rar, gzip/xz/bzip2 for a single compressed file. why says what
+// tool is missing when the format cannot be unpacked here.
+func archiveUnpackLine(archive, dest string) (line, why string) {
+	low := strings.ToLower(archive)
+	q := shellQuote(archive)
+	dq := shellQuote(dest)
+	mk := "mkdir -p -- " + dq + " && "
+
+	switch {
+	case strings.HasSuffix(low, ".zip") || strings.HasSuffix(low, ".jar"):
+		if commandWorksCached("unzip") {
+			return mk + "unzip -o -q " + q + " -d " + dq, ""
+		}
+		if t := pickTool([]string{"7z", "7za", "7zr"}); t != "" {
+			return mk + t + " x -y -o" + dq + " " + q, ""
+		}
+		if commandWorksCached("python3") {
+			return mk + "python3 -m zipfile -e " + q + " " + dq, ""
+		}
+		return "", "no unzip tool is installed (needs unzip, p7zip or python3)"
+	case strings.HasSuffix(low, ".deb"):
+		if commandWorksCached("dpkg-deb") {
+			return mk + "dpkg-deb -x " + q + " " + dq, ""
+		}
+		if commandWorksCached("ar") && commandWorksCached("tar") {
+			return fmt.Sprintf("%s && cd %s && ar x %s && tar -xf data.tar.* && rm -f data.tar.* control.tar.* debian-binary", mk, dq, q), ""
+		}
+		return "", "no dpkg-deb (or ar) is installed to unpack a .deb"
+	case strings.HasSuffix(low, ".7z"):
+		if t := pickTool([]string{"7z", "7za", "7zr"}); t != "" {
+			return mk + t + " x -y -o" + dq + " " + q, ""
+		}
+		return "", "no 7-Zip is installed to unpack a .7z (needs p7zip-full)"
+	case strings.HasSuffix(low, ".rar"):
+		if commandWorksCached("unrar") {
+			return mk + "unrar x -o+ " + q + " " + dq + "/", ""
+		}
+		if t := pickTool([]string{"7z", "7za", "7zr"}); t != "" {
+			return mk + t + " x -y -o" + dq + " " + q, ""
+		}
+		return "", "no RAR tool is installed to unpack a .rar (needs unrar or p7zip-full)"
+	case isTarArchive(low):
+		if commandWorksCached("tar") {
+			return "mkdir -p -- " + dq + " && tar -xf " + q + " -C " + dq, ""
+		}
+		return "", "no tar is installed to unpack a tarball"
+	case strings.HasSuffix(low, ".gz"):
+		if commandWorksCached("gzip") {
+			return mk + "gzip -dc " + q + " > " + shellQuote(filepath.Join(dest, archiveStem(filepath.Base(archive)))), ""
+		}
+		return "", "no gzip is installed to unpack a .gz"
+	case strings.HasSuffix(low, ".xz"):
+		if commandWorksCached("xz") {
+			return mk + "xz -dc " + q + " > " + shellQuote(filepath.Join(dest, archiveStem(filepath.Base(archive)))), ""
+		}
+		return "", "no xz is installed to unpack a .xz"
+	case strings.HasSuffix(low, ".bz2"):
+		if commandWorksCached("bzip2") {
+			return mk + "bzip2 -dc " + q + " > " + shellQuote(filepath.Join(dest, archiveStem(filepath.Base(archive)))), ""
+		}
+		return "", "no bzip2 is installed to unpack a .bz2"
+	}
+	return "", ""
+}
+
 // extractArchive unpacks an archive the way a person does: in the visible
 // terminal, the unpack command typed at its prompt and watched on the screen.
-// The shell writes the exit code; the folder that appears next to the archive
-// is the proof it unpacked.
+// A tarball that already carries one top-level folder unpacks next to the
+// archive into that folder; anything else (loose files, a zip, a .deb) into
+// a folder named after the archive. The files on disk are the proof it
+// unpacked, and what is there is reported.
 func (r *Runner) extractArchive(ctx context.Context, file string) error {
-	if _, err := os.Stat(file); err != nil {
+	file = filepath.Clean(expandPath(file))
+	st, err := os.Stat(file)
+	if err != nil {
 		return r.fail(ctx, fmt.Sprintf("the archive %s is not there: %v", file, err))
+	}
+	if st.IsDir() {
+		return r.fail(ctx, fmt.Sprintf("%s is a folder, not an archive: nothing to extract", file))
 	}
 	// An important file is unpacked only once its checksum and signature have
 	// been checked: a tampered kernel source is worse than none.
@@ -146,14 +418,28 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 	if dir == "" {
 		dir = "."
 	}
-	unpack := unpackCommand(base)
-	if unpack == "" {
-		return r.fail(ctx, fmt.Sprintf("no way to unpack %s is known: it is not an archive format this computer can unpack", base))
+	// Where it unpacks: its own top-level folder when the archive carries
+	// exactly one (a source tarball), else a folder named after the archive
+	// next to it (a zip of loose files, a .deb).
+	dest := filepath.Join(dir, archiveStem(base))
+	if top := archiveTopDir(file); top != "" {
+		dest = dir
 	}
-	before := dirEntries(dir)
-	line := fmt.Sprintf("cd %s && %s", shellQuote(dir), unpack)
+	line, why := archiveUnpackLine(file, dest)
+	if line == "" {
+		if why == "" {
+			return r.fail(ctx, fmt.Sprintf("no way to unpack %s is known: it is not an archive format this computer can unpack", base))
+		}
+		return r.fail(ctx, fmt.Sprintf("%s cannot be unpacked: %s", base, why))
+	}
 	r.event("act", "file.archive", "", "unpack the downloaded archive in the terminal: "+line)
-	done := func() bool { return newEntry(before, dir) != "" }
+	done := func() bool {
+		folder := dest
+		if top := archiveTopDir(file); top != "" {
+			folder = filepath.Join(dest, top)
+		}
+		return countFilesIn(folder, 1) > 0
+	}
 	ran, err := r.runVisible(ctx, line, "unpacking "+base, done)
 	if !ran {
 		// No terminal to be had: the command runs on the host.
@@ -163,13 +449,31 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 	} else if err != nil {
 		return r.fail(ctx, err.Error())
 	}
-	folder := newEntry(before, dir)
-	if folder == "" {
-		return r.fail(ctx, fmt.Sprintf("%s was unpacked but no folder appeared next to it", base))
+	folder := dest
+	if top := archiveTopDir(file); top != "" {
+		folder = filepath.Join(dest, top)
+	}
+	n := countFilesIn(folder, 0)
+	if n == 0 {
+		return r.fail(ctx, fmt.Sprintf("%s was unpacked into %s but no files are there", base, folder))
 	}
 	r.closeVisibleTerminal(ctx) // a person closes the terminal when the job is done
 	r.s.Memory().SetFact("last.extracted", "folder", folder, 0.95, "action", 30*time.Minute)
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("unpacked %s into %s", base, folder))
+	names := dirNames(folder)
+	shown := names
+	if len(shown) > 8 {
+		shown = shown[:8]
+	}
+	listing := strings.Join(shown, ", ")
+	switch {
+	case len(names) == 0:
+		listing = fmt.Sprintf("%d file(s)", n)
+	case len(names) > 8:
+		listing += fmt.Sprintf(", … (%d entries in all)", len(names))
+	default:
+		listing = fmt.Sprintf("%s (%d file(s) in all)", listing, n)
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("unpacked %s into %s: %s", base, folder, listing))
 }
 
 // isArtifactFolder reports whether a folder path is one an earlier step made
@@ -383,17 +687,22 @@ func newEntry(before map[string]bool, dir string) string {
 	return filepath.Join(dir, fresh[0])
 }
 
-// unpackCommand is the command that unpacks an archive, by its extension.
+// unpackCommand is the command that unpacks an archive, by its extension
+// (the plain form: a tool is picked for the format; the installed tools are
+// checked by archiveUnpackLine).
 func unpackCommand(base string) string {
 	low := strings.ToLower(base)
 	switch {
-	case strings.HasSuffix(low, ".zip"):
+	case strings.HasSuffix(low, ".zip") || strings.HasSuffix(low, ".jar"):
 		return "unzip -o " + shellQuote(base)
-	case strings.HasSuffix(low, ".tar.xz"), strings.HasSuffix(low, ".txz"),
-		strings.HasSuffix(low, ".tar.gz"), strings.HasSuffix(low, ".tgz"),
-		strings.HasSuffix(low, ".tar.bz2"), strings.HasSuffix(low, ".tbz2"),
-		strings.HasSuffix(low, ".tar.zst"), strings.HasSuffix(low, ".tar"):
+	case isTarArchive(low):
 		return "tar -xf " + shellQuote(base)
+	case strings.HasSuffix(low, ".deb"):
+		return "dpkg-deb -x " + shellQuote(base) + " " + shellQuote(archiveStem(base))
+	case strings.HasSuffix(low, ".7z"):
+		return "7z x -y " + shellQuote(base)
+	case strings.HasSuffix(low, ".rar"):
+		return "unrar x -o+ " + shellQuote(base)
 	}
 	return ""
 }

@@ -88,7 +88,7 @@ func parseUniqCounts(out string) []string {
 // zip archive by its suffix.
 func isArchiveFile(path string) bool {
 	l := strings.ToLower(path)
-	for _, suf := range []string{".zip", ".jar", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst"} {
+	for _, suf := range []string{".zip", ".jar", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".7z", ".rar", ".deb", ".gz", ".xz", ".bz2"} {
 		if strings.HasSuffix(l, suf) {
 			return true
 		}
@@ -176,13 +176,12 @@ func extractOp(req, low string, paths []string) (*shellOp, string) {
 		return nil, fmt.Sprintf("the folder %s is not there to extract into", dst)
 	}
 	before := dirEntries(dst)
-	q := shellQuote(dst)
-	var cmd string
-	l := strings.ToLower(src)
-	if strings.HasSuffix(l, ".zip") || strings.HasSuffix(l, ".jar") {
-		cmd = fmt.Sprintf("mkdir -p -- %s && unzip -o -q %s -d %s", q, shellQuote(expandPath(src)), q)
-	} else {
-		cmd = fmt.Sprintf("mkdir -p -- %s && tar -xf %s -C %s", q, shellQuote(expandPath(src)), q)
+	cmd, why := archiveUnpackLine(expandPath(src), dst)
+	if cmd == "" {
+		if why == "" {
+			why = "no tool to unpack it is installed"
+		}
+		return nil, fmt.Sprintf("%s cannot be unpacked: %s", src, why)
 	}
 	srcName := src
 	if !filepath.IsAbs(srcName) && !strings.HasPrefix(srcName, "~") {

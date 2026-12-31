@@ -3229,10 +3229,12 @@ func (r *Runner) isInterpreter(id string) bool {
 // ---- A REPL (Python): a terminal running the interpreter --------------------
 
 // interpreterStep opens a language interpreter's interactive prompt ("open
-// python repl", "open a python shell", "start python"): a terminal running
-// python3, its ">>>" prompt read off the screen is the proof it is up.
+// python repl", "open a python shell", "start python") — a terminal running
+// python3, its ">>>" prompt read off the screen is the proof it is up — or
+// exits it ("exit repl", "close repl", "quit python"): exit() is typed at the
+// >>> prompt and the shell prompt coming back is the proof it closed.
 func (r *Runner) interpreterStep(ctx context.Context, res *Resolution) (bool, error) {
-	if res == nil || res.ActionID != "act.open" || r.deps.Actuator == nil {
+	if res == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
 	prog := res.ActOn
@@ -3240,6 +3242,12 @@ func (r *Runner) interpreterStep(ctx context.Context, res *Resolution) (bool, er
 		prog = res.ConceptID
 	}
 	if !r.isInterpreter(prog) {
+		return false, nil
+	}
+	if res.ActionID == "act.close" {
+		return r.closeInterpreterREPL(ctx, prog)
+	}
+	if res.ActionID != "act.open" {
 		return false, nil
 	}
 	cmds := r.commandsFor(&Resolution{ConceptID: prog, ActOn: prog, ActionID: "act.open"}, Plan{Command: true})
@@ -3324,4 +3332,95 @@ func (r *Runner) interpreterStep(ctx context.Context, res *Resolution) (bool, er
 	}
 	_ = term
 	return true, r.fail(ctx, fmt.Sprintf("the %s REPL did not start: the terminal shows %q", shortName(prog), strings.TrimSpace(said)))
+}
+
+// replTerminalOnScreen finds the terminal window that shows a ">>>" prompt:
+// the visible terminals first, then (a terminal may be covered by another
+// window, whose pixels would be read instead) each terminal window brought
+// to the front and looked at again.
+func (r *Runner) replTerminalOnScreen(ctx context.Context) (*Observation, *x11Window) {
+	if obs := r.observe(ctx, false); obs != nil {
+		for _, w := range r.terminalWindowsIn(obs) {
+			ww := w
+			if replPromptLine(obs, &ww) != "" {
+				return obs, &ww
+			}
+		}
+	}
+	for _, w := range r.terminalWindows(ctx) {
+		ww := w
+		cur := r.raiseTerminal(ctx, &ww)
+		if cur == nil {
+			cur = &ww
+		}
+		if obs := r.observe(ctx, false); obs != nil && replPromptLine(obs, cur) != "" {
+			return obs, cur
+		}
+	}
+	return nil, nil
+}
+
+// closeInterpreterREPL exits the interactive prompt a terminal is running
+// ("exit repl", "close repl", "quit python"): exit() is typed at the >>>
+// prompt of the terminal that shows it, and the shell prompt coming back
+// with the >>> prompt gone is the proof the REPL really closed. A REPL whose
+// prompt is still on screen when the wait ends is reported as not closed —
+// never as done.
+func (r *Runner) closeInterpreterREPL(ctx context.Context, prog string) (bool, error) {
+	obs, term := r.replTerminalOnScreen(ctx)
+	if term == nil || obs == nil {
+		return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("no %s REPL is running in the terminal: no >>> prompt is on screen", shortName(prog)))
+	}
+	if cur := r.raiseTerminal(ctx, term); cur != nil {
+		term = cur
+	}
+	if wide := r.widenTerminal(ctx); wide != nil && wide.ID == term.ID {
+		term = wide
+	}
+	tr := term.rect()
+	tx, ty := tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10)
+	r.event("act", "python.repl", "desktop.terminal", fmt.Sprintf("exit the %s REPL in the terminal: type exit() at the >>> prompt", shortName(prog)))
+	r.subtask(3, "type exit() at the >>> prompt", true, nil)
+	r.lastActionAt = time.Now()
+	defer func() { r.lastActionAt = time.Now() }()
+	_ = r.deps.Actuator.Click(ctx, tx, ty)
+	sleepCtx(ctx, 200*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, "exit()"); err != nil {
+		return true, r.fail(ctx, fmt.Sprintf("could not type exit() at the >>> prompt: %v", err))
+	}
+	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+		return true, r.fail(ctx, fmt.Sprintf("could not press Enter at the >>> prompt: %v", err))
+	}
+	// Python ends after exit() and the shell draws its prompt on the line
+	// below: the REPL has closed when the shell prompt is the terminal's last
+	// line and the >>> prompt is gone.
+	deadline := scaledDeadline(10 * time.Second)
+	still := ""
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		sleepCtx(ctx, 300*time.Millisecond)
+		o := r.observe(ctx, false)
+		if o == nil {
+			continue
+		}
+		cur := r.terminalByIDIn(o, term.ID)
+		if cur == nil {
+			cur = r.visibleTerminalIn(o)
+		}
+		if cur == nil {
+			continue
+		}
+		term = cur
+		if l := replPromptLine(o, term); l != "" {
+			still = l
+			continue
+		}
+		if r.terminalAtPrompt(o, term) {
+			r.s.Memory().SetFact("last.opened", "", "", 0.5, "action", 0)
+			return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("exited the %s REPL: exit() was typed at the >>> prompt and the shell prompt is back in the terminal", shortName(prog)))
+		}
+	}
+	if still != "" {
+		return true, r.fail(ctx, fmt.Sprintf("exit() was typed at the >>> prompt but the %s REPL is still running: the >>> prompt is still on the screen (%q)", shortName(prog), strings.TrimSpace(still)))
+	}
+	return true, r.fail(ctx, fmt.Sprintf("exit() was typed at the >>> prompt but the shell prompt did not come back: the %s REPL could not be confirmed closed", shortName(prog)))
 }
