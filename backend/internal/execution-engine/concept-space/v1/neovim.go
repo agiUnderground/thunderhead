@@ -56,6 +56,8 @@ func nvimHotkeySpecs() []nvimHotkey {
 		{ID: "tilde", Name: "toggle case", Aliases: []string{"toggle the case of the character"}, Keys: "~", Mode: "normal", Action: "act.replace", Desc: "~ toggles the case of the character under the cursor"},
 		{ID: "indent", Name: "indent line", Aliases: []string{"indent the line"}, Keys: ">>", Mode: "normal", Action: "act.set", Desc: ">> indents the current line (<< outdents it)"},
 		{ID: "outdent", Name: "outdent line", Aliases: []string{"outdent the line"}, Keys: "<<", Mode: "normal", Action: "act.set", Desc: "<< outdents the current line"},
+		{ID: "comment-line", Name: "comment line", Aliases: []string{"comment this line", "comment out the line"}, Keys: "I#", Mode: "normal", Action: "act.type", Desc: "I#<Esc> puts a # at the first non-blank of the line (I inserts at the line start, type #, Esc back to normal mode); built into Neovim — gc/gcc are plugin keymaps, I# needs no plugin"},
+		{ID: "duplicate-line", Name: "duplicate line", Aliases: []string{"duplicate this line", "duplicate the line"}, Keys: "yyp", Mode: "normal", Action: "act.copy", Desc: "yyp yanks the current line (yy) and puts it below the cursor (p): the line is duplicated (yy alone only yanks it, p pastes it)"},
 
 		// Motions.
 		{ID: "gg", Name: "go to first line", Aliases: []string{"go to the top of the file"}, Keys: "gg", Mode: "normal", Action: "act.scroll", Desc: "gg moves the cursor to the first line of the file"},
@@ -86,13 +88,13 @@ func nvimHotkeySpecs() []nvimHotkey {
 		{ID: "search", Name: "search", Aliases: []string{"search for a pattern", "search the file"}, Keys: "/{pattern}", Mode: "normal", Action: "act.find", Desc: "/pattern<Enter> searches forward, ?pattern<Enter> backward; n next, N previous"},
 		{ID: "next-match", Name: "next match", Aliases: []string{"next search match"}, Keys: "n", Mode: "normal", Action: "act.find", Desc: "n jumps to the next match of the last search (N to the previous)"},
 		{ID: "prev-match", Name: "previous match", Aliases: []string{"previous search match"}, Keys: "N", Mode: "normal", Action: "act.find", Desc: "N jumps to the previous match"},
-		{ID: "substitute", Name: "substitute", Aliases: []string{"search and replace", "replace all"}, Keys: ":%s/{pattern}/{replacement}/g", Mode: "command-line", Action: "act.replace", Desc: ":%s/pat/rep/g<Enter> replaces every pat in the file; :s/pat/rep/g on the current line"},
+		{ID: "substitute", Name: "substitute", Aliases: []string{"search and replace", "find and replace", "replace all"}, Keys: ":%s/{pattern}/{replacement}/g", Mode: "command-line", Action: "act.replace", Desc: ":%s/pat/rep/g<Enter> replaces every pat in the file (the g flag = every match on every line); :s/pat/rep/g on the current line only"},
 
 		// Files, buffers, windows, tabs and the command-line.
 		{ID: "save", Name: "save", Aliases: []string{"write the buffer"}, Keys: ":w", Mode: "command-line", Action: "act.save", Desc: ":w<Enter> writes the buffer to its file"},
-		{ID: "save-quit", Name: "save and quit", Aliases: []string{"write and quit", "save and exit"}, Keys: ":wq", Mode: "command-line", Action: "act.save", Desc: ":wq<Enter> writes the buffer and quits Neovim (:x does the same; :wq! forces it)"},
-		{ID: "quit", Name: "quit", Aliases: []string{"quit neovim", "exit neovim"}, Keys: ":q", Mode: "command-line", Action: "act.close", Desc: ":q<Enter> quits Neovim"},
-		{ID: "quit-discard", Name: "quit without saving", Aliases: []string{"quit and discard changes", "force quit"}, Keys: ":q!", Mode: "command-line", Action: "act.close", Desc: ":q!<Enter> quits Neovim and discards the changes"},
+		{ID: "save-quit", Name: "save and quit", Aliases: []string{"write and quit", "save and exit"}, Keys: ":wqa", Mode: "command-line", Action: "act.save", Desc: ":wqa<Enter> writes every modified buffer and quits Neovim — all windows and tabs (:wq only writes and closes the current window)"},
+		{ID: "quit", Name: "quit", Aliases: []string{"quit neovim", "exit neovim"}, Keys: ":qa", Mode: "command-line", Action: "act.close", Desc: ":qa<Enter> quits all windows and tabs (a plain :q closes only the current window, so Neovim would stay open after a :split or :tabnew)"},
+		{ID: "quit-discard", Name: "quit without saving", Aliases: []string{"quit and discard changes", "force quit"}, Keys: ":qa!", Mode: "command-line", Action: "act.close", Desc: ":qa!<Enter> quits every window and tab and discards the changes (:q! only closes the current window)"},
 		{ID: "edit", Name: "edit file", Aliases: []string{"open a file in the buffer"}, Keys: ":e {file}", Mode: "command-line", Action: "act.open", Desc: ":e path<Enter> edits the file in the current window's buffer"},
 		{ID: "next-buffer", Name: "next buffer", Aliases: []string{"switch to the next buffer"}, Keys: ":bn", Mode: "command-line", Action: "act.switch-window", Desc: ":bn<Enter> shows the next buffer (:bp the previous; :ls lists them)"},
 		{ID: "prev-buffer", Name: "previous buffer", Aliases: []string{"switch to the previous buffer"}, Keys: ":bp", Mode: "command-line", Action: "act.switch-window", Desc: ":bp<Enter> shows the previous buffer"},
@@ -128,7 +130,56 @@ type nvimPlan struct {
 	Esc    bool
 	Seq    string
 	What   string
-	Motion bool // only moves the cursor: no buffer text changes
+	Motion bool   // only moves the cursor: no buffer text changes
+	Action string // the concept-space action the edit is (act.delete, act.type, ...)
+}
+
+// nvimPlanAction maps a plan to the act.* concept its hotkeys mean: the same
+// action the seed's means edges carry for the key sequence.
+func nvimPlanAction(id string) string {
+	switch id {
+	case "delete-line", "delete-word", "delete-char", "delete-to-end":
+		return "act.delete"
+	case "change-word", "change-line", "replace-char", "toggle-case", "substitute":
+		return "act.replace"
+	case "yank-line", "duplicate-line":
+		return "act.copy"
+	case "paste", "paste-before":
+		return "act.paste"
+	case "undo":
+		return "act.undo"
+	case "redo":
+		return "act.redo"
+	case "repeat":
+		return "act.repeat"
+	case "insert", "insert-top", "insert-above", "insert-below", "append", "append-line-end", "comment-line":
+		return "act.type"
+	case "goto-first", "goto-last", "goto-line", "goto-line-start", "goto-line-end":
+		return "act.scroll"
+	case "search", "next-match", "prev-match":
+		return "act.find"
+	case "indent", "outdent":
+		return "act.set"
+	case "select-word", "select-line":
+		return "act.select"
+	case "save", "save-quit", "save-as":
+		return "act.save"
+	case "quit", "quit-discard":
+		return "act.close"
+	case "split", "vsplit":
+		return "act.tile"
+	case "tabnew", "tabnext", "tabprev", "next-buffer", "prev-buffer":
+		return "act.switch-window"
+	case "list-buffers":
+		return "act.list"
+	case "edit":
+		return "act.open"
+	case "lcd":
+		return "act.cd"
+	case "terminal":
+		return "act.open"
+	}
+	return "act.key"
 }
 
 // Quits reports whether the plan leaves Neovim (:q, :q!, :wq, :x).
@@ -149,6 +200,8 @@ func neovimMentioned(request string) bool {
 var (
 	reNvimLineNo      = regexp.MustCompile(`\bline\s+(\d+)\b`)
 	reNvimReplaceWith = regexp.MustCompile(`\breplace(?:\s+all)?\s+["']?([^"']+?)["']?\s+(?:with|by)\s+["']?([^"']+?)["']?(?:\s+(?:in|on|across|for)\b|$)`)
+	reNvimPath        = regexp.MustCompile(`\S*/\S*`)
+	quotedRe          = regexp.MustCompile(`"([^"]*)"|'([^']*)'`)
 )
 
 // nvimBody strips the editor's own name from a lowercased request so the
@@ -209,9 +262,15 @@ func neovimPlanFor(request string) (nvimPlan, bool) {
 		return nvimPlan{}, false
 	}
 	quoted := strings.TrimSpace(QuotedText(raw))
+	// Words inside a path (/root/nvim_split.txt) or quoted text ("undo this")
+	// are not the edit's keywords: "open /root/nvim_split.txt in neovim" is
+	// opening a file, not :split. The keywords are matched on the request
+	// with paths and quoted literals masked out.
+	masked := reNvimPath.ReplaceAllString(body, " ")
+	masked = quotedRe.ReplaceAllString(masked, " ")
 	has := func(words ...string) bool {
 		for _, w := range words {
-			if strings.Contains(body, w) {
+			if strings.Contains(masked, w) {
 				return true
 			}
 		}
@@ -231,6 +290,7 @@ func neovimPlanFor(request string) (nvimPlan, bool) {
 			p.Seq = keys
 		}
 		p.What = nvimPlanWhat(id, text)
+		p.Action = nvimPlanAction(id)
 		return p, true
 	}
 
@@ -253,14 +313,18 @@ func neovimPlanFor(request string) (nvimPlan, bool) {
 		return plan("quit", nvimKeys("quit"), true, "", false)
 	}
 
-	// Search and replace through the file: :%s/pat/rep/g<Enter>.
-	if has("search and replace", "replace all", "replace every", "substitute") {
+	// Search and replace through the file: :%s/pat/rep/g<Enter>. "find and
+	// replace foo with bar" and a plain "replace foo with bar" (neither the
+	// current word nor a line) are the same ex command; "replace the current
+	// word with cat" is handled below as ciw.
+	if has("search and replace", "replace all", "replace every", "substitute", "find and replace") ||
+		(reNvimReplaceWith.MatchString(masked) && !has("word", "character", "line")) {
 		pat, rep := "", ""
-		if m := reNvimReplaceWith.FindStringSubmatch(body); m != nil {
+		if m := reNvimReplaceWith.FindStringSubmatch(masked); m != nil {
 			pat, rep = strings.TrimSpace(m[1]), strings.TrimSpace(m[2])
 		}
 		if pat == "" {
-			if i := strings.Index(body, "search for "); i >= 0 {
+			if i := strings.Index(masked, "search for "); i >= 0 {
 				pat = nvimArgAfter(body[i:], "search for ")
 			}
 		}
@@ -300,6 +364,16 @@ func neovimPlanFor(request string) (nvimPlan, bool) {
 	if has("redo") {
 		p, _ := plan("redo", "ctrl+r", false, "", false)
 		p.Seq = "<C-R>"
+		return p, true
+	}
+
+	// Commenting the current line: I#<Esc> puts a # at the first non-blank
+	// (so indented code stays indented and the comment lines up). This is
+	// built into Neovim — the gc/gcc operators come from a plugin — so the
+	// plan uses I and #, and Esc leaves insert mode again.
+	if has("comment") && has("line") {
+		p, _ := plan("comment-line", nvimKeys("comment-line"), false, "", true)
+		p.Seq = nvimKeys("comment-line") + "<Esc>"
 		return p, true
 	}
 
@@ -359,7 +433,7 @@ func neovimPlanFor(request string) (nvimPlan, bool) {
 	}
 
 	// Moving around the file.
-	if m := reNvimLineNo.FindStringSubmatch(body); m != nil {
+	if m := reNvimLineNo.FindStringSubmatch(masked); m != nil {
 		p, _ := plan("goto-line", m[1]+"G", false, "", false)
 		p.Motion = true
 		return p, true
@@ -389,6 +463,9 @@ func neovimPlanFor(request string) (nvimPlan, bool) {
 	// Lines: delete, change, yank. ("delete to the end of the line" was
 	// handled above as D, not as deleting the whole line.)
 	if has("line") {
+		if has("duplicate") {
+			return plan("duplicate-line", nvimKeys("duplicate-line"), false, "", false)
+		}
 		if has("delete", "remove", "cut") && !has("end of the line", "end of line") {
 			return plan("delete-line", nvimKeys("dd"), false, "", false)
 		}
@@ -485,6 +562,10 @@ func nvimPlanWhat(id, text string) string {
 	switch id {
 	case "delete-line":
 		return "deletes the current line"
+	case "comment-line":
+		return "comments the current line by putting # at its first non-blank (I#<Esc>; built-in keys, no plugin)"
+	case "duplicate-line":
+		return "duplicates the current line (yyp: yank the line, paste it below)"
 	case "delete-word":
 		return "deletes the word under the cursor"
 	case "change-word":
@@ -558,13 +639,13 @@ func nvimPlanWhat(id, text string) string {
 	case "save":
 		return "writes the buffer to its file (:w)"
 	case "save-quit":
-		return "writes the buffer and quits Neovim (:wq)"
+		return "writes every modified buffer and quits Neovim — all windows and tabs (:wqa)"
 	case "save-as":
 		return "writes the buffer under a new name (:saveas)"
 	case "quit":
-		return "quits Neovim (:q)"
+		return "quits Neovim — all windows and tabs (:qa)"
 	case "quit-discard":
-		return "quits Neovim discarding the changes (:q!)"
+		return "quits every window and tab of Neovim, discarding the changes (:qa!)"
 	case "split":
 		return "splits the window horizontally (:split)"
 	case "vsplit":
@@ -690,7 +771,9 @@ func (r *Runner) neovimEditStep(ctx context.Context, res *Resolution) (bool, err
 	}
 	// The screen is the proof: the editor quit (shell prompt back), or the
 	// buffer shows the change (the screen changed and nvim is still there).
-	deadline := time.Now().Add(8 * time.Second)
+	// A slow machine (a full load) can take a few seconds to draw the shell
+	// prompt after :qa: wait longer before calling the quit a failure.
+	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 300*time.Millisecond)
 		cur := r.observe(ctx, false)
