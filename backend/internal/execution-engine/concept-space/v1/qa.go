@@ -27,10 +27,12 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind  string `json:"kind"`            // time | count | exists | where | what | fact | goal | memory | winstate | activewindow | workspace
-	About string `json:"about"`           // concept the question is about ("" = the desktop)
-	Text  string `json:"text,omitempty"`  // the question as asked
-	Query string `json:"query,omitempty"` // what it asks about, when it names something
+	Kind   string `json:"kind"`             // time | count | exists | where | what | fact | goal | memory | winstate | activewindow | workspace | tabs | site
+	About  string `json:"about"`            // concept the question is about ("" = the desktop)
+	Text   string `json:"text,omitempty"`   // the question as asked
+	Query  string `json:"query,omitempty"`  // what it asks about, when it names something
+	Active bool   `json:"active,omitempty"` // tabs: which tab is active
+	Count  bool   `json:"count,omitempty"`  // tabs: how many
 }
 
 // factQuestions names the fact a question asks for by its words: a concept of
@@ -139,6 +141,20 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 	if !asked {
 		return nil
 	}
+	// A question about the browser's tabs ("which tab is active?", "what
+	// tabs are open?", "how many tabs?") is answered from the browser's tab
+	// strip — before the window state questions: "which tab is active?" is
+	// about a tab, not a window's state.
+	if strings.Contains(t, "tab") {
+		kind := "what"
+		if countWords.MatchString(t) || strings.Contains(t, "how many") {
+			kind = "count"
+		}
+		if tq := tabQuestion(&Question{Kind: kind, About: conceptID}, t); tq != nil {
+			tq.Text = strings.TrimSpace(text)
+			return tq
+		}
+	}
 	// "is the terminal maximized?", "which window is active?", "is the file
 	// manager on this workspace?": questions about a window's state, the
 	// window in front, or the workspace a window is on are answered from the
@@ -180,6 +196,31 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 		q.About = ""
 	}
 	_ = conceptName
+	// A question about the browser's tabs ("which tab is active?", "what
+	// tabs are open?") is answered from the browser's tab strip.
+	if strings.Contains(t, "tab") && (q.Kind == "what" || q.Kind == "count" || q.Kind == "exists" || q.Kind == "where") {
+		return tabQuestion(q, t)
+	}
+	// What the browser's address bar shows ("what does the address bar
+	// show?", "which site am I on?", "what page is open?"): read from the
+	// address bar of the browser open now.
+	if q.Kind == "what" || q.Kind == "exists" {
+		words := strings.Fields(t)
+		has := func(want ...string) bool {
+			for _, w := range words {
+				w = strings.Trim(w, "?,.!")
+				for _, x := range want {
+					if w == x {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		if has("address", "url", "site", "website") || (has("page") && has("open", "shown", "showing")) {
+			return &Question{Kind: "site", About: "browser.url-bar", Text: strings.TrimSpace(text)}
+		}
+	}
 	return q
 }
 
@@ -295,6 +336,10 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.activeWindowAnswer(ctx, res, q)
 	case "workspace":
 		text = r.workspaceAnswer(ctx, res, q)
+	case "tabs":
+		text = r.tabsAnswer(ctx, res, q)
+	case "site":
+		text = r.siteAnswer(ctx)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}

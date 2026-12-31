@@ -1,0 +1,137 @@
+{
+ "scenarios": [
+  {
+   "id": "r3ai-open-browser-fresh",
+   "title": "Chromium: open a browser on a fresh desktop (installed when missing, opened straight on a new tab — no first-run welcome), then go to example.com",
+   "setup": [],
+   "steps": ["open a browser", "go to example.com"],
+   "checks": [
+    {"after": 1, "kind": "window", "contains": "Chromium"},
+    {"after": 1, "kind": "detail_contains", "text": "browser", "not_text": "no way"},
+    {"after": 2, "kind": "window", "contains": "Example Domain"}
+   ]
+  },
+  {
+   "id": "r3ai-open-five-tabs",
+   "title": "Chromium: a new tab to each of five real sites, one by one; the window title follows the last one",
+   "setup": [],
+   "steps": [
+    "open a new tab and go to example.com",
+    "open a new tab and go to example.org",
+    "open a new tab and go to wikipedia.org",
+    "open a new tab and go to kernel.org",
+    "open a new tab and go to python.org"
+   ],
+   "checks": [
+    {"after": 1, "kind": "window", "contains": "Example Domain"},
+    {"after": 3, "kind": "window", "contains": "Wikipedia"},
+    {"after": 4, "kind": "window", "contains": "Kernel"},
+    {"after": 5, "kind": "window", "contains": "Python"},
+    {"after": 5, "kind": "detail_contains", "text": "python.org", "not_text": "not seen"}
+   ]
+  },
+  {
+   "id": "r3ai-tab-questions-and-switch",
+   "title": "Chromium: which tab is active, what tabs are open (read from the strip), switch to the wikipedia tab by clicking it, go back, forward, reload",
+   "setup": [],
+   "steps": [
+    "which tab is active?",
+    "what tabs are open?",
+    "switch to the tab with wikipedia",
+    "go back",
+    "go forward",
+    "reload the page"
+   ],
+   "checks": [
+    {"after": 1, "kind": "detail_contains", "text": "active tab is", "not_text": "could not be told"},
+    {"after": 2, "kind": "detail_contains", "text": "tab(s) are open", "not_text": "could not be read"},
+    {"after": 3, "kind": "window", "contains": "Wikipedia"},
+    {"after": 3, "kind": "detail_contains", "text": "switched to the tab", "not_text": "no tab on the strip"},
+    {"after": 4, "kind": "detail_contains", "text": "back", "not_text": "knows no way"},
+    {"after": 6, "kind": "window", "contains": "Wikipedia"}
+   ]
+  },
+  {
+   "id": "r3ai-close-tabs",
+   "title": "Chromium: close the tab with kernel (shown by a click on its label, then Ctrl+W), close the active tab, reopen the closed tab (Ctrl+Shift+T), close the last tab",
+   "setup": [],
+   "steps": [
+    "close the tab with kernel",
+    "close the active tab",
+    "reopen the closed tab",
+    "close the last tab"
+   ],
+   "checks": [
+    {"after": 1, "kind": "detail_contains", "text": "closed the tab", "not_text": "no tab on the strip"},
+    {"after": 2, "kind": "detail_contains", "text": "closed", "not_text": "still shows"},
+    {"after": 3, "kind": "detail_contains", "text": "reopened", "not_text": "no more tab"},
+    {"after": 4, "kind": "detail_contains", "text": "closed", "not_text": "did not close"}
+   ]
+  },
+  {
+   "id": "r3ai-many-tabs-close-previous-three",
+   "title": "Chromium with 8+ tabs: the strip count is read exactly, and close the previous three tabs closes exactly three (the active tab stays)",
+   "setup": [],
+   "steps": [
+    "open a new tab and go to example.com",
+    "open a new tab and go to example.com",
+    "open a new tab and go to example.com",
+    "open a new tab and go to example.com",
+    "what tabs are open?",
+    "close the previous three tabs"
+   ],
+   "checks": [
+    {"after": 5, "kind": "detail_contains", "text": "tab(s) are open"},
+    {"after": 6, "kind": "detail_contains", "text": "closed 3 tab(s)", "not_text": "did not close"},
+    {"after": 6, "kind": "window", "contains": "Example Domain"}
+   ]
+  },
+  {
+   "id": "r3ai-close-others",
+   "title": "Chromium: close all tabs except the active one — every other tab closes one by one and one tab stays",
+   "setup": [],
+   "steps": ["close all tabs except the active one", "what tabs are open?"],
+   "checks": [
+    {"after": 1, "kind": "detail_contains", "text": "closed", "not_text": "could not be told"},
+    {"after": 2, "kind": "detail_regex", "pattern": "1 tab\\(s\\) are open|only tab"}
+   ]
+  },
+  {
+   "id": "r3ai-tab-context-menu",
+   "title": "Chromium: right-click a tab of the strip (its context menu opens), close it through the menu's Close tab entry; right-click the active tab and reopen the closed tab through the menu",
+   "setup": [],
+   "steps": [
+    "open a new tab and go to example.com",
+    "open a new tab and go to example.org",
+    "right click on the tab with example.com",
+    "click on Close tab",
+    "right click on the active tab",
+    "click on Reopen closed tab"
+   ],
+   "checks": [
+    {"after": 3, "kind": "detail_contains", "text": "menu", "not_text": "knows no way"},
+    {"after": 4, "kind": "detail_contains", "text": "close", "not_text": "not found"},
+    {"after": 6, "kind": "detail_contains", "text": "reopen", "not_text": "knows no way"}
+   ]
+  },
+  {
+   "id": "r3ai-address-bar",
+   "title": "Chromium: Ctrl+L focuses the address bar, typing replaces the selection and Enter opens the site (the address bar and the page agree); a new window (Ctrl+N) opens with its own tab; window-level questions",
+   "setup": [],
+   "steps": [
+    "press ctrl+l",
+    "type example.org in the address bar and press enter",
+    "what does the address bar show?",
+    "open a new window",
+    "how many tabs are open?",
+    "what windows are open?"
+   ],
+   "checks": [
+    {"after": 2, "kind": "window", "contains": "Example Domain"},
+    {"after": 4, "kind": "window_count", "class": "chromium", "count": 2},
+    {"after": 5, "kind": "detail_contains", "text": "tab(s) are open"},
+    {"after": 6, "kind": "detail_contains", "text": "2 window"}
+   ]
+  }
+ ]
+}
