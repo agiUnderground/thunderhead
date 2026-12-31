@@ -125,14 +125,28 @@ func seedNeovim(g *Graph) {
 	e("neovim.mode.normal", "neovim.operator", RelAffords, 0.9, map[string]any{"note": "operators are typed in normal mode"})
 	e("neovim.mode.normal", "neovim.motion", RelAffords, 0.9, nil)
 	e("neovim.mode.visual", "neovim.motion", RelAffords, 0.8, map[string]any{"note": "motions extend the selection in visual mode"})
-	e("neovim.mode.insert", "act.type", RelAffords, 0.95, map[string]any{"note": "typing inserts text in insert mode"})
-	e("neovim.mode.command-line", "act.run", RelAffords, 0.8, map[string]any{"note": ": runs an ex command"})
+	// Note: insert mode types text and the command-line runs ex commands, but
+	// those are NOT generic affordances of Neovim: an affordance edge from a
+	// mode to act.type / act.run made "type ls" (or "run make") resolve to
+	// Neovim with no editor on screen (it stole the default for the terminal).
+	e("neovim.mode.insert", "neovim.mode", RelHasState, 0.6, map[string]any{"note": "typing inserts text in insert mode (i/I/a/A/o/O); Esc returns to normal mode"})
+	e("neovim.mode.command-line", "neovim.mode", RelHasState, 0.6, map[string]any{"note": ": runs an ex command (:w :q :wq :e path :%s/pat/rep/g)"})
 	e("neovim.mode.visual", "neovim.operator", RelAffords, 0.85, map[string]any{"note": "d/y/c act on the visual selection"})
 
 	// ---- Hotkeys and their key sequences (the edit grammar in practice) ------
 	for _, hk := range nvimHotkeySpecs() {
-		add("neovim.hotkey."+hk.ID, hk.Name, hk.Desc, KindAbstract,
-			append([]string{"neovim " + hk.Name, "nvim " + hk.Name, hk.Keys}, hk.Aliases...)...)
+		// The bare key sequence (":ls", "dd", ":wq") is NOT an alias of its
+		// own: short keys collide with ordinary words and commands ("type ls"
+		// must stay a terminal command, not ":ls" in Neovim, and "dd" / "w" /
+		// "q" are not words a request means out of context). The keys are
+		// kept on the concept's attributes and in the prefixed aliases
+		// ("neovim :ls", "nvim dd").
+		hkAliases := []string{"neovim " + hk.Name, "nvim " + hk.Name, "neovim " + hk.Keys, "nvim " + hk.Keys}
+		for _, a := range hk.Aliases {
+			hkAliases = append(hkAliases, a)
+		}
+		kc := add("neovim.hotkey."+hk.ID, hk.Name, hk.Desc, KindAbstract, hkAliases...)
+		kc.Attributes = map[string]any{"keys": hk.Keys, "mode": hk.Mode, "action": hk.Action}
 		e("app.neovim", "neovim.hotkey."+hk.ID, RelShows, 0.7, map[string]any{"optional": true, "note": "Neovim's own key: " + hk.Keys})
 		// The way names the hotkey concept it acts through (several key
 		// sequences do the same action, and a way's id carries its target).
@@ -182,7 +196,7 @@ func seedNeovim(g *Graph) {
 		{"quotes", "quote text object", "i\"/a\"", "the text inside quotes (i\") or including them (a\")"},
 		{"braces", "brace text object", "i{/a{", "the text inside { } (i{) or including them (a{)"},
 	} {
-		c := add("neovim.grammar."+name.id, name.name, name.desc, KindAbstract, "neovim "+name.name, "nvim "+name.name, name.keys)
+		c := add("neovim.grammar."+name.id, name.name, name.desc, KindAbstract, "neovim "+name.name, "nvim "+name.name, "neovim "+name.keys, "nvim "+name.keys)
 		c.Attributes = map[string]any{"keys": name.keys}
 	}
 	// Registers: unnamed, yank (0) and the system clipboard (+).
