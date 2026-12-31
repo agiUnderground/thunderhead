@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind  string `json:"kind"`            // time | count | exists | where | what | fact | goal | memory
+	Kind  string `json:"kind"`            // time | count | exists | where | what | fact | goal | memory | winstate | activewindow | workspace
 	About string `json:"about"`           // concept the question is about ("" = the desktop)
 	Text  string `json:"text,omitempty"`  // the question as asked
 	Query string `json:"query,omitempty"` // what it asks about, when it names something
@@ -137,6 +138,16 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 	asked := strings.HasSuffix(t, "?") || questionStart.MatchString(t)
 	if !asked {
 		return nil
+	}
+	// "is the terminal maximized?", "which window is active?", "is the file
+	// manager on this workspace?": questions about a window's state, the
+	// window in front, or the workspace a window is on are answered from the
+	// window manager's own records before the generic existence/count
+	// questions ("is the terminal running" must not be what "is the terminal
+	// maximized" answers).
+	if q := windowQuestion(t, conceptID); q != nil {
+		q.Text = strings.TrimSpace(text)
+		return q
 	}
 	q := &Question{About: conceptID}
 	// A fact about the computer ("which version of kernel this system is
@@ -278,6 +289,12 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.colorAnswer(ctx, q)
 	case "show":
 		text = r.showAnswer(ctx, res, q)
+	case "winstate":
+		text = r.windowStateAnswer(ctx, res, q)
+	case "activewindow":
+		text = r.activeWindowAnswer(ctx, res, q)
+	case "workspace":
+		text = r.workspaceAnswer(ctx, res, q)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}
@@ -638,6 +655,318 @@ func (r *Runner) whereAnswer(ctx context.Context, res *Resolution, q *Question) 
 		}
 	}
 	return fmt.Sprintf("The %s is at (%d,%d)–(%d,%d), %s.", res.ConceptName, best.Rect.X0, best.Rect.Y0, best.Rect.X1, best.Rect.Y1, strings.Join(parts, ", "))
+}
+
+// ---- Window state, active window and workspace questions -------------------
+
+var (
+	// A window state flag the window manager keeps for a window.
+	reWinStateQ = regexp.MustCompile(`(?i)\b(maximi[sz]ed|minimi[sz]ed|fullscreen|full[- ]screen|tiled|shaded|rolled up|snapped|hidden|visible|shown|active|focused)\b`)
+	// "which window is active?", "what is the active window?", "which window
+	// is in front?".
+	reWinActiveQ = regexp.MustCompile(`(?i)\bactive\s+(?:window|app|application|program)\b|\b(?:window|app|application|program)\s+(?:is\s+)?(?:in\s+front|on\s+top)\b|\b(?:which|what)\s+(?:window|app|application|program)\b[^?]*\b(?:active|focus(?:ed)?|in\s+front|on\s+top)\b`)
+	reWorkspaceQ = regexp.MustCompile(`(?i)\bworkspace\b|\bvirtual\s+desktop\b`)
+	reWsNumberQ  = regexp.MustCompile(`(?i)workspace\s+(\d+)`)
+)
+
+// windowQuestion reads the questions that are about a window's state, the
+// window in front, or the workspace a window is on. Only a window (a program
+// or the window itself) has these: a question about the desktop's own
+// settings ("what colour is the desktop background?") is left to the generic
+// questions.
+func windowQuestion(t string, conceptID string) *Question {
+	if !isWindowConceptID(conceptID) {
+		return nil
+	}
+	if reWorkspaceQ.MatchString(t) {
+		q := &Question{Kind: "workspace", About: conceptID}
+		switch {
+		case strings.Contains(t, "which workspace") || strings.Contains(t, "what workspace"):
+			q.Query = "which"
+		case strings.Contains(t, "this workspace") || strings.Contains(t, "current workspace"):
+			q.Query = "this"
+		default:
+			if m := reWsNumberQ.FindStringSubmatch(t); m != nil {
+				q.Query = "number:" + m[1]
+			} else {
+				q.Query = "this"
+			}
+		}
+		return q
+	}
+	if reWinActiveQ.MatchString(t) {
+		return &Question{Kind: "activewindow", About: conceptID}
+	}
+	if m := reWinStateQ.FindStringSubmatch(t); m != nil {
+		return &Question{Kind: "winstate", About: conceptID, Query: strings.ToLower(m[1])}
+	}
+	return nil
+}
+
+// isWindowConceptID reports whether a resolved concept is a window (a
+// program or the window itself), not the desktop, display or a workspace.
+func isWindowConceptID(id string) bool {
+	switch id {
+	case "", "display", "desktop", "workspace", "background", "desktop.wallpaper":
+		return false
+	}
+	return true
+}
+
+// activeAppWindow is the application window the window manager reports as
+// active (focused) on screen, if any.
+func activeAppWindow(obs *Observation) *x11Window {
+	if obs == nil {
+		return nil
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if w.app() && w.Active && !w.Minimized && w.Width > 0 && w.Height > 0 {
+			ww := w
+			return &ww
+		}
+	}
+	return nil
+}
+
+// isTiledWindow reports whether a window fills one half of the work area
+// beside the screen's middle (a left or right half, not maximized).
+func (r *Runner) isTiledWindow(obs *Observation, w x11Window) bool {
+	if w.Maximized || w.Fullscreen || w.Minimized || w.Shaded {
+		return false
+	}
+	work := desktopWorkArea(obs)
+	if work.Empty() || work.W() <= 0 {
+		return false
+	}
+	rw := w.rect()
+	half := work.W() / 2
+	if abs64(rw.W()-half) > 40 {
+		return false
+	}
+	return abs64(rw.X0-work.X0) <= 40 || abs64(rw.X1-work.X1) <= 40
+}
+
+// windowProgramName names the program a window belongs to: the program
+// concept whose window it is, else the window's class.
+func (r *Runner) windowProgramName(w x11Window) string {
+	for _, c := range r.s.graph.Concepts() {
+		if c.ID == "program" || !r.s.graph.IsA(c.ID, "program") {
+			continue
+		}
+		if r.windowNamesProgram(w, c.ID) {
+			return c.Name
+		}
+	}
+	if w.Class != "" {
+		return w.Class
+	}
+	return w.Title
+}
+
+// windowStateAnswer answers "is the terminal maximized?" (and minimized,
+// fullscreen, tiled, shaded, visible, active) from what the window manager
+// reports about the program's window: its state flags (_NET_WM_STATE) and
+// its frame — the being-open of the program is not the state asked about.
+func (r *Runner) windowStateAnswer(ctx context.Context, res *Resolution, q *Question) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	about := q.About
+	if about == "" {
+		about = res.ConceptID
+	}
+	name := res.ConceptName
+	if c, ok := r.s.graph.Get(about); ok && c.Name != "" {
+		name = c.Name
+	}
+	var wins []x11Window
+	if about == CWindow || about == "desktop.window" || about == "program" {
+		if w := activeAppWindow(obs); w != nil {
+			wins = append(wins, *w)
+		}
+	} else {
+		wins = r.x11ProgramWindows(obs, about)
+	}
+	state := q.Query
+	if len(wins) == 0 {
+		return fmt.Sprintf("No. No %s window is open.", name)
+	}
+	yes := false
+	for _, w := range wins {
+		switch state {
+		case "maximized", "maximised":
+			yes = yes || w.Maximized
+		case "fullscreen", "full-screen":
+			yes = yes || w.Fullscreen
+		case "minimized", "minimised":
+			yes = yes || w.Minimized
+		case "shaded", "rolled up":
+			yes = yes || w.Shaded
+		case "hidden":
+			yes = yes || w.Minimized || w.Shaded
+		case "visible", "shown":
+			yes = yes || (!w.Minimized && !w.Shaded)
+		case "active", "focused":
+			yes = yes || w.Active
+		case "tiled", "snapped":
+			yes = yes || r.isTiledWindow(obs, w)
+		}
+	}
+	w := wins[0]
+	where := fmt.Sprintf("%dx%d at %d,%d", w.Width, w.Height, w.X, w.Y)
+	note := ""
+	if w.Minimized {
+		note = "; its window is minimized"
+	} else if w.Shaded {
+		note = "; its window is rolled up"
+	}
+	if state == "minimized" || state == "minimised" {
+		if yes {
+			return fmt.Sprintf("Yes. The %s is minimized (%s).", name, where)
+		}
+		return fmt.Sprintf("No. The %s is not minimized (%s).", name, where)
+	}
+	if yes {
+		if state == "tiled" || state == "snapped" {
+			side := "left"
+			if cx, _ := w.rect().Center(); cx >= obs.W/2 {
+				side = "right"
+			}
+			return fmt.Sprintf("Yes. The %s is tiled to the %s half (%s%s).", name, side, where, note)
+		}
+		return fmt.Sprintf("Yes. The %s is %s (%s%s).", name, state, where, note)
+	}
+	return fmt.Sprintf("No. The %s is not %s (%s%s).", name, state, where, note)
+}
+
+// activeWindowAnswer answers "which window is active?": the window the
+// window manager reports as focused, by its program and title; with no
+// window in front it says so (the desktop has focus).
+func (r *Runner) activeWindowAnswer(ctx context.Context, res *Resolution, q *Question) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	w := activeAppWindow(obs)
+	if w == nil {
+		n := 0
+		for _, x := range x11WindowsOf(obs) {
+			if x.app() && x.Width > 0 && x.Height > 0 {
+				n++
+			}
+		}
+		if n == 0 {
+			return "No window is active — no window is open."
+		}
+		return "No window is active — the desktop has focus (every window is minimized or behind it)."
+	}
+	name := r.windowProgramName(*w)
+	where := fmt.Sprintf("%dx%d at %d,%d", w.Width, w.Height, w.X, w.Y)
+	if q != nil && q.About != "" && q.About != CWindow && q.About != "desktop.window" && q.About != "program" {
+		want := res.ConceptName
+		if c, ok := r.s.graph.Get(q.About); ok && c.Name != "" {
+			want = c.Name
+		}
+		if r.windowNamesProgram(*w, q.About) {
+			return fmt.Sprintf("Yes. The %s is the active window (%q, %s).", want, w.Title, where)
+		}
+		return fmt.Sprintf("No. The active window is the %s (%q), not the %s.", name, w.Title, want)
+	}
+	return fmt.Sprintf("The active window is the %s: %q (%s).", name, w.Title, where)
+}
+
+// workspaceAnswer answers "is the file manager on this workspace?" and
+// "which workspace is the file manager on?" from the window manager's own
+// records: the current desktop (_NET_CURRENT_DESKTOP) and the workspace of
+// every window (_NET_WM_DESKTOP) — a window on another workspace is unmapped,
+// so the on-screen snapshot alone cannot tell where it is.
+func (r *Runner) workspaceAnswer(ctx context.Context, res *Resolution, q *Question) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	cur, n := x11Desktops(obs)
+	about := q.About
+	if about == "" {
+		about = res.ConceptID
+	}
+	name := res.ConceptName
+	if c, ok := r.s.graph.Get(about); ok && c.Name != "" {
+		name = c.Name
+	}
+	type wsWindow struct {
+		desktop   int
+		minimized bool
+	}
+	var wins []wsWindow
+	seen := map[uint32]bool{}
+	all := about == "" || about == CWindow || about == "desktop.window" || about == "program"
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || seen[w.ID] {
+			continue
+		}
+		if !all && !r.windowNamesProgram(w, about) {
+			continue
+		}
+		wins = append(wins, wsWindow{desktop: w.Desktop, minimized: w.Minimized})
+		seen[w.ID] = true
+	}
+	// Windows on other workspaces are unmapped and absent from the snapshot:
+	// the window manager's client list knows the workspace of each.
+	for _, c := range x11WindowDesktopsFn(*config.Display) {
+		if seen[c.ID] {
+			continue
+		}
+		if !all && !r.windowNamesProgram(x11Window{Class: c.Class, Instance: c.Instance, Title: c.Title}, about) {
+			continue
+		}
+		wins = append(wins, wsWindow{desktop: c.Desktop})
+		seen[c.ID] = true
+	}
+	if len(wins) == 0 {
+		return fmt.Sprintf("No. No %s window is open.", name)
+	}
+	wsName := func(d int) string {
+		if d < 0 {
+			return "on every workspace"
+		}
+		if n > 0 {
+			return fmt.Sprintf("workspace %d of %d", d+1, n)
+		}
+		return fmt.Sprintf("workspace %d", d+1)
+	}
+	onCur := 0
+	for _, w := range wins {
+		if w.desktop == cur || w.desktop == -1 {
+			onCur++
+		}
+	}
+	switch {
+	case strings.HasPrefix(q.Query, "number:"):
+		want, _ := strconv.Atoi(strings.TrimPrefix(q.Query, "number:"))
+		if want < 1 {
+			want = 1
+		}
+		for _, w := range wins {
+			if w.desktop == want-1 || w.desktop == -1 {
+				return fmt.Sprintf("Yes. The %s is on %s.", name, wsName(w.desktop))
+			}
+		}
+		return fmt.Sprintf("No. The %s is on %s.", name, wsName(wins[0].desktop))
+	case q.Query == "which":
+		return fmt.Sprintf("The %s is on %s.", name, wsName(wins[0].desktop))
+	}
+	if cur >= 0 && n > 0 {
+		if onCur > 0 {
+			return fmt.Sprintf("Yes. The %s is on this workspace (%s).", name, wsName(cur))
+		}
+		return fmt.Sprintf("No. The %s is on %s — this is %s.", name, wsName(wins[0].desktop), wsName(cur))
+	}
+	if onCur > 0 {
+		return fmt.Sprintf("Yes. The %s is on this workspace.", name)
+	}
+	return fmt.Sprintf("No. The %s is on %s.", name, wsName(wins[0].desktop))
 }
 
 // whatAnswer lists what is on screen: the concepts recognized, with counts

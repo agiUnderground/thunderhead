@@ -318,6 +318,52 @@ func x11DesktopOfWindow(display string, id uint32) (int, bool) {
 	return int(d), true
 }
 
+// x11DeskClient is one window the window manager manages, with the virtual
+// desktop it is on.
+type x11DeskClient struct {
+	ID       uint32
+	Desktop  int // -1 on every desktop, -2 unknown
+	Class    string
+	Instance string
+	Title    string
+}
+
+// x11WindowDesktops lists every managed top-level window (_NET_CLIENT_LIST)
+// with the workspace it is on (_NET_WM_DESKTOP). A window on another
+// workspace is unmapped and drops out of the on-screen snapshot, so this is
+// how a question about where a window is ("is the file manager on this
+// workspace?") is answered.
+func x11WindowDesktops(display string) []x11DeskClient {
+	if display != "" {
+		_ = os.Setenv("DISPLAY", display)
+	}
+	conn, err := xconn.Shared(display)
+	if err != nil {
+		return nil
+	}
+	screen := xproto.Setup(conn).DefaultScreen(conn)
+	var out []x11DeskClient
+	for _, id := range x11PropertyWindows(conn, screen.Root, "_NET_CLIENT_LIST") {
+		c := x11DeskClient{ID: uint32(id), Desktop: -2}
+		if d, ok := x11Uint32Property(conn, id, "_NET_WM_DESKTOP"); ok {
+			switch {
+			case d == 0xffffffff:
+				c.Desktop = -1
+			case d < 1<<20:
+				c.Desktop = int(d)
+			}
+		}
+		c.Instance, c.Class = x11WMClass(conn, id)
+		c.Title = x11WMName(conn, id)
+		out = append(out, c)
+	}
+	return out
+}
+
+// x11WindowDesktopsFn is the client-list lookup (a test seam: the fake
+// desktop has no X server).
+var x11WindowDesktopsFn = x11WindowDesktops
+
 // x11Desktops tells which virtual desktop is current (0-based) and how many
 // there are, as the window manager reports them on a frame.
 func x11Desktops(obs *Observation) (int, int) {

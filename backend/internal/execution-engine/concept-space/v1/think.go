@@ -932,6 +932,47 @@ func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x
 		}
 		out = append(out, w)
 	}
+	// The window a side names ranks first, as it does among the windows on
+	// screen: "the window on the right" is the rightmost one even when every
+	// window is minimized (closing the first listed window closed the
+	// terminal beside the calculator that sat further right).
+	if where != "" || len(out) > 1 {
+		sideScore := func(r Rect) int {
+			cx, cy := r.Center()
+			switch where {
+			case "right":
+				return cx
+			case "left":
+				return -cx
+			case "bottom":
+				return cy
+			case "top":
+				return -cy
+			case "top-right":
+				return cx - cy
+			case "top-left":
+				return -cx - cy
+			case "bottom-right":
+				return cx + cy
+			case "bottom-left":
+				return -cx + cy
+			}
+			return 0
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i].rect(), out[j].rect()
+			if inScreenRegion(a, where, screen) != inScreenRegion(b, where, screen) {
+				return inScreenRegion(a, where, screen)
+			}
+			if sa, sb := sideScore(a), sideScore(b); sa != sb {
+				return sa > sb
+			}
+			if abs64(a.Y0-b.Y0) > 24 {
+				return a.Y0 < b.Y0
+			}
+			return a.X0 < b.X0
+		})
+	}
 	return out
 }
 
@@ -1194,6 +1235,8 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 	cmd := fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowmap %d 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID, w.ID)
 	_ = r.deps.Actuator.RunSync(ctx, cmd)
 	deadline := scaledDeadline(3 * time.Second)
+	restored := false
+	activated := false
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false, ""
@@ -1205,8 +1248,19 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 		}
 		for _, xw := range x11WindowsOf(obs) {
 			if xw.ID == w.ID && !xw.Minimized {
-				return true, "its window is shown again (restored from minimized)"
+				if !activated && !xw.Active {
+					// wmctrl -a de-iconified the window but the window manager
+					// did not focus it (the focus was elsewhere): a restored
+					// window is the one in front, xdotool activates it.
+					_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d 2>/dev/null", w.ID))
+					activated = true
+					break
+				}
+				restored = true
 			}
+		}
+		if restored {
+			return true, "its window is shown again (restored from minimized)"
 		}
 	}
 	return false, ""
@@ -2407,6 +2461,20 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 			ww := w
 			win = &ww
 			break
+		}
+		// A window on another workspace is unmapped and absent from the
+		// on-screen snapshot: the window manager's client list still knows
+		// it ("move it back to workspace 1" while the file manager is on
+		// workspace 2).
+		if win == nil {
+			for _, c := range x11WindowDesktopsFn(*config.Display) {
+				cw := x11Window{ID: c.ID, Class: c.Class, Instance: c.Instance, Title: c.Title, Desktop: c.Desktop, Width: 1, Height: 1}
+				if !r.windowNamesProgram(cw, prog) {
+					continue
+				}
+				win = &cw
+				break
+			}
 		}
 	}
 	if win == nil {
