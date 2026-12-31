@@ -870,6 +870,8 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 	type slot struct {
 		label string
 		side  string
+		col   int // column of a tiling of three or more (0-based); -1 for a half
+		cols  int
 		win   *x11Window
 	}
 	var slots []slot
@@ -884,7 +886,7 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 			missing = append(missing, name)
 			return
 		}
-		slots = append(slots, slot{label: name, side: side, win: w})
+		slots = append(slots, slot{label: name, side: side, col: -1, win: w})
 	}
 	programAct := ""
 	if actOn != "" && r.s.graph.IsA(actOn, "program") {
@@ -948,6 +950,10 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 		}
 		switch {
 		case len(ws) >= 2 && !explicitHalf:
+			// In reading order (left to right, then top to bottom): two take
+			// the two halves; three or more ("open three calculators and tile
+			// them") take a column each, the work area's width shared evenly
+			// — no window is left where it was.
 			sort.SliceStable(ws, func(i, j int) bool {
 				ri, rj := ws[i].rect(), ws[j].rect()
 				if ri.X0 != rj.X0 {
@@ -955,9 +961,15 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 				}
 				return ri.Y0 < rj.Y0
 			})
-			left, right := ws[0], ws[len(ws)-1]
-			slots = append(slots, slot{label: name, side: "left", win: &left})
-			slots = append(slots, slot{label: name, side: "right", win: &right})
+			if len(ws) == 2 {
+				left, right := ws[0], ws[1]
+				slots = append(slots, slot{label: name, side: "left", col: -1, win: &left})
+				slots = append(slots, slot{label: name, side: "right", col: -1, win: &right})
+			} else {
+				for i := range ws {
+					slots = append(slots, slot{label: name, side: fmt.Sprintf("column %d of %d", i+1, len(ws)), col: i, cols: len(ws), win: &ws[i]})
+				}
+			}
 		case len(ws) >= 1:
 			if side == "" {
 				side = "left"
@@ -1005,7 +1017,7 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 			if label == "" {
 				label = w.Class
 			}
-			slots = append(slots, slot{label: label, side: sides[i], win: &ww})
+			slots = append(slots, slot{label: label, side: sides[i], col: -1, win: &ww})
 		}
 	}
 	if len(missing) > 0 {
@@ -1032,6 +1044,9 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 	var done []placed
 	for _, sl := range slots {
 		target := tileRect(work, sl.side)
+		if sl.col >= 0 && sl.cols > 0 {
+			target = columnRect(work, sl.col, sl.cols)
+		}
 		g, err := r.applyWindowGeometry(ctx, obs, sl.win.ID, target, res)
 		if err != nil {
 			r.event("act", CWindow, "x11.windows", fmt.Sprintf("%s could not be tiled to the %s half: %v", sl.label, sl.side, err))
@@ -1076,23 +1091,51 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 		}
 		rects[d.id] = ar
 	}
-	if len(done) == 2 {
-		a, b := rects[done[0].id], rects[done[1].id]
-		if a.Overlaps(b) {
-			return r.fail(ctx, fmt.Sprintf("the windows still overlap after tiling: %s at (%d,%d) %dx%d and %s at (%d,%d) %dx%d",
-				done[0].label, a.X0, a.Y0, a.W(), a.H(), done[1].label, b.X0, b.Y0, b.W(), b.H()))
+	for i := 0; i < len(done); i++ {
+		for j := i + 1; j < len(done); j++ {
+			a, b := rects[done[i].id], rects[done[j].id]
+			if a.Overlaps(b) {
+				return r.fail(ctx, fmt.Sprintf("the windows still overlap after tiling: %s at (%d,%d) %dx%d and %s at (%d,%d) %dx%d",
+					done[i].label, a.X0, a.Y0, a.W(), a.H(), done[j].label, b.X0, b.Y0, b.W(), b.H()))
+			}
 		}
 	}
 	var parts []string
 	for _, d := range done {
 		ar := rects[d.id]
-		parts = append(parts, fmt.Sprintf("%s in the %s half at (%d,%d) %dx%d", d.label, d.side, ar.X0, ar.Y0, ar.W(), ar.H()))
-		e := &ExpectationState{ConceptID: CWindow, ConceptName: fmt.Sprintf("%s tiled to the %s half", d.label, d.side), Relation: "at-rect",
+		parts = append(parts, fmt.Sprintf("%s in the %s at (%d,%d) %dx%d", d.label, placeWord(d.side), ar.X0, ar.Y0, ar.W(), ar.H()))
+		e := &ExpectationState{ConceptID: CWindow, ConceptName: fmt.Sprintf("%s tiled to the %s", d.label, placeWord(d.side)), Relation: "at-rect",
 			Rect: d.target, WindowID: d.id, MatchSize: true, InsideWork: true, Status: "met", Posterior: 1}
 		r.ep.Expectations = append(r.ep.Expectations, e)
 		r.event("met", CWindow, "x11.windows", e.ConceptName, 0, 0, 0)
 	}
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: side by side — %s", epRequest(r), strings.Join(parts, "; ")))
+	how := "side by side"
+	for _, d := range done {
+		if d.side != "left" && d.side != "right" {
+			how = "tiled"
+		}
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s — %s", epRequest(r), how, strings.Join(parts, "; ")))
+}
+
+// placeWord names where a tiled window went as the detail says it: a half
+// ("the left half") or a column of several ("column 2 of 3").
+func placeWord(side string) string {
+	if side == "left" || side == "right" || side == "top" || side == "bottom" {
+		return side + " half"
+	}
+	return side
+}
+
+// columnRect is the column i (0-based) of n the work area is shared into:
+// the full height, a share of the width.
+func columnRect(work Rect, i, n int) Rect {
+	if n <= 0 {
+		n = 1
+	}
+	x0 := work.X0 + work.W()*i/n
+	x1 := work.X0 + work.W()*(i+1)/n
+	return Rect{X0: x0, Y0: work.Y0, X1: x1, Y1: work.Y1}
 }
 
 // coverSourceWindow picks the window that is put over the covered one: the

@@ -967,6 +967,7 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		for i := range matches {
 			matches[i].route = routeScore(g, matches[i].c, ctxTokens, rc)
 		}
+		pressLike := actionID == "act.press" || actionID == "act.click" || actionID == "act.key" || actionID == "act.double-click"
 		sort.SliceStable(matches, func(i, j int) bool {
 			if len(matches[i].phrase) != len(matches[j].phrase) {
 				return len(matches[i].phrase) > len(matches[j].phrase)
@@ -984,6 +985,11 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			// ("the window ... of the screen"); concrete UI objects always
 			// outrank generic backdrop words ("screen", "display", "desktop");
 			// then the later one is the thing itself, the earlier one its modifier.
+			// "press percent", "click the sign": a key the pixels can find
+			// beats a notion sharing its name ("proportion", "percentage").
+			if pressLike && isPressKey(g, matches[i].c) != isPressKey(g, matches[j].c) {
+				return isPressKey(g, matches[i].c)
+			}
 			if matches[i].c.Taskable != matches[j].c.Taskable {
 				return matches[i].c.Taskable
 			}
@@ -1197,6 +1203,44 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 
 	params := map[string]any{}
+	// "<action> the <key> button on the <program>" ("click the 4 button
+	// on the calculator", "press the sqrt button on the calculator"): the
+	// key is what is acted on and the program is where it is — the
+	// program's name at the end of the request must not take it (nor the
+	// generic "button"). The program is remembered as where the key is.
+	if actionID != "" && target != nil && (g.IsA(target.ID, "program") || target.ID == "desktop.button" || target.ID == "desktop.press-button") {
+		genericAt := -1
+		if target.ID == "desktop.button" || target.ID == "desktop.press-button" {
+			genericAt = objectAt
+		}
+		var key, prog *match
+		for i := range matches {
+			m := &matches[i]
+			if m.c.ID == "desktop.button" || m.c.ID == "desktop.press-button" || m.at == genericAt {
+				continue
+			}
+			if !isPressKey(g, m.c) && !g.IsA(m.c.ID, "program") {
+				continue
+			}
+			if isPressKey(g, m.c) {
+				if key == nil || m.at > key.at {
+					key = m
+				}
+			} else if prog == nil {
+				prog = m
+			}
+		}
+		if key != nil {
+			if prog == nil && g.IsA(target.ID, "program") {
+				prog = &match{c: target, at: objectAt, phrase: objectPhrase}
+			}
+			if prog != nil {
+				params["in"] = prog.c.ID
+			}
+			reasonOverride = fmt.Sprintf("the %s of the %s (named on it)", key.c.Name, progName(prog.c))
+			target, objectPhrase, objectAt = key.c, key.phrase, key.at
+		}
+	}
 	if tabCount > 0 {
 		params["count"] = tabCount
 	}
@@ -1715,6 +1759,24 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		return withSemantics(g, text, fixed)
 	}
 	return withSemantics(g, text, res)
+}
+
+// progName is the program's name for a reason, or "the program" when none.
+func progName(c *Concept) string {
+	if c != nil && c.Name != "" {
+		return c.Name
+	}
+	return "the program"
+}
+
+// isPressKey reports whether a concept is a key or button the pixels find on
+// screen (a calculator's key, a dialog's button) — the thing "press" or
+// "click" acts on when a notion shares its name.
+func isPressKey(g *Graph, c *Concept) bool {
+	if c == nil || g == nil {
+		return false
+	}
+	return c.ID == "desktop.button" || c.ID == "desktop.press-button" || g.IsA(c.ID, "desktop.press-button") || g.IsA(c.ID, "desktop.button")
 }
 
 // pageOrdinalAction routes "open the first result", "click the second

@@ -257,18 +257,61 @@ var (
 	reCalcMul  = regexp.MustCompile(`(?i)\b(multiply|multiplied|times)\b`)
 	reCalcDiv  = regexp.MustCompile(`(?i)\b(divide|divided|over)\b`)
 	reCalcLast = regexp.MustCompile(`(?i)\b(clear|reset|all clear)\b`)
+	// A calculation continued with the operation alone ("divide by 4",
+	// "multiply by 3", "add 6", "subtract 1", "times 3", "minus 5"): the
+	// number the calculator shows is what it is done to — a person saying
+	// just that means the result before.
+	reCalcBareOp = regexp.MustCompile(`(?i)^(?:please\s+)?(?:(?:then|and|now)\s+)?(divided?|multiply|multiplied|times|add|plus|subtract|minus|take away|less|over)\s*(?:by|to|from|than)?\s*(-?\d+(?:\.\d+)?)\s*[?.!]*$`)
 )
+
+// calcBareOperation reads a request that is only an operation and a number
+// ("divide by 4", "multiply by 3", "add 6", "subtract 1") into the operator
+// and the number; ok is false for anything else.
+func calcBareOperation(request string) (byte, string, bool) {
+	m := reCalcBareOp.FindStringSubmatch(strings.TrimSpace(request))
+	if m == nil {
+		return 0, "", false
+	}
+	var op byte
+	switch strings.ToLower(m[1]) {
+	case "divide", "divided", "over":
+		op = '/'
+	case "multiply", "multiplied", "times":
+		op = '*'
+	case "add", "plus":
+		op = '+'
+	default:
+		op = '-'
+	}
+	return op, m[2], true
+}
 
 // calcFollowup reads a calculation that continues from the result of the one
 // before ("then add 6 to the result", "multiply the result by 2") into the
 // calculation itself ("compute 12 + 6"): the last value the calculator showed
-// is the starting number.
+// is the starting number. A request that is only an operation and a number
+// ("divide by 4") continues the same way.
 func calcFollowup(mem *ConceptMemory, request string) (string, bool) {
 	if mem == nil {
 		return "", false
 	}
 	low := strings.ToLower(strings.TrimSpace(request))
-	if low == "" || reCalcLast.MatchString(low) || !reCalcRef.MatchString(low) {
+	if low == "" || reCalcLast.MatchString(low) {
+		return "", false
+	}
+	if op, num, ok := calcBareOperation(low); ok {
+		f, ok := mem.GetFact("last.calc")
+		if !ok {
+			return "", false
+		}
+		last, _ := f.Value.(string)
+		last = strings.TrimSpace(last)
+		if last == "" || !isNumericReading(last) {
+			return "", false
+		}
+		return fmt.Sprintf("compute %s %c %s", last, op, num), true
+	}
+	if !reCalcRef.MatchString(low) {
 		return "", false
 	}
 	op := ""

@@ -299,6 +299,17 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	// biggest there is), like a side or a corner does.
 	size, _ := res.Params["size"].(string)
 	programID := r.closeProgramScope(res)
+	// "close the clock popup", "close the calendar", "close that menu": only
+	// popups are candidates — never the windows of programs, whatever the
+	// pixels make out elsewhere (the calculator under a clock popup stays).
+	popupOnly := false
+	if !minimize && programID == "" && res.ConceptID != CWindow && res.ConceptID != "display" && res.ConceptID != "desktop" {
+		low := strings.ToLower(r.deps.Request)
+		if res.ConceptID == "desktop.popup" || res.ConceptID == "de.panel-clock" || res.ConceptID == CMenu ||
+			strings.Contains(low, "popup") || strings.Contains(low, "calendar") || strings.Contains(low, "clock menu") {
+			popupOnly = true
+		}
+	}
 	// "close all windows except the terminal": the named program's windows are
 	// kept and everything else is closed — the scope is every window, and the
 	// kept program is excluded from the targets.
@@ -445,6 +456,34 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		// windows are the only ones considered: another program's window is
 		// never added.
 		targets = r.reconcileWithX11(targets, obs, res, programID)
+		if popupOnly {
+			// The window manager's own popup windows (a panel's clock
+			// calendar, a menu, a tooltip-like surface) are candidates the
+			// pixels may not have proposed.
+			for _, w := range x11WindowsOf(obs) {
+				if !w.app() && !w.Minimized && popupLikeWindow(w) {
+					targets = append(targets, x11Instance(w))
+				}
+			}
+			kept := targets[:0]
+			for _, t := range targets {
+				if r.popupTarget(obs, t) {
+					kept = append(kept, t)
+				}
+			}
+			targets = kept
+			if len(targets) == 0 {
+				what := "popup"
+				if low := strings.ToLower(r.deps.Request); strings.Contains(low, "calendar") {
+					what = "calendar"
+				} else if strings.Contains(low, "clock") {
+					what = "clock popup"
+				} else if strings.Contains(low, "menu") {
+					what = "menu"
+				}
+				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("close %s: no %s is open — nothing to close", epRequest(r), what))
+			}
+		}
 		if keepID != "" {
 			kept := targets[:0]
 			for _, t := range targets {
@@ -2686,6 +2725,38 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 		return r.fail(ctx, fmt.Sprintf("open clock did not succeed: clicking the panel clock at (%d,%d) opened no clock popup", cx, cy))
 	}
 	return report()
+}
+
+// popupLikeWindow reports whether a window the window manager lists is a
+// popup surface — a dialog, utility, popup, menu or combo window, or an
+// override-redirect window — rather than a program's window, a panel, the
+// desktop or a dock.
+func popupLikeWindow(w x11Window) bool {
+	if w.Minimized || w.Width <= 0 || w.Height <= 0 {
+		return false
+	}
+	t := strings.ToLower(w.Type)
+	if strings.Contains(t, "desktop") || strings.Contains(t, "dock") || strings.Contains(t, "panel") {
+		return false
+	}
+	if strings.Contains(t, "dialog") || strings.Contains(t, "utility") || strings.Contains(t, "popup") ||
+		strings.Contains(t, "menu") || strings.Contains(t, "combo") || w.OverrideRedirect {
+		return true
+	}
+	return false
+}
+
+// popupTarget reports whether a close target is a popup (a popup window the
+// window manager lists, a menu or popup the pixels found) — never a
+// program's window.
+func (r *Runner) popupTarget(obs *Observation, t *Instance) bool {
+	if t == nil {
+		return false
+	}
+	if w := r.x11WindowFor(obs, t); w != nil {
+		return popupLikeWindow(*w)
+	}
+	return t.ConceptID == CMenu || t.ConceptID == "desktop.popup"
 }
 
 // clockPopupWindow reports whether a window the window manager lists can be

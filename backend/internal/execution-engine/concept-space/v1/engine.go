@@ -205,6 +205,67 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
 		return nil
 	}
+	// A key of the calculator that works on the number shown ("square root of
+	// 16", "press percent", "negate"): pressed on the calculator, the display
+	// read back — the request names a function, not an action of the graph.
+	if key := calcUnaryKeyRequest(request); key != "" {
+		sub := subgoalFor(s, task.ID, taskGoal, request, frame)
+		rn := calcRunner(s, task.ID, request, deps.Reporter, deps.Session)
+		res := &Resolution{ConceptID: key, ConceptName: shortName(key), ActionID: "act.press", ActionName: "press", ActOn: key, Params: map[string]any{}}
+		if err := rn.pressCalcKey(ctx, res, key); err != nil {
+			failGoalIf(s.Memory(), sub, err.Error())
+			failGoalIf(s.Memory(), taskGoal, err.Error())
+			return err
+		}
+		completeGoalIf(s.Memory(), sub, "pressed")
+		completeGoalIf(s.Memory(), taskGoal, "pressed")
+		return nil
+	}
+	// An operation alone with a number ("divide by 4", "multiply by 3", "add
+	// 6") continues the calculation from what the calculator shows — the
+	// result remembered, else the display itself (opened when none is on
+	// screen), as a person pressing the keys would.
+	if op, num, ok := calcBareOperation(request); ok {
+		sub := subgoalFor(s, task.ID, taskGoal, request, frame)
+		rn := calcRunner(s, task.ID, request, deps.Reporter, deps.Session)
+		start := ""
+		if f, ok := s.Memory().GetFact("last.calc"); ok {
+			if v, _ := f.Value.(string); isNumericReading(strings.TrimSpace(v)) {
+				start = strings.TrimSpace(v)
+			}
+		}
+		if start == "" {
+			if win, err := rn.findCalculator(ctx); err == nil {
+				_ = win
+				if o := rn.observe(ctx, true); o != nil {
+					rn.ensureCalcDisplay(ctx, o)
+					if d := strings.TrimSpace(readDisplay(o, rn.calcDisplay(o))); isNumericReading(d) {
+						start = d
+					}
+				}
+			}
+		}
+		if start == "" {
+			start = "0"
+		}
+		expr := fmt.Sprintf("%s%c%s", start, op, num)
+		if _, ok := calcValue(expr); !ok {
+			return nil
+		}
+		deps.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Calculate %s (from the calculator's display)", expr), true, nil)
+		res, err := rn.calculate(ctx, expr)
+		if err != nil {
+			failGoalIf(s.Memory(), sub, err.Error())
+			failGoalIf(s.Memory(), taskGoal, err.Error())
+			deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, err.Error())
+			return err
+		}
+		completeGoalIf(s.Memory(), sub, res.Display)
+		completeGoalIf(s.Memory(), taskGoal, res.Display)
+		answerCalc(ctx, s, deps, fmt.Sprintf("%s = %s", expr, res.Display))
+		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
+		return nil
+	}
 	if len(clauses) > 1 || hasConditionalClause(clauses) {
 		// The chain is one task: its status is reported once, when the last
 		// clause is done (or a clause failed and the rest were abandoned),
@@ -254,6 +315,29 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				calcResults = append(calcResults, res)
 				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, res.Display))
 				continue
+			}
+			// "calculate 100 then divide by 4": a clause that is only an
+			// operation and a number continues from the result before it.
+			if op, num, ok := calcBareOperation(clause); ok && len(calcResults) > 0 {
+				last := strings.TrimSpace(calcResults[len(calcResults)-1].Display)
+				if isNumericReading(last) {
+					expr := fmt.Sprintf("%s%c%s", last, op, num)
+					sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
+					chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: calculate %s", i+1, len(clauses), expr), true, nil)
+					rn := calcRunner(s, task.ID, "calculate "+expr, cdeps.Reporter, cdeps.Session)
+					res, err := rn.calculate(ctx, expr)
+					if err != nil {
+						failGoalIf(s.Memory(), sub, err.Error())
+						failGoalIf(s.Memory(), taskGoal, err.Error())
+						results = append(results, fmt.Sprintf("%d. %s — %v", i+1, clause, err))
+						chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, strings.Join(results, "; "))
+						return fmt.Errorf("%s", strings.Join(results, "; "))
+					}
+					completeGoalIf(s.Memory(), sub, res.Display)
+					calcResults = append(calcResults, res)
+					results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, res.Display))
+					continue
+				}
 			}
 			if len(calcResults) > 0 && compareRe.MatchString(clause) {
 				chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
@@ -612,6 +696,7 @@ func runOnePart(ctx context.Context, task *executionengine.Task, deps *execution
 		TaskID:          task.ID,
 		Request:         request,
 		Context:         contextOf,
+		Previous:        task.PreviousMessage,
 		PreferTerminal:  inTerminal,
 		BehindTheScenes: behindTheScenes(contextOf),
 		Undo:            undo,
@@ -963,6 +1048,7 @@ type RunnerDeps struct {
 	BehindTheScenes bool          // the request asked to work without showing it (in the background): skip the human-observer filter
 	Undo            bool          // the step is the inverse of an action the user asked to take back: done as asked, even against a standing constraint
 	Context         string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
+	Previous        string        // the user's message before this request (a follow-up's subject: "click it again")
 	Hints           *VisualHints  // the appearance the request described ("a little blue rectangle"): a soft prior for the visual probers
 
 	PollBase          time.Duration        // first poll interval while verifying
@@ -1339,6 +1425,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	// Showing the time / panel clock ("show time", "show time on the panel", "what time is it").
 	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time" || res.ConceptID == "fn.show-time") && (res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "act.ask") {
 		return r.showTime(ctx, res)
+	}
+	// A window's taskbar button on the panel ("click the calculator button
+	// on the panel", "minimize the calculator by clicking its taskbar
+	// button", "click it again"): the button is clicked, never the
+	// applications button beside it.
+	if handled, err := r.taskbarButtonStep(ctx, res, actOn); handled {
+		return err
 	}
 	// Acting on an entry of an open menu ("open applications menu and click
 	// settings", "hover over settings"): the pointer goes into the entry
@@ -2915,6 +3008,68 @@ func (r *Runner) evaluateTarget(obs *Observation, conceptID string) {
 	}
 }
 
+// keptInstance is the instance of a concept identified on an earlier full
+// look and kept through frames that did not change: its belief is read
+// again from its evidence (the decay over time is for things that may have
+// gone; on an unchanged screen they have not). Nothing when none was kept,
+// or when the one kept was where an attempt failed.
+func (r *Runner) keptInstance(conceptID string, obs *Observation) *Instance {
+	var best *Instance
+	for _, inst := range append(append([]*Instance{}, r.ep.OnScreen...), r.seen...) {
+		if inst == nil || inst.ConceptID != conceptID || !inst.Identified || inst.Rejected || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
+			continue
+		}
+		if obs != nil && !obs.SamePixels && inst.Anchor != nil && inst.Anchor.DetailBool("fullyOccluded") {
+			continue
+		}
+		if best == nil || inst.LogOdds > best.LogOdds {
+			best = inst
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	if best.LogOdds > 0 {
+		best.Posterior = sigmoid(best.LogOdds)
+	}
+	best.EvaluatedAt = time.Now()
+	return best
+}
+
+// probeHere runs the probers of a concept on a frame that carried no pixel
+// evidence (a frame that did not change): the letter reader for what the
+// pixels name (a key, a label), the pad's layout for a calculator's keys.
+// True when something was run.
+func (r *Runner) probeHere(ctx context.Context, obs *Observation, conceptID string) bool {
+	if obs == nil || r.s == nil {
+		return false
+	}
+	c, ok := r.s.graph.Get(conceptID)
+	if !ok {
+		return false
+	}
+	ran := false
+	pads := false
+	for _, p := range c.Probers {
+		if p == "pixel.letters" {
+			obs.ReadText = true
+			if err := r.s.ensureEvidence(ctx, obs, "desktop.label", 0); err == nil {
+				ran = true
+			}
+			if strings.HasPrefix(conceptID, "desktop.button-") {
+				pads = true
+			}
+		} else if err := r.s.ensureEvidence(ctx, obs, conceptID, 0); err == nil {
+			ran = true
+		}
+	}
+	if pads {
+		r.s.padKeysFromDigits(obs)
+	}
+	r.event("recognize", conceptID, "", fmt.Sprintf("the frame carried no evidence (nothing changed): looked for the %s here", c.Name))
+	return ran
+}
+
 // recognize observes until an instance of the concept is identified: the
 // best identified one, or for the background the largest.
 func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
@@ -3057,6 +3212,21 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		var textPick *Instance // the candidate whose own text reads as the selector words
 		textPickScore := 0
 		instances := r.programInstances(ctx, obs, conceptID, maxAnchors)
+		if len(instances) == 0 && i == 0 && !windowLike && len(obs.Evidence(conceptID)) == 0 {
+			// A frame that did not change since the last full look keeps no
+			// pixel evidence (its probers were skipped): what was identified
+			// on it before still is there, at the same place. With nothing
+			// kept, the probers are run on this frame for the concept.
+			if inst := r.keptInstance(conceptID, obs); inst != nil {
+				r.event("recognize", conceptID, "", fmt.Sprintf("the screen did not change: the %s identified before is still at %s", inst.ConceptName, fmtRect(inst.Rect)))
+				r.ep.Instances = []*Instance{inst}
+				r.recogRef = obs
+				return inst
+			}
+			if r.probeHere(ctx, obs, conceptID) {
+				instances = r.programInstances(ctx, obs, conceptID, maxAnchors)
+			}
+		}
 		if lookTarget {
 			// The look prober runs inside the evaluation above (its evidence
 			// is what proposes the described thing), so its boxes are read
@@ -5271,7 +5441,12 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					// A thing whose text is the state of what was acted on (a
 					// calculator's display): its text is read before the action
 					// and after; what the concept space says it must show
-					// (Want) has to be in it, and it has to have changed.
+					// (Want) has to be in it, and it has to have changed. The
+					// display's box is looked for on this poll frame (a poll
+					// carries no pixel evidence until asked).
+					if len(obs.Evidence("calc.display")) == 0 && len(obs.Evidence("desktop.display-area")) == 0 {
+						r.ensureCalcDisplay(ctx, obs)
+					}
 					area, ok := displayAreaOf(obs, inst)
 					if !ok {
 						continue
@@ -6762,17 +6937,24 @@ func displayAreaOf(obs *Observation, inst *Instance) (Rect, bool) {
 			}
 		}
 	}
-	for _, e := range obs.Evidence("desktop.display-area") {
-		if e.Conf >= 0.4 && (e.Rect.ContainsRect(inst.Rect) || e.Rect.Pad(8).Overlaps(inst.Rect.Pad(8))) {
-			return e.Rect, true
-		}
-	}
 	var win Rect
 	have := false
 	for _, w := range x11WindowsOf(obs) {
 		if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(inst.Rect) {
 			win, have = w.rect(), true
 			break
+		}
+	}
+	// A key of the calculator lies below its display: the display's box (the
+	// parts prober's) anywhere in the window that holds the key is the
+	// display — the key's own neighbourhood is the number pad.
+	if have {
+		for _, cid := range []string{"calc.display", "desktop.display-area"} {
+			for _, e := range obs.Evidence(cid) {
+				if e.Conf >= 0.4 && win.ContainsRect(e.Rect) {
+					return e.Rect, true
+				}
+			}
 		}
 	}
 	if !have {

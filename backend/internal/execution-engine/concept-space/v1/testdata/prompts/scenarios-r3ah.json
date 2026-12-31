@@ -1,0 +1,441 @@
+{
+ "scenarios": [
+  {
+   "id": "r3ah-calc-type-press-clear",
+   "title": "calculator typed by keyboard, a number pressed, cleared: the display is read back each time",
+   "steps": [
+    "open the calculator",
+    "type 12+34 on the calculator",
+    "what does the calculator show?",
+    "press 77832 on calc",
+    "what does the calculator show?",
+    "clear the calculator",
+    "what does the calculator show?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 1
+    },
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "46"
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "77832"
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "0"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-calc-chained-ops",
+   "title": "a bare number, then the operation alone continues from the result (divide by 4, multiply by 3, add, subtract)",
+   "steps": [
+    "open the calculator",
+    "calculate 100",
+    "divide by 4",
+    "what does the calculator show?",
+    "multiply by 3",
+    "what does the calculator show?",
+    "add 6 to the result",
+    "what does the calculator show?",
+    "subtract 1",
+    "what does the calculator show?"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "100"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "25",
+     "not_text": "125"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "75"
+    },
+    {
+     "after": 8,
+     "kind": "detail_contains",
+     "text": "81"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "80"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-calc-percent-negative-sqrt-sign",
+   "title": "percent of a number, a negative number, the square root key, the sign key and the percent key",
+   "steps": [
+    "open the calculator",
+    "calculate 15 percent of 200",
+    "what does the calculator show?",
+    "calculate -5 + 3",
+    "what does the calculator show?",
+    "calculate 16 then take the square root",
+    "what does the calculator show?",
+    "press plus minus on the calculator",
+    "what does the calculator show?",
+    "press percent",
+    "what does the calculator show?"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "30"
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "-2"
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "4",
+     "not_text": "-4"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "-4"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "percent"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-calc-two-side-by-side-close-left-right",
+   "title": "two calculators side by side (not maximized): the left one closes, the right one stays; then again and the right one closes",
+   "steps": [
+    "open two instances of calc and place them side by side",
+    "close the left calc",
+    "what does the calculator show?",
+    "open two instances of calc and place them side by side",
+    "close right calc",
+    "what does the calculator show?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window_side_by_side",
+     "class": "galculator"
+    },
+    {
+     "after": 2,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 1
+    },
+    {
+     "after": 2,
+     "kind": "window_side",
+     "class": "galculator",
+     "side": "right"
+    },
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "0"
+    },
+    {
+     "after": 4,
+     "kind": "window_side_by_side",
+     "class": "galculator"
+    },
+    {
+     "after": 5,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 1
+    },
+    {
+     "after": 5,
+     "kind": "window_side",
+     "class": "galculator",
+     "side": "left"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "0"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-calc-three-tiled",
+   "title": "three calculators tiled in three columns, then all closed",
+   "steps": [
+    "open three calculators and tile them",
+    "close all calculators"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 3
+    },
+    {
+     "after": 1,
+     "kind": "detail_contains",
+     "text": "column 3 of 3"
+    },
+    {
+     "after": 1,
+     "kind": "window_side",
+     "class": "galculator",
+     "side": "right"
+    },
+    {
+     "after": 2,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 0
+    }
+   ]
+  },
+  {
+   "id": "r3ah-calc-workspaces",
+   "title": "the calculator moved to workspace 2, switched away and back: it is really there; which workspace am I on",
+   "steps": [
+    "open the calculator",
+    "move the calculator to workspace 2",
+    "switch to workspace 1",
+    "is the calculator on screen?",
+    "switch to workspace 2",
+    "what does the calculator show?",
+    "which workspace am I on?",
+    "click workspace 1 on the panel",
+    "which workspace am I on?",
+    "close the calculator"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "desktop",
+     "desktop": 0
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "workspace 2"
+    },
+    {
+     "after": 5,
+     "kind": "desktop",
+     "desktop": 1
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "0"
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "workspace 2 of 4"
+    },
+    {
+     "after": 8,
+     "kind": "desktop",
+     "desktop": 0
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "workspace 1 of 4"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-clock-over-calculator",
+   "title": "the clock popup over the calculator: time and date asked, the calculator still read, the popup closed alone",
+   "steps": [
+    "open the calculator",
+    "calculate 21 * 2",
+    "open clock",
+    "what time is it?",
+    "what is the date?",
+    "what does the calculator show?",
+    "close the clock popup",
+    "what does the calculator show?",
+    "how many windows are open?"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "popup"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "time"
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "2026"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "42"
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "closed",
+     "not_text": "calculator:"
+    },
+    {
+     "after": 8,
+     "kind": "detail_contains",
+     "text": "42"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "1 window"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-panel-minimize-restore",
+   "title": "minimized, read while minimized, desktop shown, restored, then the taskbar button toggles it",
+   "steps": [
+    "open the calculator",
+    "calculate 6 * 7",
+    "minimize the calculator",
+    "what does the calculator show?",
+    "show the desktop",
+    "how many windows are open?",
+    "restore the calculator",
+    "what does the calculator show?",
+    "click the calculator button on the panel",
+    "how many windows are open?",
+    "click it again",
+    "what does the calculator show?"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "minimized"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "minimized"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "all minimized"
+    },
+    {
+     "after": 8,
+     "kind": "detail_contains",
+     "text": "42"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "minimized"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "all minimized"
+    },
+    {
+     "after": 12,
+     "kind": "detail_contains",
+     "text": "42"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-desktop-background",
+   "title": "the desktop background made orange then pink, and its colour asked each time (fresh container: no backdrop properties yet)",
+   "steps": [
+    "change the desktop background color to orange",
+    "what is the background color?",
+    "change the desktop background color to pink",
+    "what colour is the desktop background?"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "orange"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "pink"
+    }
+   ]
+  },
+  {
+   "id": "r3ah-workspaces-switch",
+   "title": "which workspace am I on; switch by request to workspace 3 and back to 1",
+   "steps": [
+    "which workspace am I on?",
+    "switch to workspace 3",
+    "which workspace am I on?",
+    "switch to workspace 1",
+    "which workspace am I on?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "detail_contains",
+     "text": "workspace"
+    },
+    {
+     "after": 2,
+     "kind": "desktop",
+     "desktop": 2
+    },
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "workspace 3 of 4"
+    },
+    {
+     "after": 4,
+     "kind": "desktop",
+     "desktop": 0
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "workspace 1 of 4"
+    }
+   ]
+  }
+ ]
+}

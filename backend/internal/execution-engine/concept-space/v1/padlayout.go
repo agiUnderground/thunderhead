@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -35,6 +36,9 @@ var padOpCells = []padOpCell{
 	{"desktop.button-op-plus", "+", 3, 3, 1},
 	{"desktop.button-op-decimal", ".", 1, 3, 1},
 	{"desktop.button-op-negate", "+/-", 2, 3, 1},
+	// The column right of the operations (galculator): √ above % above =.
+	{"desktop.button-op-sqrt", "sqrt", 4, 0, 1},
+	{"desktop.button-op-percent", "%", 4, 1, 1},
 }
 
 var padCell = map[int][2]int{7: {0, 0}, 8: {0, 1}, 9: {0, 2}, 4: {1, 0}, 5: {1, 1}, 6: {1, 2}, 1: {2, 0}, 2: {2, 1}, 3: {2, 2}, 0: {3, 0}}
@@ -174,7 +178,7 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 	for d := 0; d <= 9; d++ {
 		specs = append(specs, keySpec{"desktop.button-digit-" + itoa(d), symbolDigitID(d), itoa(d)})
 	}
-	for _, o := range []struct{ btn, sym, text string }{{"desktop.button-op-plus", "symbol.char-43", "+"}, {"desktop.button-op-minus", "symbol.char-45", "-"}, {"desktop.button-op-multiply", "symbol.char-42", "*"}, {"desktop.button-op-divide", "symbol.char-47", "/"}, {"desktop.button-op-equals", "symbol.char-61", "="}, {"desktop.button-op-clear", "symbol.char-67", "C"}} {
+	for _, o := range []struct{ btn, sym, text string }{{"desktop.button-op-plus", "symbol.char-43", "+"}, {"desktop.button-op-minus", "symbol.char-45", "-"}, {"desktop.button-op-multiply", "symbol.char-42", "*"}, {"desktop.button-op-divide", "symbol.char-47", "/"}, {"desktop.button-op-equals", "symbol.char-61", "="}, {"desktop.button-op-clear", "symbol.char-67", "C"}, {"desktop.button-op-percent", "symbol.char-37", "%"}} {
 		specs = append(specs, keySpec{o.btn, o.sym, o.text})
 	}
 	for _, spec := range specs {
@@ -246,6 +250,72 @@ func (s *Space) padKeysFromDigits(obs *Observation) {
 				Details: map[string]any{"static": true, "text": text, "alias": text, "match": sym.Conf, "named": true, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(sym.Rect), "note": note}})
 			emitted++
 		}
+	}
+	// Keys named by a word the letter reader read on them ("sqrt", "AC",
+	// "+/-", "<-"): the key is the button the pixels found around the word,
+	// else a cell of the pad's grid around it — the word is what the key
+	// does, whatever its size.
+	wordKeys := map[string]string{
+		"sqrt": "desktop.button-op-sqrt", "√": "desktop.button-op-sqrt",
+		"%":  "desktop.button-op-percent",
+		"ac": "desktop.button-op-all-clear", "c": "desktop.button-op-clear",
+		"+/-": "desktop.button-op-negate", "-/+": "desktop.button-op-negate",
+		"<-": "desktop.button-op-backspace", "⌫": "desktop.button-op-backspace", "←": "desktop.button-op-backspace",
+	}
+	for _, l := range obs.evidenceAll("desktop.label") {
+		text := strings.TrimSpace(l.DetailString("text"))
+		if text == "" {
+			continue
+		}
+		btn, ok := wordKeys[strings.ToLower(text)]
+		if !ok {
+			continue
+		}
+		cx, cy := l.Rect.Center()
+		// Only a word on a key of the pad (or the row of keys above it, the
+		// C/AC row) is a key: the same word in a menu ("Calculator") is not.
+		inPad := false
+		for _, p := range obs.Evidence("desktop.number-pad") {
+			padWithKeysAbove := Rect{X0: p.Rect.X0, Y0: p.Rect.Y0 - 2*max(24, p.Rect.H()/12), X1: p.Rect.X1, Y1: p.Rect.Y1}
+			if p.Conf >= 0.5 && padWithKeysAbove.ContainsPoint(cx, cy) {
+				inPad = true
+			}
+		}
+		if len(obs.Evidence("desktop.number-pad")) == 0 {
+			inPad = true
+		}
+		if !inPad || l.Rect.W() > 80 || l.Rect.H() > 40 {
+			continue
+		}
+		named := false
+		for _, e := range obs.evidenceAll(btn) {
+			if e.Rect.ContainsPoint(cx, cy) && e.Rect.W() >= 24 {
+				named = true
+				break
+			}
+		}
+		if named {
+			continue
+		}
+		var key Rect
+		for _, b := range buttons {
+			if b.Rect.ContainsRect(l.Rect) && b.Rect.W() >= 24 && b.Rect.W() <= 160 && b.Rect.H() >= 16 && b.Rect.H() <= 120 {
+				key = b.Rect
+				break
+			}
+		}
+		note := "the key: the button the pixels found around its word"
+		if key.Empty() && px > 0 && py > 0 {
+			kw, kh := px*85/100, py*85/100
+			key = Rect{X0: cx - kw/2, Y0: cy - kh/2, X1: cx - kw/2 + kw, Y1: cy - kh/2 + kh}
+			note = "the key: a cell of the number pad's grid around its word"
+		}
+		if key.Empty() {
+			continue
+		}
+		obs.Add(&Evidence{ConceptID: btn, ProberID: "pixel.pad-layout", Conf: round(0.6+0.3*l.Conf, 2), Rect: key, At: now,
+			Details: map[string]any{"static": true, "text": text, "alias": text, "match": l.Conf, "named": true, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rectDetails(l.Rect), "note": note}})
+		emitted++
 	}
 	// An operation key named off its cell — after every key was named — is a
 	// misread glyph on another key ("sqrt" read as +, ⌫ read as +): it is
