@@ -2012,6 +2012,23 @@ func (r *Runner) Run(ctx context.Context) error {
 	return r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", goal, strings.Join(uniqStrings(notes), "; ")))
 }
 
+// fillPlanCommand fills a command way's template for the request ("{browser}
+// {url}", "{name}", "{color}"…) and keeps the filled command in the plan, so
+// the way is described to the user to with the command it really runs
+// ("open website by run a command (firefox https://freebsd.org)"), never
+// with the template's placeholders.
+func (r *Runner) fillPlanCommand(res *Resolution, plan *Plan) (string, error) {
+	tmpl, _ := plan.Params["cmd"].(string)
+	filled, err := r.fillCommand(res, tmpl)
+	if err != nil {
+		return "", err
+	}
+	if filled != "" && plan.Params != nil {
+		plan.Params["cmd"] = filled
+	}
+	return filled, nil
+}
+
 // describePlan is the text form of a way: the goal, the primitive action
 // that performs it and what it acts on, named as the graph names them.
 func (r *Runner) describePlan(p Plan) string {
@@ -2667,6 +2684,18 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// letters are the most expensive prober and its answers cannot change).
 	if obs.ReadText {
 		debugDigits = os.Getenv("TH_DEBUG_DIGITS") != ""
+		// A browser page's text is read by the page text prober: find the
+		// page's own bounds first (the browser chrome prober) so the letter
+		// reader skips the page's labels — reading a text-heavy page's
+		// paragraphs line by line a second time took tens of seconds a look.
+		if len(r.browserWindows(obs)) > 0 {
+			_ = r.s.ensureEvidence(context.Background(), obs, "web.page", 0)
+			// The page's text — its links, buttons and rows — is read once
+			// the page is known (a nested look while the browser chrome is
+			// being read found no page evidence yet, so it is asked for
+			// again here rather than depending on the order of evaluation).
+			_ = r.s.ensureProber(context.Background(), obs, "pixel.page-text", "web.page.button", "web.page")
+		}
 		_ = r.s.ensureProber(context.Background(), obs, "pixel.letters", "desktop.label", "desktop.label")
 		// The keys around the digits read, before anything is evaluated: a
 		// key identified only after the on-screen list was built never shows.
@@ -3891,9 +3920,8 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			payload = map[string]interface{}{"action": "dragSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
 		}
 	case "act.run":
-		cmd, _ := params["cmd"].(string)
-		var ferr error
-		if cmd, ferr = r.fillCommand(res, cmd); ferr != nil {
+		cmd, ferr := r.fillPlanCommand(res, &plan)
+		if ferr != nil {
 			actErr = ferr
 		} else if cmd == "" {
 			actErr = fmt.Errorf("no command to run")
@@ -5752,6 +5780,30 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 	}
 	if inst.ID == "concept" || inst.ID == "display" {
 		return
+	}
+	// A window behind another one gets no focus click: the click would land on
+	// the window that covers it (a terminal in front of the browser takes
+	// Ctrl+T). It is raised through the window manager, which also gives it
+	// the keyboard focus.
+	obs := r.recogRef
+	if obs == nil {
+		obs = r.observe(ctx, false)
+	}
+	if cover, self, covered := topWindowOver(obs, inst); covered {
+		if self.ID != 0 {
+			_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", self.ID, self.ID))
+			r.s.Memory().SetFact("focused.rect", inst.ConceptID, inst.Rect, 0.95, "action", 30*time.Second)
+			name := cover.Title
+			if name == "" {
+				name = cover.Class
+			}
+			if name == "" {
+				name = "another window"
+			}
+			r.event("act", inst.ConceptID, "x11.windows", fmt.Sprintf("the %s was covered by %q: its window is brought to the front", inst.ConceptName, name))
+			sleepCtx(ctx, 300*time.Millisecond)
+			return
+		}
 	}
 	if f, ok := r.s.Memory().GetFact("focused.rect"); ok {
 		if prev, ok := f.Value.(Rect); ok && prev.IoU(inst.Rect) >= 0.7 {

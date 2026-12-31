@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -321,5 +322,58 @@ func TestTaskMemoryPersistsAcrossRestart(t *testing.T) {
 	r := NewRunner(RunnerDeps{Space: s2, TaskID: "q", Request: "what is my favorite color?", Reporter: &fakeReporter{}, NoSentinel: true})
 	if ans, ok := r.memoryRecallAnswer(); !ok || !strings.Contains(ans, "blue") {
 		t.Errorf("remembered fact after restart = %q ok=%v", ans, ok)
+	}
+}
+
+// A long session ("what did you do?" after a workday of browser, terminal
+// and editor tasks) is told as a whole since the question was last asked:
+// every task one compact line, the failed ones named as such — not only
+// the last three, and the current question does not erase the account.
+func TestWhatDidYouDoTellsTheWholeSession(t *testing.T) {
+	s := newTestSpace(t)
+	m := s.Memory()
+	m.RecordEvent("task-start", "", "", "request: open a browser and go to example.com", 0)
+	m.RecordEvent("task-end", "web.site", "website", "completed: go to example.com: open by run a command (chromium https://example.com); website confirmed after 262ms", 26000)
+	m.RecordEvent("task-start", "", "", "request: open a new tab", 0)
+	m.RecordEvent("task-end", "desktop.web-browser", "web browser", "broken: new tab web browser did not succeed: no window of the web browser on screen for key", 18000)
+	m.RecordEvent("task-start", "", "", "request: what time is it?", 0)
+	m.RecordEvent("task-end", "display", "display", "completed: The clock shows 14:32.", 10)
+	for i, req := range []string{"open a terminal", "list the files in the terminal", "open a text editor", "save the file as /root/meeting.txt"} {
+		m.RecordEvent("task-start", "", "", "request: "+req, 0)
+		m.RecordEvent("task-end", "program", "program", fmt.Sprintf("completed: %s: done in %d ms; window confirmed", req, 100+i), 100)
+	}
+	// The question being answered now is already started (its task-start
+	// is recorded before the answer is looked up) but not ended.
+	m.RecordEvent("task-start", "", "", "request: what did you do?", 0)
+
+	ans := m.recentWorkAnswer(false)
+	for _, want := range []string{"open a browser and go to example.com", "open a new tab — did not work (new tab web browser did not succeed", "open a terminal", "list the files in the terminal", "open a text editor", "save the file as /root/meeting.txt"} {
+		if !strings.Contains(ans, want) {
+			t.Fatalf("what did you do = %q, want it to tell %q", ans, want)
+		}
+	}
+	if strings.Contains(ans, "what time is it") {
+		t.Fatalf("a question was reported as work: %q", ans)
+	}
+	if strings.Contains(ans, "website confirmed after 262ms") {
+		t.Fatalf("a long session's lines should be compact: %q", ans)
+	}
+	// Once answered, the account starts again: the next "what did you do?"
+	// tells what was done since.
+	m.RecordEvent("task-end", "display", "display", "completed: "+ans, 5)
+	m.RecordEvent("task-start", "", "", "request: close the calculator", 0)
+	m.RecordEvent("task-end", "desktop.calculator", "calculator", "completed: close the calculator: closed 1 window(s)", 3000)
+	ans = m.recentWorkAnswer(false)
+	if !strings.Contains(ans, "close the calculator") || strings.Contains(ans, "open a terminal") {
+		t.Fatalf("after the question was answered the account should start afresh: %q", ans)
+	}
+	// Very long accounts drop their oldest tasks and say so.
+	for i := 0; i < 20; i++ {
+		m.RecordEvent("task-start", "", "", fmt.Sprintf("request: task number %d", i), 0)
+		m.RecordEvent("task-end", "program", "program", fmt.Sprintf("completed: task number %d: done", i), 10)
+	}
+	ans = m.recentWorkAnswer(false)
+	if !strings.Contains(ans, "earlier task(s)") || !strings.Contains(ans, "task number 19") || strings.Contains(ans, "task number 0 —") {
+		t.Fatalf("a very long account should drop its oldest tasks and say so: %q", ans)
 	}
 }

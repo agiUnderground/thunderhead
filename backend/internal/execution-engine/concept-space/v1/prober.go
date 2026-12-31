@@ -205,6 +205,17 @@ type Observation struct {
 	readTotal     int
 	thumb         []byte
 
+	// Body areas of the browser windows on screen (cached: the page probes
+	// ask for them on every label of the frame).
+	pageAreasMu    sync.Mutex
+	pageAreasCache []Rect
+	pageAreasDone  bool
+	// forceLetterPage makes the letter reader read the browser page's own
+	// labels on this observation: a browser crash page ("Gah. Your tab just
+	// crashed.", "Restore This Tab") is read from its labels, not from the
+	// ordinary page text the page text prober reads.
+	forceLetterPage bool
+
 	// Layer/occlusion model (built lazily from X11 metadata + evidence).
 	layersMu        sync.Mutex
 	layers          *LayerModel

@@ -1,0 +1,207 @@
+{
+  "scenarios": [
+    {
+      "id": "wb-morning-browser-terminal-editor",
+      "title": "workday with the browser 1 (no cleanup): browser tabs, a terminal beside it, a note in the editor, summary, clock",
+      "setup": [
+        "rm -f /root/meeting.txt"
+      ],
+      "steps": [
+        "open a browser and go to example.com",
+        "open a new tab",
+        "go to kernel.org",
+        "close the previous tab",
+        "open a terminal",
+        "list the files in the terminal",
+        "open a text editor",
+        "type: meeting notes for the client call",
+        "save the file as /root/meeting.txt",
+        "what did you do?",
+        "close the text editor",
+        "what time is it?"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Example Domain"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "closed"
+        },
+        {
+          "after": 4,
+          "kind": "window",
+          "contains": "Kernel"
+        },
+        {
+          "after": 6,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 9,
+          "kind": "file_contains",
+          "path": "/root/meeting.txt",
+          "text": "meeting notes"
+        },
+        {
+          "after": 10,
+          "kind": "detail_contains",
+          "text": "browser"
+        },
+        {
+          "after": 11,
+          "kind": "window_count",
+          "class": "Mousepad",
+          "count": 0
+        },
+        {
+          "after": 12,
+          "kind": "detail_contains",
+          "text": ":"
+        }
+      ]
+    },
+    {
+      "id": "wb-search-download-verify",
+      "title": "workday with the browser 2 (accumulated): web search, first result, back, official site, download, verify in the terminal, file manager",
+      "setup": [
+        "rm -rf /root/Downloads/*"
+      ],
+      "steps": [
+        "open a new tab",
+        "search what is vim",
+        "open the first result",
+        "go back",
+        "search for vlc and open its official website",
+        "download it",
+        "list the files in the Downloads folder in the terminal",
+        "open the Downloads folder in the file manager",
+        "how many windows are open?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "DuckDuckGo"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "back"
+        },
+        {
+          "after": 5,
+          "kind": "window",
+          "contains": "VideoLAN"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "vlc"
+        },
+        {
+          "after": 7,
+          "kind": "detail_contains",
+          "text": "vlc"
+        },
+        {
+          "after": 8,
+          "kind": "window",
+          "contains": "Downloads"
+        },
+        {
+          "after": 9,
+          "kind": "detail_regex",
+          "pattern": "\\d+ window"
+        }
+      ]
+    },
+    {
+      "id": "wb-afternoon-calc-files-undo",
+      "title": "workday with the browser 3 (accumulated): calculator beside the browser, folder + undo, background colour, workspace round trip, editor note, close the others, summary",
+      "setup": [
+        "rm -rf /root/invoices /root/todo.txt"
+      ],
+      "steps": [
+        "open the calculator",
+        "calculate 23 times 17",
+        "what does the calculator show?",
+        "create a folder called invoices in the home folder",
+        "undo that",
+        "change the desktop background color to blue",
+        "switch to workspace 2",
+        "switch back to workspace 1",
+        "open a text editor and type: todo: call the client",
+        "save the file as /root/todo.txt",
+        "close all windows except the browser",
+        "what did you do?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "391"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "invoices"
+        },
+        {
+          "after": 5,
+          "kind": "absent",
+          "path": "/root/invoices"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "blue"
+        },
+        {
+          "after": 8,
+          "kind": "desktop",
+          "desktop": 0
+        },
+        {
+          "after": 10,
+          "kind": "file_contains",
+          "path": "/root/todo.txt",
+          "text": "todo"
+        },
+        {
+          "after": 11,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 0
+        },
+        {
+          "after": 11,
+          "kind": "window_count",
+          "class": "Mousepad",
+          "count": 0
+        },
+        {
+          "after": 11,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        },
+        {
+          "after": 11,
+          "kind": "window",
+          "contains": "Chromium"
+        },
+        {
+          "after": 12,
+          "kind": "detail_contains",
+          "text": "browser"
+        }
+      ]
+    }
+  ]
+}
