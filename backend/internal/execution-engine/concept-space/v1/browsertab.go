@@ -283,6 +283,170 @@ func (r *Runner) closeBrowserTab(ctx context.Context, res *Resolution) error {
 	return r.fail(ctx, "close browser tab did not succeed: "+why)
 }
 
+// closeBrowserTabs closes several tabs of the browser on screen ("close
+// previous three tabs"): how many tabs the strip has is read from the
+// pixels, then the tabs are closed one at a time and the strip is measured
+// again after each close — a tab that does not disappear is a failure, never
+// reported as closed. "previous" tabs are the ones before the active tab:
+// the leftmost remaining tab is chosen and closed, keeping the last one.
+func (r *Runner) closeBrowserTabs(ctx context.Context, res *Resolution, n int, previous bool) error {
+	if n < 1 {
+		n = 1
+	}
+	r.setPhase(PhaseObserve)
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		if ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+		return r.fail(ctx, "close browser tabs did not succeed: the screen could not be captured")
+	}
+	r.dismissSessionDialog(ctx)
+	wins := r.browserWindows(obs)
+	if len(wins) == 0 {
+		return r.fail(ctx, "close browser tabs did not succeed: no browser window is open to close tabs in")
+	}
+	best := wins[0]
+	bestTabs := r.browserTabRects(ctx, obs, best.rect())
+	for _, w := range wins[1:] {
+		tabs := r.browserTabRects(ctx, obs, w.rect())
+		if (w.Active && !best.Active) || (w.Active == best.Active && len(tabs) > len(bestTabs)) {
+			best, bestTabs = w, tabs
+		}
+	}
+	if len(bestTabs) == 0 {
+		// The strip could not be read: one tab can still be closed by Ctrl+W.
+		return r.closeBrowserTab(ctx, res)
+	}
+	w := best
+	tabsBefore := len(bestTabs)
+	want := n
+	if previous && want > tabsBefore-1 {
+		want = tabsBefore - 1 // the active tab is not one of the previous ones
+	}
+	if want > tabsBefore {
+		want = tabsBefore
+	}
+	if want < 1 {
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the browser has %d tab(s) on its strip and the active one is the first: no previous tab to close", epRequest(r), tabsBefore))
+	}
+	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("browser window %q has %d tab(s) on its strip; closing %d %s tab(s)", w.Title, tabsBefore, want, map[bool]string{true: "previous", false: "active"}[previous]))
+	r.subtask(2, fmt.Sprintf("Close %d tab(s) of %s (%d tab(s) on its strip)", want, w.Title, tabsBefore), true, nil)
+	closed := 0
+	why := ""
+	for i := 0; i < want; i++ {
+		cur := r.observe(ctx, true)
+		if cur == nil {
+			if ctx.Err() != nil {
+				return r.cancel(ctx)
+			}
+			why = "the screen could not be read while closing tabs"
+			break
+		}
+		var win *x11Window
+		for _, w2 := range x11WindowsOf(cur) {
+			if w2.ID == w.ID && !w2.Minimized {
+				c := w2
+				win = &c
+				break
+			}
+		}
+		if win == nil {
+			// The last tab took the window with it: the rest are gone too.
+			closed = want
+			break
+		}
+		tabsNow := r.browserTabRects(ctx, cur, win.rect())
+		if previous && len(tabsNow) <= 1 {
+			break // only the active tab is left
+		}
+		if previous && len(tabsNow) > 1 {
+			// The tab before the active one: click its label to show it, then
+			// close the tab shown (Ctrl+W never closes the last remaining one
+			// when a previous tab was asked for).
+			cx, cy := tabsNow[0].Center()
+			_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
+			sleepCtx(ctx, 60*time.Millisecond)
+			if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+				why = fmt.Sprintf("the tab at (%d,%d) could not be clicked: %v", cx, cy, err)
+				break
+			}
+			sleepCtx(ctx, 200*time.Millisecond)
+		} else {
+			r.focusBrowserWindow(ctx, *win, tabsNow)
+		}
+		titleBefore := win.Title
+		if err := r.deps.Actuator.TapKey(ctx, "w", []string{"ctrl"}); err != nil {
+			why = fmt.Sprintf("ctrl+w could not be sent: %v", err)
+			break
+		}
+		r.event("act", "browser.tab", "", fmt.Sprintf("sent ctrl+w to %s to close a tab (%d tab(s) before)", w.Title, len(tabsNow)))
+		// Confirm on the strip: fewer tabs, or the window gone, or the title
+		// naming another page (the active tab closed).
+		ok := false
+		deadline := time.Now().Add(3500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			sleepCtx(ctx, 220*time.Millisecond)
+			o2 := r.observe(ctx, true)
+			if o2 == nil {
+				break
+			}
+			var cw *x11Window
+			for _, w2 := range x11WindowsOf(o2) {
+				if w2.ID == w.ID && !w2.Minimized {
+					c := w2
+					cw = &c
+					break
+				}
+			}
+			if cw == nil {
+				ok = true
+				break
+			}
+			after := r.browserTabRects(ctx, o2, cw.rect())
+			if len(after) < len(tabsNow) || (cw.Title != "" && cw.Title != titleBefore) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			why = fmt.Sprintf("tab %d of %d did not close (the strip still shows %d tab(s))", i+1, want, len(tabsNow))
+			break
+		}
+		closed++
+	}
+	if ctx.Err() != nil {
+		return r.cancel(ctx)
+	}
+	if closed == 0 {
+		if why == "" {
+			why = "no tab closed"
+		}
+		r.event("missed", "browser.tab", "", why)
+		return r.fail(ctx, "close browser tabs did not succeed: "+why)
+	}
+	// The strip as it is now, for the report.
+	now := "the browser window closed with its last tab"
+	if o := r.observe(ctx, true); o != nil {
+		for _, w2 := range x11WindowsOf(o) {
+			if w2.ID == w.ID && !w2.Minimized {
+				if n := len(r.browserTabRects(ctx, o, w2.rect())); n > 0 {
+					now = fmt.Sprintf("the tab strip shows %d tab(s) now (%d before)", n, tabsBefore)
+				}
+				break
+			}
+		}
+	}
+	if closed < want {
+		msg := fmt.Sprintf("closed %d of %d tabs: %s; %s", closed, want, now, why)
+		r.event("missed", "browser.tab", "", msg)
+		return r.fail(ctx, "close browser tabs did not succeed: "+msg)
+	}
+	r.subtask(4, fmt.Sprintf("Closed %d browser tab(s): %s", closed, now), false, nil)
+	r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", fmt.Sprintf("%d tab(s) closed: %s", closed, now), 0)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: closed %d tab(s), %s", epRequest(r), closed, now))
+}
+
 // whatDidNotHappen phrases a failed tab close: nothing is claimed to have
 // closed when the tab strip still shows the tabs.
 func whatDidNotHappen(why string) string {

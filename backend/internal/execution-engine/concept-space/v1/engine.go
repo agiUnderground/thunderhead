@@ -87,6 +87,26 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// goals, preferences and constraints it states, what it refers to, and the
 	// appearance it describes (a soft prior for the visual probers).
 	frame := ParseSemantics(s.graph, request)
+	// A correction ("i mean go to /home/root", "I said open Downloads", "no,
+	// the left one") replaces the previous request: the rest of the message
+	// is what the user meant, done instead of the previous place or subject
+	// (never both: going to the old folder and then the new one would undo
+	// the correction). The correction is read with the same resolver, and
+	// when it names no action of its own ("the left one") it is the previous
+	// request done differently.
+	if task.PreviousMessage != "" && task.PreviousMessage != request {
+		if rest, ok := CorrectionRest(request); ok {
+			if ResolveLocalCtx(s.graph, rest, ResolveContext{}) != nil {
+				logf("correction %q read as %q (replaces the previous request %q)", request, rest, task.PreviousMessage)
+				request = rest
+				frame = ParseSemantics(s.graph, request)
+			} else if fixed, ok := CompleteCorrection(s.graph, rest, task.PreviousMessage); ok {
+				logf("correction %q read as %q (the previous request done differently)", request, fixed)
+				request = fixed
+				frame = ParseSemantics(s.graph, request)
+			}
+		}
+	}
 	// A follow-up ("close it", "maximize", "make it bigger", "again") names
 	// no subject: it is what the previous request was about.
 	// A question is never completed with the previous subject: it asks about
@@ -1238,6 +1258,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		// Closing a tab of a browser: the tab strip is read from the
 		// browser's pixels and the tab is really gone before reporting it.
 		if r.closingBrowserTab(res, actOn) {
+			if n, _ := res.Params["count"].(int); n > 1 {
+				previous, _ := res.Params["previous"].(bool)
+				return r.closeBrowserTabs(ctx, res, n, previous)
+			}
 			return r.closeBrowserTab(ctx, res)
 		}
 	case "act.switch-window":
@@ -2717,6 +2741,74 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 	return nil
 }
 
+// clearDesktopSelection clicks on an empty spot of the desktop so a just
+// dragged icon is no longer selected: its label returns to its normal
+// colours and reads as its name again.
+func (r *Runner) clearDesktopSelection(ctx context.Context) {
+	if r.deps.Actuator == nil {
+		return
+	}
+	obs := r.actionObservation()
+	if obs == nil {
+		obs = r.observe(ctx, false)
+	}
+	if obs == nil {
+		return
+	}
+	var busy []Rect
+	for _, w := range x11WindowsOf(obs) {
+		if w.app() && !w.Minimized && w.Width > 0 && w.Height > 0 {
+			busy = append(busy, w.rect().Pad(8))
+		}
+	}
+	for _, id := range []string{CIcon, "desktop.panel", "desktop.launcher"} {
+		for _, e := range obs.Evidence(id) {
+			busy = append(busy, e.Rect.Pad(24))
+		}
+	}
+	free := func(x, y int) bool {
+		for _, b := range busy {
+			if b.ContainsPoint(x, y) {
+				return false
+			}
+		}
+		return true
+	}
+	spot := image.Pt(-1, -1)
+	for _, c := range []image.Point{
+		{X: obs.W - 80, Y: obs.H - 80}, {X: obs.W / 2, Y: obs.H - 120},
+		{X: obs.W - 120, Y: obs.H / 2}, {X: obs.W / 4, Y: obs.H - 80},
+		{X: 80, Y: obs.H - 80}, {X: obs.W - 80, Y: 80},
+	} {
+		if free(c.X, c.Y) {
+			spot = c
+			break
+		}
+	}
+	if spot.X < 0 {
+		// A coarse grid across the screen: the first empty spot of the desktop.
+		for y := obs.H / 6; y < obs.H-40 && spot.X < 0; y += 48 {
+			for x := obs.W / 6; x < obs.W-40 && spot.X < 0; x += 48 {
+				if free(x, y) {
+					spot = image.Pt(x, y)
+				}
+			}
+		}
+	}
+	if spot.X < 0 {
+		r.event("act", "desktop", "", "no empty spot of the desktop was found to clear the icon's selection")
+		return
+	}
+	if err := r.deps.Actuator.MoveTo(ctx, spot.X, spot.Y); err != nil {
+		return
+	}
+	sleepCtx(ctx, 60*time.Millisecond)
+	if err := r.deps.Actuator.Click(ctx, spot.X, spot.Y); err == nil {
+		r.event("act", "desktop", "", fmt.Sprintf("clicked the empty desktop at (%d,%d) to clear the icon's selection highlight", spot.X, spot.Y))
+		sleepCtx(ctx, 120*time.Millisecond)
+	}
+}
+
 // selectionWhere is the screen region a request says the thing is in ("the
 // right terminal window"): only an action that picks among things has one.
 // For a window that is moved, centered, resized or tiled, the place named is
@@ -3589,6 +3681,13 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	// The expectation clock starts when the action is done: moving the mouse
 	// to the target can itself take a while.
 	actStart = time.Now()
+	// An icon dropped on the desktop stays selected: its label is drawn white
+	// on the selection colour and the letter reader can no longer read the
+	// name it was dragged by. A click on the empty desktop clears the
+	// selection, the way a person clicks elsewhere after moving an icon.
+	if plan.Primitive == "act.drag" && r.s.graph.IsA(inst.ConceptID, "desktop.icon") {
+		r.clearDesktopSelection(ctx)
+	}
 
 	exps := r.expectations(res, plan, inst)
 	if typedInTerminal {

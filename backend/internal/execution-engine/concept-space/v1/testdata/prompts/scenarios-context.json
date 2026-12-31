@@ -1,0 +1,107 @@
+{
+  "scenarios": [
+    {
+      "id": "ctx-followup-correction",
+      "title": "correction follow-up replaces the folder (i mean ...)",
+      "setup": [
+        "mkdir -p /root/ctxcorr && touch /root/ctxcorr/marker.txt"
+      ],
+      "steps": [
+        "open a file manager and go to /usr/local/bin",
+        "i mean go to /root/ctxcorr"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "ctxcorr"
+        }
+      ]
+    },
+    {
+      "id": "ctx-icon-drag-named",
+      "title": "drag a named desktop icon: File System after Home",
+      "setup": [],
+      "steps": [
+        "drag Home icon to the center of the screen",
+        "drag File System icon to the bottom left"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "Home icon"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "File System icon",
+          "not_text": "Home icon"
+        }
+      ]
+    },
+    {
+      "id": "ctx-half-screen",
+      "title": "make the window take half of the screen (side it is mostly on)",
+      "setup": [],
+      "steps": [
+        "open a terminal",
+        "make so the window takes exactly half of the screen"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "ctx-open-neovim",
+      "title": "open neovim is its own program, not vim, and no false already-so",
+      "setup": [],
+      "steps": [
+        "open a file manager",
+        "open neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        }
+      ]
+    },
+    {
+      "id": "ctx-open-gimp-canvas",
+      "title": "open gimp and create a new canvas, draw a rectangle",
+      "setup": [],
+      "steps": [
+        "open gimp",
+        "create a new canvas and draw a rectangle"
+      ],
+      "checks": []
+    },
+    {
+      "id": "ctx-open-vlc-search",
+      "title": "open vlc (not terminal/apt) and search what is vlc -> official site -> download",
+      "setup": [],
+      "steps": [
+        "open vlc",
+        "search what is vlc, go to its official website and download it"
+      ],
+      "checks": []
+    },
+    {
+      "id": "ctx-open-firefox",
+      "title": "open firefox (not installed): one install path, one terminal",
+      "setup": [],
+      "steps": [
+        "open firefox"
+      ],
+      "checks": []
+    }
+  ]
+}

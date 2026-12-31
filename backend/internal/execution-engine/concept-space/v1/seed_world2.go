@@ -62,6 +62,21 @@ func seedTheWorld2(g *Graph) {
 		{"desktop.fs-icon", "File System icon", "file system icon,filesystem icon,computer icon,root icon", "the desktop icon of the file system", "desktop.icon"},
 		{"desktop.drive-icon", "drive icon", "drive icon,disk icon,usb icon,volume icon,mounted drive icon", "the desktop icon of a mounted disk", "desktop.icon"},
 	})
+	// What each desktop icon's label says under it: the letters reader names
+	// the icon the label is written under ("Home", "File System", "Trash"), so
+	// "drag the File System icon" picks that icon and not whichever icon the
+	// prober listed first.
+	for id, label := range map[string]string{
+		"desktop.home-icon": "Home", "desktop.fs-icon": "File System",
+		"desktop.trash-icon": "Trash", "desktop.drive-icon": "Drive",
+	} {
+		if c, ok := g.Get(id); ok {
+			if c.Attributes == nil {
+				c.Attributes = map[string]any{}
+			}
+			c.Attributes["iconLabel"] = label
+		}
+	}
 
 	// ---- Settings pages --------------------------------------------------------------
 	pages := []thing{
