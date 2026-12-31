@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Letters are recognized the way everything else in the concept space is:
@@ -294,6 +295,64 @@ func (g *glyph) ink(x, y, thr int) bool {
 	return inkAt(g.px, x, y, g.bg, thr)
 }
 
+// glyphScratch is the reusable working memory of glyph.build and the letter
+// segmenter: their flood fills and DFS stacks are allocated millions of times
+// on a text-heavy screen (one heavy test allocated 5.5 GB there), so the
+// buffers live in a pool keyed by the flat pixel index instead of on the heap.
+type glyphScratch struct {
+	reached []bool
+	stack   []int
+	cells   []int
+	colA    []int
+	colB    []int
+
+	// segmentInk's buffers
+	edgeFrame   []bool
+	core        []bool
+	low         []bool
+	compID      []int32
+	owner       []int32
+	next        []int32
+	segStack    []int
+	comps       []inkComp
+	parent      []int
+	groupOfComp []int32
+	groupArea   []int
+	groupY      []int
+	keepGroup   []bool
+	boxes       []Rect
+	boxSet      []bool
+}
+
+func boolBuf(b []bool, n int) []bool {
+	if cap(b) < n {
+		return make([]bool, n)
+	}
+	b = b[:n]
+	clear(b)
+	return b
+}
+
+func intBuf(b []int, n int) []int {
+	if cap(b) < n {
+		return make([]int, n)
+	}
+	b = b[:n]
+	clear(b)
+	return b
+}
+
+func int32Buf(b []int32, n int) []int32 {
+	if cap(b) < n {
+		return make([]int32, n)
+	}
+	b = b[:n]
+	clear(b)
+	return b
+}
+
+var glyphScratchPool = sync.Pool{New: func() any { return new(glyphScratch) }}
+
 // build measures the forms of a glyph in its box.
 func (g *glyph) build(px *Pixels, bg rgb) {
 	W, H := g.Rect.W(), g.Rect.H()
@@ -307,49 +366,81 @@ func (g *glyph) build(px *Pixels, bg rgb) {
 	// Enclosed background: flood the background from the border of the box
 	// grown by one pixel; background not reached is a closed loop.
 	fw, fh := W+2, H+2
-	isbg := func(x, y int) bool {
+	sc := glyphScratchPool.Get().(*glyphScratch)
+	n := fw * fh
+	reached := sc.reached
+	if cap(reached) < n {
+		reached = make([]bool, n)
+	} else {
+		reached = reached[:n]
+		clear(reached)
+	}
+	isbg := func(i int) bool {
+		x, y := i%fw, i/fw
 		if x <= 0 || y <= 0 || x >= fw-1 || y >= fh-1 {
 			return true
 		}
 		return !g.bmp[(y-1)*W+(x-1)]
 	}
-	reached := make([]bool, fw*fh)
-	var stack [][2]int
-	for x := 0; x < fw; x++ {
-		stack = append(stack, [2]int{x, 0}, [2]int{x, fh - 1})
+	stack := sc.stack[:0]
+	push := func(i int) {
+		if !reached[i] && isbg(i) {
+			reached[i] = true
+			stack = append(stack, i)
+		}
 	}
-	for y := 0; y < fh; y++ {
-		stack = append(stack, [2]int{0, y}, [2]int{fw - 1, y})
+	for x := 0; x < fw; x++ {
+		push(x)
+		push((fh-1)*fw + x)
+	}
+	for y := 1; y < fh-1; y++ {
+		push(y * fw)
+		push(y*fw + fw - 1)
 	}
 	for len(stack) > 0 {
 		c := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if c[0] < 0 || c[1] < 0 || c[0] >= fw || c[1] >= fh || reached[c[1]*fw+c[0]] || !isbg(c[0], c[1]) {
-			continue
+		cx, cy := c%fw, c/fw
+		if cx > 0 {
+			push(c - 1)
 		}
-		reached[c[1]*fw+c[0]] = true
-		stack = append(stack, [2]int{c[0] + 1, c[1]}, [2]int{c[0] - 1, c[1]}, [2]int{c[0], c[1] + 1}, [2]int{c[0], c[1] - 1})
+		if cx < fw-1 {
+			push(c + 1)
+		}
+		if cy > 0 {
+			push(c - fw)
+		}
+		if cy < fh-1 {
+			push(c + fw)
+		}
 	}
+	cells := sc.cells[:0]
 	for y := 1; y < fh-1; y++ {
 		for x := 1; x < fw-1; x++ {
-			if reached[y*fw+x] || !isbg(x, y) {
+			i := y*fw + x
+			if reached[i] || !isbg(i) {
 				continue
 			}
 			// An enclosed component of the background.
-			var cells [][2]int
-			stack = [][2]int{{x, y}}
-			reached[y*fw+x] = true
+			cells = cells[:0]
+			stack = append(stack[:0], i)
+			reached[i] = true
 			for len(stack) > 0 {
 				c := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				cells = append(cells, c)
-				for _, d := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-					nx, ny := c[0]+d[0], c[1]+d[1]
-					if nx <= 0 || ny <= 0 || nx >= fw-1 || ny >= fh-1 || reached[ny*fw+nx] || !isbg(nx, ny) {
-						continue
-					}
-					reached[ny*fw+nx] = true
-					stack = append(stack, [2]int{nx, ny})
+				cx, cy := c%fw, c/fw
+				if cx > 1 {
+					push(c - 1)
+				}
+				if cx < fw-2 {
+					push(c + 1)
+				}
+				if cy > 1 {
+					push(c - fw)
+				}
+				if cy < fh-2 {
+					push(c + fw)
 				}
 			}
 			if len(cells) < 2 {
@@ -357,14 +448,19 @@ func (g *glyph) build(px *Pixels, bg rgb) {
 			}
 			h := hole{area: float64(len(cells))}
 			for _, c := range cells {
-				h.cx += (float64(c[0]-1) + 0.5) / float64(W)
-				h.cy += (float64(g.Rect.Y0+c[1]-1-g.m.XTop) + 0.5) / float64(g.m.XH)
+				cx, cy := c%fw, c/fw
+				h.cx += (float64(cx-1) + 0.5) / float64(W)
+				h.cy += (float64(g.Rect.Y0+cy-1-g.m.XTop) + 0.5) / float64(g.m.XH)
 			}
 			h.cx /= float64(len(cells))
 			h.cy /= float64(len(cells))
 			g.holes = append(g.holes, h)
 		}
 	}
+	sc.reached = reached[:0]
+	sc.stack = stack[:0]
+	sc.cells = cells[:0]
+	glyphScratchPool.Put(sc)
 	g.px, g.bg = px, bg
 }
 
@@ -714,11 +810,14 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
+	sc := glyphScratchPool.Get().(*glyphScratch)
+	defer func() { glyphScratchPool.Put(sc) }()
+	n := w * h
 	// Frame columns at the extreme sides of a wide line are not glyphs. A
 	// frame line runs the whole band height; a letter stem that happens to
 	// stand at the line's edge (the F of "File") stops at the baseline and
 	// leaves the band's end rows empty.
-	edgeFrame := make([]bool, w)
+	edgeFrame := boolBuf(sc.edgeFrame, w)
 	if w > max(24, h*2) {
 		for x := 0; x < w; x++ {
 			if x > 4 && x < w-5 {
@@ -733,8 +832,8 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 			edgeFrame[x] = n*100 >= h*92 && li.ink(box.X0+x, box.Y0, m.segThr) && li.ink(box.X0+x, box.Y1-1, m.segThr)
 		}
 	}
-	core := make([]bool, w*h)
-	low := make([]bool, w*h)
+	core := boolBuf(sc.core, n)
+	low := boolBuf(sc.low, n)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			if edgeFrame[x] {
@@ -745,9 +844,9 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 		}
 	}
 	// Connected core components (8-connected).
-	compID := make([]int32, w*h) // 1..N
-	var comps []inkComp
-	stack := make([]int, 0, 64)
+	compID := int32Buf(sc.compID, n) // 1..N
+	comps := sc.comps[:0]
+	stack := sc.segStack[:0]
 	for i := 0; i < len(core); i++ {
 		if !core[i] || compID[i] != 0 {
 			continue
@@ -811,10 +910,11 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 		comps = append(comps, inkComp{box: Rect{X0: box.X0 + b.X0, Y0: box.Y0 + b.Y0, X1: box.X0 + b.X1, Y1: box.Y0 + b.Y1}, area: area, topW: topW, midW: midW})
 	}
 	if len(comps) == 0 {
+		sc.edgeFrame, sc.core, sc.low, sc.compID, sc.segStack, sc.comps = edgeFrame[:0], core[:0], low[:0], compID[:0], stack[:0], comps[:0]
 		return nil
 	}
 	// Union components that are pieces of one glyph.
-	parent := make([]int, len(comps))
+	parent := intBuf(sc.parent, len(comps))
 	for i := range parent {
 		parent[i] = i
 	}
@@ -840,9 +940,9 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 		}
 	}
 	// Assign each core component a compact group id.
-	groupOfComp := make([]int32, len(comps))
+	groupOfComp := int32Buf(sc.groupOfComp, len(comps))
 	byRoot := map[int]int32{}
-	var groupArea []int
+	groupArea := sc.groupArea[:0]
 	for i := range comps {
 		r := find(i)
 		gid, ok := byRoot[r]
@@ -859,7 +959,7 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 	// single pixel on the baseline or above the x-height is a mark — a
 	// period at 12 px is one strong pixel and its anti-aliased neighbours —
 	// and is kept; its halo grows it into the full dot.
-	groupY := make([]int, len(groupArea))
+	groupY := intBuf(sc.groupY, len(groupArea))
 	for i := range groupY {
 		groupY[i] = -1
 	}
@@ -869,7 +969,7 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 			groupY[gid] = comps[i].box.Y1 - 1
 		}
 	}
-	keepGroup := make([]bool, len(groupArea)+1)
+	keepGroup := boolBuf(sc.keepGroup, len(groupArea)+1)
 	for gid := 1; gid <= len(groupArea); gid++ {
 		keepGroup[gid] = groupArea[gid-1] >= 2
 		if groupArea[gid-1] == 1 && (groupY[gid-1] <= m.XTop || groupY[gid-1] >= m.Base-1) {
@@ -881,7 +981,7 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 	}
 	// Owner map in the box's coordinate frame: core pixels first, then grow
 	// into low-threshold anti-aliased pixels reachable from exactly one group.
-	owner := make([]int32, w*h)
+	owner := int32Buf(sc.owner, n)
 	for i, id := range compID {
 		if id != 0 {
 			gid := groupOfComp[id-1]
@@ -890,8 +990,9 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 			}
 		}
 	}
+	next := sc.next
 	for pass := 0; pass < 2; pass++ {
-		next := append([]int32(nil), owner...)
+		next = int32BufCopy(next, owner)
 		for y := 0; y < h; y++ {
 			for x := 0; x < w; x++ {
 				i := y*w + x
@@ -922,43 +1023,54 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 				}
 			}
 		}
-		owner = next
+		owner, next = next, owner
 	}
 	// Final boxes from every pixel owned by a group.
-	boxes := make(map[int32]Rect, len(groupArea))
+	boxes := sc.boxes
+	if cap(boxes) < len(groupArea) {
+		boxes = make([]Rect, len(groupArea))
+	} else {
+		boxes = boxes[:len(groupArea)]
+		clear(boxes)
+	}
+	boxSet := boolBuf(sc.boxSet, len(groupArea))
 	for i, gid := range owner {
 		if gid == 0 {
 			continue
 		}
+		gi := gid - 1
 		x, y := i%w, i/w
-		b := boxes[gid]
-		if b.Empty() && b.X0 == 0 && b.X1 == 0 {
+		b := boxes[gi]
+		if !boxSet[gi] {
 			b = Rect{X0: x, Y0: y, X1: x + 1, Y1: y + 1}
+			boxSet[gi] = true
 		} else {
 			b.X0, b.Y0 = min(b.X0, x), min(b.Y0, y)
 			b.X1, b.Y1 = max(b.X1, x+1), max(b.Y1, y+1)
 		}
-		boxes[gid] = b
+		boxes[gi] = b
 	}
 	// Build each group's ownership mask inside its own final box.
-	segByGID := make(map[int32]glyphSeg, len(boxes))
-	for gid, b := range boxes {
-		mask := make([]bool, b.W()*b.H())
+	out := make([]glyphSeg, 0, len(groupArea))
+	for gi, ok := range boxSet {
+		if !ok {
+			continue
+		}
+		b := boxes[gi]
+		gid := int32(gi + 1)
+		bw := b.W()
+		mask := make([]bool, bw*b.H())
 		for i, ownerID := range owner {
 			if ownerID != gid {
 				continue
 			}
 			x, y := i%w, i/w
-			mask[(y-b.Y0)*b.W()+(x-b.X0)] = true
+			mask[(y-b.Y0)*bw+(x-b.X0)] = true
 		}
-		segByGID[gid] = glyphSeg{
+		out = append(out, glyphSeg{
 			rect: Rect{X0: box.X0 + b.X0, Y0: box.Y0 + b.Y0, X1: box.X0 + b.X1, Y1: box.Y0 + b.Y1},
 			mask: mask,
-		}
-	}
-	out := make([]glyphSeg, 0, len(segByGID))
-	for _, s := range segByGID {
-		out = append(out, s)
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].rect.X0 != out[j].rect.X0 {
@@ -966,7 +1078,23 @@ func segmentInk(li *lineInk, box Rect, m lineMetrics) []glyphSeg {
 		}
 		return out[i].rect.Y0 < out[j].rect.Y0
 	})
+	sc.edgeFrame, sc.core, sc.low, sc.compID, sc.segStack, sc.comps = edgeFrame[:0], core[:0], low[:0], compID[:0], stack[:0], comps[:0]
+	sc.parent, sc.groupOfComp, sc.groupArea = parent[:0], groupOfComp[:0], groupArea[:0]
+	sc.groupY, sc.keepGroup, sc.boxes, sc.boxSet = groupY[:0], keepGroup[:0], boxes[:0], boxSet[:0]
+	sc.owner, sc.next = owner[:0], next[:0]
 	return out
+}
+
+// int32BufCopy returns a cleared copy of src in a buffer the pool can reuse.
+func int32BufCopy(b, src []int32) []int32 {
+	if cap(b) < len(src) {
+		b = make([]int32, len(src))
+	} else {
+		b = b[:len(src)]
+		clear(b)
+	}
+	copy(b, src)
+	return b
 }
 
 // sameGlyphComponents reports whether two ink components are parts of one
@@ -1088,8 +1216,13 @@ func (g *glyph) classify(px *Pixels, li *lineInk, bg rgb) {
 	W := g.Rect.W()
 	rawX0, rawY0 := g.Rect.X0, g.Rect.Y0
 	// Column extents: where each column's ink starts and ends.
-	colTop := make([]int, W)
-	colBot := make([]int, W)
+	sc := glyphScratchPool.Get().(*glyphScratch)
+	colTop := intBuf(sc.colA, W)
+	colBot := intBuf(sc.colB, W)
+	defer func() {
+		sc.colA, sc.colB = colTop[:0], colBot[:0]
+		glyphScratchPool.Put(sc)
+	}()
 	for x := 0; x < W; x++ {
 		colTop[x], colBot[x] = -1, -1
 		for y := g.Rect.Y0; y < g.Rect.Y1; y++ {
