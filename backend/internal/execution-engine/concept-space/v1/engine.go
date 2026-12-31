@@ -1060,6 +1060,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	// unpacked folder", "there") is bound to what the earlier steps made.
 	r.bindArtifactContext(res)
 	ep.Target = res
+	r.s.SetLookTarget(res.ConceptID)
 	goal := fmt.Sprintf("%s %s", res.ActionName, res.ConceptName)
 	if res.ConceptID == "display" {
 		goal = res.ActionName
@@ -2607,10 +2608,7 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			if lm == nil || inst == nil {
 				return 1
 			}
-			l := lm.FindWindow(x11WindowIDOf(inst))
-			if l == nil {
-				l = lm.OwnerForConcept(inst.Rect, inst.ConceptID)
-			}
+			l := lm.OwnerOfInstance(inst)
 			if l == nil {
 				return 1
 			}
@@ -3020,10 +3018,7 @@ func (r *Runner) occludedNotGone(obs *Observation, inst *Instance, conceptID str
 	if lm == nil {
 		return false
 	}
-	l := lm.FindWindow(x11WindowIDOf(inst))
-	if l == nil {
-		l = lm.OwnerForConcept(inst.Rect, conceptID)
-	}
+	l := lm.OwnerOfInstance(inst)
 	if l == nil || !layerConceptMatches(conceptID, l.Kind) {
 		return false
 	}
@@ -3046,21 +3041,17 @@ func (r *Runner) visibleTargetPoint(obs *Observation, inst, sub, acted *Instance
 	if lm == nil {
 		return image.Pt(cx, cy), "", true
 	}
-	// The window the instance is (by the window manager's id) owns the
-	// rectangle: several maximized windows share one rectangle, and the
-	// rectangle alone would name the bottom one for all of them.
-	var owner *Layer
-	if wid := x11WindowIDOf(inst); wid != 0 {
-		owner = lm.FindWindow(wid)
-	}
-	if owner == nil {
-		owner = lm.OwnerForConcept(inst.Rect, inst.ConceptID)
-	}
+	// The layer the instance belongs to owns the rectangle: the window the
+	// evidence was read from (its layer annotation) or the window manager's
+	// id. The rectangle alone is ambiguous when several windows are stacked:
+	// the browser's address bar lies in the browser window even when other
+	// windows lie under it.
+	owner := lm.OwnerOfInstance(inst)
 	if sub != nil && sub == r.rep {
-		owner = lm.OwnerForConcept(sub.Rect, sub.ConceptID)
+		owner = lm.OwnerOfInstance(sub)
 	}
 	if owner == nil && acted != nil {
-		owner = lm.OwnerForConcept(acted.Rect, acted.ConceptID)
+		owner = lm.OwnerOfInstance(acted)
 	}
 	if pt, ok := lm.ClickPointFor(targetRect, owner, image.Pt(cx, cy), true); ok {
 		return pt, "", true
@@ -3350,6 +3341,7 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			// The request opened a terminal for this (or names one): the command
 			// is typed there, where the user sees it run — not on the host in
 			// the back. Confirmation is the terminal's output changing.
+			cmd = rootBrowserFlags(cmd)
 			term := r.terminalForCommand(ctx).rect()
 			tx, ty := term.X0+term.W()/2, term.Y1-max(24, term.H()/10)
 			r.event("act", "desktop.terminal", "x11.windows", fmt.Sprintf("command typed in the terminal at (%d,%d): %s", tx, ty, cmd))
@@ -3364,6 +3356,9 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			}
 			typedInTerminal = true
 		} else if host, _ := params["host"].(bool); host {
+			// A browser started as root needs --no-sandbox (it exits at once
+			// otherwise): the same flags the open-by-command way adds.
+			cmd = rootBrowserFlags(cmd)
 			if params["verify"] == "exit" {
 				actErr = r.deps.Actuator.RunSync(ctx, cmd)
 			} else {
@@ -4157,6 +4152,7 @@ func planExpectGroup(plan Plan) string {
 // decides how much confirmation is enough.
 func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*ExpectationState, inst *Instance, actStart time.Time) bool {
 	poll := r.deps.PollBase
+	var prevFrame *Observation // the frame of the previous look (a page still loading changes)
 	for {
 		meetAlternatives(exps)
 		pending := pendingExpectations(exps)
@@ -4219,6 +4215,8 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 			return false
 		}
 		obs.Hint = hint
+		prevLook := prevFrame
+		prevFrame = obs
 		// Something the plan did not open may have appeared while waiting: an
 		// error dialog, a confirmation prompt, a notification. It is recognized
 		// as such, recorded, dismissed with Escape (never its own buttons), and
@@ -4459,22 +4457,53 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				}
 				if e.Relation == "site-shown" {
 					// The site the request named is what the browser's address
-					// bar shows now: its text is the site's address.
+					// bar shows now: its text is the site's address. The page
+					// itself must have loaded, not only the address typed: the
+					// page area differs from the frame before the action (a
+					// loaded page, not the old one) and it stopped changing
+					// since the previous look (nothing is left to load: the
+					// loading indicator is gone).
 					if e.Want != "" {
 						_ = r.s.ensureEvidence(ctx, obs, "web.site", 0)
-						shown := ""
+						shown, shownRect := "", Rect{}
 						for _, ev2 := range obs.Evidence("web.site") {
 							if v := ev2.DetailString("site"); v != "" && siteShownMatches(v, e.Want) {
-								shown = v
+								shown, shownRect = v, ev2.Rect
 								break
 							}
 						}
 						if shown != "" {
-							e.Status = "met"
-							e.ActualMs = time.Since(actStart).Milliseconds()
-							e.Posterior = 0.9
-							r.event("met", e.ConceptID, "", fmt.Sprintf("the address bar shows %q: the site is open", shown), e.MinMs, e.MaxMs, e.ActualMs)
-							r.subtask(4, fmt.Sprintf("The browser shows %s (the address bar reads %q)", e.Want, shown), false, nil)
+							page := browserPageArea(obs, shownRect)
+							ref := r.actRef
+							if ref == nil {
+								ref = r.recogRef
+							}
+							// The page is loaded when it changed since before the
+							// action — or when the browser already showed this
+							// site before the action (the site was open already;
+							// nothing had to load).
+							already := false
+							if r.recogRef != nil {
+								for _, ev0 := range r.recogRef.Evidence("web.site") {
+									if siteShownMatches(ev0.DetailString("site"), e.Want) {
+										already = true
+										break
+									}
+								}
+							}
+							loaded := already || (ref != nil && pageLoadedSince(obs, ref, page))
+							settled := prevLook == nil || pageSettled(obs, prevLook, page)
+							if loaded && settled {
+								e.Status = "met"
+								e.ActualMs = time.Since(actStart).Milliseconds()
+								e.Posterior = 0.9
+								r.event("met", e.ConceptID, "", fmt.Sprintf("the address bar shows %q and the page has loaded: the site is open", shown), e.MinMs, e.MaxMs, e.ActualMs)
+								r.subtask(4, fmt.Sprintf("The browser shows %s (the address bar reads %q)", e.Want, shown), false, nil)
+							} else if !loaded {
+								r.event("explore", e.ConceptID, "", fmt.Sprintf("the address bar reads %q but the page has not changed yet: still loading", shown), e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
+							} else {
+								r.event("explore", e.ConceptID, "", fmt.Sprintf("the address bar reads %q and the page is still changing: still loading", shown), e.MinMs, e.MaxMs, time.Since(actStart).Milliseconds())
+							}
 						}
 					}
 					continue
@@ -5583,6 +5612,7 @@ func (r *Runner) finish(status, msg string) error {
 	// only lived for this task.
 	r.recordTaskMemory()
 	r.s.SetVisualHints(nil)
+	r.s.SetLookTarget("")
 	r.s.Memory().RecordEvent("task-end", target, targetName, fmt.Sprintf("%s: %s", status, msg), time.Since(r.ep.StartedAt).Milliseconds())
 	// A file-system step remembers what it changed on disk and which windows
 	// were opened, before the episode is written down: undo reads them.

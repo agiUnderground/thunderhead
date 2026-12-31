@@ -814,11 +814,41 @@ func seedBrowserAndWeb(g *Graph) {
 	e("web.page.footer", "web.footer", RelIsA, 0.95, nil)
 	addc("web.page.link", "page link", "a link on a web page: a piece of text or image that opens another URL", KindDesktop, aliases("web link", "page hyperlink", "hyperlink on a page"))
 	e("web.page.link", "desktop.link", RelIsA, 0.9, nil)
+	e("web.page.link", "web.page.element", RelIsA, 0.9, nil)
 	e("web.page.link", "web.url", RelRequires, 0.95, map[string]any{"optional": true})
 	e("web.page.link", "act.click", RelAffords, 0.95, nil)
 	e("web.page.link", "web.page", RelExpect, 0.8, map[string]any{"after": []string{"act.click"}, "minMs": 150, "maxMs": 12000, "spatial": "content-changed"})
+	// The elements a page is made of: a link, a button, a text block, a field
+	// (an input), an image. Naming them lets a request about "the button" or
+	// "the text" on a page be about the page's own element — found where it
+	// is on the page and clicked there — not the desktop's.
+	addc("web.page.element", "page element", "a part of a web page that is shown and can be acted on: a link, a button, a text block, a field, an image", KindDesktop,
+		aliases("page element", "element of the page", "element on the page", "element of a page"))
+	e("web.page.element", "information", RelIsA, 0.85, nil)
+	e("web.page", "web.page.element", RelHasPart, 0.9, map[string]any{"optional": true, "count": -1})
+	e("web.page.element", "act.click", RelAffords, 0.9, nil)
+	e("web.page.element", "web.page", RelExpect, 0.7, map[string]any{"after": []string{"act.click"}, "minMs": 150, "maxMs": 12000, "spatial": "content-changed"})
+	addc("web.page.button", "page button", "a button on a web page: a filled rectangle with a label that does something when clicked", KindDesktop,
+		aliases("page button", "button on the page", "button on a page", "web page button", "site button"))
+	e("web.page.button", "web.page.element", RelIsA, 0.95, nil)
+	e("web.page.button", "desktop.button", RelIsA, 0.9, nil)
+	e("web.page.button", "web.page.link", RelIsA, 0.55, nil)
+	e("web.page.button", "act.click", RelAffords, 0.98, nil)
+	e("web.page.button", "web.page", RelExpect, 0.8, map[string]any{"after": []string{"act.click"}, "minMs": 150, "maxMs": 12000, "spatial": "content-changed"})
+	addc("web.page.input", "page field", "a field on a web page: a box where text is typed (an input)", KindDesktop,
+		aliases("page field", "input field on the page", "web page field", "field on the page", "field on a page", "page input", "input on the page"))
+	e("web.page.input", "web.page.element", RelIsA, 0.95, nil)
+	e("web.page.input", "desktop.text-field", RelIsA, 0.9, nil)
+	e("web.page.input", "act.click", RelAffords, 0.95, nil)
+	e("web.page.input", "act.type", RelAffords, 0.95, nil)
+	addc("web.page.text-block", "page text block", "a block or row of text on a web page: a heading, a paragraph, a line", KindDesktop,
+		aliases("text block on a page", "text block on the page", "text row of the page", "page text block", "text block of the page", "text on the page"))
+	e("web.page.text-block", "web.page.element", RelIsA, 0.9, nil)
+	e("web.page.text-block", "web.page.text", RelIsA, 0.9, nil)
+	e("web.page.text-block", "act.click", RelAffords, 0.7, nil)
 	addc("web.page.image", "page image", "a picture on a web page", KindDesktop, aliases("web image", "image on a page"))
 	e("web.page.image", CIcon, RelIsA, 0.85, nil)
+	e("web.page.image", "web.page.element", RelIsA, 0.9, nil)
 	addc("web.page.text", "page text", "the written content of a web page", KindDesktop, aliases("web page text", "text of a page"))
 	e("web.page.text", "desktop.text-area", RelIsA, 0.9, nil)
 	addc("web.page.form", "page form", "a form on a web page: fields to fill and a submit button", KindDesktop, aliases("web page form", "form on a page"))
@@ -1230,9 +1260,11 @@ func seedBrowserAndWeb(g *Graph) {
 			c.Probers = append(c.Probers, "pixel.browser")
 		}
 	}
-	// The links on a page are read from its text lines.
-	if c, ok := g.Get("web.page.link"); ok && !containsString(c.Probers, "pixel.page-text") {
-		c.Probers = append(c.Probers, "pixel.page-text")
+	// The links, buttons and text rows of a page are read from its text lines.
+	for _, id := range []string{"web.page.link", "web.page.button", "web.page.text-block"} {
+		if c, ok := g.Get(id); ok && !containsString(c.Probers, "pixel.page-text") {
+			c.Probers = append(c.Probers, "pixel.page-text")
+		}
 	}
 
 	// Opening a site in the browser that is open is done the way a person

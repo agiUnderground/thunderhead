@@ -238,3 +238,66 @@ func ShowMessage(ctx context.Context, text string, seconds int, x, y int) error 
 }
 
 var _ = xgb.Get32
+
+// ShowBox draws a highlight box around a rectangle of the screen for the
+// given seconds: four thin override-redirect windows (its top, bottom, left
+// and right edges) over everything, never taking the focus, taken down by
+// themselves. It is how the engine shows where it sees a thing.
+func ShowBox(ctx context.Context, r Rect, seconds int) error {
+	if seconds < 3 {
+		seconds = 3
+	}
+	conn, err := xconn.Shared(*config.Display)
+	if err != nil {
+		return err
+	}
+	setup := xproto.Setup(conn)
+	screen := setup.DefaultScreen(conn)
+	r = r.Clamp(int(screen.WidthInPixels), int(screen.HeightInPixels))
+	if r.Empty() {
+		return nil
+	}
+	const thick = 4
+	edges := []Rect{
+		{r.X0, r.Y0, r.X1, r.Y0 + thick},
+		{r.X0, r.Y1 - thick, r.X1, r.Y1},
+		{r.X0, r.Y0, r.X0 + thick, r.Y1},
+		{r.X1 - thick, r.Y0, r.X1, r.Y1},
+	}
+	mask := uint32(xproto.CwBackPixel | xproto.CwOverrideRedirect)
+	const colour = 0x002020ff // BGRX: a bright red
+	var wins []xproto.Window
+	for _, e := range edges {
+		if e.W() <= 0 || e.H() <= 0 {
+			continue
+		}
+		win, err := xproto.NewWindowId(conn)
+		if err != nil {
+			continue
+		}
+		values := []uint32{colour, 1}
+		if err := xproto.CreateWindowChecked(conn, screen.RootDepth, win, screen.Root, int16(e.X0), int16(e.Y0), uint16(e.W()), uint16(e.H()), 0,
+			xproto.WindowClassCopyFromParent, screen.RootVisual, mask, values).Check(); err != nil {
+			continue
+		}
+		name := []byte("thunderhead-box")
+		_ = xproto.ChangeProperty(conn, xproto.PropModeReplace, win, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(name)), name)
+		if err := xproto.MapWindowChecked(conn, win).Check(); err != nil {
+			continue
+		}
+		wins = append(wins, win)
+	}
+	if len(wins) == 0 {
+		return nil
+	}
+	xproto.SetInputFocus(conn, xproto.InputFocusPointerRoot, screen.Root, xproto.TimeCurrentTime) // the box never takes the focus
+	go func() {
+		time.Sleep(time.Duration(seconds) * time.Second)
+		for _, w := range wins {
+			_ = xproto.UnmapWindowChecked(conn, w).Check()
+			_ = xproto.DestroyWindowChecked(conn, w).Check()
+		}
+	}()
+	_ = ctx
+	return nil
+}

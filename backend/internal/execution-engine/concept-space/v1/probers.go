@@ -51,6 +51,7 @@ func registerProbers(s *Space) {
 	r.Register(&layerProber{})
 	r.Register(&browserChromeProber{})
 	r.Register(&pageTextProber{})
+	r.Register(&lookProber{})
 }
 
 // lettersProber reads the text of every label from its pixels (geometric
