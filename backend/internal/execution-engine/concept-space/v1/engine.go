@@ -749,7 +749,14 @@ func (HostActuator) RightClick(ctx context.Context, x, y int) error {
 	if !mouseTo(x, y) {
 		return fmt.Errorf("right-click at (%d,%d) not sent: the mouse could not be moved there", x, y)
 	}
-	return robotgo.Click("right")
+	// The press and the release go out back to back (no pause between them):
+	// Chromium's tab strip opens its context menu on a right click that is
+	// not held — a press held for 10ms or more opens no menu at all
+	// (measured: 0ms opens it, 10/20/40/60ms do not).
+	if err := robotgo.Toggle("right", "down"); err != nil {
+		return robotgo.Click("right")
+	}
+	return robotgo.Toggle("right", "up")
 }
 
 // MoveTo moves the cursor.

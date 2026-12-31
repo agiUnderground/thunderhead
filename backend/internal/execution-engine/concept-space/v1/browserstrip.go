@@ -449,6 +449,41 @@ func labelAt(labels []string, i int) string {
 	return labels[i]
 }
 
+// tabCloseMark finds the close "x" of a tab on the strip: the small mark read
+// as x/× right of the tab's label (within a tab's width of it, before the
+// next tab's label). ok is false when the strip shows none there (a narrow
+// tab hides its close mark until the pointer rests on it).
+func tabCloseMark(obs *Observation, st *browserStrip, idx int) (Rect, bool) {
+	if st == nil || idx < 0 || idx >= len(st.tabs) {
+		return Rect{}, false
+	}
+	label := st.tabs[idx]
+	limit := label.X1 + 150
+	if idx+1 < len(st.tabs) {
+		limit = min(limit, st.tabs[idx+1].X0)
+	}
+	_, cy := label.Center()
+	best, bestX := Rect{}, -1
+	for _, l := range obs.Evidence("desktop.label") {
+		r := l.Rect
+		if r.W() > 14 || r.H() > 14 || r.X0 <= label.X1-2 || r.X0 >= limit {
+			continue
+		}
+		if _, my := r.Center(); abs64(my-cy) > 8 {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(l.DetailString("text"))) {
+		case "x", "×", "x)", "(x", "✕", "*":
+		default:
+			continue
+		}
+		if bestX < 0 || r.X0 < bestX {
+			best, bestX = r, r.X0
+		}
+	}
+	return best, bestX >= 0
+}
+
 // closeShownTab sends Ctrl+W to the browser window and confirms it on the
 // strip: one tab fewer (or the window gone with its last tab, or the title
 // naming another page). Returns the strip's count now.
@@ -532,6 +567,26 @@ func (r *Runner) closeNamedBrowserTab(ctx context.Context, res *Resolution) erro
 	if bySite {
 		idx, name = idx2, sel
 	} else if st.active != idx {
+		// The tab's own close mark ends it without showing it first: a click
+		// on the "x" at the tab's right end. The strip shows one tab less
+		// and the tab shown stays as it was.
+		if mark, ok := tabCloseMark(obs, st, idx); ok && r.deps.Actuator != nil {
+			mx, my := mark.Center()
+			r.event("act", "browser.tab", "browser.tab-close", fmt.Sprintf("clicking the close mark of the tab %q at (%d,%d)", name, mx, my))
+			_ = r.deps.Actuator.MoveTo(ctx, mx, my)
+			sleepCtx(ctx, 80*time.Millisecond)
+			if err := r.deps.Actuator.Click(ctx, mx, my); err == nil {
+				sleepCtx(ctx, 200*time.Millisecond)
+				after, ok, why := r.closeConfirm(ctx, st.w, before, st.w.Title)
+				if ok {
+					msg := fmt.Sprintf("closed the tab %q by its close mark: %s", name, stripNow(after, before))
+					r.event("met", "browser.tab", "pixel.browser", msg, 150, 3500, 0)
+					r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", msg, 0)
+					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s", epRequest(r), msg))
+				}
+				r.event("explore", "browser.tab", "", "the close mark did not close the tab ("+why+"): the tab is shown and closed with ctrl+w")
+			}
+		}
 		if _, ok := r.showTab(ctx, st, idx, obs); !ok {
 			return r.fail(ctx, fmt.Sprintf("close browser tab did not succeed: the tab %q could not be shown (the click on its label did not switch to it)", name))
 		}
@@ -907,8 +962,10 @@ func (r *Runner) rightClickBrowserTab(ctx context.Context, res *Resolution) erro
 	actStart := time.Now()
 	// The window manager lists a menu as soon as it maps (a cheap look); the
 	// pixels are read only when the list shows none (a menu the manager does
-	// not name).
+	// not name). A right click that opens nothing is sent once more (the
+	// pointer may have arrived on the tab in the same instant).
 	deadline := time.Now().Add(scaledWait(4000))
+	retried := false
 	for time.Now().Before(deadline) {
 		sleepCtx(ctx, 150*time.Millisecond)
 		o2 := r.observe(ctx, false)
@@ -919,6 +976,14 @@ func (r *Runner) rightClickBrowserTab(ctx context.Context, res *Resolution) erro
 			r.event("met", "browser.tab-menu", "x11.windows", fmt.Sprintf("the tab's menu is open (%s)", menus[len(menus)-1]), 80, 4000, time.Since(actStart).Milliseconds())
 			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", "the tab's context menu opened", time.Since(actStart).Milliseconds())
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: opened the menu of the tab %q (right click on its label); its entries (Close, Close other tabs, Reopen closed tab) can be clicked now", epRequest(r), st.labels[idx]))
+		}
+		if !retried && time.Since(actStart) > scaledWait(1200) {
+			retried = true
+			_ = r.deps.Actuator.MoveTo(ctx, cx+2, cy)
+			sleepCtx(ctx, 120*time.Millisecond)
+			if err := r.deps.Actuator.RightClick(ctx, cx+2, cy); err == nil {
+				r.event("act", "browser.tab", "", fmt.Sprintf("no menu yet: right-clicked the tab %q again at (%d,%d)", st.labels[idx], cx+2, cy))
+			}
 		}
 	}
 	o2 := r.observe(ctx, true)
@@ -942,4 +1007,35 @@ func popupMenus(ws []x11Window) []string {
 		}
 	}
 	return out
+}
+
+// closeConfirm measures the strip after a close (the close mark was clicked):
+// one tab fewer, or the window gone with its last tab, or the title naming
+// another page (the tab shown was the one closed).
+func (r *Runner) closeConfirm(ctx context.Context, w x11Window, tabsBefore int, titleBefore string) (*browserStrip, bool, string) {
+	deadline := time.Now().Add(scaledWait(3500))
+	var last *browserStrip
+	for time.Now().Before(deadline) {
+		o2 := r.observe(ctx, true)
+		if o2 == nil {
+			break
+		}
+		w2 := x11WindowInObs(o2, w.ID)
+		if w2 == nil || w2.Minimized {
+			return &browserStrip{w: w}, true, "the browser window closed with its last tab"
+		}
+		s2 := r.browserStripOf(ctx, o2, *w2)
+		if s2 == nil {
+			continue
+		}
+		last = s2
+		if len(s2.tabs) < tabsBefore || (w2.Title != "" && w2.Title != titleBefore) {
+			return s2, true, ""
+		}
+	}
+	now := tabsBefore
+	if last != nil {
+		now = len(last.tabs)
+	}
+	return last, false, fmt.Sprintf("the strip still shows %d tab(s)", now)
 }
