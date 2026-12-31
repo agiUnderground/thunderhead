@@ -315,6 +315,15 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			marks = append(marks, l)
 			continue
 		}
+		// A wider reading that is still only marks (a tab's close "x" with the
+		// new-tab "+" or a tab's edge between them) is the strip's buttons,
+		// not a tab: a tab has a title, and a title has letters.
+		if txt := ""; readText != nil {
+			if txt = readText(r); txt != "" && textQuality(txt) == 0 {
+				marks = append(marks, l)
+				continue
+			}
+		}
 		big = append(big, l)
 	}
 	// A label that contains other labels is the whole tab row merged into one
@@ -372,6 +381,12 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 	// is the window's own controls (minimize, maximize, close), not a tab.
 	if readText != nil {
 		for _, l := range marks {
+			// Only a small mark is the new-tab button: a wide letterless
+			// reading (the strip's marks read as one line) merely contains a
+			// "+" among its marks.
+			if l.Rect.W() > 30 || l.Rect.H() > 28 {
+				continue
+			}
 			if strings.Contains(readText(l.Rect), "+") {
 				if newTab.Empty() || l.Rect.X0 < newTab.X0 {
 					newTab = l.Rect
@@ -517,6 +532,16 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 			sy0, sy1 = wr.Y0+3, titleBottom-1
 		}
 		for _, r := range chromeBandLabels(px, Rect{X0: wr.X0, Y0: sy0, X1: wr.X1, Y1: sy1}, wr.X0+36, wr.X1-110) {
+			if r.H() > 15 {
+				// Taller than a line of text: the tab's shaded top rows came
+				// with it (a single wide tab at the window's left) and the
+				// letter reader reads the edge as marks. Only the text rows
+				// are kept: rows whose ink covers part of the width (glyphs),
+				// not a solid edge row.
+				if t := textRows(px, r); t.H() >= 8 && t.H() < r.H() {
+					r = t
+				}
+			}
 			txt := readText(r)
 			if l := labelRead(labels, r); l != nil {
 				// The text prober read this label already: its reading is kept
@@ -2782,4 +2807,44 @@ func pageSettled(obs, prev *Observation, page Rect) bool {
 		return true
 	}
 	return changedFraction(obs, prev, page, 3) <= 0.002
+}
+
+// textRows trims a label rectangle to its text rows: against the label's
+// dominant colour, the rows whose ink covers a part of the width (glyphs:
+// a few percent to most of it) — a solid row (a tab's shaded edge) or an
+// empty one is not text. The trimmed rectangle keeps the label's columns.
+func textRows(px *Pixels, r Rect) Rect {
+	if r.W() < 8 || r.H() < 4 {
+		return r
+	}
+	samples := make([]rgb, 0, 64)
+	for y := r.Y0; y < r.Y1; y += max(1, r.H()/8) {
+		for x := r.X0; x < r.X1; x += max(1, r.W()/16) {
+			samples = append(samples, px.At(x, y))
+		}
+	}
+	bg := regionColor(px, r)
+	if cs := dominantOf(samples, 24); cs.Share >= 0.3 {
+		bg = cs.Color
+	}
+	y0, y1 := -1, -1
+	for y := r.Y0; y < r.Y1; y++ {
+		n := 0
+		for x := r.X0; x < r.X1; x++ {
+			if dist(px.At(x, y), bg) > 40 {
+				n++
+			}
+		}
+		frac := float64(n) / float64(r.W())
+		if frac >= 0.02 && frac <= 0.85 {
+			if y0 < 0 {
+				y0 = y
+			}
+			y1 = y
+		}
+	}
+	if y0 < 0 || y1 <= y0 {
+		return r
+	}
+	return Rect{X0: r.X0, Y0: max(r.Y0, y0-1), X1: r.X1, Y1: min(r.Y1, y1+2)}
 }

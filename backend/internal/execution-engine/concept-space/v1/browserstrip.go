@@ -63,23 +63,31 @@ func tabLabels(obs *Observation, tabs []Rect) []string {
 	return out
 }
 
-// tabFaceLight is how light a tab's face is: sampled inside the tab, around
-// its label (above and below it, near both ends), never on the glyphs.
+// tabFaceLight is how light a tab's face is: the lightest of the pixels
+// sampled inside the tab around its label (above and below it, near both
+// ends and between them). The lightest, not the average: a favicon or a
+// close glyph the label's box includes is dark on every tab, while the
+// active tab's face — the strip between the glyphs — is the lighter fill.
 func tabFaceLight(px *Pixels, r Rect, wr Rect) (int, bool) {
-	sum, n := 0, 0
-	pts := [][2]int{{r.X0 + 3, r.Y0 - 4}, {r.X1 - 3, r.Y0 - 4}, {r.X0 + 3, r.Y1 + 4}, {r.X1 - 3, r.Y1 + 4}, {r.X0 + 3, (r.Y0 + r.Y1) / 2}, {r.X1 - 3, (r.Y0 + r.Y1) / 2}}
-	for _, p := range pts {
-		if !wr.ContainsPoint(p[0], p[1]) {
+	best := -1
+	y0, y1 := r.Y0-3, r.Y1+3
+	xs := []int{r.X0 + 3, r.X0 + r.W()/4, r.X0 + r.W()/2, r.X0 + 3*r.W()/4, r.X1 - 3}
+	for _, y := range []int{y0, y1, (r.Y0 + r.Y1) / 2} {
+		if y < 0 {
 			continue
 		}
-		c := px.At(p[0], p[1])
-		sum += int(c.R) + int(c.G) + int(c.B)
-		n += 3
+		for _, x := range xs {
+			if !wr.ContainsPoint(x, y) {
+				continue
+			}
+			c := px.At(x, y)
+			l := (int(c.R) + int(c.G) + int(c.B)) / 3
+			if l > best {
+				best = l
+			}
+		}
 	}
-	if n == 0 {
-		return 0, false
-	}
-	return sum / n, true
+	return best, best >= 0
 }
 
 // activeTabIndex tells which tab of the strip is the one shown: the tab
@@ -102,7 +110,7 @@ func activeTabIndex(px *Pixels, wr Rect, tabs []Rect, labels []string, title str
 	}
 	if len(lights) == len(tabs) {
 		sort.SliceStable(lights, func(a, b int) bool { return lights[a].light > lights[b].light })
-		if lights[0].light-lights[1].light >= 12 {
+		if lights[0].light-lights[1].light >= 6 {
 			return lights[0].idx
 		}
 	}
@@ -119,31 +127,29 @@ func tabNamedByTitle(labels []string, title string) int {
 		return -1
 	}
 	tw := strings.Fields(t)
-	best, bestLen := -1, 0
+	best, bestHits, bestLen := -1, 0, 0
 	for i, l := range labels {
 		lw := strings.Fields(readerNorm(l))
 		if len(lw) == 0 {
 			continue
 		}
-		all := true
+		hits := 0
 		for _, w := range lw {
 			if len(w) < 2 {
 				continue
 			}
-			found := false
 			for _, x := range tw {
 				if w == x || (len(w) >= 4 && len(x) >= 4 && editDistance(w, x) <= 1) {
-					found = true
+					hits++
 					break
 				}
 			}
-			if !found {
-				all = false
-				break
-			}
 		}
-		if all && len(lw) > bestLen {
-			best, bestLen = i, len(lw)
+		// Most of the label's words in the title (the reader garbles one of
+		// them now and then: "Example=main" for "Example Domain"); the
+		// label with the most words found wins, the longer one on a tie.
+		if hits > 0 && hits*10 >= len(lw)*5 && (hits > bestHits || (hits == bestHits && len(lw) > bestLen)) {
+			best, bestHits, bestLen = i, hits, len(lw)
 		}
 	}
 	return best
@@ -320,6 +326,60 @@ func (r *Runner) showTab(ctx context.Context, st *browserStrip, idx int, obs *Ob
 	return last, false
 }
 
+// tabBySite refines a tab picked by its label when the request names a site
+// ("the tab with example.org") and several tabs read the same ("Example
+// Domain" is both example.com and example.org; narrow tabs show only the
+// first words of a title): each candidate is shown and the site in the
+// address bar is read; the first whose site is the named one is it. The
+// candidate shown last stays shown when none matched.
+func (r *Runner) tabBySite(ctx context.Context, st *browserStrip, idx int, sel string) (*browserStrip, int, bool) {
+	if !strings.Contains(sel, ".") || idx < 0 || st == nil {
+		return st, idx, false
+	}
+	words := strings.Fields(sel)
+	score := tabLabelMatches(st.labels[idx], words)
+	if score == 0 {
+		return st, idx, false
+	}
+	var cands []int
+	for i, l := range st.labels {
+		if i != st.active && tabLabelMatches(l, words) >= score {
+			cands = append(cands, i)
+		}
+	}
+	if len(cands) == 0 {
+		return st, idx, false
+	}
+	if len(cands) > 8 {
+		cands = cands[:8]
+	}
+	cur := st
+	for _, c := range cands {
+		s2, ok := r.showTab(ctx, cur, c, nil)
+		if !ok || s2 == nil {
+			continue
+		}
+		cur = s2
+		o2 := r.observe(ctx, true)
+		if o2 == nil {
+			break
+		}
+		for _, ev := range o2.Evidence("web.site") {
+			if site := ev.DetailString("site"); site != "" && siteShownMatches(site, sel) {
+				r.event("met", "browser.tab", "pixel.browser", fmt.Sprintf("the tab %q shows %s in its address bar: the tab named", s2.labels[c], site))
+				return s2, c, true
+			}
+		}
+	}
+	// No candidate shows the site: the tab shown first is shown again.
+	if cur != nil && st.active >= 0 && cur.active != st.active && cur.w.ID == st.w.ID {
+		if back, ok := r.showTab(ctx, cur, st.active, nil); ok && back != nil {
+			cur = back
+		}
+	}
+	return cur, idx, false
+}
+
 // switchBrowserTab shows the tab the request names ("switch to the tab with
 // wikipedia", "go to the next tab", "show the last tab"): the tab is picked
 // on the strip, its label clicked, and the switch confirmed — the tab is the
@@ -351,7 +411,22 @@ func (r *Runner) switchBrowserTab(ctx context.Context, res *Resolution) error {
 	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("the strip shows %d tab(s) (%s); the active one is %q; showing %q", len(st.tabs), strings.Join(st.labels, " | "), labelAt(st.labels, st.active), st.labels[idx]))
 	r.subtask(2, fmt.Sprintf("Click the tab %q on the strip", st.labels[idx]), true, nil)
 	r.setPhase(PhaseAct)
-	st2, ok := r.showTab(ctx, st, idx, obs)
+	st2, idx2, bySite := r.tabBySite(ctx, st, idx, sel)
+	if ctx.Err() != nil {
+		return r.cancel(ctx)
+	}
+	if bySite {
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: switched to the tab %q (it shows %s) — it is the one shown now (%d tab(s) on the strip)", epRequest(r), st2.labels[idx2], sel, len(st2.tabs)))
+	}
+	var ok bool
+	if st2 != nil && st2.w.ID == st.w.ID && st2.active == idx {
+		ok = true
+	} else {
+		if st2 != nil && st2.w.ID == st.w.ID {
+			st = st2
+		}
+		st2, ok = r.showTab(ctx, st, idx, obs)
+	}
 	if ctx.Err() != nil {
 		return r.cancel(ctx)
 	}
@@ -442,20 +517,24 @@ func (r *Runner) closeNamedBrowserTab(ctx context.Context, res *Resolution) erro
 	if idx == st.active {
 		return r.closeBrowserTab(ctx, res)
 	}
-	name := st.labels[idx]
 	before := len(st.tabs)
-	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("the strip shows %d tab(s) (%s); the active one is %q; closing %q", before, strings.Join(st.labels, " | "), labelAt(st.labels, st.active), name))
-	r.subtask(2, fmt.Sprintf("Show the tab %q, then close it (Ctrl+W)", name), true, nil)
+	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("the strip shows %d tab(s) (%s); the active one is %q; closing the tab named %q", before, strings.Join(st.labels, " | "), labelAt(st.labels, st.active), selOrPos(sel, pos)))
+	r.subtask(2, fmt.Sprintf("Show the tab %q, then close it (Ctrl+W)", selOrPos(sel, pos)), true, nil)
 	r.setPhase(PhaseAct)
-	st2, ok := r.showTab(ctx, st, idx, obs)
+	st2, idx2, bySite := r.tabBySite(ctx, st, idx, sel)
 	if ctx.Err() != nil {
 		return r.cancel(ctx)
 	}
-	if !ok {
-		return r.fail(ctx, fmt.Sprintf("close browser tab did not succeed: the tab %q could not be shown (the click on its label did not switch to it)", name))
-	}
 	if st2 != nil && st2.w.ID == st.w.ID {
 		st = st2
+	}
+	name := labelAt(st.labels, idx)
+	if bySite {
+		idx, name = idx2, sel
+	} else if st.active != idx {
+		if _, ok := r.showTab(ctx, st, idx, obs); !ok {
+			return r.fail(ctx, fmt.Sprintf("close browser tab did not succeed: the tab %q could not be shown (the click on its label did not switch to it)", name))
+		}
 	}
 	sleepCtx(ctx, 150*time.Millisecond)
 	titleBefore := st.w.Title
@@ -624,7 +703,11 @@ func (r *Runner) reopenBrowserTab(ctx context.Context, res *Resolution) error {
 			if (w2.ID == bestW.ID && len(s2.tabs) > before) || (w2.ID != bestW.ID && before == 0) {
 				r.event("met", "browser.tab", "pixel.browser", fmt.Sprintf("the tab strip shows %d tab(s) now, %d before: the closed tab is back", len(s2.tabs), before), 150, 3500, time.Since(actStart).Milliseconds())
 				r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", fmt.Sprintf("reopened the closed tab: %d tab(s) now, %d before", len(s2.tabs), before), time.Since(actStart).Milliseconds())
-				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: ctrl+shift+t reopened the closed tab — the tab strip shows %d tab(s) now (%d before); the tab %q is shown", epRequest(r), len(s2.tabs), before, labelAt(s2.labels, s2.active)))
+				shown := ""
+				if s2.active >= 0 && s2.active < len(s2.labels) {
+					shown = fmt.Sprintf("; the tab %q is shown", s2.labels[s2.active])
+				}
+				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: ctrl+shift+t reopened the closed tab — the tab strip shows %d tab(s) now (%d before)%s", epRequest(r), len(s2.tabs), before, shown))
 			}
 		}
 	}
@@ -728,4 +811,12 @@ func stripNow(st *browserStrip, before int) string {
 		return fmt.Sprintf("the tab strip shows no tab now (%d before)", before)
 	}
 	return fmt.Sprintf("the tab strip shows %d tab(s) now (%d before)", len(st.tabs), before)
+}
+
+// selOrPos names the tab a request picked for the report.
+func selOrPos(sel, pos string) string {
+	if sel != "" {
+		return sel
+	}
+	return pos
 }

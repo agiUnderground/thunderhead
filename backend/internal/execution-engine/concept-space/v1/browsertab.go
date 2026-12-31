@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	executionengine "thunderhead/internal/execution-engine"
@@ -306,20 +307,13 @@ func (r *Runner) closeBrowserTabs(ctx context.Context, res *Resolution, n int, p
 	if len(wins) == 0 {
 		return r.fail(ctx, "close browser tabs did not succeed: no browser window is open to close tabs in")
 	}
-	best := wins[0]
-	bestTabs := r.browserTabRects(ctx, obs, best.rect())
-	for _, w := range wins[1:] {
-		tabs := r.browserTabRects(ctx, obs, w.rect())
-		if (w.Active && !best.Active) || (w.Active == best.Active && len(tabs) > len(bestTabs)) {
-			best, bestTabs = w, tabs
-		}
-	}
-	if len(bestTabs) == 0 {
+	st := r.activeBrowserStrip(ctx, obs)
+	if st == nil {
 		// The strip could not be read: one tab can still be closed by Ctrl+W.
 		return r.closeBrowserTab(ctx, res)
 	}
-	w := best
-	tabsBefore := len(bestTabs)
+	w := st.w
+	tabsBefore := len(st.tabs)
 	want := n
 	if previous && want > tabsBefore-1 {
 		want = tabsBefore - 1 // the active tab is not one of the previous ones
@@ -330,92 +324,80 @@ func (r *Runner) closeBrowserTabs(ctx context.Context, res *Resolution, n int, p
 	if want < 1 {
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the browser has %d tab(s) on its strip and the active one is the first: no previous tab to close", epRequest(r), tabsBefore))
 	}
-	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("browser window %q has %d tab(s) on its strip; closing %d %s tab(s)", w.Title, tabsBefore, want, map[bool]string{true: "previous", false: "active"}[previous]))
-	r.subtask(2, fmt.Sprintf("Close %d tab(s) of %s (%d tab(s) on its strip)", want, w.Title, tabsBefore), true, nil)
+	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("browser window %q has %d tab(s) on its strip (%s); the active one is %q; closing %d %s tab(s)", w.Title, tabsBefore, strings.Join(st.labels, " | "), labelAt(st.labels, st.active), want, map[bool]string{true: "previous", false: "active"}[previous]))
+	r.subtask(2, fmt.Sprintf("Close %d %s tab(s) of %s (%d tab(s) on its strip)", want, map[bool]string{true: "previous", false: "active"}[previous], w.Title, tabsBefore), true, nil)
 	closed := 0
 	why := ""
+	cur := st
 	for i := 0; i < want; i++ {
-		cur := r.observe(ctx, true)
-		if cur == nil {
-			if ctx.Err() != nil {
-				return r.cancel(ctx)
-			}
-			why = "the screen could not be read while closing tabs"
-			break
+		if ctx.Err() != nil {
+			return r.cancel(ctx)
 		}
-		var win *x11Window
-		for _, w2 := range x11WindowsOf(cur) {
-			if w2.ID == w.ID && !w2.Minimized {
-				c := w2
-				win = &c
+		if cur == nil || len(cur.tabs) == 0 {
+			o := r.observe(ctx, true)
+			if o == nil {
+				why = "the screen could not be read while closing tabs"
+				break
+			}
+			w2 := x11WindowInObs(o, w.ID)
+			if w2 == nil {
+				// The last tab took the window with it: the rest are gone too.
+				closed = want
+				break
+			}
+			cur = r.browserStripOf(ctx, o, *w2)
+			if cur == nil {
+				why = "the tab strip could not be read"
 				break
 			}
 		}
-		if win == nil {
-			// The last tab took the window with it: the rest are gone too.
-			closed = want
-			break
-		}
-		tabsNow := r.browserTabRects(ctx, cur, win.rect())
-		if previous && len(tabsNow) <= 1 {
+		if previous && len(cur.tabs) <= 1 {
 			break // only the active tab is left
 		}
-		if previous && len(tabsNow) > 1 {
-			// The tab before the active one: click its label to show it, then
-			// close the tab shown (Ctrl+W never closes the last remaining one
-			// when a previous tab was asked for). The click lands on the left
-			// part of the label: a tab's own close mark ("x") sits at its right
-			// end, and a click there closes that tab instead of showing it —
-			// then Ctrl+W would close a second tab.
-			t := tabsNow[0]
-			cx, cy := t.X0+max(4, t.W()/3), t.Y0+t.H()/2
-			_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
-			sleepCtx(ctx, 60*time.Millisecond)
-			if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
-				why = fmt.Sprintf("the tab at (%d,%d) could not be clicked: %v", cx, cy, err)
+		target := cur.active
+		if previous {
+			// The tab before the active one: the one just left of it (the
+			// leftmost one when the active tab is not known). It is shown by
+			// a click on its label, then closed — the click lands inside the
+			// title (a click on the close mark would close it unshown, and
+			// Ctrl+W then a second one).
+			target = -1
+			if cur.active > 0 {
+				target = cur.active - 1
+			} else if cur.active < 0 {
+				target = 0
+			}
+			if target < 0 {
+				why = "the active tab is the first one: no previous tab to close"
 				break
 			}
-			sleepCtx(ctx, 220*time.Millisecond)
+			st2, ok := r.showTab(ctx, cur, target, nil)
+			if !ok {
+				why = fmt.Sprintf("the tab %q could not be shown", labelAt(cur.labels, target))
+				break
+			}
+			if st2 != nil && st2.w.ID == w.ID {
+				cur = st2
+			}
+			sleepCtx(ctx, 150*time.Millisecond)
 		} else {
-			r.focusBrowserWindow(ctx, *win, tabsNow)
+			r.focusBrowserWindow(ctx, w, cur.tabs)
 		}
-		titleBefore := win.Title
-		if err := r.deps.Actuator.TapKey(ctx, "w", []string{"ctrl"}); err != nil {
-			why = fmt.Sprintf("ctrl+w could not be sent: %v", err)
-			break
-		}
-		r.event("act", "browser.tab", "", fmt.Sprintf("sent ctrl+w to %s to close a tab (%d tab(s) before)", w.Title, len(tabsNow)))
-		// Confirm on the strip: fewer tabs, or the window gone, or the title
-		// naming another page (the active tab closed).
-		ok := false
-		deadline := time.Now().Add(3500 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			sleepCtx(ctx, 220*time.Millisecond)
-			o2 := r.observe(ctx, true)
-			if o2 == nil {
-				break
-			}
-			var cw *x11Window
-			for _, w2 := range x11WindowsOf(o2) {
-				if w2.ID == w.ID && !w2.Minimized {
-					c := w2
-					cw = &c
-					break
-				}
-			}
-			if cw == nil {
-				ok = true
-				break
-			}
-			after := r.browserTabRects(ctx, o2, cw.rect())
-			if len(after) < len(tabsNow) || (cw.Title != "" && cw.Title != titleBefore) {
-				ok = true
-				break
-			}
-		}
+		n := len(cur.tabs)
+		titleBefore := cur.w.Title
+		after, ok, closeWhy := r.closeShownTab(ctx, w, n, titleBefore)
+		r.event("act", "browser.tab", "", fmt.Sprintf("sent ctrl+w to %s to close a tab (%d tab(s) before)", w.Title, n))
 		if !ok {
-			why = fmt.Sprintf("tab %d of %d did not close (the strip still shows %d tab(s))", i+1, want, len(tabsNow))
+			if after != nil {
+				cur = after
+			}
+			why = closeWhy
 			break
+		}
+		if after != nil && len(after.tabs) > 0 {
+			cur = after
+		} else {
+			cur = nil
 		}
 		closed++
 	}
@@ -431,13 +413,12 @@ func (r *Runner) closeBrowserTabs(ctx context.Context, res *Resolution, n int, p
 	}
 	// The strip as it is now, for the report.
 	now := "the browser window closed with its last tab"
-	if o := r.observe(ctx, true); o != nil {
-		for _, w2 := range x11WindowsOf(o) {
-			if w2.ID == w.ID && !w2.Minimized {
-				if n := len(r.browserTabRects(ctx, o, w2.rect())); n > 0 {
-					now = fmt.Sprintf("the tab strip shows %d tab(s) now (%d before)", n, tabsBefore)
-				}
-				break
+	if cur != nil && len(cur.tabs) > 0 {
+		now = fmt.Sprintf("the tab strip shows %d tab(s) now (%d before)", len(cur.tabs), tabsBefore)
+	} else if o := r.observe(ctx, true); o != nil {
+		if w2 := x11WindowInObs(o, w.ID); w2 != nil {
+			if s2 := r.browserStripOf(ctx, o, *w2); s2 != nil {
+				now = fmt.Sprintf("the tab strip shows %d tab(s) now (%d before)", len(s2.tabs), tabsBefore)
 			}
 		}
 	}

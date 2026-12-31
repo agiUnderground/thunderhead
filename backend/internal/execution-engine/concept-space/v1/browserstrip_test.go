@@ -4,6 +4,8 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"image/png"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -529,5 +531,63 @@ func TestNewBrowserWindowConfirmsOnTheWindowList(t *testing.T) {
 	}
 	if len(act.keys) != 1 || act.keys[0] != "ctrl+n" {
 		t.Fatalf("keys = %v, want [ctrl+n]", act.keys)
+	}
+}
+
+// Live frames of a maximized Chromium window (read off the desktop): the
+// strip is read tab by tab and the active tab is the one with the lighter
+// face — the last one here in both, whatever the window title says (six
+// "Example Domain" tabs share their title with the active one).
+func TestLiveChromiumStrips(t *testing.T) {
+	cases := []struct {
+		file               string
+		title              string
+		tabs, active       int
+		first, activeLabel string
+	}{
+		{"testdata/chromium-strip1.png", "Example Domain - Chromium", 1, 0, "Example", "Example"},
+		{"testdata/chromium-strip6.png", "Example Domain - Chromium", 6, 5, "New Tab", "Example Domain"},
+		{"testdata/chromium-strip12.png", "Wikipedia - Chromium", 12, 11, "New Tab", "viki wiki"},
+	}
+	for _, c := range cases {
+		f, err := os.Open(c.file)
+		if err != nil {
+			t.Skip(err)
+		}
+		img, err := png.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := newTestSpace(t)
+		wj := browserX11JSON(31457286, c.title, "chromium-browser", true, Rect{0, 27, 1920, 1080})
+		obs := s.NewObservation(img, wj, image.Pt(1768, 87), true, 0)
+		obs.ReadText = true
+		r := &Runner{s: s}
+		st := r.browserStripOf(context.Background(), obs, x11Window{ID: 31457286, Title: c.title, Class: "chromium-browser", X: 0, Y: 27, Width: 1920, Height: 1053, Active: true})
+		if st == nil {
+			t.Fatalf("%s: no strip read", c.file)
+		}
+		if len(st.tabs) != c.tabs {
+			for i := range st.tabs {
+				t.Logf("tab %d %v %q", i, st.tabs[i], st.labels[i])
+			}
+			t.Fatalf("%s: tabs = %d, want %d", c.file, len(st.tabs), c.tabs)
+		}
+		if st.active != c.active {
+			t.Fatalf("%s: active = %d (%q), want %d", c.file, st.active, labelAt(st.labels, st.active), c.active)
+		}
+		if tabLabelMatches(st.labels[0], strings.Fields(c.first)) == 0 {
+			t.Fatalf("%s: first tab reads %q, want %q", c.file, st.labels[0], c.first)
+		}
+		if tabLabelMatches(st.labels[st.active], strings.Fields(c.activeLabel)) == 0 {
+			t.Fatalf("%s: the active tab reads %q, want it to name %q", c.file, st.labels[st.active], c.activeLabel)
+		}
+		// Every tab lies in the strip row, left to right.
+		for i, tb := range st.tabs {
+			if tb.Y0 > 66 || tb.Y1 < 36 || (i > 0 && tb.X0 <= st.tabs[i-1].X0) {
+				t.Fatalf("%s: tab %d at %v is not in the strip row, in order", c.file, i, tb)
+			}
+		}
 	}
 }
