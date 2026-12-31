@@ -26,8 +26,8 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind  string `json:"kind"`  // time | count | exists | where | what | fact | goal | memory
-	About string `json:"about"` // concept the question is about ("" = the desktop)
+	Kind  string `json:"kind"`            // time | count | exists | where | what | fact | goal | memory
+	About string `json:"about"`           // concept the question is about ("" = the desktop)
 	Text  string `json:"text,omitempty"`  // the question as asked
 	Query string `json:"query,omitempty"` // what it asks about, when it names something
 }
@@ -52,12 +52,12 @@ var factQuestions = []struct {
 }
 
 var (
-	questionStart   = regexp.MustCompile(`^(what|which|how many|how much|how long|how big|how old|how fast|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
-	timeWords       = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
-	countWords      = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
-	existsWords     = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
-	whereWords      = regexp.MustCompile(`^(where|in which part|on which side)`)
-	whatWords       = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
+	questionStart = regexp.MustCompile(`^(what|which|how many|how much|how long|how big|how old|how fast|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
+	timeWords     = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
+	countWords    = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
+	existsWords   = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
+	whereWords    = regexp.MustCompile(`^(where|in which part|on which side)`)
+	whatWords     = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
 	// Reading a file's contents ("show me the contents of /root/a.txt",
 	// "what does the file say?") and asking a thing's property ("what colour
 	// is the desktop background?").
@@ -204,7 +204,7 @@ func (r *Runner) say(ctx context.Context, text string) string {
 		return ""
 	}
 	words := len(strings.Fields(text))
-	seconds := max(sayMinSec, int(float64(words)*saySecPerWord+0.5))
+	seconds := sayDuration(words)
 	w, h := MeasureMessage(text, sayFontPx)
 	x, y := r.quietSpot(w, h)
 	if err := sp.Say(ctx, text, seconds, x, y); err != nil {
@@ -860,12 +860,11 @@ func (HostActuator) Read(ctx context.Context, command string) (string, error) {
 	return string(out), nil
 }
 
-
 // ---- questions about goals and memory ------------------------------------------
 
 var (
-	reAskMemory = regexp.MustCompile(`(?i)\b(?:do|did)\s+you\s+(?:remember|recall|know|keep)\b|\bwhat\s+(?:do|did)\s+you\s+(?:remember|recall|know)\b|\bwhat\s+did\s+i\s+(?:ask|tell)\s+you\b|\bwhat\s+(?:is|was)\s+in\s+(?:your\s+|the\s+)?memory\b|\bwhat\s+was\s+i\s+doing\b|\bwhat\s+am\s+i\s+doing\b|\bwhat\s+did\s+i\s+just\s+do\b|\bwhat\s+was\s+(?:my|the)\s+last\s+(?:task|request|command|goal|action|question)\b|\bwhere\s+was\s+i\b|\bwhat\s+(?:have|did)\s+you\s+(?:remembered|stored|kept)\b`)
-	reAskGoals  = regexp.MustCompile(`(?i)\b(?:my|our|the|any|all)\s+(?:long[- ]term\s+|short[- ]term\s+|current\s+|active\s+|pending\s+)?goals?\b|\bwhat\s+(?:are|were)\s+(?:my|our|your)\s+(?:goals?|objectives?|plans?|tasks?)\b|\bwhat(?:'s|\s+is)\s+next\b|\bwhat\s+(?:should|do)\s+i\s+do\s+next\b|\bwhat\s+(?:am|was)\s+i\s+(?:working\s+(?:on|toward)|trying\s+to\s+do)\b|\b(?:show|list|tell)\s+me\s+(?:my|our|the)?\s*(?:goals?|objectives?|plans?)\b|\b(?:am|are)\s+(?:i|we)\s+making\s+progress\b|\bhow(?:'s|\s+is)\s+(?:my|the)\s+progress\b`)
+	reAskMemory     = regexp.MustCompile(`(?i)\b(?:do|did)\s+you\s+(?:remember|recall|know|keep)\b|\bwhat\s+(?:do|did)\s+you\s+(?:remember|recall|know)\b|\bwhat\s+did\s+i\s+(?:ask|tell)\s+you\b|\bwhat\s+(?:is|was)\s+in\s+(?:your\s+|the\s+)?memory\b|\bwhat\s+was\s+i\s+doing\b|\bwhat\s+am\s+i\s+doing\b|\bwhat\s+did\s+i\s+just\s+do\b|\bwhat\s+was\s+(?:my|the)\s+last\s+(?:task|request|command|goal|action|question)\b|\bwhere\s+was\s+i\b|\bwhat\s+(?:have|did)\s+you\s+(?:remembered|stored|kept)\b`)
+	reAskGoals      = regexp.MustCompile(`(?i)\b(?:my|our|the|any|all)\s+(?:long[- ]term\s+|short[- ]term\s+|current\s+|active\s+|pending\s+)?goals?\b|\bwhat\s+(?:are|were)\s+(?:my|our|your)\s+(?:goals?|objectives?|plans?|tasks?)\b|\bwhat(?:'s|\s+is)\s+next\b|\bwhat\s+(?:should|do)\s+i\s+do\s+next\b|\bwhat\s+(?:am|was)\s+i\s+(?:working\s+(?:on|toward)|trying\s+to\s+do)\b|\b(?:show|list|tell)\s+me\s+(?:my|our|the)?\s*(?:goals?|objectives?|plans?)\b|\b(?:am|are)\s+(?:i|we)\s+making\s+progress\b|\bhow(?:'s|\s+is)\s+(?:my|the)\s+progress\b`)
 	reQuestionAbout = regexp.MustCompile(`(?i)\babout\s+(.+?)[?.!]*$`)
 	reRememberAbout = regexp.MustCompile(`(?i)\b(?:remember|remembered|recall)\s+(?:that\s+|about\s+)?(.+?)[?.!]*$`)
 	reAskChanges    = regexp.MustCompile(`(?i)\bwhat\s+(?:has\s+|have\s+|did\s+)?change(?:d|s)?\b|\bwhat(?:'s|\s+is)\s+new\b|\b(?:recent\s+)?changes\b|\bhistory\s+of\b|\bwhat\s+happened\s+to\b|\bprevious\s+(?:version|value|state)\b`)

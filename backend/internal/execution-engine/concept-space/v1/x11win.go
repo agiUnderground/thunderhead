@@ -275,6 +275,31 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 			out = append(out, &Evidence{ConceptID: "desktop.menu", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
 				Details: map[string]any{"static": true, "title": w.Title, "class": w.Class, "popup": true, "type": w.Type}})
 		}
+		// A dock window is a panel of the desktop: the window manager knows
+		// it exactly. A busy panel (window buttons, clock, tray) no longer
+		// reads as one uniform strip of pixels, so without this the panel —
+		// and the clock and the applications button on it — is lost once
+		// several windows are open.
+		if !w.app() && !w.Minimized {
+			t := strings.ToLower(w.Type)
+			if t == "dock" || t == "panel" || strings.Contains(t, "dock") || strings.Contains(t, "panel") {
+				edge := ""
+				switch {
+				case rect.Y0 <= 8:
+					edge = "top"
+				case rect.Y1 >= obs.H-8:
+					edge = "bottom"
+				case rect.X0 <= 8:
+					edge = "left"
+				case rect.X1 >= obs.W-8:
+					edge = "right"
+				}
+				if edge != "" && rect.W() >= 200 && rect.H() >= 14 && rect.H() <= obs.H/4 {
+					out = append(out, &Evidence{ConceptID: CPanel, ProberID: p.ID(), Conf: 0.95, Rect: rect, At: time.Now(),
+						Details: map[string]any{"shape": "rectangle", "shapeConf": 0.95, "edge": edge, "height": rect.H(), "width": rect.W(), "from": "window-manager", "title": w.Title, "class": w.Class}})
+				}
+			}
+		}
 		if !w.app() {
 			continue
 		}

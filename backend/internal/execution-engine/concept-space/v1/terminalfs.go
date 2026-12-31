@@ -459,7 +459,7 @@ func (r *Runner) terminalTail(ctx context.Context, n int) (string, *x11Window, *
 	if term == nil {
 		return "", nil, obs
 	}
-	return strings.Join(terminalLastLines(obs, term.rect(), n), " "), term, obs
+	return strings.Join(terminalLastLines(obs, terminalTextRect(obs, term), n), " "), term, obs
 }
 
 // terminalTailLines reads the last n lines the terminal shows.
@@ -472,7 +472,41 @@ func (r *Runner) terminalTailLines(ctx context.Context, n int) []string {
 	if term == nil {
 		return nil
 	}
-	return terminalLastLines(obs, term.rect(), n)
+	return terminalLastLines(obs, terminalTextRect(obs, term), n)
+}
+
+// terminalTextRect is the part of the terminal its own text can be read in:
+// the window's rect clipped where another application window lies over it
+// (another window's paper and letters are not the terminal's lines, and its
+// ink would merge the terminal's lines into one unreadable band).
+func terminalTextRect(obs *Observation, term *x11Window) Rect {
+	if obs == nil || term == nil {
+		return Rect{}
+	}
+	r := term.rect().Clamp(obs.W, obs.H)
+	for _, o := range x11WindowsOf(obs) {
+		if o.ID == term.ID || !o.app() || o.Minimized {
+			continue
+		}
+		if term.StackRank > 0 && o.StackRank > 0 && o.StackRank < term.StackRank {
+			continue // behind the terminal
+		}
+		ov := r.Intersection(o.rect())
+		if ov.Empty() || ov.Area() < 400 {
+			continue
+		}
+		switch {
+		case ov.X0 > r.X0+60 && ov.X0 < r.X1:
+			r.X1 = min(r.X1, ov.X0) // covers the right side: the text ends left of it
+		case ov.X1 < r.X1-60 && ov.X1 > r.X0:
+			r.X0 = max(r.X0, ov.X1) // covers the left side: the text starts right of it
+		case ov.Y0 > r.Y0+r.H()/2:
+			// Covers the bottom part: the last lines are its pixels. The upper
+			// part that is left is where the terminal's own lines are read.
+			r.Y1 = min(r.Y1, ov.Y0)
+		}
+	}
+	return r
 }
 
 // terminalLastLines reads the last n lines the terminal shows (the prompt is
@@ -530,10 +564,41 @@ func terminalTextLines(px *Pixels, r Rect, bg rgb) []Rect {
 	for i := range bar {
 		bar[i] = colInk[i]*100 >= nrows*30
 	}
+	// The columns a bar (a scrollbar, or another window lying over part of
+	// the terminal) fills are not part of any text row.
+	nonBar := 0
+	for i := range bar {
+		if !bar[i] {
+			nonBar++
+		}
+	}
+	// The window's own chrome above the content (its title bar, its menu
+	// bar) has its own background: the text starts at the first row that is
+	// mostly the terminal's content colour. Without this a title bar the
+	// width of the whole window reads as a line of text, and merges with the
+	// lines under it when another window covers part of the terminal (the
+	// bar then no longer spans every column).
+	top := r.Y0
+	for y := r.Y0; y < r.Y0+min(r.H()/5, 140); y++ {
+		cnt := 0
+		for i := 0; i < cols; i++ {
+			if !bar[i] && dist(px.At(r.X0+i*2, y), bg) <= 48 {
+				cnt++
+			}
+		}
+		if nonBar > 0 && cnt*100 >= nonBar*55 {
+			top = y
+			break
+		}
+	}
 	rowInk := make([]int, nrows)
 	for j := 0; j < nrows; j++ {
 		y := r.Y0 + j
 		n := 0
+		if y < top {
+			rowInk[j] = 0
+			continue
+		}
 		for i := 0; i < cols; i++ {
 			if bar[i] {
 				continue
@@ -544,12 +609,52 @@ func terminalTextLines(px *Pixels, r Rect, bg rgb) []Rect {
 		}
 		rowInk[j] = n
 	}
+	// Right edge of a band: the last column that carries ink that is not a bar
+	// (the scrollbar at the right edge is read as letters otherwise: "|N" at
+	// the end of the prompt line).
+	trimCols := func(b Rect) Rect {
+		for i := cols - 1; i >= 0; i-- {
+			if bar[i] {
+				continue
+			}
+			x := r.X0 + i*2
+			for y := b.Y0; y < b.Y1; y++ {
+				if dist(px.At(x, y), bg) > 48 {
+					if x+2 < b.X1 {
+						b.X1 = min(b.X1, x+3)
+					}
+					return b
+				}
+			}
+		}
+		return b
+	}
+	// Text in a terminal starts at the left edge of its lines: a row whose ink
+	// only sits further right is another window lying over the terminal (its
+	// paper and text), not a line of the terminal's own output.
+	leftMargin := min(60, max(8, r.W()/4))
+	rowText := make([]bool, nrows)
+	for j := 0; j < nrows; j++ {
+		y := r.Y0 + j
+		if y < top {
+			continue
+		}
+		for x := r.X0; x < r.X0+leftMargin && x < r.X1; x++ {
+			if bar[min(cols-1, (x-r.X0)/2)] {
+				continue // a frame or scrollbar column, not text
+			}
+			if dist(px.At(x, y), bg) > 48 {
+				rowText[j] = true
+				break
+			}
+		}
+	}
 	var out []Rect
 	run, blank := -1, 0
 	for j := 0; j < nrows; j++ {
 		// A row with a solid bar across most of the window is a rule or a
 		// filled control, not text.
-		texty := rowInk[j] >= 1 && rowInk[j] <= cols*92/100
+		texty := rowInk[j] >= 1 && rowInk[j] <= nonBar*92/100 && rowText[j]
 		if texty {
 			if run < 0 {
 				run = j
@@ -559,14 +664,14 @@ func terminalTextLines(px *Pixels, r Rect, bg rgb) []Rect {
 			blank++
 			if blank >= 1 {
 				if j-blank+1-run >= 5 {
-					out = append(out, trimLineRows(r, rowInk, run, j-blank+1))
+					out = append(out, trimCols(trimLineRows(r, rowInk, run, j-blank+1)))
 				}
 				run = -1
 			}
 		}
 	}
 	if run >= 0 && nrows-run >= 5 {
-		out = append(out, trimLineRows(r, rowInk, run, nrows))
+		out = append(out, trimCols(trimLineRows(r, rowInk, run, nrows)))
 	}
 	return out
 }
@@ -729,9 +834,10 @@ func shellPromptLine(line string) bool {
 	if len(line) < 2 || len(line) > 240 {
 		return false
 	}
-	// A block cursor at the end of the prompt is read as a letter (I, l, B…):
-	// the prompt is what is left without it.
-	core := strings.TrimRight(line, "|IlB1 ")
+	// A block cursor at the end of the prompt is read as a letter (I, l, B,
+	// N…), and the scrollbar at the terminal's right edge as another after it
+	// ("root@host:/app# I |N"): the prompt is what is left without them.
+	core := strings.TrimRight(line, "|IlB1NOMH ")
 	if len(core) < 2 {
 		return false
 	}
@@ -765,7 +871,7 @@ func terminalAtShellPrompt(obs *Observation, term *x11Window) (atPrompt, ok bool
 	}
 	// The last few lines are read: a scrollbar edge or the cursor block can
 	// make a small band below the prompt (Konsole draws one).
-	lines := terminalLastLines(obs, term.rect(), 3)
+	lines := terminalLastLines(obs, terminalTextRect(obs, term), 3)
 	if len(lines) == 0 {
 		return false, false
 	}
@@ -1027,7 +1133,7 @@ func (r *Runner) terminalShowsFolder(ctx context.Context, path string) bool {
 	}
 	// The prompt is the line that says where the shell is (the typed command
 	// line names the folder too, so only prompt lines count).
-	lines := terminalLastLines(obs, term.rect(), 4)
+	lines := terminalLastLines(obs, terminalTextRect(obs, term), 4)
 	if len(lines) == 0 {
 		return true // the prompt cannot be read: the pwd check is the proof
 	}

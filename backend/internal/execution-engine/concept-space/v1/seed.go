@@ -182,7 +182,7 @@ func SeedGraph() *Graph {
 	add("xfce", "Xfce", "a desktop environment", KindDesktop, prior(0.5), fpr(0.2))
 	add("desktop", "desktop", "the background of the screen", KindDesktop, prior(0.9), fpr(0.4))
 	add("desktop.cursor", "cursor", "the pointer moved by the mouse", KindDesktop, prior(0.95), fpr(0.2), probes("x.cursor"), aliases("cursor", "mouse pointer", "pointer"), salient(), taskable())
-	add(CPanel, "panel", "a long strip at a screen edge that holds buttons", KindDesktop, prior(0.8), fpr(0.15), probes("pixel.panel", "pixel.regions"), attr("area", true), salient())
+	add(CPanel, "panel", "a long strip at a screen edge that holds buttons", KindDesktop, prior(0.8), fpr(0.15), probes("pixel.panel", "pixel.regions", "x11.windows"), attr("area", true), salient())
 	add("desktop.dock", "dock", "a short panel, usually at the bottom", KindDesktop, prior(0.5), fpr(0.2), aliases("dock"), taskable())
 	add("desktop.button", "button", "a rectangle that reacts to a click", KindDesktop, prior(0.5), fpr(0.3), aliases("button"), taskable())
 	add(CPanelButton, "panel button", "a button inside a panel", KindDesktop, prior(0.6), fpr(0.25), probes("pixel.panel-items"), aliases("panel button"), salient(), taskable())

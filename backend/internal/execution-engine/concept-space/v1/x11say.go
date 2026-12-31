@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/xgb"
@@ -31,7 +32,45 @@ const (
 	sayPad        = 28
 	sayMinSec     = 6 // never less than this on screen
 	saySecPerWord = 0.8
+	sayMaxSec     = 12 // and never so long that it hides the next step's work
 )
+
+// sayMu guards the answer box on the screen: one box at a time, and a new
+// request or a new answer takes the previous one down — it is a solid box
+// over the windows, and left there it hides the very things the next step
+// reads (a file manager's list, the panel's clock, a terminal's prompt).
+var (
+	sayMu   sync.Mutex
+	sayConn *xgb.Conn
+	sayWin  xproto.Window
+	sayGone chan struct{}
+)
+
+// DismissMessage takes the answer box off the screen at once.
+func DismissMessage() {
+	sayMu.Lock()
+	defer sayMu.Unlock()
+	dismissSayLocked()
+}
+
+func dismissSayLocked() {
+	if sayGone != nil {
+		close(sayGone)
+		sayGone = nil
+	}
+	if sayWin != 0 && sayConn != nil {
+		_ = xproto.UnmapWindowChecked(sayConn, sayWin).Check()
+		_ = xproto.DestroyWindowChecked(sayConn, sayWin).Check()
+	}
+	sayWin, sayConn = 0, nil
+}
+
+// sayDuration is how long an answer stays on the screen: enough to read, and
+// bounded so a long report never covers the next step for half a minute.
+func sayDuration(words int) int {
+	sec := max(sayMinSec, int(float64(words)*saySecPerWord+0.5))
+	return min(sec, sayMaxSec)
+}
 
 var (
 	sayFace     font.Face
@@ -138,6 +177,9 @@ func ShowMessage(ctx context.Context, text string, seconds int, x, y int) error 
 	if seconds < sayMinSec {
 		seconds = sayMinSec
 	}
+	if seconds > sayMaxSec {
+		seconds = sayMaxSec
+	}
 	img := renderMessage(text, sayFontPx)
 	conn, err := xconn.Shared(*config.Display)
 	if err != nil {
@@ -223,15 +265,36 @@ func ShowMessage(ctx context.Context, text string, seconds int, x, y int) error 
 		return err
 	}
 	xproto.SetInputFocus(conn, xproto.InputFocusPointerRoot, screen.Root, xproto.TimeCurrentTime) // the box never takes the focus
+	// One box at a time: the previous answer is taken down before this one
+	// goes up.
+	sayMu.Lock()
+	dismissSayLocked()
+	done := make(chan struct{})
+	sayConn, sayWin, sayGone = conn, win, done
+	sayMu.Unlock()
 	// The box lives its full time whatever the task's context does (a task's
 	// context is canceled the moment the task ends — the box must not vanish
-	// with it).
+	// with it), unless a new request or answer takes it down first.
 	go func() {
 		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-done:
+			return
+		default:
+		}
 		_ = paint() // after the map has settled, once more
-		time.Sleep(time.Duration(seconds) * time.Second)
-		_ = xproto.UnmapWindowChecked(conn, win).Check()
-		_ = xproto.DestroyWindowChecked(conn, win).Check()
+		select {
+		case <-done:
+			return
+		case <-time.After(time.Duration(seconds) * time.Second):
+		}
+		sayMu.Lock()
+		if sayWin == win {
+			_ = xproto.UnmapWindowChecked(conn, win).Check()
+			_ = xproto.DestroyWindowChecked(conn, win).Check()
+			sayWin, sayConn, sayGone = 0, nil, nil
+		}
+		sayMu.Unlock()
 	}()
 	_ = ctx
 	return nil

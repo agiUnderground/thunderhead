@@ -1,0 +1,263 @@
+{
+ "scenarios": [
+  {
+   "id": "wd-monday-morning",
+   "title": "workday 1 (no cleanup): terminal list, file manager folder rename, editor note, background, calculator",
+   "setup": [
+    "rm -rf /root/week42 /root/reports /root/week42-notes.txt"
+   ],
+   "steps": [
+    "open a terminal",
+    "list the files in the home folder in the terminal",
+    "open a file manager",
+    "create a new folder called reports",
+    "rename the folder reports to week42",
+    "open the text editor",
+    "write this text: project notes for week 42",
+    "save the file as /root/week42-notes.txt",
+    "change the desktop background color to orange",
+    "open the calculator",
+    "press 77832 on the calculator",
+    "what does the calculator show?"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "Desktop"
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "renamed the folder reports to week42"
+    },
+    {
+     "after": 5,
+     "kind": "dir",
+     "path": "/root/week42"
+    },
+    {
+     "after": 5,
+     "kind": "absent",
+     "path": "/root/reports"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "orange"
+    },
+    {
+     "after": 8,
+     "kind": "file_contains",
+     "path": "/root/week42-notes.txt",
+     "text": "project notes"
+    },
+    {
+     "after": 8,
+     "kind": "detail_contains",
+     "text": "/root/week42-notes.txt"
+    },
+    {
+     "after": 12,
+     "kind": "detail_contains",
+     "text": "77832"
+    },
+    {
+     "after": 12,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "id": "wd-midday-focus",
+   "title": "workday 2 (accumulated desktop): clock, workspace round trip, tile terminal+files, close right, summary, calculator",
+   "setup": [],
+   "steps": [
+    "open the clock",
+    "what time is it?",
+    "switch to workspace 2",
+    "switch back to workspace 1",
+    "tile the terminal and the file manager side by side",
+    "close the right window",
+    "what did you do?",
+    "how many windows are open?",
+    "calculate 12 times 12",
+    "what does the calculator show?"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "time"
+    },
+    {
+     "after": 4,
+     "kind": "desktop",
+     "desktop": 0
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "terminal in the left half"
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "file manager in the right half"
+    },
+    {
+     "after": 6,
+     "kind": "window_count",
+     "class": "Thunar",
+     "count": 0
+    },
+    {
+     "after": 6,
+     "kind": "window_count",
+     "class": "xfce4-terminal",
+     "count": 1
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "terminal"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "144"
+    }
+   ]
+  },
+  {
+   "id": "wd-afternoon-notes",
+   "title": "workday 3 (accumulated): folder via file manager, remember it, nested folder rename, undo, delete, undo",
+   "setup": [
+    "rm -rf /root/workday"
+   ],
+   "steps": [
+    "create a folder called workday in /root",
+    "remember that my workday folder is /root/workday",
+    "create a file called todo.txt in my workday folder",
+    "open the file manager at my workday folder",
+    "create a new folder called drafts",
+    "rename the folder drafts to final",
+    "undo that",
+    "delete the file /root/workday/todo.txt",
+    "undo that",
+    "what did you do?"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "made the file todo.txt"
+    },
+    {
+     "after": 4,
+     "kind": "window",
+     "contains": "workday"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "renamed the folder drafts to final"
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "renamed /root/workday/final back to /root/workday/drafts"
+    },
+    {
+     "after": 7,
+     "kind": "dir",
+     "path": "/root/workday/drafts"
+    },
+    {
+     "after": 7,
+     "kind": "absent",
+     "path": "/root/workday/final"
+    },
+    {
+     "after": 8,
+     "kind": "absent",
+     "path": "/root/workday/todo.txt"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "cannot be restored"
+    }
+   ]
+  },
+  {
+   "id": "wd-end-of-day",
+   "title": "workday 4 (accumulated): close leftover calc, two calcs side by side, close right, workspace 3, clock, close others, summary",
+   "setup": [],
+   "steps": [
+    "close the calculator",
+    "open two instances of the calculator and place them side by side",
+    "close the right calculator",
+    "switch to workspace 3",
+    "switch back to workspace 1",
+    "open the clock",
+    "what time is it?",
+    "close all windows except the terminal",
+    "how many windows are open?",
+    "what did you do?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "detail_contains",
+     "text": "closed 1 window"
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "side by side"
+    },
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "closed 1 window"
+    },
+    {
+     "after": 5,
+     "kind": "desktop",
+     "desktop": 0
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "time"
+    },
+    {
+     "after": 8,
+     "kind": "window_count",
+     "class": "Thunar",
+     "count": 0
+    },
+    {
+     "after": 8,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 0
+    },
+    {
+     "after": 8,
+     "kind": "window_count",
+     "class": "xfce4-terminal",
+     "count": 1
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "terminal"
+    }
+   ]
+  }
+ ]
+}

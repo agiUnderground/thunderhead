@@ -952,6 +952,13 @@ func stripInWindowChecked(ctx context.Context, obs *Observation, px *Pixels, sco
 	if px == nil || obs == nil || r.Empty() {
 		return false
 	}
+	// The window manager's list is the ground truth when there is one: no
+	// application window covers this strip, so it is a real panel above the
+	// windows — not a window's title bar just because windows fill the rows
+	// below it (a panel over maximized windows has window content under it).
+	if obs.Windows != "" {
+		return false
+	}
 	// Only a strip along the top edge can be the top of a window (its content
 	// continues below the strip): a bottom panel has the screen edge under it.
 	if r.Y0 > 4 {

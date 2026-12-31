@@ -614,8 +614,8 @@ func semTokens(g *Graph, text string) []SemToken {
 // ---- negations and conditions --------------------------------------------------
 
 var (
-	reNegation = regexp.MustCompile(`(?i)\b(?:do\s+not|don'?t|never|must\s+not|mustn'?t|should\s+not|shouldn'?t|cannot|can'?t|could\s+not|won'?t|will\s+not)\s+([a-z0-9']+(?:\s+[a-z0-9']+){0,4})`)
-	reNegStart = regexp.MustCompile(`(?i)^\s*(?:no,?\s*)?(?:please\s+)?(?:never|do\s+not|don'?t|must\s+not|mustn'?t|should\s+not|shouldn'?t|cannot|can'?t|you\s+(?:must\s+not|shouldn'?t|can'?t|don'?t))\b`)
+	reNegation  = regexp.MustCompile(`(?i)\b(?:do\s+not|don'?t|never|must\s+not|mustn'?t|should\s+not|shouldn'?t|cannot|can'?t|could\s+not|won'?t|will\s+not)\s+([a-z0-9']+(?:\s+[a-z0-9']+){0,4})`)
+	reNegStart  = regexp.MustCompile(`(?i)^\s*(?:no,?\s*)?(?:please\s+)?(?:never|do\s+not|don'?t|must\s+not|mustn'?t|should\s+not|shouldn'?t|cannot|can'?t|you\s+(?:must\s+not|shouldn'?t|can'?t|don'?t))\b`)
 	reCondStart = regexp.MustCompile(`(?i)^\s*(?:if|when|whenever|unless|while|as\s+soon\s+as)\b\s*(.+)$`)
 )
 
@@ -727,7 +727,7 @@ func parseGoalMentions(text string) []GoalMention {
 		kind, horizon, recurring := GoalShortTerm, "now", false
 		if hasFrequencyCue(t[:m[2]] + " " + phrase) {
 			kind, horizon, recurring = GoalLongTerm, "recurring", true
-		} else if hasFutureCue(t[:m[2]]+" "+phrase) {
+		} else if hasFutureCue(t[:m[2]] + " " + phrase) {
 			horizon = "later"
 		}
 		prio := 0.55
@@ -997,13 +997,13 @@ func parseFeedback(text string) *FeedbackMention {
 var (
 	reRefOther         = regexp.MustCompile(`(?i)\bthe\s+other\s+(one|window|file|folder|tab|program|app|dialog|icon|button|menu|document)?\b`)
 	reRefOtherSingular = regexp.MustCompile(`(?i)\bthe\s+other\s+(one|window|file|folder|tab|program|app|dialog|icon|button|menu|document)\b`)
-	reRefOrdinal  = regexp.MustCompile(`(?i)\bthe\s+(first|second|third|fourth|fifth|last|next|previous)\s+(one|window|file|folder|tab|program|app|dialog|icon|button|menu|document)?\b`)
-	reRefMemory   = regexp.MustCompile(`(?i)\b(?:the\s+)?(window|file|folder|directory|program|app|dialog|tab|icon|button|menu|document)\s+(?:that\s+)?(?:i|you|we)\s+(?:just\s+)?(created|opened|found|closed|minimized|maximized|moved|typed|searched|used|named|called|selected)\b`)
-	reRefDefinite = regexp.MustCompile(`(?i)\bthe\s+one\s+(?:on|at|in)\s+the\s+(left|right|top|bottom|middle|center|upper|lower)\b`)
-	reRefSameFor  = regexp.MustCompile(`(?i)\b(?:do|apply|make|run|repeat)\s+the\s+same\s+(?:for|with|to|on)\s+(.+)$`)
-	reRefPronoun  = regexp.MustCompile(`(?i)\b(it|its|them|they|that|this|those|these|one|ones|him|her)\b`)
-	reRefAgain    = regexp.MustCompile(`(?i)\b(?:again|once\s+more|repeat|the\s+same)\b`)
-	reRefReplace  = regexp.MustCompile(`(?i)\binstead\b`)
+	reRefOrdinal       = regexp.MustCompile(`(?i)\bthe\s+(first|second|third|fourth|fifth|last|next|previous)\s+(one|window|file|folder|tab|program|app|dialog|icon|button|menu|document)?\b`)
+	reRefMemory        = regexp.MustCompile(`(?i)\b(?:the\s+)?(window|file|folder|directory|program|app|dialog|tab|icon|button|menu|document)\s+(?:that\s+)?(?:i|you|we)\s+(?:just\s+)?(created|opened|found|closed|minimized|maximized|moved|typed|searched|used|named|called|selected)\b`)
+	reRefDefinite      = regexp.MustCompile(`(?i)\bthe\s+one\s+(?:on|at|in)\s+the\s+(left|right|top|bottom|middle|center|upper|lower)\b`)
+	reRefSameFor       = regexp.MustCompile(`(?i)\b(?:do|apply|make|run|repeat)\s+the\s+same\s+(?:for|with|to|on)\s+(.+)$`)
+	reRefPronoun       = regexp.MustCompile(`(?i)\b(it|its|them|they|that|this|those|these|one|ones|him|her)\b`)
+	reRefAgain         = regexp.MustCompile(`(?i)\b(?:again|once\s+more|repeat|the\s+same)\b`)
+	reRefReplace       = regexp.MustCompile(`(?i)\binstead\b`)
 )
 
 var ordinalWords = map[string]int{"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "last": -1, "next": 0, "previous": -2}
@@ -1196,10 +1196,10 @@ func conceptForNoun(g *Graph, phrase string) string {
 // ---- roles ---------------------------------------------------------------------
 
 var (
-	reLiteralPath   = regexp.MustCompile(`(?i)\b(?:in|inside|under|at|on)\s+(?:the\s+)?((?:~/?|\.{1,2}/|/)[^\s,;]+)`)
-	reRoleSource    = regexp.MustCompile(`(?i)\bfrom\s+((?:the\s+|a\s+|an\s+)?[a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})`)
-	reRoleWith      = regexp.MustCompile(`(?i)\b(?:with|using)\s+((?:the\s+|a\s+|an\s+)?[a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})`)
-	reRoleTime      = regexp.MustCompile(`(?i)\b(in\s+\d+\s+(?:seconds?|minutes?|hours?|days?)|tomorrow(?:\s+(?:morning|afternoon|evening))?|today|tonight|later|now|every\s+(?:day|morning|evening|week|month|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|after\s+\w+|before\s+\w+)\b`)
+	reLiteralPath = regexp.MustCompile(`(?i)\b(?:in|inside|under|at|on)\s+(?:the\s+)?((?:~/?|\.{1,2}/|/)[^\s,;]+)`)
+	reRoleSource  = regexp.MustCompile(`(?i)\bfrom\s+((?:the\s+|a\s+|an\s+)?[a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})`)
+	reRoleWith    = regexp.MustCompile(`(?i)\b(?:with|using)\s+((?:the\s+|a\s+|an\s+)?[a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})`)
+	reRoleTime    = regexp.MustCompile(`(?i)\b(in\s+\d+\s+(?:seconds?|minutes?|hours?|days?)|tomorrow(?:\s+(?:morning|afternoon|evening))?|today|tonight|later|now|every\s+(?:day|morning|evening|week|month|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|after\s+\w+|before\s+\w+)\b`)
 )
 
 var mannerWords = []string{"quickly", "slowly", "carefully", "gently", "directly", "immediately", "automatically", "visibly", "quietly", "safely", "properly", "fully", "completely", "partially"}
@@ -1716,6 +1716,24 @@ type ClauseSegment struct {
 	Connector string
 }
 
+// trimPlacementTail drops a trailing placement phrase ("side by side",
+// "left half", "right half", "top half", "bottom half") from a clause's
+// tokens: it says where a window goes, not what to do.
+func trimPlacementTail(toks []string) []string {
+	for {
+		n := len(toks)
+		if n >= 2 && toks[n-1] == "side" && toks[n-2] == "side" {
+			toks = toks[:n-2]
+			continue
+		}
+		if n >= 2 && toks[n-1] == "half" && (toks[n-2] == "left" || toks[n-2] == "right" || toks[n-2] == "top" || toks[n-2] == "bottom") {
+			toks = toks[:n-2]
+			continue
+		}
+		return toks
+	}
+}
+
 // clauseSegments splits a request into the tasks it names, in order, keeping
 // the connective that split them. It is the single splitter behind Clauses and
 // the semantic frame, so the clauses the engine executes are the clauses the
@@ -1733,6 +1751,16 @@ func clauseSegments(text string) []ClauseSegment {
 			return fmt.Sprintf("\x00%d\x00", i)
 		})
 	}
+	// Two windows placed together are one task: "tile the terminal and the
+	// file manager side by side", "move the calculator and the terminal to
+	// the left half" — the "and" joins the two things placed, not two tasks.
+	// The whole placement is kept as one piece so the splitter does not cut
+	// it.
+	var placements []string
+	work = placementAndRe.ReplaceAllStringFunc(work, func(m string) string {
+		placements = append(placements, m)
+		return fmt.Sprintf("\x00p%d\x00", len(placements)-1)
+	})
 	locs := clauseSplit.FindAllStringIndex(work, -1)
 	var parts, seps []string
 	prev := 0
@@ -1756,6 +1784,9 @@ func clauseSegments(text string) []ClauseSegment {
 				repl = protected[j]
 			}
 			parts[i] = strings.ReplaceAll(parts[i], fmt.Sprintf("\x00%d\x00", j), repl)
+		}
+		for j := range placements {
+			parts[i] = strings.ReplaceAll(parts[i], fmt.Sprintf("\x00p%d\x00", j), placements[j])
 		}
 		// A clause may still start with its conjunction ("then close it").
 		parts[i] = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(parts[i]), " ,;"))
@@ -1801,6 +1832,10 @@ func clauseSegments(text string) []ClauseSegment {
 	// task naming two things — the last clause then belongs to the first).
 	if len(out) > 1 {
 		last := Tokenize(out[len(out)-1].Text)
+		// A placement at the end ("side by side", "to the left half") is
+		// where the things go, not a task of its own: "tile the terminal and
+		// the file manager side by side" is one tiling of two windows.
+		last = trimPlacementTail(last)
 		hasGoal := false
 		for _, w := range last {
 			if actionWords_[w] {
