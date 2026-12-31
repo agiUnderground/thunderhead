@@ -1306,6 +1306,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
 		return err
 	}
+	// An image editor's own jobs (GIMP open: a new image, a shape drawn on
+	// the canvas), done the way a person does them at its window.
+	if did, err := r.imageEditorStep(ctx, res, actOn); did {
+		return err
+	}
 	// Closing everything or closing/minimizing N windows.
 	switch res.ActionID {
 	case "act.close":
@@ -1440,6 +1445,19 @@ func (r *Runner) Run(ctx context.Context) error {
 			what = fmt.Sprintf("nothing to %s — no %s is on screen", res.ActionName, res.ConceptName)
 		}
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s", r.ep.Request, what))
+	}
+	// A program that refuses to run as root (VLC on root's desktop) would
+	// end every way below in nothing: its known fix is applied first, in the
+	// visible terminal (closed after), or the request fails at once with the
+	// reason instead of trying ways that cannot work.
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") && r.anyCommandInstalled(res.ConceptID) {
+		owned := r.termOwned
+		if why := r.allowRootLaunch(ctx, res, res.ConceptID); why != "" {
+			return r.fail(ctx, why)
+		}
+		if !owned && r.termOwned {
+			r.closeVisibleTerminal(ctx)
+		}
 	}
 	plans := r.s.Plans(res.ActionID, actOn)
 	if len(plans) == 0 {

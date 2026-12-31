@@ -1,0 +1,93 @@
+{
+  "scenarios": [
+    {
+      "id": "gimp-open-new-canvas-rectangle",
+      "title": "open GIMP (its window fills the screen), then create a new canvas (Ctrl+N, OK) and draw a rectangle (rectangle select R, dragged on the canvas)",
+      "setup": [
+        "pkill -x gimp; sleep 1"
+      ],
+      "steps": [
+        "open gimp",
+        "create a new canvas and draw rectangle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "GIMP"
+        },
+        {
+          "after": 1,
+          "kind": "window_state",
+          "class": "Gimp",
+          "state": "MAXIMIZED"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Untitled"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "canvas"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "rectangle"
+        }
+      ]
+    },
+    {
+      "id": "gimp-new-canvas-when-closed",
+      "title": "create a new canvas in GIMP and draw a rectangle while GIMP is not open: the editor is opened first, then the canvas and the rectangle",
+      "setup": [
+        "pkill -x gimp; sleep 1"
+      ],
+      "steps": [
+        "create a new canvas in gimp and draw a rectangle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Untitled"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "rectangle"
+        }
+      ]
+    },
+    {
+      "id": "inst-open-vlc-root-desktop",
+      "title": "open VLC on root's desktop: VLC refuses to run as root, the known fix is applied in a terminal first, then the VLC window",
+      "setup": [
+        "pkill -x vlc; sed -i 's/getppid/geteuid/' /usr/bin/vlc 2>/dev/null; sleep 1"
+      ],
+      "steps": [
+        "open vlc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "VLC"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "VLC"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    }
+  ]
+}
