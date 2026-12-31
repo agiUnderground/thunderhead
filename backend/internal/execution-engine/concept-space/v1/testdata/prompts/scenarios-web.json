@@ -1,0 +1,110 @@
+{
+  "scenarios": [
+    {
+      "id": "web-open-site-loads-once",
+      "title": "open a browser and go to freebsd.org: the page loads (address bar, page changed, settled) and the engine stops instead of opening page after page",
+      "setup": [
+        "pkill -f chrome-linux/chrome 2>/dev/null; sleep 1"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "freebsd.org"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "freebsd"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "Chromium-browser",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "web-go-to-site-then-show-freebsd-text",
+      "title": "go to freebsd.org, then show where the FreeBSD text is on the screen (a highlight box)",
+      "setup": [],
+      "steps": [
+        "go to freebsd.org",
+        "show me where you see freeBSD text on the screen"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "freebsd"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "screen"
+        }
+      ]
+    },
+    {
+      "id": "web-show-missing-text",
+      "title": "show me where a text that is not on the screen is: an on-screen message says it cannot be seen",
+      "setup": [],
+      "steps": [
+        "show me where you see zzqqxx text on the screen"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "cannot see"
+        }
+      ]
+    },
+    {
+      "id": "web-click-button-amd64",
+      "title": "click on the button amd64 on the freebsd.org page: resolved to the page's own element, clicked there and the page reacts",
+      "setup": [],
+      "steps": [
+        "go to freebsd.org",
+        "click on the button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "amd64"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "amd64"
+        }
+      ]
+    },
+    {
+      "id": "web-orange-button-amd64",
+      "title": "press on the orange button amd64 (colour staircase prober scoped to the page content)",
+      "setup": [],
+      "steps": [
+        "go to freebsd.org",
+        "press on the orange button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "amd64"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "amd64"
+        }
+      ]
+    }
+  ]
+}

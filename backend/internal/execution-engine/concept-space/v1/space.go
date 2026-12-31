@@ -95,7 +95,8 @@ type Space struct {
 	// The appearance the current task described ("the little blue
 	// rectangle"): a soft prior the visual probers consult, nil when the task
 	// described nothing visual. Atomic so probers read it without the lock.
-	hints atomic.Pointer[VisualHints]
+	hints      atomic.Pointer[VisualHints]
+	lookTarget atomic.Pointer[string]
 
 	// tasksActive counts the tasks running now (a task restores a crash page
 	// it meets itself; the idle crash watcher stays out of its way).
@@ -279,6 +280,19 @@ func (s *Space) SetVisualHints(h *VisualHints) {
 
 // VisualHints returns the appearance the current task described, or nil.
 func (s *Space) VisualHints() *VisualHints { return s.hints.Load() }
+
+// SetLookTarget names the concept the current task is about: a described look
+// is looked for as that thing only (three orange buttons on a page are "the
+// orange button" the request named, never a crash page's button).
+func (s *Space) SetLookTarget(id string) { s.lookTarget.Store(&id) }
+
+// LookTarget returns the concept the current task is about ("" when none).
+func (s *Space) LookTarget() string {
+	if p := s.lookTarget.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
 
 // loadEnv loads learned weights, statistics, scores and prototypes for the environment.
 func (s *Space) loadEnv() error {
@@ -622,7 +636,54 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 			}
 		}
 	}
+	s.ensureLookProber(ctx, obs, c)
 	return nil
+}
+
+// ensureLookProber runs the colour staircase prober for a concept when the
+// request described what the thing looks like ("the orange button"): the
+// prober is constructed on the fly from the described look — no concept lists
+// it — and is scoped to the page content when a browser page is the context.
+func (s *Space) ensureLookProber(ctx context.Context, obs *Observation, c *Concept) {
+	if c == nil || c.Kind != KindDesktop || !hintsApplyToConcept(c.ID) || !lookProbeable(c, s.graph) {
+		return
+	}
+	// Only the thing the request is about: a described look is not evidence
+	// for every button-like concept the graph holds (a crash page's restore
+	// button is a desktop button too).
+	if t := s.LookTarget(); t != "" && c.ID != t {
+		return
+	}
+	hints := s.VisualHints()
+	if hints == nil || len(hints.Colors) == 0 {
+		return
+	}
+	p := s.registry.Get("pixel.look")
+	if p == nil {
+		return
+	}
+	key := p.ID() + "|" + c.ID + "|screen"
+	if obs.Ran(key) {
+		return
+	}
+	obs.MarkRan(key, ProberRun{ProberID: p.ID(), ConceptID: c.ID, Scope: "screen", At: time.Now()})
+	_ = s.runProber(ctx, p, obs, Scope{ConceptID: c.ID})
+}
+
+// lookProbeable reports whether a concept is a thing found by its look: a
+// clickable thing or a part of a page — a button, a page's element, an icon, a
+// launcher — never a state, a surface or a whole window (a lock screen is not
+// "the orange thing" because three orange buttons are on the page).
+func lookProbeable(c *Concept, g *Graph) bool {
+	if c == nil || g == nil {
+		return false
+	}
+	for _, kind := range []string{"desktop.button", "web.page.element", "desktop.icon", "desktop.launcher", "desktop.toggle"} {
+		if g.IsA(c.ID, kind) {
+			return true
+		}
+	}
+	return false
 }
 
 // ensureProber runs one prober for every evidence of a concept (the panel's

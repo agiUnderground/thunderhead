@@ -66,6 +66,19 @@ var (
 	reFileSays      = regexp.MustCompile(`(?i)\bwhat\s+does\s+(?:the\s+|that\s+|this\s+)?(?:file|text file|document)\b.*\b(?:say|says|contain|contains|hold|holds|have|has|read|show)\b`)
 	reReadFile      = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:read|cat)\s+(?:the\s+)?(?:file\s+)?(?:/|~|\./|\.\./|[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,6}\b)`)
 	reAskColor      = regexp.MustCompile(`(?i)\b(?:what|which)\b[^?]*\bcolou?r\b|\b(?:colou?r|background\s+colou?r)\s+of\s+the\s+(?:desktop|background|wallpaper)\b`)
+	// "Show me where you see freeBSD text on the screen", "point out the
+	// terminal on the screen": the thing asked to see is looked for on the
+	// screen, a box is drawn around it and where it is is reported; when it
+	// is not there, a message on the screen says so.
+	reShowPrefix = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:show(?:\s+me)?|point(?:\s+out|\s+to)?|highlight|mark|indicate|draw\s+(?:a\s+)?box(?:\s+around)?|circle|outline)\s+(.*)$`)
+	reShowWhere  = regexp.MustCompile(`(?i)\bwhere\b`)
+	reShowScreen = regexp.MustCompile(`(?i)\b(?:on|in)\s+(?:the\s+)?screen\b|\bon\s+screen\b|\byou\s+see\b|\bvisible\b|\bcan\s+see\b`)
+	showStop     = map[string]bool{"where": true, "you": true, "i": true, "we": true, "see": true, "sees": true, "can": true, "do": true, "does": true,
+		"on": true, "in": true, "the": true, "a": true, "an": true, "screen": true, "is": true, "are": true, "there": true, "it": true,
+		"of": true, "to": true, "at": true, "me": true, "my": true, "this": true, "that": true, "please": true, "shown": true, "visible": true,
+		"currently": true, "now": true, "display": true, "displayed": true, "point": true, "out": true, "locate": true, "find": true}
+	showKindWords = map[string]bool{"text": true, "word": true, "words": true, "button": true, "link": true, "icon": true, "image": true,
+		"label": true, "heading": true, "title": true, "window": true, "box": true, "bar": true, "field": true, "logo": true}
 	timeValue       = regexp.MustCompile(`\b([01]?\d|2[0-3]):[0-5]\d\b`)
 	clockPattern    = regexp.MustCompile(`\b([01]?\d|2[0-3])\s*[:.lI|;]\s*([0-5]\d)\b`)
 	ambiguousOpener = regexp.MustCompile(`^(show me|tell me|list|name)\b`)
@@ -95,6 +108,12 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 	}
 	if reRefSameFor.MatchString(t) || isResumeRequest(t) {
 		return nil
+	}
+	// "Show me where you see freeBSD text on the screen": the thing asked to
+	// see is looked for on the screen.
+	if q := showQuestion(t, conceptID); q != nil {
+		q.Text = strings.TrimSpace(text)
+		return q
 	}
 	// "show me the terminal" is a command; "tell me the time" is a question:
 	// the ambiguous openers ask only when information words follow.
@@ -243,6 +262,8 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.fileContentsAnswer(ctx, q)
 	case "color":
 		text = r.colorAnswer(ctx, q)
+	case "show":
+		text = r.showAnswer(ctx, res, q)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}
@@ -1035,4 +1056,215 @@ func summarizeElements(els []SemanticElement) string {
 		items = append(items, t)
 	}
 	return strings.Join(items, "; ")
+}
+
+// showQuestion recognises a request to show where something is on the screen
+// ("show me where you see freeBSD text on the screen", "point out the
+// terminal on the screen"): the question's Query is the thing to find (a
+// word read off the screen, or a concept found elsewhere in the request).
+func showQuestion(low string, conceptID string) *Question {
+	m := reShowPrefix.FindStringSubmatch(low)
+	if m == nil {
+		return nil
+	}
+	if !reShowWhere.MatchString(low) && !reShowScreen.MatchString(low) {
+		return nil
+	}
+	rest := strings.ToLower(strings.TrimSpace(m[1]))
+	var words, kindWords []string
+	for _, w := range strings.Fields(rest) {
+		w = strings.Trim(w, "?,.;:!\"'")
+		if w == "" || showStop[w] {
+			continue
+		}
+		if showKindWords[w] {
+			kindWords = append(kindWords, w)
+			continue
+		}
+		words = append(words, w)
+	}
+	q := &Question{Kind: "show", About: conceptID, Query: strings.Join(words, " "), Text: low}
+	if len(kindWords) > 0 {
+		q.About = ""
+	}
+	if q.Query == "" {
+		return nil
+	}
+	return q
+}
+
+// showAnswer shows where a thing is on the screen: a box is drawn around it
+// and where it is is reported; when it cannot be seen, a message on the
+// screen says so.
+func (r *Runner) showAnswer(ctx context.Context, res *Resolution, q *Question) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	about := q.About
+	switch about {
+	case "desktop.display-area", "desktop", "display", "screen":
+		about = ""
+	}
+	var rect Rect
+	var what string
+	// A word asked about ("freeBSD text"): the text is looked for on screen.
+	if q.Query != "" {
+		if b, w := r.findTextOnScreen(ctx, obs, q.Query); !b.Empty() {
+			rect, what = b, w
+		}
+	}
+	// A thing asked about by name ("the terminal"): the concept is looked for.
+	if rect.Empty() && about != "" {
+		for _, inst := range r.s.NewEvaluator(obs).Evaluate(ctx, about, 8) {
+			if !inst.Identified {
+				continue
+			}
+			if rect.Empty() || inst.Posterior > 0.5 {
+				rect, what = inst.Rect, inst.ConceptName
+			}
+			break
+		}
+	}
+	if rect.Empty() {
+		miss := strings.TrimSpace(q.Query)
+		if miss == "" {
+			miss = q.Text
+		}
+		return fmt.Sprintf("I cannot see %s on the screen, so I cannot show you where it is.", miss)
+	}
+	screen := obsRectSize(r)
+	var parts []string
+	for _, side := range []string{"left", "right", "top", "bottom"} {
+		if inScreenRegion(rect, side, screen) {
+			parts = append(parts, map[string]string{"left": "left half", "right": "right half", "top": "upper half", "bottom": "lower half"}[side])
+		}
+	}
+	boxed := ""
+	if err := ShowBox(ctx, rect, showBoxSeconds); err == nil {
+		boxed = " (a box marks it on the screen)"
+	}
+	where := strings.Join(parts, ", ")
+	if where != "" {
+		where = ", " + where
+	}
+	name := what
+	if name == "" {
+		name = "thing"
+	}
+	return fmt.Sprintf("I see it here: %s — the %s at (%d,%d)–(%d,%d)%s%s.", strings.TrimSpace(q.Query), name, rect.X0, rect.Y0, rect.X1, rect.Y1, where, boxed)
+}
+
+// showBoxSeconds is how long the highlight box stays on the screen.
+const showBoxSeconds = 6
+
+// findTextOnScreen looks for a word on the screen among the labels read off
+// it: the page shown in the browser first, then the rest of the screen, top
+// to bottom. A word matches when the reading has it (allowing for the letter
+// reader's misreads). It returns the box of the word's label and what was
+// read there.
+func (r *Runner) findTextOnScreen(ctx context.Context, obs *Observation, query string) (Rect, string) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return Rect{}, ""
+	}
+	vocab := r.s.words()
+	px := &Pixels{obs: obs, prober: "qa"}
+	// The page shown in the browser, when one is: its content is what the
+	// person looks at.
+	page := Rect{}
+	for _, e := range obs.Evidence("web.page") {
+		if e.Rect.Empty() {
+			continue
+		}
+		if page.Empty() {
+			page = e.Rect
+		} else {
+			page = unionRect(page, e.Rect)
+		}
+	}
+	labels := append([]*Evidence(nil), obs.Evidence("desktop.label")...)
+	inPage := func(l *Evidence) bool {
+		if page.Empty() {
+			return false
+		}
+		cx, cy := l.Rect.Center()
+		return page.ContainsPoint(cx, cy)
+	}
+	sort.SliceStable(labels, func(i, j int) bool {
+		a, b := inPage(labels[i]), inPage(labels[j])
+		if a != b {
+			return a
+		}
+		return labels[i].Rect.Y0 < labels[j].Rect.Y0
+	})
+	readBudget := 10
+	read := 0
+	started := time.Now()
+	for _, l := range labels {
+		if ctx.Err() != nil {
+			break
+		}
+		// A label is expensive to read: the first rows are looked at, a
+		// band across the whole screen (a page row merged into one label) is
+		// not read (it is no single word), and the look stops after a few
+		// seconds rather than read the whole screen.
+		if l.Rect.W() < 14 || l.Rect.H() < 7 || l.Rect.H() > 60 || l.Rect.W() > 700 {
+			continue
+		}
+		if time.Since(started) > 8*time.Second {
+			break
+		}
+		if l.DetailFloat("glyphs") >= 0 && l.DetailFloat("glyphs") < 3 {
+			continue
+		}
+		if !inPage(l) && !page.Empty() && read >= readBudget/2 {
+			break // the page was looked at first; the rest of the screen only when nothing was read there
+		}
+		if read >= readBudget {
+			break
+		}
+		read++
+		for _, sp := range readInkSpans(obs, px, l.Rect, vocab) {
+			for _, w := range splitWords(sp.Text) {
+				if textWordMatches(w, q) {
+					box := sp.Rect.Pad(4).Clamp(obs.W, obs.H)
+					return box, fmt.Sprintf("%q", sp.Text)
+				}
+			}
+		}
+	}
+	return Rect{}, ""
+}
+
+// splitWords splits a reading into its words (letters and digits only).
+func splitWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+}
+
+// textWordMatches reports whether a word read off the screen is the one asked
+// for, allowing for the letter reader's misreads ("FreeB5D", "frecbsd").
+func textWordMatches(w, q string) bool {
+	if w == "" || q == "" {
+		return false
+	}
+	if w == q {
+		return true
+	}
+	if len(q) >= 4 && (strings.HasPrefix(w, q) || strings.HasPrefix(q, w)) {
+		return true
+	}
+	if len(w) < 3 || len(q) < 4 {
+		return false
+	}
+	if abs64(len(w)-len(q)) > 2 {
+		return false
+	}
+	maxD := 1
+	if len(q) >= 7 {
+		maxD = 2
+	}
+	return editDistance(w, q) <= maxD
 }

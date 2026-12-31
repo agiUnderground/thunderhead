@@ -3,12 +3,15 @@ package conceptspace
 import (
 	"context"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 // ---- The browser's own interface and the page it shows -------------------------
@@ -206,13 +209,23 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			clusters = append(clusters, rowCluster{cy: cy, items: []*Evidence{l}})
 		}
 	}
+	// The tab strip is the topmost row of labels under the title bar: a row
+	// of tab titles (each with its close mark, and the new-tab "+" at its
+	// end). A row with more labels further down is the toolbar (navigation
+	// buttons, the address bar's text, the menu) — in a maximized window the
+	// toolbar holds more labels than the tabs and must not be taken for the
+	// strip.
 	var cands []*Evidence
+	sort.SliceStable(clusters, func(i, j int) bool { return clusters[i].cy < clusters[j].cy })
 	best := -1
 	for i := range clusters {
-		if best < 0 || len(clusters[i].items) > len(clusters[best].items) ||
-			(len(clusters[i].items) == len(clusters[best].items) && clusters[i].cy < clusters[best].cy) {
+		if len(clusters[i].items) >= 2 {
 			best = i
+			break
 		}
+	}
+	if best < 0 && len(clusters) > 0 {
+		best = 0
 	}
 	if best >= 0 {
 		cands = clusters[best].items
@@ -436,8 +449,7 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 		if r.Y0 < tabBottom-6 || r.Y0 > tabBottom+55 || r.W() < 20 {
 			continue
 		}
-		rd := readLine(px, r.Pad(2), vocab)
-		if txt := strings.TrimSpace(rd.Text); txt != "" {
+		if txt := readAddressBarText(obs, px, r, vocab); txt != "" {
 			urlCands = append(urlCands, chromeText{rect: r, text: txt})
 		}
 	}
@@ -657,6 +669,183 @@ func hostLike(tok string) (string, bool) {
 	return tok, true
 }
 
+// readAddressBarText reads the text of a candidate address-bar label. The
+// label a text prober gives for an address field spans the whole field (the
+// field's own tone is a band), most of it empty: the widest ink run of the
+// label is the text, and it is read on its own. A small address (the browser
+// chrome's ~11 px URL text) is read at double size: at 11 px the letter model
+// loses letters ("fmebsd.om" for "freebsd.org"); at 22 px it reads them. The
+// text of a label that is not an address field (a tab label, a placeholder)
+// is read the same way and falls back to the plain read.
+func readAddressBarText(obs *Observation, px *Pixels, r Rect, vocab map[string]bool) string {
+	r = r.Clamp(obs.W, obs.H)
+	if r.W() < 8 || r.H() < 5 {
+		return ""
+	}
+	bg := lineBackground(px, r)
+	ink := inkRun(px, r, bg)
+	if ink.W() < 8 || ink.H() < 4 {
+		ink = r
+	}
+	if ink.H() <= 16 {
+		if sub := scaledObservation(obs, ink.Pad(3), 2); sub != nil {
+			sp := &Pixels{obs: sub}
+			if t := strings.TrimSpace(readLine(sp, Rect{0, 0, sub.W, sub.H}, vocab).Text); t != "" {
+				return t
+			}
+		}
+	}
+	if t := strings.TrimSpace(readLine(px, ink.Pad(2), vocab).Text); t != "" {
+		return t
+	}
+	return strings.TrimSpace(readLine(px, r.Pad(2), vocab).Text)
+}
+
+// textSpan is a word (or run of text) read off the screen with its box.
+type textSpan struct {
+	Rect Rect
+	Text string
+}
+
+// readInkSpans reads the text of a label rectangle into words with their
+// boxes: the label is trimmed to its widest ink run (a field's label spans the
+// field, the text is a small part of it) and a small text is read at double
+// size, where the letter model reads the letters it loses at 11 px.
+func readInkSpans(obs *Observation, px *Pixels, r Rect, vocab map[string]bool) []textSpan {
+	r = r.Clamp(obs.W, obs.H)
+	if r.W() < 8 || r.H() < 5 {
+		return nil
+	}
+	bg := lineBackground(px, r)
+	ink := inkRun(px, r, bg)
+	if ink.W() < 8 || ink.H() < 4 {
+		ink = r
+	}
+	if ink.H() <= 16 {
+		src := ink.Pad(3).Clamp(obs.W, obs.H)
+		if sub := scaledObservation(obs, src, 2); sub != nil {
+			sp := &Pixels{obs: sub}
+			rd := readLine(sp, Rect{0, 0, sub.W, sub.H}, vocab)
+			if spans := spansOfReading(rd, 2, src.X0, src.Y0); len(spans) > 0 {
+				return spans
+			}
+		}
+	}
+	rd := readLine(px, ink.Pad(2), vocab)
+	return spansOfReading(rd, 1, 0, 0)
+}
+
+// spansOfReading turns a reading's words into screen rectangles.
+func spansOfReading(rd reading, scale, offX, offY int) []textSpan {
+	var out []textSpan
+	for _, w := range rd.Words {
+		var sb strings.Builder
+		for _, it := range w {
+			sb.WriteRune(it.s.best)
+		}
+		r := wordRect(w)
+		if r.Area() == 0 {
+			continue
+		}
+		txt := strings.TrimSpace(sb.String())
+		if txt == "" {
+			continue
+		}
+		if scale > 1 {
+			r = Rect{X0: offX + r.X0/scale, Y0: offY + r.Y0/scale, X1: offX + (r.X1+scale-1)/scale, Y1: offY + (r.Y1+scale-1)/scale}
+		} else {
+			r = Rect{X0: r.X0 + offX, Y0: r.Y0 + offY, X1: r.X1 + offX, Y1: r.Y1 + offY}
+		}
+		out = append(out, textSpan{Rect: r, Text: txt})
+	}
+	return out
+}
+
+// inkRun is the widest horizontal run of ink columns inside r (gaps up to
+// half the box height bridged), tightened to the ink rows: where the text of
+// a label that spans a whole field actually is.
+func inkRun(px *Pixels, r Rect, bg rgb) Rect {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	if r.W() <= 0 || r.H() <= 0 {
+		return Rect{}
+	}
+	colInk := make([]bool, r.W())
+	for x := r.X0; x < r.X1; x++ {
+		for y := r.Y0; y < r.Y1; y++ {
+			if dist(px.At(x, y), bg) > 24 {
+				colInk[x-r.X0] = true
+				break
+			}
+		}
+	}
+	gapMax := max(6, r.H()/2)
+
+	best := Rect{}
+	bestW := 0
+	start, last := -1, -1
+	closeRun := func() {
+		if start >= 0 && last-start+1 > bestW {
+			bestW = last - start + 1
+			best = Rect{X0: r.X0 + start, Y0: r.Y0, X1: r.X0 + last + 1, Y1: r.Y1}
+		}
+		start, last = -1, -1
+	}
+	for i, c := range colInk {
+		if c {
+			if start < 0 {
+				start = i
+			}
+			last = i
+			continue
+		}
+		if start >= 0 && i-last > gapMax {
+			closeRun()
+		}
+	}
+	closeRun()
+	if best.Empty() {
+		return Rect{}
+	}
+	// Tighten the rows to the ink inside the chosen columns.
+	y0, y1 := best.Y1, best.Y0
+	for y := r.Y0; y < r.Y1; y++ {
+		for x := best.X0; x < best.X1; x++ {
+			if dist(px.At(x, y), bg) > 24 {
+				if y < y0 {
+					y0 = y
+				}
+				if y > y1 {
+					y1 = y
+				}
+				break
+			}
+		}
+	}
+	if y1 < y0 {
+		return best
+	}
+	return Rect{X0: best.X0, Y0: y0, X1: best.X1, Y1: y1 + 1}
+}
+
+// scaledObservation returns a view of the part r of obs scaled by sc (nearest
+// neighbour: the glyph shapes stay crisp): a small text read at double size.
+func scaledObservation(obs *Observation, r Rect, sc int) *Observation {
+	if obs == nil || obs.Img == nil || sc < 2 {
+		return nil
+	}
+	r = r.Clamp(obs.W, obs.H)
+	if r.W() < 4 || r.H() < 4 {
+		return nil
+	}
+	src := image.Rect(r.X0, r.Y0, r.X1, r.Y1)
+	if !src.In(obs.Img.Bounds()) {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, r.W()*sc, r.H()*sc))
+	xdraw.NearestNeighbor.Scale(dst, dst.Bounds(), obs.Img, src, xdraw.Src, nil)
+	return NewObservation(0, dst, nil)
+}
+
 // addressField grows an address bar's text to the field around it: the uniform
 // field colour around the text line, bounded by the toolbar the field sits in.
 func addressField(px *Pixels, label, wr Rect) Rect {
@@ -738,6 +927,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	tp := textProber{}
 	var out []*Evidence
 	read := 0
+	textBlocks := 0
 	for _, band := range bands {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
@@ -779,9 +969,31 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			continue
 		}
 		rowText := strings.Join(rowTexts, " ")
+		// The row as a block of page text: where it is and what it says (the
+		// top rows of the page are what is looked at: a page has hundreds).
+		if rowRect := rowTextRect(band, labels); rowRect.Area() > 0 && textBlocks < 8 {
+			textBlocks++
+			out = append(out, &Evidence{ConceptID: "web.page.text-block", ProberID: p.ID(), Conf: 0.62, Rect: rowRect, At: time.Now(),
+				Details: map[string]any{"text": rowText, "line": rowText, "words": len(wordBoxes),
+					"contentRect": rectDetails(rowRect), "note": "a row of text on the page"}})
+		}
 		for _, wb := range wordBoxes {
 			word := strings.Trim(wb.text, "()[]{}<>.,;:!?'\"")
 			if len([]rune(word)) < 3 {
+				continue
+			}
+			// A word written on a filled box of its own colour is a button of
+			// the page: the box is what is clicked, and its label names it.
+			if box, fill, ok := buttonAround(px, wb.rect, bg, page); ok {
+				cc := nearestColorFamily(fill)
+				label := readButtonLabel(px, box, fill, vocab)
+				if label == "" {
+					label = word
+				}
+				out = append(out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: box, At: time.Now(),
+					Details: map[string]any{"text": label, "word": label, "line": rowText, "row": rowText,
+						"color": cc, "fill": []int{int(fill.R), int(fill.G), int(fill.B)},
+						"contentRect": rectDetails(box), "note": "a button on the page (a filled box with a label)"}})
 				continue
 			}
 			if !linkColoured(px, wb.rect, bg) {
@@ -802,6 +1014,182 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		}
 	}
 	return out, nil
+}
+
+// rowTextRect is the box of a page's text row: the union of its labels.
+func rowTextRect(band Rect, labels []*Evidence) Rect {
+	r := Rect{}
+	for _, l := range labels {
+		if l == nil || l.Rect.Empty() {
+			continue
+		}
+		r = unionRect(r, l.Rect)
+	}
+	if r.Empty() {
+		return Rect{}
+	}
+	return r.Pad(2)
+}
+
+// buttonAround reports whether a word sits inside a filled box of its own
+// colour — a button on a page: a filled rectangle (a shade that is not the
+// page's paper) with the word written on it. It returns the box and its fill
+// colour.
+func buttonAround(px *Pixels, word Rect, bg rgb, page Rect) (Rect, rgb, bool) {
+	word = word.Clamp(px.obs.W, px.obs.H)
+	if word.W() < 6 || word.H() < 5 {
+		return Rect{}, rgb{}, false
+	}
+	wmx, _ := word.Center()
+	midY := word.Y0 + word.H()/2
+	probes := [][2]int{
+		{wmx, word.Y0 - 3}, {wmx, word.Y1 + 2},
+		{word.X0 - 3, midY}, {word.X1 + 2, midY},
+		{wmx, word.Y0 - 5}, {wmx, word.Y1 + 4},
+		{word.X0 - 5, midY}, {word.X1 + 4, midY},
+	}
+	fill, found, fx, fy := rgb{}, false, 0, 0
+	for _, q := range probes {
+		if !page.ContainsPoint(q[0], q[1]) {
+			continue
+		}
+		c := px.At(q[0], q[1])
+		if dist(c, bg) > 30 {
+			fill, found, fx, fy = c, true, q[0], q[1]
+			break
+		}
+	}
+	if !found {
+		return Rect{}, rgb{}, false
+	}
+	same := func(c rgb) bool { return dist(c, fill) <= 26 }
+	box := growFilledBox(px, page, fx, fy, same)
+	if box.W() < word.W()+6 || box.H() < word.H()+4 {
+		return Rect{}, rgb{}, false
+	}
+	if box.W() > 520 || box.H() > 120 {
+		return Rect{}, rgb{}, false
+	}
+	if !box.ContainsRect(word) {
+		return Rect{}, rgb{}, false
+	}
+	// The box is filled, not an outline: the fill covers a real share of it
+	// (the label's ink is the rest).
+	if fillShare(px, box, same) < 0.35 {
+		return Rect{}, rgb{}, false
+	}
+	// Its corners are the fill colour too (a rounded or square filled box).
+	for _, q := range [][2]int{{box.X0 + 1, box.Y0 + 1}, {box.X1 - 2, box.Y0 + 1}, {box.X0 + 1, box.Y1 - 2}, {box.X1 - 2, box.Y1 - 2}} {
+		if !same(px.At(q[0], q[1])) {
+			return Rect{}, rgb{}, false
+		}
+	}
+	return box, fill, true
+}
+
+// readButtonLabel reads the label written inside a button: the label's ink
+// on the button's own fill (a filled box is a background of its own — read
+// against the page's paper the whole box is ink). The inner part of the box
+// (clear of its border) is taken, the label's ink found against the fill, and
+// that box read as a line.
+func readButtonLabel(px *Pixels, box Rect, fill rgb, vocab map[string]bool) string {
+	inner := box.Pad(-5)
+	if inner.W() < 8 || inner.H() < 5 {
+		inner = box.Pad(-2)
+	}
+	if inner.W() < 4 || inner.H() < 4 {
+		return ""
+	}
+	x0, y0, x1, y1 := inner.X1, inner.Y1, inner.X0, inner.Y0
+	n := 0
+	for y := inner.Y0; y < inner.Y1; y++ {
+		for x := inner.X0; x < inner.X1; x++ {
+			if dist(px.At(x, y), fill) > 45 {
+				n++
+				if x < x0 {
+					x0 = x
+				}
+				if x > x1 {
+					x1 = x
+				}
+				if y < y0 {
+					y0 = y
+				}
+				if y > y1 {
+					y1 = y
+				}
+			}
+		}
+	}
+	if n < 4 {
+		return ""
+	}
+	tbox := Rect{X0: x0, Y0: y0, X1: x1 + 1, Y1: y1 + 1}.Pad(3)
+	rd := readLine(px, tbox, vocab)
+	return strings.TrimSpace(rd.Text)
+}
+
+// growFilledBox grows the filled box of one colour around a point inside it:
+// the run of that colour on its row, then its height at a column inside the
+// run, then the run again at the top row (clear of the label's ink) and the
+// height at its edge.
+func growFilledBox(px *Pixels, area Rect, x, y int, same func(rgb) bool) Rect {
+	const maxW, maxH = 520, 140
+	lx, rx := x, x
+	for lx-1 >= area.X0 && x-lx < maxW && same(px.At(lx-1, y)) {
+		lx--
+	}
+	for rx+1 < area.X1 && rx-x < maxW && same(px.At(rx+1, y)) {
+		rx++
+	}
+	cx := min(lx+2, rx)
+	ty, by := y, y
+	for ty-1 >= area.Y0 && y-ty < maxH && same(px.At(cx, ty-1)) {
+		ty--
+	}
+	for by+1 < area.Y1 && by-y < maxH && same(px.At(cx, by+1)) {
+		by++
+	}
+	ry := min(ty+1, by)
+	lx2, rx2 := cx, cx
+	for lx2-1 >= area.X0 && cx-lx2 < maxW && same(px.At(lx2-1, ry)) {
+		lx2--
+	}
+	for rx2+1 < area.X1 && rx2-cx < maxW && same(px.At(rx2+1, ry)) {
+		rx2++
+	}
+	cx2 := min(lx2+2, rx2)
+	ty2, by2 := ry, ry
+	for ty2-1 >= area.Y0 && ry-ty2 < maxH && same(px.At(cx2, ty2-1)) {
+		ty2--
+	}
+	for by2+1 < area.Y1 && by2-ry < maxH && same(px.At(cx2, by2+1)) {
+		by2++
+	}
+	return Rect{X0: lx2, Y0: ty2, X1: rx2 + 1, Y1: by2 + 1}
+}
+
+// fillShare is the share of a grid of samples inside r that have the fill
+// colour.
+func fillShare(px *Pixels, r Rect, same func(rgb) bool) float64 {
+	if r.W() <= 0 || r.H() <= 0 {
+		return 0
+	}
+	n, hit := 0, 0
+	for j := 0; j < 4; j++ {
+		y := r.Y0 + (2*j+1)*r.H()/8
+		for i := 0; i < 8; i++ {
+			x := r.X0 + (2*i+1)*r.W()/16
+			n++
+			if same(px.At(x, y)) {
+				hit++
+			}
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return float64(hit) / float64(n)
 }
 
 // wordRect is the box of one word of a reading (all its glyphs).
@@ -1068,36 +1456,40 @@ func siteShownMatches(shown, want string) bool {
 	if a == b {
 		return true
 	}
-	ar, br := []rune(a), []rune(b)
-	if abs64(len(ar)-len(br)) > 1 {
+	// A misread host is still the same site: one wrong or missing letter on
+	// a short name ("vikipedia.org", "exampIe.com"), two on a long one where
+	// the reader drops a letter too ("fmebsd.org" for "freebsd.org"). Another
+	// site is never matched: "example.org" is 3 letters from "example.com".
+	maxD := 1
+	if len(a) >= 6 && len(b) >= 6 {
+		maxD = 2
+	}
+	if abs64(len(a)-len(b)) > maxD {
 		return false
 	}
-	// A single misread letter ("exampIe.com" read as "exampie.com" is the
-	// same site; "example.org" is not "example.com").
-	diff, i, j := 0, 0, 0
-	for i < len(ar) && j < len(br) {
-		if ar[i] == br[j] {
-			i++
-			j++
-			continue
-		}
-		diff++
-		if diff > 1 {
-			return false
-		}
-		if len(ar) > len(br) {
-			i++
-		} else if len(br) > len(ar) {
-			j++
-		} else {
-			i++
-			j++
-		}
+	return editDistance(a, b) <= maxD
+}
+
+// editDistance is the Levenshtein distance between two short strings.
+func editDistance(a, b string) int {
+	ar, br := []rune(a), []rune(b)
+	prev := make([]int, len(br)+1)
+	cur := make([]int, len(br)+1)
+	for j := range prev {
+		prev[j] = j
 	}
-	if i < len(ar) || j < len(br) {
-		diff++
+	for i := 1; i <= len(ar); i++ {
+		cur[0] = i
+		for j := 1; j <= len(br); j++ {
+			cost := 1
+			if ar[i-1] == br[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, min(cur[j-1]+1, prev[j-1]+cost))
+		}
+		prev, cur = cur, prev
 	}
-	return diff <= 1
+	return prev[len(br)]
 }
 
 func sameSite(a, b string) bool {
@@ -1112,4 +1504,51 @@ func sameSite(a, b string) bool {
 		return s
 	}
 	return sameSiteName(label(a), label(b))
+}
+
+// browserPageArea is the page area of the browser window that shows an
+// evidence at r: the window the evidence lies in, minus its chrome (the tabs
+// and the toolbar at the top). When no window manager lists the window the
+// rectangle itself is the page.
+func browserPageArea(obs *Observation, r Rect) Rect {
+	box := r
+	cx, cy := r.Center()
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.OverrideRedirect || w.Width < 200 || w.Height < 120 {
+			continue
+		}
+		if w.rect().ContainsPoint(cx, cy) {
+			box = w.rect()
+			break
+		}
+	}
+	box = box.Clamp(obs.W, obs.H)
+	if box.W() < 200 || box.H() < 120 {
+		return box
+	}
+	chromeH := min(100, max(50, box.H()/6))
+	return Rect{X0: box.X0, Y0: box.Y0 + chromeH, X1: box.X1, Y1: box.Y1}.Clamp(obs.W, obs.H)
+}
+
+// pageLoadedSince reports whether the page area changed since ref (the frame
+// taken before the action): the browser shows a new, loaded page rather than
+// the one that was there.
+func pageLoadedSince(obs, ref *Observation, page Rect) bool {
+	if obs == nil || ref == nil || page.W() < 100 || page.H() < 60 {
+		return false
+	}
+	if f := changedFraction(obs, ref, page, 3); f >= 0.008 {
+		return true
+	}
+	before, after := textInk(ref, page), textInk(obs, page)
+	return abs64(int(before*1000)-int(after*1000)) >= 10
+}
+
+// pageSettled reports whether the page area stopped changing between two
+// looks: nothing is left to load (the loading indicator is gone).
+func pageSettled(obs, prev *Observation, page Rect) bool {
+	if obs == nil || prev == nil || page.W() < 100 || page.H() < 60 {
+		return true
+	}
+	return changedFraction(obs, prev, page, 3) <= 0.002
 }

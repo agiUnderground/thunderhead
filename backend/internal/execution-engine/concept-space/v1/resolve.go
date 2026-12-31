@@ -705,11 +705,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		}
 	}
 	// A request about what the open page shows ("download latest stable
-	// kernel" while kernel.org is open) is read in the page's context: the
-	// request names the site's own thing, so what it asks for is a link on
-	// that page — not the word's concept elsewhere in the world.
+	// kernel" while kernel.org is open, "click on the button amd64") is read
+	// in the page's context: what it asks for is an element of that page — a
+	// link, a button, a field, a text block — not the word's concept
+	// elsewhere in the world.
 	if rc.Site != "" {
-		if res := pageLinkResolution(g, text, rc.Site, tokens); res != nil {
+		if res := pageElementResolution(g, text, rc.Site, tokens); res != nil {
 			return res
 		}
 	}
@@ -2854,19 +2855,29 @@ func siteDomainIn(text string) (domain, url string, ok bool) {
 	return "", "", false
 }
 
-// pageLinkResolution reads a request in the context of the page the open
-// browser shows: "download latest stable kernel" while kernel.org is open is
-// about the kernel files listed on that page — a link on the page to click,
-// not the word "kernel" as the operating system's kernel. The request names
-// the site's own thing when one of its words is the host's name (allowing for
-// a misread letter: the address bar's reading of "kernel.org" loses an "r"
-// to "m" now and then); what it asks of the page is a link's own action
-// (download it, click it).
-func pageLinkResolution(g *Graph, text, site string, tokens []string) *Resolution {
+// pageElementResolution reads a request in the context of the page the open
+// browser shows: the elements a page can have are known (a link, a button, a
+// text block, a field, an image). A request that names one of them ("click on
+// the button amd64", "press the orange button amd64", "type in the field")
+// targets that element of the page — the page's own element, found where it
+// is on the page and clicked there. A request that names the site's own
+// content ("download latest stable kernel" while kernel.org is open) is
+// about a link on that page, not about the word elsewhere in the world.
+func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolution {
 	if site == "" || len(tokens) == 0 {
 		return nil
 	}
-	linkC, ok := g.Get("web.page.link")
+	actionID := ""
+	switch {
+	case containsAnyToken(tokens, "download", "downloading", "fetch"):
+		actionID = "act.download"
+	case containsAnyToken(tokens, "click", "press", "select", "follow", "tap", "hit", "push", "choose"):
+		actionID = "act.click"
+	}
+	if actionID == "" {
+		return nil
+	}
+	a, ok := g.Get(actionID)
 	if !ok {
 		return nil
 	}
@@ -2886,37 +2897,82 @@ func pageLinkResolution(g *Graph, text, site string, tokens []string) *Resolutio
 			break
 		}
 	}
-	if !named {
-		return nil
+	// The kind of element the request names.
+	elemID := ""
+	kindWords := map[string]bool{}
+	pick := func(id string, words ...string) {
+		if elemID != "" {
+			return
+		}
+		for _, w := range words {
+			if containsAnyToken(tokens, w) {
+				elemID = id
+				for _, ww := range words {
+					kindWords[ww] = true
+				}
+				return
+			}
+		}
 	}
-	actionID := ""
-	switch {
-	case containsAnyToken(tokens, "download", "downloading", "fetch"):
-		actionID = "act.download"
-	case containsAnyToken(tokens, "click", "press", "select", "follow"):
-		actionID = "act.click"
+	pick("web.page.button", "button", "buttons", "btn", "tab-button")
+	pick("web.page.input", "field", "input", "textbox", "text-field", "entry", "search-box")
+	pick("web.page.link", "link", "links", "hyperlink")
+	pick("web.page.text-block", "text", "paragraph", "heading", "block")
+	pick("web.page.image", "image", "picture", "logo", "thumbnail")
+	if elemID == "" {
+		// The page's own content is named by the site's name ("download
+		// latest stable kernel" on kernel.org): a link of that page.
+		if !named {
+			return nil
+		}
+		elemID = "web.page.link"
 	}
-	if actionID == "" {
-		return nil
-	}
-	a, ok := g.Get(actionID)
+	c, ok := g.Get(elemID)
 	if !ok {
 		return nil
 	}
-	// The words that pick what on the page: all of them but the action's and
-	// the site's own name.
+	// The words that pick what on the page: all of them but the action's,
+	// the element kind's, the site's own name, the filler words and the look
+	// the request described (a colour, a size, a shape is not the label).
+	lookWords := map[string]bool{}
+	if vh := parseVisualHints(text); vh != nil {
+		for _, c := range vh.Colors {
+			if c.Word != "" {
+				lookWords[strings.ToLower(c.Word)] = true
+			}
+			lookWords[c.Family] = true
+		}
+		for _, sz := range vh.Sizes {
+			lookWords[sz.Size] = true
+		}
+		for _, sh := range vh.Shapes {
+			lookWords[sh.Shape] = true
+		}
+	}
 	var selectors []string
 	for _, tok := range tokens {
-		if actionWords_[tok] || sameSiteName(tok, name) {
+		if actionWords_[tok] || kindWords[tok] || sameSiteName(tok, name) || pageFiller[tok] || lookWords[tok] {
+			continue
+		}
+		if strings.Contains(elemID, "text-block") && tok == "text" {
 			continue
 		}
 		selectors = append(selectors, tok)
 	}
-	return &Resolution{ConceptID: linkC.ID, ConceptName: linkC.Name, ActionID: a.ID, ActionName: a.Name, Confidence: 0.8,
-		Tokens: tokens, ActOn: linkC.ID,
+	res := &Resolution{ConceptID: c.ID, ConceptName: c.Name, ActionID: a.ID, ActionName: a.Name, Confidence: 0.85,
+		Tokens: tokens, ActOn: c.ID,
 		Params: map[string]any{"site": site, "select": strings.Join(selectors, " "), "query": strings.Join(selectors, " ")},
-		Reason: fmt.Sprintf("on the %s page shown in the browser: the request names the site's own content, so it is a link on that page", site)}
+		Reason: fmt.Sprintf("on the %s page shown in the browser: the %s is an element of that page", site, c.Name)}
+	if elemID == "web.page.link" {
+		res.Reason = fmt.Sprintf("on the %s page shown in the browser: the request names the site's own content, so it is a link on that page", site)
+	}
+	return res
 }
+
+// pageFiller are the words of a request about a page's element that do not
+// name it ("on", "the", "please").
+var pageFiller = map[string]bool{"on": true, "in": true, "at": true, "the": true, "a": true, "an": true, "this": true, "that": true,
+	"of": true, "to": true, "please": true, "named": true, "called": true, "with": true, "its": true, "it": true}
 
 // sameSiteName reports whether a word is the host's name allowing for the
 // letter reader's classic misreads: "rn" read as "m" and a bare bar (l/I)

@@ -539,6 +539,68 @@ func (m *LayerModel) OwnerForConcept(r Rect, conceptID string) *Layer {
 	return m.Owner(r)
 }
 
+// OwnerOfInstance returns the layer a recognized instance belongs to: the
+// layer its evidence was annotated with when the layer model read the frame
+// (the window the text was read from), else the window the manager lists by
+// its id, else for a thing read from pixels the topmost window whose pixels
+// are at its place (stacked windows share a rectangle: a browser's address bar
+// lies in the browser window, not in the terminal under it), else the owner
+// of its rectangle for its concept.
+func (m *LayerModel) OwnerOfInstance(inst *Instance) *Layer {
+	if m == nil || inst == nil {
+		return nil
+	}
+	if inst.Anchor != nil && inst.Anchor.Details != nil {
+		if lid, ok := inst.Anchor.Details["layerId"].(string); ok && lid != "" {
+			if l := m.Find(lid); l != nil && l.Kind != LayerDesktop {
+				return l
+			}
+		}
+	}
+	if wid := x11WindowIDOf(inst); wid != 0 {
+		if l := m.FindWindow(wid); l != nil {
+			return l
+		}
+	}
+	if !layerOwnedByConcept(inst.ConceptID) {
+		cx, cy := inst.Rect.Center()
+		if l := m.topWindowAt(cx, cy); l != nil {
+			return l
+		}
+	}
+	return m.OwnerForConcept(inst.Rect, inst.ConceptID)
+}
+
+// layerOwnedByConcept reports whether a concept names the layer it is part of
+// (a window, a dialog, a menu, an icon, a panel): those are matched to their
+// own kind of layer by OwnerForConcept. Every other thing (a label, a button,
+// a page link, a browser's address bar) lies in whatever window is on top of
+// its place.
+func layerOwnedByConcept(conceptID string) bool {
+	cid := strings.ToLower(conceptID)
+	return cid == CMenu || cid == "desktop.context-menu" || cid == "desktop.dropdown" || cid == "desktop.applications-menu" ||
+		cid == "ui.window-menu" || cid == "desktop.menu-entry" || strings.Contains(cid, "menu") || strings.Contains(cid, "dropdown") ||
+		cid == CIcon || strings.Contains(cid, "launcher") ||
+		cid == CPanel || cid == "desktop.dock" || strings.Contains(cid, "panel-button") || cid == CApplicationsButton || strings.Contains(cid, "applications-button") ||
+		cid == "desktop.dialog" || cid == CWindow || cid == "desktop.window-header" || cid == "desktop.window-content" || cid == "fm.working-area" ||
+		strings.Contains(cid, "window-button") || strings.Contains(cid, "window-title") || strings.Contains(cid, "window-border")
+}
+
+// topWindowAt returns the highest window or dialog layer that contains the
+// point: the window whose pixels are at that point when windows are stacked.
+func (m *LayerModel) topWindowAt(x, y int) *Layer {
+	var best *Layer
+	for _, l := range m.Layers {
+		if l.Kind != LayerWindow && l.Kind != LayerDialog {
+			continue
+		}
+		if l.Rect.ContainsPoint(x, y) && (best == nil || l.Z > best.Z) {
+			best = l
+		}
+	}
+	return best
+}
+
 // ClickPointFor computes a visible click target inside r, subtracting the
 // layers above owner. With owner nil, the rectangle's own layer (if any) is
 // used, else every opaque layer counts as above it.
