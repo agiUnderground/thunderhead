@@ -827,14 +827,17 @@ func seedBrowserAndWeb(g *Graph) {
 	e("web.page.element", "information", RelIsA, 0.85, nil)
 	e("web.page", "web.page.element", RelHasPart, 0.9, map[string]any{"optional": true, "count": -1})
 	e("web.page.element", "act.click", RelAffords, 0.9, nil)
-	e("web.page.element", "web.page", RelExpect, 0.7, map[string]any{"after": []string{"act.click"}, "minMs": 150, "maxMs": 12000, "spatial": "content-changed"})
+	// A page load is slow: the site's server, the network and a full observation
+	// of a maximised page (under load one poll can take 10 s) all add up, so the
+	// page is given 25 s to show the load before the click is judged a miss.
+	e("web.page.element", "web.page", RelExpect, 0.7, map[string]any{"after": []string{"act.click"}, "minMs": 150, "maxMs": 25000, "spatial": "content-changed"})
 	addc("web.page.button", "page button", "a button on a web page: a filled rectangle with a label that does something when clicked", KindDesktop,
 		aliases("page button", "button on the page", "button on a page", "web page button", "site button"))
 	e("web.page.button", "web.page.element", RelIsA, 0.95, nil)
 	e("web.page.button", "desktop.button", RelIsA, 0.9, nil)
 	e("web.page.button", "web.page.link", RelIsA, 0.55, nil)
 	e("web.page.button", "act.click", RelAffords, 0.98, nil)
-	e("web.page.button", "web.page", RelExpect, 0.8, map[string]any{"after": []string{"act.click"}, "minMs": 150, "maxMs": 12000, "spatial": "content-changed"})
+	e("web.page.button", "web.page", RelExpect, 0.8, map[string]any{"after": []string{"act.click"}, "minMs": 150, "maxMs": 25000, "spatial": "content-changed"})
 	addc("web.page.input", "page field", "a field on a web page: a box where text is typed (an input)", KindDesktop,
 		aliases("page field", "input field on the page", "web page field", "field on the page", "field on a page", "page input", "input on the page"))
 	e("web.page.input", "web.page.element", RelIsA, 0.95, nil)

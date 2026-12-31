@@ -46,6 +46,7 @@ func (p lookProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 	var out []*Evidence
 	seen := map[Rect]bool{}
 	vocab := s.words()
+	read := 0
 	for _, h := range hints.Colors {
 		for _, box := range colourStaircase(ctx, px, area, h, hints) {
 			if seen[box] {
@@ -57,8 +58,12 @@ func (p lookProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 				"note": "a thing of the described look (" + h.Family + ")"}
 			// The label written on the box names it ("the orange button
 			// amd64"): read against the box's own fill colour, so the box
-			// the request names is the one picked.
-			if fill := boxFillRGB(px, box); fill != (rgb{}) {
+			// the request names is the one picked. The letter reader is
+			// costly, so only boxes of a button's size are read (a band of
+			// the colour is not a button whatever is written on it), and at
+			// most a dozen of them per look.
+			if fill := boxFillRGB(px, box); fill != (rgb{}) && read < 12 && box.W() <= 320 && box.H() <= 90 {
+				read++
 				if label := readButtonLabel(px, box, fill, vocab); label != "" {
 					details["text"] = label
 					details["word"] = label
@@ -147,8 +152,12 @@ func colourMatchesAny(c rgb, fams []string, widen float64) bool {
 
 // colourStaircase finds filled boxes of a colour family in area: sparse
 // jittered probes first (~100 over the area), re-randomised and denser on
-// each pass, and the hue widened along the spectrum when the family itself
-// finds nothing. It stops at the first pass that finds a box.
+// each pass. The family itself is looked for first at every density; the
+// neighbouring flavours of it (an orange look takes yellow and gold, and as
+// a last resort red) and then the hue widened along the spectrum are tried
+// only when the family itself found nothing — on a page with gold buttons
+// under a dark red navigation bar, "the orange button" is a gold one, never
+// a piece of the bar. It stops at the first phase that finds a box.
 func colourStaircase(ctx context.Context, px *Pixels, area Rect, hint VisualColorHint, hints *VisualHints) []Rect {
 	area = area.Clamp(px.obs.W, px.obs.H)
 	if area.W() < 8 || area.H() < 8 || hint.Family == "" {
@@ -170,23 +179,46 @@ func colourStaircase(ctx context.Context, px *Pixels, area Rect, hint VisualColo
 		}
 	}
 	rng := px.RNG()
+	// A shape that says square or round lets a thing be as tall as it is wide;
+	// otherwise a thing to press is no tall sliver.
+	squareish := false
+	if hints != nil {
+		for _, sh := range hints.Shapes {
+			switch sh.Shape {
+			case "square", "circle", "round", "box", "cube":
+				squareish = true
+			}
+		}
+	}
 	type pass struct {
 		step  int
 		widen float64
+		fams  []string
+		phase int // 0: the family itself, 1: its flavours, 2: the hue widened
 	}
 	// ~100 probes at 96 px spacing over a page-sized area; each pass is
-	// re-randomised (a new phase) and denser; the last two widen the hue.
-	passes := []pass{
-		{96, 0}, {72, 0}, {48, 0}, {32, 0}, {20, 0}, {14, 0}, {14, 12}, {10, 24},
+	// re-randomised and denser. The family itself at every density first,
+	// then the same with its neighbouring flavours, then the hue widened.
+	own := []string{hint.Family}
+	var passes []pass
+	for _, st := range []int{96, 72, 48, 32, 20, 14} {
+		passes = append(passes, pass{step: st, fams: own})
 	}
+	if len(fams) > 1 {
+		for _, st := range []int{96, 48, 20, 14} {
+			passes = append(passes, pass{step: st, fams: fams, phase: 1})
+		}
+	}
+	passes = append(passes, pass{step: 14, widen: 12, fams: fams, phase: 2}, pass{step: 10, widen: 24, fams: fams, phase: 2})
 	var boxes []Rect
 	added := 0
 	for _, ps := range passes {
 		if ctx.Err() != nil {
 			return boxes
 		}
-		// The family itself found them: the hue is not widened.
-		if ps.widen > 0 && len(boxes) > 0 {
+		// The family (or an earlier phase) found them: the next phase is
+		// not tried.
+		if ps.phase > 0 && len(boxes) > 0 {
 			break
 		}
 		ox, oy := area.X0, area.Y0
@@ -194,14 +226,14 @@ func colourStaircase(ctx context.Context, px *Pixels, area Rect, hint VisualColo
 			ox += rng.Intn(ps.step)
 			oy += rng.Intn(ps.step)
 		}
-		same := func(c rgb) bool { return colourMatchesAny(c, fams, ps.widen) }
+		same := func(c rgb) bool { return colourMatchesAny(c, ps.fams, ps.widen) }
 		added = 0
 		for y := oy; y < area.Y1; y += ps.step {
 			for x := ox; x < area.X1; x += ps.step {
 				if !same(px.At(x, y)) {
 					continue
 				}
-				box, ok := colourBoxAt(px, area, x, y, same, minW, maxW, minH, maxH)
+				box, ok := colourBoxAt(px, area, x, y, same, minW, maxW, minH, maxH, squareish)
 				if !ok {
 					continue
 				}
@@ -231,7 +263,7 @@ func colourStaircase(ctx context.Context, px *Pixels, area Rect, hint VisualColo
 // colourBoxAt grows the filled box of the colour around a point inside it and
 // confirms its shape: a filled rectangle of a plausible size (not a page-wide
 // band, not a stray pixel).
-func colourBoxAt(px *Pixels, area Rect, x, y int, same func(rgb) bool, minW, maxW, minH, maxH int) (Rect, bool) {
+func colourBoxAt(px *Pixels, area Rect, x, y int, same func(rgb) bool, minW, maxW, minH, maxH int, squareish bool) (Rect, bool) {
 	box := growFilledBox(px, area, x, y, same)
 	if box.W() < minW || box.H() < minH || box.W() > maxW || box.H() > maxH {
 		return Rect{}, false
@@ -239,6 +271,24 @@ func colourBoxAt(px *Pixels, area Rect, x, y int, same func(rgb) bool, minW, max
 	// A box is filled: the colour covers most of it (a label's ink is the
 	// rest); an outline or a texture is not.
 	if fillShare(px, box, same) < 0.45 {
+		return Rect{}, false
+	}
+	// It is one flat colour: a button is painted in one shade, while a piece
+	// of a picture or a logo of the family's hue is a gradient whose samples
+	// agree with no single colour (the red daemon's orange highlights are not
+	// "the orange button").
+	if _, share := regionColorShare(px, box); share < 0.55 {
+		return Rect{}, false
+	}
+	// It lies on something of one other colour (the page's paper, a bar): a
+	// piece of a picture is surrounded by the picture's other colours.
+	if around, share := ringColorShare(px, box); share < 0.6 || same(around) {
+		return Rect{}, false
+	}
+	// A thing to press is no tall sliver: unless the shape says square or
+	// round, it is at least as wide as it is tall (a tall run of a picture's
+	// highlights is not a button).
+	if !squareish && box.W()*10 < box.H()*9 {
 		return Rect{}, false
 	}
 	// Its corners carry the colour too (a filled rectangle, round or square).
@@ -257,6 +307,32 @@ func colourBoxAt(px *Pixels, area Rect, x, y int, same func(rgb) bool, minW, max
 		return Rect{}, false
 	}
 	return box, true
+}
+
+// ringColorShare is the dominant colour of the samples just outside a box
+// (3 px past its edges) and the share of them it covers: what the box lies
+// on.
+func ringColorShare(px *Pixels, box Rect) (rgb, float64) {
+	const gap = 3
+	var samples []rgb
+	add := func(x, y int) {
+		if x >= 0 && y >= 0 && x < px.obs.W && y < px.obs.H {
+			samples = append(samples, px.At(x, y))
+		}
+	}
+	for x := box.X0 - gap; x <= box.X1+gap; x += 4 {
+		add(x, box.Y0-gap)
+		add(x, box.Y1+gap-1)
+	}
+	for y := box.Y0 - gap; y <= box.Y1+gap; y += 4 {
+		add(box.X0-gap, y)
+		add(box.X1+gap-1, y)
+	}
+	if len(samples) < 8 {
+		return rgb{}, 0
+	}
+	cs := dominantOf(samples, 28)
+	return cs.Color, cs.Share
 }
 
 // boxFillRGB is the mean colour of a box's samples (its fill) as an rgb.

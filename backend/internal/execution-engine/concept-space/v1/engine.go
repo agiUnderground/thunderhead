@@ -984,6 +984,7 @@ type Runner struct {
 	bestChain              []*ChainItem
 	bestPost               float64
 	bestReason             string
+	selectorMiss           string            // why the request's selector words picked nothing on screen (set by recognize)
 	before                 []*Instance          // windows identified before the action of the current attempt
 	seen                   []*Instance          // everything identified on the last full observation (the on-screen summary is a capped view of it)
 	raw                    Actuator             // the actuator under the stepping guard (the guard itself uses it)
@@ -1556,6 +1557,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.event("explore", res.ConceptID, "", fmt.Sprintf("round %d: nothing worked once; the screen is put back in order and the ways are tried again", round+1))
 			r.resetScreen(ctx)
 			r.failed, r.produced, r.reached, r.bestReason = nil, map[string]bool{}, map[string]bool{}, ""
+			r.selectorMiss = ""
 			r.bestPost = 0
 			notes = nil
 			r.subtask(2, fmt.Sprintf("Try again (round %d): observe screen and recognize %s", round+1, res.ConceptName), true, nil)
@@ -1665,6 +1667,11 @@ func (r *Runner) Run(ctx context.Context) error {
 					}
 					if inst == nil {
 						why := r.unknownRepresentative(ctx, res, plan)
+						if r.selectorMiss != "" {
+							// The words of the request matched nothing on the page: that
+							// is the answer, not which representatives were looked at.
+							why = []string{r.selectorMiss}
+						}
 						notes = append(notes, why...)
 						r.event("plan", res.ConceptID, "", fmt.Sprintf("way %s skipped: %s", r.describePlan(plan), strings.Join(why, "; ")))
 						break
@@ -1752,6 +1759,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				if inst == nil {
 					r.subtask(2, fmt.Sprintf("No instance of %s identified", res.ConceptName), false, nil)
+					if r.selectorMiss != "" {
+						notes = append(notes, r.selectorMiss)
+					}
 					if len(notes) == 0 {
 						if r.s.graph.IsA(actOn, "program") && r.s.graph.HasPartTo(actOn, CWindow) {
 							// A program is on screen through its window: with no
@@ -2725,6 +2735,7 @@ func (r *Runner) evaluateTarget(obs *Observation, conceptID string) {
 // recognize observes until an instance of the concept is identified: the
 // best identified one, or for the background the largest.
 func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
+	r.selectorMiss = ""
 	if conceptID == "desktop" {
 		if inst := r.backgroundInstance(conceptID); inst != nil {
 			return inst
@@ -2817,9 +2828,20 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			// down the page, past the first few anchors.
 			maxAnchors = max(maxAnchors, 64)
 		}
+		// The request's words pick the thing acted on ("the button amd64"):
+		// when the page has buttons and none of them reads as what was asked
+		// for, the honest answer is that there is no such button on the page —
+		// never a click on whichever button came first.
+		sel := r.selectorWords()
+		picked := len(sel) > 0 && r.s.graph.IsA(conceptID, "web.page.element")
+		candidates, matched := 0, false
 		for _, inst := range r.programInstances(ctx, obs, conceptID, maxAnchors) {
 			if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
 				continue
+			}
+			candidates++
+			if picked && r.instanceTextMatch(inst) > 0 {
+				matched = true
 			}
 			// An icon on the desktop is never inside a panel: what the
 			// pixels took for the icon there is a launcher (the panel's own
@@ -2844,6 +2866,19 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			if best == nil || (stale != bestStale && !stale) || (stale == bestStale && better(inst, best)) {
 				best = inst
 			}
+		}
+		if picked && best != nil && !matched {
+			kind := shortName(conceptID)
+			if c, ok := r.s.graph.Get(conceptID); ok && c.Name != "" {
+				kind = strings.TrimPrefix(strings.ToLower(c.Name), "page ")
+			}
+			things := kind + "s"
+			if candidates == 1 {
+				things = kind
+			}
+			r.selectorMiss = fmt.Sprintf("no %s matching %q on the page (%d %s seen, none reads as that)", kind, strings.Join(sel, " "), candidates, things)
+			r.event("recognize", conceptID, "", r.selectorMiss)
+			return nil
 		}
 		if best != nil {
 			r.ep.Instances = []*Instance{best}
