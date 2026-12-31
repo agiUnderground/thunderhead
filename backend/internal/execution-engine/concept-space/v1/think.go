@@ -3609,6 +3609,8 @@ func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check fu
 		return true, "", err
 	}
 	start := time.Now()
+	lastChange := time.Now()
+	var prevObs *Observation
 	for {
 		if ctx.Err() != nil {
 			r.abortTerminalCommand(ctx)
@@ -3629,13 +3631,24 @@ func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check fu
 			term = cur
 		}
 		changed := before != nil && regionDiffRatio(obs, before, term.rect()) > 0.0005
-		if !changed {
-			if now.Sub(start) > 15*time.Second {
-				return true, "", fmt.Errorf("%s: the command did not appear in the terminal (the typing went elsewhere)", what)
-			}
-			continue
+		// stable: the screen has stopped changing since the previous poll
+		// (a blinking text cursor moves a few pixels and does not count).
+		if prevObs == nil || regionDiffRatio(obs, prevObs, term.rect()) > 0.0005 {
+			lastChange = now
 		}
-		lines, promptBack, echoed := terminalCommandResult(obs, term, cmd)
+		prevObs = obs
+		if !changed && now.Sub(start) > 15*time.Second {
+			return true, "", fmt.Errorf("%s: the command did not appear in the terminal (the typing went elsewhere)", what)
+		}
+		lines, promptBack, echoed, followed := terminalCommandResult(obs, term, cmd)
+		if !promptBack && echoed && followed && now.Sub(lastChange) > 1500*time.Millisecond {
+			// The command line was echoed, its output is on screen and the
+			// screen has stopped changing: the shell is back. The prompt
+			// line itself could not be read (a text cursor over it makes the
+			// line unreadable), so the quiet screen after the echo is the
+			// prompt coming back.
+			promptBack = true
+		}
 		if !promptBack {
 			continue
 		}
@@ -3684,13 +3697,13 @@ func compactForMatch(s string) string {
 // lines below the echoed command line (its output, prompts left out),
 // whether the shell's prompt is the last line again, and whether the echoed
 // command line itself was found.
-func terminalCommandResult(obs *Observation, term *x11Window, cmd string) (out []string, promptBack, echoed bool) {
+func terminalCommandResult(obs *Observation, term *x11Window, cmd string) (out []string, promptBack, echoed, followed bool) {
 	if obs == nil || term == nil {
-		return nil, false, false
+		return nil, false, false, false
 	}
-	lines := terminalLastLines(obs, term.rect(), 14)
+	lines := terminalLastLines(obs, term, 14)
 	if len(lines) == 0 {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	// The prompt line is the last shell prompt the terminal shows: a cursor
 	// cross or a scroll edge below it is not text and is ignored.
@@ -3733,7 +3746,11 @@ func terminalCommandResult(obs *Observation, term *x11Window, cmd string) (out [
 		}
 		out = append(out, l)
 	}
-	return out, promptBack, echoed
+	// followed: something was drawn below the echoed command line (its
+	// output, readable or not): a silent command still running has nothing
+	// there yet.
+	followed = echoAt >= 0 && echoAt < len(lines)-1
+	return out, promptBack, echoed, followed
 }
 
 // junkTextLine reports whether a line read off the screen is noise (a cursor

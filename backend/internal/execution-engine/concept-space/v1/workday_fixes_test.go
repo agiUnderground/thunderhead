@@ -169,8 +169,7 @@ func TestTerminalPromptWithCursorAndScrollbarRecognized(t *testing.T) {
 	fill(img, Rect{8 + tw + 3, 29, 8 + tw + 12, 43}, ink)
 	s := newTestSpace(t)
 	obs := s.NewObservation(img, `{"windows":[]}`, image.Point{0, 0}, false, 0)
-	r := Rect{0, 0, w, h}
-	lines := terminalLastLines(obs, r, 3)
+	lines := terminalLastLines(obs, &x11Window{Width: w, Height: h}, 3)
 	if at, ok := terminalAtShellPrompt(obs, &x11Window{Width: w, Height: h}); !at || !ok {
 		t.Fatalf("terminalAtShellPrompt = (%v, %v), want the prompt recognized (lines %q)", at, ok, lines)
 	}

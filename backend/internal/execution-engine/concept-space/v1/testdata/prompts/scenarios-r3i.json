@@ -1,0 +1,68 @@
+{
+  "scenarios": [
+    {
+      "id": "r3i-background-orange",
+      "title": "change the desktop background to orange and ask for its colour",
+      "setup": [],
+      "steps": [
+        "change the desktop background to orange",
+        "what is the background color?"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "orange"},
+        {"after": 2, "kind": "detail_contains", "text": "orange"}
+      ]
+    },
+    {
+      "id": "r3i-background-orange-covered",
+      "title": "change the background to orange while a maximized terminal covers the desktop",
+      "setup": [
+        "DISPLAY=:2 xfce4-terminal & sleep 2",
+        "DISPLAY=:2 wmctrl -r Terminal -b add,maximized_vert,maximized_horz",
+        "sleep 1"
+      ],
+      "steps": [
+        "change the desktop background to orange",
+        "what is the background color?"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "orange"},
+        {"after": 2, "kind": "detail_contains", "text": "orange"}
+      ]
+    },
+    {
+      "id": "r3i-maximize-active-window",
+      "title": "maximize the active window (a terminal, not background settings)",
+      "setup": [
+        "DISPLAY=:2 xfce4-terminal & sleep 2",
+        "DISPLAY=:2 wmctrl -r Terminal -b remove,maximized_vert,maximized_horz",
+        "sleep 1"
+      ],
+      "steps": [
+        "maximize the active window"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "maximized"},
+        {"after": 1, "kind": "window_state", "class": "xfce4-terminal", "state": "MAXIMIZED"}
+      ]
+    },
+    {
+      "id": "r3i-terminal-reuse",
+      "title": "an open idle terminal is reused by 'list files in terminal' and 'check kernel version'",
+      "setup": [],
+      "steps": [
+        "open a terminal",
+        "list files in terminal",
+        "check kernel version",
+        "list files in terminal",
+        "type uname -a"
+      ],
+      "checks": [
+        {"after": 4, "kind": "detail_regex", "pattern": "ls -lah"},
+        {"after": 4, "kind": "window_count", "class": "xfce4-terminal", "count": 1},
+        {"after": 5, "kind": "window_count", "class": "xfce4-terminal", "count": 1},
+        {"after": 5, "kind": "detail_contains", "text": "Linux"}
+      ]
+    }
+  ]
+}

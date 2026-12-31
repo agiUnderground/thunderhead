@@ -66,6 +66,12 @@
         {
           "kind": "desktop",
           "desktop": 0
+        },
+        {
+          "after": 11,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
         }
       ]
     }
