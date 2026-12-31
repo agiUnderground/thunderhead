@@ -263,8 +263,8 @@ func (r *Runner) terminalWindowsIn(obs *Observation) []x11Window {
 	curDesktop, _ := x11Desktops(obs)
 	var out []x11Window
 	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
-		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
-			continue
+		if w.Minimized || w.Width <= 80 || w.Height <= 60 || isDialogWindow(w) {
+			continue // a dialog of the terminal is not a terminal window
 		}
 		if curDesktop >= 0 && w.Desktop >= 0 && w.Desktop != curDesktop {
 			continue

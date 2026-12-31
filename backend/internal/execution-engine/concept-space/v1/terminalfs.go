@@ -828,8 +828,8 @@ func (r *Runner) visibleTerminalIn(obs *Observation) *x11Window {
 	}
 	curDesktop, _ := x11Desktops(obs)
 	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
-		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
-			continue
+		if w.Minimized || w.Width <= 80 || w.Height <= 60 || isDialogWindow(w) {
+			continue // a dialog of the terminal is not the terminal window
 		}
 		if curDesktop >= 0 && w.Desktop >= 0 && w.Desktop != curDesktop {
 			continue // on another virtual desktop, not on screen
@@ -918,20 +918,36 @@ func isProgramPromptLine(line string) bool {
 	return strings.HasPrefix(l, ">>>") || strings.HasPrefix(l, "...") || strings.HasPrefix(l, "In [") || strings.HasPrefix(l, "Out[")
 }
 
+// terminalReadableLines returns the last lines of the terminal that are real
+// text: a line made only of noise (the block cursor read as ";" or "I", a
+// scrollbar edge read as "|") is not a line the terminal shows.
+func terminalReadableLines(obs *Observation, term *x11Window, n int) []string {
+	var out []string
+	for _, l := range terminalLastLines(obs, term, n) {
+		t := strings.TrimSpace(l)
+		if t == "" || junkTextLine(t) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
 // terminalAtShellPrompt reports whether the terminal shows a shell prompt on
-// its last readable line. ok is false when no line can be read at all.
+// its last readable line. ok is false when no line can be read at all (or
+// only cursor noise: a terminal with no shell behind it).
 func terminalAtShellPrompt(obs *Observation, term *x11Window) (atPrompt, ok bool) {
 	if obs == nil || term == nil {
 		return false, false
 	}
 	// The last few lines are read: a scrollbar edge or the cursor block can
 	// make a small band below the prompt (Konsole draws one).
-	lines := terminalLastLines(obs, term, 3)
+	lines := terminalReadableLines(obs, term, 3)
 	if len(lines) == 0 {
 		return false, false
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
+		line := lines[i]
 		if len(line) < 2 {
 			continue
 		}
@@ -1020,8 +1036,8 @@ func (r *Runner) shellTerminalIn(obs *Observation) *x11Window {
 	all := x11WindowsOf(obs)
 	var fallback *x11Window
 	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
-		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
-			continue
+		if w.Minimized || w.Width <= 80 || w.Height <= 60 || isDialogWindow(w) {
+			continue // a dialog of the terminal (or of another window) is not a shell
 		}
 		if curDesktop >= 0 && w.Desktop >= 0 && w.Desktop != curDesktop {
 			continue
@@ -1030,13 +1046,29 @@ func (r *Runner) shellTerminalIn(obs *Observation) *x11Window {
 			continue // its pixels are another window's
 		}
 		ww := w
-		if atPrompt, ok := terminalAtShellPrompt(obs, &ww); ok && atPrompt {
+		if len(terminalDialogWindows(obs, &ww)) > 0 {
+			continue // a dialog (a failed child's error, a confirmation) sits on the terminal: no typing reaches a shell
+		}
+		atPrompt, readable := terminalAtShellPrompt(obs, &ww)
+		if readable && atPrompt {
 			return &ww
+		}
+		if !readable {
+			// Nothing is drawn in the terminal at all: no prompt, no output —
+			// its shell never started or exited (a terminal whose child
+			// program failed to execute is left like this once its dialog is
+			// dismissed). It is not a place a command can be typed into.
+			continue
 		}
 		// An editor's ~ frame or a program's prompt means a program is
 		// running in this terminal: a shell command typed there would land in
 		// the program, not in a shell — a fresh terminal is opened instead.
 		if terminalTildeFrame(obs, &ww) || terminalShowsProgramPrompt(obs, &ww) {
+			continue
+		}
+		// A failed-child error box drawn in the terminal ("Failed to execute
+		// child process www-browser") means there is no shell behind it.
+		if terminalShowsChildFailure(obs, &ww) {
 			continue
 		}
 		// The prompt line could not be read (a text cursor over it, the
@@ -1128,8 +1160,8 @@ func (r *Runner) terminalWindows(ctx context.Context) []x11Window {
 	curDesktop, _ := x11Desktops(obs)
 	var out []x11Window
 	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
-		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
-			continue
+		if w.Minimized || w.Width <= 80 || w.Height <= 60 || isDialogWindow(w) {
+			continue // a dialog of the terminal is not a terminal window
 		}
 		if curDesktop >= 0 && w.Desktop >= 0 && w.Desktop != curDesktop {
 			continue

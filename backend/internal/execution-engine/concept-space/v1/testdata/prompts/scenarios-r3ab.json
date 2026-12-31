@@ -1,0 +1,88 @@
+{
+  "scenarios": [
+    {
+      "id": "actfail-dead-terminal-recovers",
+      "title": "a terminal stuck on a failed child (www-browser error dialog) is cleared away and the listing runs in a fresh terminal",
+      "setup": [
+        "nohup xfce4-terminal -e \"www-browser https://example.com\" >/dev/null 2>&1 & sleep 3"
+      ],
+      "steps": [
+        "list files in terminal"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_regex",
+          "pattern": "ls -lah"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "listed"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "actfail-kernel-after-dead-terminal",
+      "title": "check kernel version after a dead terminal types uname -r in a fresh working terminal",
+      "setup": [
+        "nohup xfce4-terminal -e \"www-browser https://example.com\" >/dev/null 2>&1 & sleep 3"
+      ],
+      "steps": [
+        "check kernel version"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_regex",
+          "pattern": "\\d+\\.\\d+"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "uname -r"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "actfail-list-table-clause",
+      "title": "in terminal, list files but arrange them in table lists in the terminal as a table, not as open terminal",
+      "steps": [
+        "open a terminal",
+        "in terminal, list files but arrange them in table"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "arranged in a table"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "arrange them in table"
+        },
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "ls -lah"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    }
+  ]
+}
