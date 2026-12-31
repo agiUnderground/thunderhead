@@ -2624,6 +2624,13 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 	// letters are the most expensive prober and its answers cannot change).
 	if obs.ReadText {
 		debugDigits = os.Getenv("TH_DEBUG_DIGITS") != ""
+		// A browser page's text is read by the page text prober: find the
+		// page's own bounds first (the browser chrome prober) so the letter
+		// reader skips the page's labels — reading a text-heavy page's
+		// paragraphs line by line a second time took tens of seconds a look.
+		if len(r.browserWindows(obs)) > 0 {
+			_ = r.s.ensureEvidence(context.Background(), obs, "web.page", 0)
+		}
 		_ = r.s.ensureProber(context.Background(), obs, "pixel.letters", "desktop.label", "desktop.label")
 		// The keys around the digits read, before anything is evaluated: a
 		// key identified only after the on-screen list was built never shows.

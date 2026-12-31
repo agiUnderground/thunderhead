@@ -179,6 +179,18 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		return nil, nil
 	}
 	obs.MarkRan(key, ProberRun{ProberID: p.ID(), ConceptID: "desktop.label", Scope: scope.Anchor.ID, At: time.Now()})
+	// A label of the web page a browser shows is page content: the page text
+	// prober reads the page's rows, bars and buttons with the page's own
+	// layout. Reading every line of a text-heavy page again as a desktop
+	// label was the same work twice — tens of seconds per look on a page
+	// like freebsd.org or a search engine's results.
+	var g *Graph
+	if scope.Space != nil {
+		g = scope.Space.graph
+	}
+	if !pageContentCovering(obs, g, r).Empty() {
+		return nil, nil
+	}
 	if isChromeGlyph(obs, r) || looksLikeIconLabel(px, r) {
 		return nil, nil
 	}
@@ -2244,6 +2256,11 @@ func (headerProber) Needs() []string { return []string{"desktop.window"} }
 func (p headerProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	r := scope.Rect.Clamp(obs.W, obs.H)
 	if s := scope.Space; s != nil {
+		// A box in the body of a browser page (a picture or a paragraph of
+		// the site) is not a window: its top band is no window header.
+		if pageBodyBox(obs, s.graph, r) {
+			return nil, nil
+		}
 		_ = s.ensureEvidence(ctx, obs, "desktop.panel", 0)
 	}
 	// A window that reaches the screen's top (a maximized one) has the
