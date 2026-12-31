@@ -402,6 +402,23 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	return err
 }
 
+// siteShownFor returns how long the address bar has shown the expected site
+// without interruption (the clock restarts when another site is shown).
+func (r *Runner) siteShownFor(shown, want string) time.Duration {
+	if r.siteShownAt == nil {
+		r.siteShownAt = map[string]time.Time{}
+	}
+	if !siteShownMatches(shown, want) {
+		delete(r.siteShownAt, want)
+		return 0
+	}
+	if t, ok := r.siteShownAt[want]; ok {
+		return time.Since(t)
+	}
+	r.siteShownAt[want] = time.Now()
+	return 0
+}
+
 // r_namesTerminal reports whether the resolution is about a terminal.
 func r_namesTerminal(s *Space, res *Resolution) bool {
 	return s.graph.IsA(res.ConceptID, "desktop.terminal") || s.graph.IsA(res.ActOn, "desktop.terminal")
@@ -952,26 +969,29 @@ type Runner struct {
 	bestChain              []*ChainItem
 	bestPost               float64
 	bestReason             string
-	before                 []*Instance         // windows identified before the action of the current attempt
-	seen                   []*Instance         // everything identified on the last full observation (the on-screen summary is a capped view of it)
-	raw                    Actuator            // the actuator under the stepping guard (the guard itself uses it)
-	produced               map[string]bool     // things already brought on screen by reaching for them
-	reached                map[string]bool     // ways whose missing piece was already reached for once
-	kindNames              map[string][]string // memo of programKindNames (the window manager's names of a concept's programs)
-	plan                   Plan                // the way of the current attempt
-	categoryTried          map[Rect]bool       // menu categories already opened for a representative (one try each)
-	parkedAt               image.Point         // where the pointer waits between actions (a quiet spot)
-	lastActed              Rect                // the thing last acted on: the pointer waits near it
-	typedRef               *Observation        // frame right after a command was typed in a terminal: its output is what changes after it
-	actRef                 *Observation        // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
-	typedRect              Rect                // the terminal the command was typed in
-	openBaseline           int                 // windows of the program already on screen when an open began
-	x11Before              []x11Window         // the window manager's windows before the action of the current attempt
-	termOwned              bool                // a terminal window this runner opened for visible commands: closed when done
-	lastSessionDialogCheck time.Time           // the session-dialog check runs at most once a second
-	interrupted            *interruption       // something the plan did not open appeared during the action
-	interruptDismissed     bool                // the unexpected dialog was already dismissed once for this attempt
-	lastGeom               *windowGeom         // geometry the window manager reached for the current action (minimum size accepted etc.)
+	before                 []*Instance          // windows identified before the action of the current attempt
+	seen                   []*Instance          // everything identified on the last full observation (the on-screen summary is a capped view of it)
+	raw                    Actuator             // the actuator under the stepping guard (the guard itself uses it)
+	produced               map[string]bool      // things already brought on screen by reaching for them
+	reached                map[string]bool      // ways whose missing piece was already reached for once
+	kindNames              map[string][]string  // memo of programKindNames (the window manager's names of a concept's programs)
+	plan                   Plan                 // the way of the current attempt
+	categoryTried          map[Rect]bool        // menu categories already opened for a representative (one try each)
+	parkedAt               image.Point          // where the pointer waits between actions (a quiet spot)
+	lastActed              Rect                 // the thing last acted on: the pointer waits near it
+	typedRef               *Observation         // frame right after a command was typed in a terminal: its output is what changes after it
+	actRef                 *Observation         // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
+	typedRect              Rect                 // the terminal the command was typed in
+	openBaseline           int                  // windows of the program already on screen when an open began
+	x11Before              []x11Window          // the window manager's windows before the action of the current attempt
+	termOwned              bool                 // a terminal window this runner opened for visible commands: closed when done
+	lastSessionDialogCheck time.Time            // the session-dialog check runs at most once a second
+	siteShownAt            map[string]time.Time // when the address bar first showed each expected site (a page that keeps animating never settles)
+	downloadSiteDomain     string               // the official site shown when a program download started (its Linux route is the package)
+	downloadSiteName       string
+	interrupted            *interruption // something the plan did not open appeared during the action
+	interruptDismissed     bool          // the unexpected dialog was already dismissed once for this attempt
+	lastGeom               *windowGeom   // geometry the window manager reached for the current action (minimum size accepted etc.)
 }
 
 // NewRunner creates a runner for one task.
@@ -4657,6 +4677,15 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							}
 							loaded := already || (ref != nil && pageLoadedSince(obs, ref, page))
 							settled := prevLook == nil || pageSettled(obs, prevLook, page)
+							// A page that keeps animating (a slideshow, a video
+							// on videolan.org) never settles: once the address
+							// bar has shown the site for a few seconds and the
+							// page has loaded, the site is open — the loading
+							// indicator is gone long before the animation ends.
+							if loaded && !settled && r.siteShownFor(shown, e.Want) >= 5*time.Second {
+								settled = true
+								r.event("explore", e.ConceptID, "", fmt.Sprintf("the address bar has shown %q for 5s and the page is loaded: its changing pixels are the page's own animation", shown))
+							}
 							if loaded && settled {
 								e.Status = "met"
 								e.ActualMs = time.Since(actStart).Milliseconds()

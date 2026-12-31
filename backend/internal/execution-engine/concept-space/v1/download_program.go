@@ -75,6 +75,8 @@ func (r *Runner) downloadProgramStep(ctx context.Context, res *Resolution) (bool
 			return true, nil
 		}
 		r.event("explore", prog, "", fmt.Sprintf("the download from the shown site did not land: %v", derr))
+		// The package way that follows is the site's own route for Linux.
+		r.downloadSiteName = name
 	}
 	// 1. The distribution's package (no install).
 	if did, err := r.downloadProgramPackage(ctx, prog, name, &notes); did {
@@ -109,6 +111,7 @@ func (r *Runner) downloadFromShownSite(ctx context.Context, prog, name string, n
 		return false, nil
 	}
 	r.event("plan", prog, "wikipedia", fmt.Sprintf("the browser shows %s, the official website of %s (%s): the download link on it is clicked", site, name, officialDomain))
+	r.downloadSiteDomain = officialDomain
 	return r.downloadFromOfficialSite(ctx, prog, name, officialDomain, "https://"+registrableDomain(domainOfURL(site)), notes)
 }
 
@@ -222,7 +225,15 @@ func (r *Runner) finishPackageDownload(pkg, tool, dir string, before downloadBas
 		return false, nil
 	}
 	r.s.Memory().SetFact("last.downloaded", "file", file, 0.95, "action", 30*time.Minute)
-	return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("downloaded %s (%s for this system via %s; not installed)", file, pkg, tool))
+	msg := fmt.Sprintf("downloaded %s (%s for this system via %s; not installed)", file, pkg, tool)
+	if r.downloadSiteDomain != "" {
+		// The official website was shown and its download link led to no
+		// file: on Linux a project's download page points to the
+		// distribution's package, which is what the package manager fetches.
+		msg = fmt.Sprintf("downloaded %s: %s's official website %s gives Linux users the distribution's package, fetched with %s (not installed)", file, r.downloadSiteName, r.downloadSiteDomain, tool)
+		r.downloadSiteDomain, r.downloadSiteName = "", ""
+	}
+	return true, r.finish(executionengine.StatusCompleted, msg)
 }
 
 // packageIndexPresentFn is packageIndexPresent; tests replace it to simulate
@@ -619,7 +630,10 @@ func (r *Runner) downloadFromOfficialSite(ctx context.Context, prog, name, offic
 		if err := r.s.ensureEvidence(ctx, obs, "web.page.link", 0); err != nil && ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		evs := obs.Evidence("web.page.link")
+		// A site's download link is often a button (videolan.org's orange
+		// "Download VLC"): a filled box with its label, read as a page
+		// button — as much a download link as a coloured word.
+		evs := append(obs.Evidence("web.page.link"), obs.Evidence("web.page.button")...)
 		link := pickArchDownloadLink(evs, arch)
 		if link == nil && hop < 2 {
 			link = pickGenericDownloadLink(evs)
