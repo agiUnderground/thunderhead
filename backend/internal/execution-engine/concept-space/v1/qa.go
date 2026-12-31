@@ -61,11 +61,11 @@ var (
 	// Reading a file's contents ("show me the contents of /root/a.txt",
 	// "what does the file say?") and asking a thing's property ("what colour
 	// is the desktop background?").
-	reShowContents  = regexp.MustCompile(`(?i)\b(?:show|display|print|dump|cat|read|view)\s+(?:me\s+)?(?:the\s+)?(?:contents?|content|text)\b`)
-	reWhatsIn       = regexp.MustCompile(`(?i)\bwhat(?:'s|\s+is|\s+are)\s+(?:in|inside)\s+`)
-	reFileSays      = regexp.MustCompile(`(?i)\bwhat\s+does\s+(?:the\s+|that\s+|this\s+)?(?:file|text file|document)\b.*\b(?:say|says|contain|contains|hold|holds|have|has|read|show)\b`)
-	reReadFile      = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:read|cat)\s+(?:the\s+)?(?:file\s+)?(?:/|~|\./|\.\./|[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,6}\b)`)
-	reAskColor      = regexp.MustCompile(`(?i)\b(?:what|which)\b[^?]*\bcolou?r\b|\b(?:colou?r|background\s+colou?r)\s+of\s+the\s+(?:desktop|background|wallpaper)\b`)
+	reShowContents = regexp.MustCompile(`(?i)\b(?:show|display|print|dump|cat|read|view)\s+(?:me\s+)?(?:the\s+)?(?:contents?|content|text)\b`)
+	reWhatsIn      = regexp.MustCompile(`(?i)\bwhat(?:'s|\s+is|\s+are)\s+(?:in|inside)\s+`)
+	reFileSays     = regexp.MustCompile(`(?i)\bwhat\s+does\s+(?:the\s+|that\s+|this\s+)?(?:file|text file|document)\b.*\b(?:say|says|contain|contains|hold|holds|have|has|read|show)\b`)
+	reReadFile     = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:read|cat)\s+(?:the\s+)?(?:file\s+)?(?:/|~|\./|\.\./|[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,6}\b)`)
+	reAskColor     = regexp.MustCompile(`(?i)\b(?:what|which)\b[^?]*\bcolou?r\b|\b(?:colou?r|background\s+colou?r)\s+of\s+the\s+(?:desktop|background|wallpaper)\b`)
 	// "Show me where you see freeBSD text on the screen", "point out the
 	// terminal on the screen": the thing asked to see is looked for on the
 	// screen, a box is drawn around it and where it is is reported; when it
@@ -1174,8 +1174,16 @@ func (r *Runner) showAnswer(ctx context.Context, res *Resolution, q *Question) s
 	}
 	var rect Rect
 	var what string
+	// A described look ("show me where you see the yellow circle"): the look
+	// staircase finds the thing that looks as described, in the context the
+	// request named (the page, the window, else the screen).
+	if hints := r.s.VisualHints(); hints != nil && len(hints.Colors) > 0 {
+		if b, w := r.lookOnScreen(ctx, obs, hints); !b.Empty() {
+			rect, what = b, w
+		}
+	}
 	// A word asked about ("freeBSD text"): the text is looked for on screen.
-	if q.Query != "" {
+	if rect.Empty() && q.Query != "" {
 		if b, w := r.findTextOnScreen(ctx, obs, q.Query); !b.Empty() {
 			rect, what = b, w
 		}
@@ -1223,6 +1231,22 @@ func (r *Runner) showAnswer(ctx context.Context, res *Resolution, q *Question) s
 
 // showBoxSeconds is how long the highlight box stays on the screen.
 const showBoxSeconds = 6
+
+// lookOnScreen runs the described-look prober over the context the request
+// named (the page a browser shows, the window named or the whole screen) and
+// returns the region that fits the description best.
+func (r *Runner) lookOnScreen(ctx context.Context, obs *Observation, hints *VisualHints) (Rect, string) {
+	if obs == nil || hints == nil || len(hints.Colors) == 0 {
+		return Rect{}, ""
+	}
+	px := &Pixels{obs: obs, prober: "pixel.look"}
+	area := lookArea(ctx, obs, Scope{Space: r.s})
+	boxes := findLooks(ctx, px, area, hints)
+	if len(boxes) == 0 {
+		return Rect{}, ""
+	}
+	return boxes[0].Rect, describeLook(hints)
+}
 
 // findTextOnScreen looks for a word on the screen among the labels read off
 // it: the page shown in the browser first, then the rest of the screen, top

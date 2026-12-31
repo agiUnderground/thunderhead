@@ -96,13 +96,16 @@ func TestCoverProberFindsHeaderlessWindows(t *testing.T) {
 // "the window at the top left corner" picks the instance that is there.
 func TestLocationPicksTheInstance(t *testing.T) {
 	s := newTestSpace(t)
-	img := newSynthScreen(1920, 1080).withPanel().withWindow(Rect{1200, 700, 1800, 1000}).withWindow(Rect{60, 120, 700, 600}).img
+	// The screen before and after the close: the top-left window goes, the
+	// other one stays, so the close is verified like on a real desktop.
+	before := newSynthScreen(1920, 1080).withPanel().withWindow(Rect{1200, 700, 1800, 1000}).withWindow(Rect{60, 120, 700, 600}).img
+	after := newSynthScreen(1920, 1080).withPanel().withWindow(Rect{1200, 700, 1800, 1000}).img
 	res := ResolveLocal(s.Graph(), "close the window at the top left corner")
 	if res == nil || res.Params["where"] != "top-left" {
 		t.Fatalf("location not read from the request: %+v", res)
 	}
 	rep := &fakeReporter{}
-	src := &frameSource{frames: []image.Image{img, img}}
+	src := &frameSource{frames: []image.Image{before, after}}
 	act := &fakeActuator{advance: src.advance}
 	r := NewRunner(RunnerDeps{Space: s, TaskID: "where", Request: "close the window at the top left corner", Reporter: rep, Actuator: act, NoSentinel: true,
 		Capture: src.capture, PollBase: time.Millisecond, PollMax: 2 * time.Millisecond, RetryDelay: time.Millisecond})
@@ -112,6 +115,9 @@ func TestLocationPicksTheInstance(t *testing.T) {
 	}
 	if act.clicks[0][0] > 700 || act.clicks[0][1] > 600 {
 		t.Fatalf("clicked the wrong window: %v", act.clicks)
+	}
+	if rep.status != "completed" {
+		t.Fatalf("status = %q (%q), want the top-left window closed", rep.status, rep.detail)
 	}
 }
 

@@ -1,0 +1,512 @@
+{
+  "scenarios": [
+    {
+      "id": "list-00-browser-warm",
+      "title": "warm-up: open a browser (installs chromium if missing)",
+      "steps": [
+        "open a browser"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Chromium"
+        }
+      ]
+    },
+    {
+      "id": "list-01-calc-clear-press",
+      "title": "1. press 77832 on calc, then clear the calculator",
+      "steps": [
+        "open the calculator",
+        "press 77832 on calc",
+        "clear the calculator",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "77832"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "0"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "0"
+        },
+        {
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "list-02-calc-two-side-by-side",
+      "title": "1. open two instances of calc and place them side by side, then close right calc",
+      "steps": [
+        "open two instances of calc and place them side by side",
+        "close right calc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "left half"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "right half"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "closed"
+        },
+        {
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        },
+        {
+          "kind": "window_side",
+          "class": "galculator",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "list-02b-calc-two-side-by-side-geom",
+      "title": "1. two calc instances side by side (not maximized, adjacent halves)",
+      "steps": [
+        "open two instances of calc and place them side by side"
+      ],
+      "checks": [
+        {
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 2
+        },
+        {
+          "kind": "window_side_by_side",
+          "class": "galculator"
+        }
+      ]
+    },
+    {
+      "id": "list-03-calc-workspace",
+      "title": "3. open calc and move it to another workspace",
+      "setup": [
+        "DISPLAY=:2 wmctrl -s 0"
+      ],
+      "steps": [
+        "open calc and move it to another workspace"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "moved the window"
+        },
+        {
+          "kind": "window_desktop",
+          "contains": "galculator",
+          "desktop": 1
+        },
+        {
+          "kind": "desktop",
+          "desktop": 1
+        }
+      ]
+    },
+    {
+      "id": "list-04-fm-correction",
+      "title": "2. open file manager and go to /usr/local/bin, then i mean go to /home/root",
+      "setup": [
+        "mkdir -p /home/root && touch /home/root/homeroot-marker.txt"
+      ],
+      "steps": [
+        "open file manager and go to /usr/local/bin",
+        "i mean go to /home/root"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "/home/root"
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "list-05-icon-drag",
+      "title": "4. drag Home icon to the center of the screen, then drag File System icon to the bottom left",
+      "setup": [
+        "DISPLAY=:2 xfconf-query -c xfce4-desktop -p /desktop-icons/style -n -t int -s 2 || true",
+        "pkill -x xfdesktop; sleep 1; DISPLAY=:2 nohup xfdesktop >/dev/null 2>&1 & sleep 2"
+      ],
+      "steps": [
+        "drag Home icon to the center of the screen",
+        "drag File System icon to the bottom left"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "Home icon"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "File System icon",
+          "not_text": "Home icon"
+        }
+      ]
+    },
+    {
+      "id": "list-06-clock-over-calc",
+      "title": "5. open clock while a calc overlaps it",
+      "steps": [
+        "open the calculator",
+        "open clock"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "current time"
+        },
+        {
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "list-07-freebsd-loads-once",
+      "title": "7. go to freebsd.org (page loads once, no loop)",
+      "steps": [
+        "go to freebsd.org"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "freebsd.org"
+        },
+        {
+          "kind": "window",
+          "contains": "freebsd"
+        },
+        {
+          "kind": "window_count",
+          "class": "Chromium-browser",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "list-08-show-freebsd-then-orange-amd64",
+      "title": "8. show me where you see freeBSD text, then press on the orange button amd64",
+      "steps": [
+        "go to freebsd.org",
+        "show me where you see freeBSD text on the screen",
+        "press on the orange button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "freebsd"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "screen"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "amd64"
+        },
+        {
+          "kind": "window",
+          "contains": "amd64"
+        }
+      ]
+    },
+    {
+      "id": "list-08b-orange-amd64-direct",
+      "title": "8. press on the orange button amd64 on freebsd.org",
+      "steps": [
+        "go to freebsd.org",
+        "press on the orange button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "amd64"
+        },
+        {
+          "kind": "window",
+          "contains": "amd64"
+        }
+      ]
+    },
+    {
+      "id": "list-09-freebsd-about",
+      "title": "9. click on About on freebsd.org",
+      "steps": [
+        "go to freebsd.org",
+        "click on About"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "About",
+          "not_text": "browser tab"
+        }
+      ]
+    },
+    {
+      "id": "list-10-close-previous-three-tabs",
+      "title": "10. close previous three tabs",
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "open a new tab and go to wikipedia.org",
+        "open a new tab and go to kernel.org",
+        "open a new tab and go to example.com",
+        "close previous three tabs"
+      ],
+      "checks": [
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "closed 3 tab"
+        },
+        {
+          "kind": "window",
+          "contains": "Chromium"
+        }
+      ]
+    },
+    {
+      "id": "list-10b-click-about-after-page",
+      "title": "10. click on About after a page is open (content, not tab)",
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "open a new tab and go to wikipedia.org",
+        "click on About"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "About",
+          "not_text": "browser tab"
+        }
+      ]
+    },
+    {
+      "id": "list-11-half-screen",
+      "title": "11. make so the window takes exactly half of the screen",
+      "steps": [
+        "open a terminal",
+        "make so the window takes exactly half of the screen"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "list-13-terminal-reuse",
+      "title": "13. list files in terminal, check kernel version, type uname -a, table listing",
+      "steps": [
+        "open a terminal",
+        "list files in terminal",
+        "check kernel version",
+        "type uname -a",
+        "in terminal, list files but arrange them in table"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "ls -lah"
+        },
+        {
+          "after": 3,
+          "kind": "detail_regex",
+          "pattern": "\\d+\\.\\d+"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "uname -r"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "Linux",
+          "not_text": "echo $?"
+        },
+        {
+          "after": 5,
+          "kind": "detail_regex",
+          "pattern": "column -t|awk"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "list-13b-close-bigger-terminal",
+      "title": "13. close bigger terminal window (the maximized one)",
+      "steps": [
+        "open a terminal",
+        "open another terminal",
+        "maximize the terminal window",
+        "close bigger terminal window"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "closed"
+        },
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "list-12-open-neovim",
+      "title": "12. open neovim (neovim, not vim; no false already-so)",
+      "steps": [
+        "open a file manager",
+        "open neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        }
+      ]
+    },
+    {
+      "id": "list-12-open-vlc",
+      "title": "12. open vlc (no apt of a generic player)",
+      "steps": [
+        "open vlc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "VLC",
+          "not_text": "video player"
+        }
+      ]
+    },
+    {
+      "id": "list-12-search-vlc-download",
+      "title": "12. search what is vlc, go to its official website and download it",
+      "steps": [
+        "search what is vlc, go to its official website and download it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "videolan.org"
+        }
+      ]
+    },
+    {
+      "id": "list-12-open-gimp-canvas",
+      "title": "12. open gimp, create new canvas and draw rectangle",
+      "steps": [
+        "open gimp",
+        "create new canvas and draw rectangle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "GIMP"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "canvas"
+        }
+      ]
+    },
+    {
+      "id": "list-06b-open-firefox",
+      "title": "6. open firefox (not installed: one terminal, no second terminal)",
+      "steps": [
+        "open firefox"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "firefox"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "list-menu-left-open-then-entry",
+      "title": "leftover B. a menu left open by a previous task: the open menu entry is clicked",
+      "steps": [
+        "open the applications menu",
+        "open the file manager"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "File Manager"
+        },
+        {
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    }
+  ]
+}

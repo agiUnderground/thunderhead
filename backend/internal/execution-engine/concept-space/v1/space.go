@@ -97,6 +97,7 @@ type Space struct {
 	// described nothing visual. Atomic so probers read it without the lock.
 	hints      atomic.Pointer[VisualHints]
 	lookTarget atomic.Pointer[string]
+	lookScope  atomic.Pointer[lookScopeValue]
 
 	// tasksActive counts the tasks running now (a task restores a crash page
 	// it meets itself; the idle crash watcher stays out of its way).
@@ -303,6 +304,32 @@ func (s *Space) LookTarget() string {
 	return ""
 }
 
+// lookScopeValue is where a described look is looked for: the window a
+// request named (its program word, if any), or "" for the page/screen.
+type lookScopeValue struct {
+	Kind   string // page | window | screen
+	Window string // the program word naming the window ("terminal", "browser")
+}
+
+// SetLookScope names the context a described look is looked for in: "window"
+// (the window the request named or the active one), "page" (the web page a
+// browser shows) or "screen" (the whole screen); "" leaves it to lookArea.
+func (s *Space) SetLookScope(kind, window string) {
+	if kind == "" && window == "" {
+		s.lookScope.Store(nil)
+		return
+	}
+	s.lookScope.Store(&lookScopeValue{Kind: kind, Window: window})
+}
+
+// LookScope returns the context a described look is looked for in.
+func (s *Space) LookScope() (kind, window string) {
+	if p := s.lookScope.Load(); p != nil {
+		return p.Kind, p.Window
+	}
+	return "", ""
+}
+
 // loadEnv loads learned weights, statistics, scores and prototypes for the environment.
 func (s *Space) loadEnv() error {
 	if s.env == "" {
@@ -464,6 +491,20 @@ func (s *Space) NewObservation(img image.Image, windows string, cursor image.Poi
 	if len(s.frames) > s.config.FrameRing {
 		s.frames = s.frames[len(s.frames)-s.config.FrameRing:]
 	}
+	return obs
+}
+
+// NewPrivateObservation wraps a frame for a background goroutine (the crash
+// watch) without putting it in the shared frame ring: the frame is probed by
+// that goroutine alone, never concurrently with a running task.
+func (s *Space) NewPrivateObservation(img image.Image, windows string) *Observation {
+	s.mu.Lock()
+	s.frameSeq++
+	id := s.frameSeq
+	s.mu.Unlock()
+	obs := NewObservation(id, img, nil)
+	obs.space = s
+	obs.Windows = windows
 	return obs
 }
 
@@ -699,7 +740,7 @@ func lookProbeable(c *Concept, g *Graph) bool {
 	if c == nil || g == nil {
 		return false
 	}
-	for _, kind := range []string{"desktop.button", "web.page.element", "desktop.icon", "desktop.launcher", "desktop.toggle"} {
+	for _, kind := range []string{"desktop.button", "desktop.actionable", "web.page.element", "desktop.icon", "desktop.launcher", "desktop.toggle"} {
 		if g.IsA(c.ID, kind) {
 			return true
 		}

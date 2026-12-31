@@ -3037,6 +3037,14 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 			// in the same terminal: one install path, one terminal (the open
 			// path's protectPrivacy then finds it done and opens no other).
 			r.protectPrivacy(ctx, actOn)
+			// A program that refuses to run as root (VLC) is made runnable
+			// here too, while the install's terminal is still open — the
+			// open path would otherwise try every way of opening a program
+			// that exits at once. When the fix does not take, the request
+			// fails here with the reason.
+			if why := r.allowRootLaunch(ctx, res, actOn); why != "" {
+				return r.fail(ctx, why)
+			}
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s installed (%s)", res.ConceptName, cmd))
 		}
 		notes = append(notes, fmt.Sprintf("%s ran but %s is still not installed", cmd, res.ConceptName))
@@ -4146,6 +4154,21 @@ func (r *Runner) maximizeOpenedWindow(ctx context.Context, res *Resolution) {
 		r.event("explore", res.ActOn, "", fmt.Sprintf("human-observer stage: the %s window shows no maximize button; it is left the size it opened at", res.ConceptName))
 		return
 	}
+	// The close button is the right-most button of a header. A "maximize"
+	// read at the right end is a misread close button (GIMP's Welcome dialog
+	// lies over its window's title bar and the slot order is read wrong
+	// there): clicking it closes the program that was just opened. Such a
+	// button is not clicked — the window manager maximizes the window
+	// instead, as it does when no button can be read at all.
+	if rightmostHeaderButton(r.s, obs, within, btn.Rect) || buttonOfAnotherWindow(x11WindowsOf(obs), win.ID, btn.Rect) {
+		r.event("judge", res.ActOn, "pixel.header-buttons", fmt.Sprintf("human-observer stage: the %s window's maximize button could not be told from a close button or another window's button over its header — it is not clicked; the window manager maximizes instead", res.ConceptName))
+		if r.maximizeWindowByID(ctx, win.ID) {
+			r.event("met", res.ActOn, "x11.windows", fmt.Sprintf("human-observer stage: the %s window fills the screen (maximized)", res.ConceptName))
+		} else {
+			r.event("missed", res.ActOn, "", "human-observer stage: the window could not be maximized through the window manager")
+		}
+		return
+	}
 	cx, cy := btn.Rect.Center()
 	r.event("act", res.ActOn, "pixel.header-buttons", fmt.Sprintf("human-observer stage: maximize the %s window at (%d,%d), as a person would", res.ConceptName, cx, cy))
 	if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
@@ -4165,6 +4188,50 @@ func (r *Runner) maximizeOpenedWindow(ctx context.Context, res *Resolution) {
 		}
 	}
 	r.event("missed", res.ActOn, "", "human-observer stage: the window is not reported maximized after its maximize button was clicked")
+}
+
+// rightmostHeaderButton reports whether a button read on a window's header
+// band is the right-most button there: no other window button was seen to
+// its right. The close button of a title bar is its right-most button, so a
+// button read as another kind at that place is a misread.
+func rightmostHeaderButton(s *Space, obs *Observation, band, btn Rect) bool {
+	if obs == nil || s == nil || btn.Empty() {
+		return false
+	}
+	for _, b := range s.NewEvaluator(obs).Evaluate(context.Background(), "desktop.window-button", 12) {
+		if !b.Identified || b.Rect.Empty() {
+			continue
+		}
+		if b.Rect.X0 >= btn.X1-2 && b.Rect.X1 <= btn.X1+120 && band.Pad(6).ContainsRect(b.Rect) {
+			return false // a button sits to its right: this one is not the last
+		}
+	}
+	return true
+}
+
+// buttonOfAnotherWindow reports whether a button read on a header belongs to
+// another window lying over it (GIMP's welcome dialog over its window's
+// title bar): the button sits inside that other window's frame. Of the
+// windows containing the button, the one on top (the stacking order) is its
+// owner — a dialog lies over the window it belongs to, and both frames
+// contain its buttons.
+func buttonOfAnotherWindow(ws []x11Window, id uint32, btn Rect) bool {
+	if btn.Empty() {
+		return false
+	}
+	var owner *x11Window
+	for _, w := range ws {
+		if !w.app() || w.Minimized || w.Width <= 0 {
+			continue
+		}
+		if w.rect().ContainsRect(btn) {
+			if owner == nil || w.StackRank > owner.StackRank || (w.StackRank == owner.StackRank && owner.ID == id && w.ID != id) {
+				ww := w
+				owner = &ww
+			}
+		}
+	}
+	return owner != nil && owner.ID != id
 }
 
 // saysExcept reports whether a closing request names something to leave open

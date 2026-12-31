@@ -13,6 +13,7 @@ import (
 // engine must tell the mistake from a mere miss — name the closed window,
 // try to reopen it — instead of only reporting "no window detected".
 func TestMistakeClosedWindowIsNamedAndReopened(t *testing.T) {
+	setWaitScale(t, 0.15) // the fake desktop answers at once: only waits are shortened
 	s := newTestSpace(t)
 	w := Rect{300, 150, 1000, 700}
 	f0 := newSynthScreen(1920, 1080).withPanel().withWindow(w).img

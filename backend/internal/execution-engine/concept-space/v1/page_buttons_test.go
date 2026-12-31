@@ -154,13 +154,25 @@ func TestLookTakesTheFamilyBeforeItsFlavours(t *testing.T) {
 	if len(evs) != 3 {
 		t.Fatalf("the orange look found %d things (%v), want the 3 gold buttons", len(evs), rectsOf(evs))
 	}
-	for i, e := range evs {
-		if !e.Rect.ContainsRect(boxes[i].Pad(-2)) {
-			t.Errorf("look %d at %v, want the button %v", i, e.Rect, boxes[i])
+	// Each gold button is found, and each is labelled by its own text read
+	// against its fill (the best-fitting first, so not left to right).
+	labels := map[string]bool{}
+	for _, e := range evs {
+		hit := false
+		for _, b := range boxes {
+			if b.Pad(2).ContainsRect(e.Rect.Intersection(b)) && e.Rect.Intersection(b).Area()*100 >= b.Area()*80 {
+				hit = true
+			}
 		}
+		if !hit {
+			t.Errorf("look at %v is not one of the gold buttons %v", e.Rect, boxes)
+		}
+		labels[e.DetailString("text")] = true
 	}
-	if got := evs[0].DetailString("text"); got != "amd64" {
-		t.Errorf("first button label = %q, want amd64", got)
+	for _, want := range []string{"amd64", "aarch64", "other"} {
+		if !labels[want] {
+			t.Errorf("the button labels are %v, want %q among them", labels, want)
+		}
 	}
 	// Only a red button on the page: the orange look takes red as its last
 	// resort (a site's "orange" button may be painted a red-orange).
@@ -179,5 +191,30 @@ func TestLookTakesTheFamilyBeforeItsFlavours(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("with nothing orange, the red bar was not taken as a last resort: %v", rectsOf(evs2))
+	}
+}
+
+// A described look ("the orange button amd64") finds the gold buttons on the
+// page: the words of the request still pick which of them is acted on. The
+// best-fitting box is not always the named one (the look scores the boxes by
+// their shape, not their words), so the named one must be the one clicked.
+func TestRecognizeLookPicksTheNamedGoldButton(t *testing.T) {
+	if testing.Short() {
+		t.Skip("renders and reads pixels")
+	}
+	img, boxes := goldButtonPage(t)
+	req := "press on the orange button amd64"
+	r := pageButtonRunner(t, img, req)
+	r.s.SetVisualHints(parseVisualHints(req))
+	r.s.SetLookTarget("web.page.button")
+	r.ep.Target = &Resolution{ConceptID: "web.page.button", ConceptName: "page button", ActionID: "act.click", ActOn: "web.page.button",
+		Params: map[string]any{"select": "amd64", "site": ""}}
+	inst := r.recognize(context.Background(), "web.page.button")
+	if inst == nil {
+		t.Fatalf("no page button recognized (selectorMiss=%q)", r.selectorMiss)
+	}
+	cx, cy := inst.Rect.Center()
+	if !boxes[0].Pad(2).ContainsPoint(cx, cy) {
+		t.Fatalf("the click would land at (%d,%d), want the amd64 button %v (label %q)", cx, cy, boxes[0], inst.Anchor.DetailString("text"))
 	}
 }

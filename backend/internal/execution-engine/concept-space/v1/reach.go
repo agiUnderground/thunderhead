@@ -344,11 +344,23 @@ func commandBinary(cmd string) string {
 		stripped.WriteByte(cmd[i])
 	}
 	for _, stmt := range strings.FieldsFunc(stripped.String(), func(r rune) bool { return r == ';' || r == '&' || r == '|' }) {
+		inForList := false // "for d in <words>": the words are values, not commands
 		for _, f := range strings.Fields(stmt) {
+			switch f {
+			case "for", "while", "until":
+				inForList = true
+				continue
+			case "do":
+				inForList = false
+				continue
+			}
+			if inForList || keywords[f] {
+				continue
+			}
 			if strings.HasPrefix(f, "{") {
 				return f
 			}
-			if strings.Contains(f, "=") || keywords[f] || strings.HasPrefix(f, "$") || strings.HasPrefix(f, "-") || len(f) == 1 {
+			if strings.Contains(f, "=") || strings.HasPrefix(f, "$") || strings.HasPrefix(f, "-") || len(f) == 1 {
 				continue
 			}
 			return strings.Trim(f, `"'()`)

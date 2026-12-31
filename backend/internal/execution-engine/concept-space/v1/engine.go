@@ -972,6 +972,7 @@ type Runner struct {
 	fsStepWinsBefore       []uint32        // application windows before that step
 	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
 	hostX11                bool            // the window list is the real X display's (tests give a complete fake one)
+	hostActuator           bool            // the actuator drives the real desktop (tests give a fake one)
 	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)
 	s                      *Space
 	ep                     *Episode
@@ -1049,6 +1050,10 @@ func NewRunner(deps RunnerDeps) *Runner {
 	// dialog guard reads the X tree directly then); a synthetic desktop's
 	// list is complete as given and must not touch a real X display.
 	r.hostX11 = deps.Windows != nil && reflect.ValueOf(deps.Windows).Pointer() == reflect.ValueOf(HostWindows).Pointer()
+	switch deps.Actuator.(type) {
+	case HostActuator, *HostActuator:
+		r.hostActuator = true
+	}
 	if deps.Actuator != nil {
 		r.raw = deps.Actuator
 		r.deps.Actuator = &steppingActuator{Actuator: deps.Actuator, r: r} // every action is a step while investigating
@@ -1135,6 +1140,15 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.bindArtifactContext(res)
 	ep.Target = res
 	r.s.SetLookTarget(res.ConceptID)
+	// A described look ("click the little blue rectangle", "show me where
+	// you see the yellow circle") says what context it is looked for in: the
+	// page the browser shows, the window the request names, else the screen.
+	if kind, _ := res.Params["scope"].(string); kind != "" {
+		win, _ := res.Params["window"].(string)
+		r.s.SetLookScope(kind, win)
+	} else {
+		r.s.SetLookScope("", "")
+	}
 	goal := fmt.Sprintf("%s %s", res.ActionName, res.ConceptName)
 	if res.ConceptID == "display" {
 		goal = res.ActionName
@@ -1298,6 +1312,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
 		return err
 	}
+	// An image editor's own jobs (GIMP open: a new image, a shape drawn on
+	// the canvas), done the way a person does them at its window.
+	if did, err := r.imageEditorStep(ctx, res, actOn); did {
+		return err
+	}
 	// Closing everything or closing/minimizing N windows.
 	switch res.ActionID {
 	case "act.close":
@@ -1433,6 +1452,19 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s", r.ep.Request, what))
 	}
+	// A program that refuses to run as root (VLC on root's desktop) would
+	// end every way below in nothing: its known fix is applied first, in the
+	// visible terminal (closed after), or the request fails at once with the
+	// reason instead of trying ways that cannot work.
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") && r.anyCommandInstalled(res.ConceptID) {
+		owned := r.termOwned
+		if why := r.allowRootLaunch(ctx, res, res.ConceptID); why != "" {
+			return r.fail(ctx, why)
+		}
+		if !owned && r.termOwned {
+			r.closeVisibleTerminal(ctx)
+		}
+	}
 	plans := r.s.Plans(res.ActionID, actOn)
 	if len(plans) == 0 {
 		// The concept space has no way: ask outside for the missing
@@ -1495,6 +1527,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.cancel(ctx)
 		}
 	}
+	// A described look is on screen when the look prober finds it: the
+	// planner reads the frame's evidence to know what can be acted on, so the
+	// look is run on the frame it will read ("click the little blue
+	// rectangle" is about a thing that is right there).
+	if h := r.s.VisualHints(); h != nil && len(h.Colors) > 0 && actOn != "" {
+		if lf := r.s.LatestFrame(); lf != nil {
+			_ = r.s.ensureEvidence(ctx, lf, actOn, 0)
+		}
+	}
 	// No way can run now (what it needs is not on screen, the program is not
 	// installed): the path from the current state to one where the goal is
 	// executable is planned from both ends and walked step by step — "open
@@ -1514,6 +1555,17 @@ func (r *Runner) Run(ctx context.Context) error {
 			cr := &chainReporter{Reporter: r.deps.Reporter}
 			rd := r.deps
 			rd.Reporter = cr
+			// The look context of this request belongs to this episode: a
+			// step run on the way clears the space's task hints when it
+			// finishes, so they are put back after each step.
+			savedHints := r.s.VisualHints()
+			savedTarget := r.s.LookTarget()
+			savedScopeKind, savedScopeWin := r.s.LookScope()
+			restoreLook := func() {
+				r.s.SetVisualHints(savedHints)
+				r.s.SetLookTarget(savedTarget)
+				r.s.SetLookScope(savedScopeKind, savedScopeWin)
+			}
 			for i, st := range path {
 				if ctx.Err() != nil {
 					return r.cancel(ctx)
@@ -1521,7 +1573,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.subtask(2, fmt.Sprintf("Path step %d of %d: %s (%s)", i+1, len(path), st.request, st.why), true, nil)
 				nr := NewRunner(rd)
 				nr.deps.Request, nr.deps.Context = st.request, st.request
-				if err := nr.Run(ctx); err != nil {
+				err := nr.Run(ctx)
+				restoreLook()
+				if err != nil {
 					return r.fail(ctx, fmt.Sprintf("%s needs %s first, and that step did not succeed: %v", goal, st.request, err))
 				}
 				if nep := nr.Episode(); nep != nil && nep.Outcome != "" && nep.Outcome != executionengine.StatusCompleted {
@@ -2277,18 +2331,18 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 	obs := r.s.LatestFrame()
 	// The site a browser open now shows (its address bar's text): the current
 	// context a request about the page is read in ("download latest stable
-	// kernel" on kernel.org).
-	site := ""
+	// kernel" on kernel.org, "press on the orange button amd64" on freebsd.org).
 	if obs == nil {
 		obs = r.observe(ctx, false) // nothing looked at yet in this process
 	}
-	if obs != nil {
-		_ = r.s.ensureEvidence(ctx, obs, "web.site", 0)
-		for _, e := range obs.Evidence("web.site") {
-			if v := e.DetailString("site"); v != "" {
-				site = v
-				break
-			}
+	site := r.siteOnScreen(ctx, obs)
+	// Freshness: the newest frame may be the last look of the task before —
+	// covered by the engine's own answer box or highlight box, or taken
+	// before a page loaded. A browser is on screen: look at it as it is now.
+	if site == "" && obs != nil && len(r.browserWindows(obs)) > 0 {
+		if fresh := r.observe(ctx, true); fresh != nil {
+			obs = fresh
+			site = r.siteOnScreen(ctx, obs)
 		}
 	}
 	res := ResolveLocalCtx(r.s.graph, r.deps.Request, ResolveContext{
@@ -2347,6 +2401,39 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 		r.s.RecordLLMFailure(llmCtx.Err())
 	}
 	return res
+}
+
+// siteOnScreen reads the site a browser's address bar shows on an observation,
+// walking back a few frames when the newest one carries no reading: the last
+// task's answer box or highlight box can lie over the address bar, and the
+// site a moment ago is still the site the browser shows.
+func (r *Runner) siteOnScreen(ctx context.Context, obs *Observation) string {
+	read := func(o *Observation) string {
+		if o == nil {
+			return ""
+		}
+		_ = r.s.ensureEvidence(ctx, o, "web.site", 0)
+		for _, e := range o.Evidence("web.site") {
+			if v := e.DetailString("site"); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	if obs == nil {
+		return ""
+	}
+	if s := read(obs); s != "" {
+		return s
+	}
+	for i := int64(1); i <= 8; i++ {
+		if f := r.s.Frame(obs.ID - i); f != nil {
+			if s := read(f); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 // taskableNames lists the concepts a request can target.
@@ -2415,7 +2502,8 @@ func (r *Runner) observe(ctx context.Context, full bool, notBefore ...time.Time)
 		cur, hasCursor = r.deps.Cursor()
 	}
 	obs := r.s.NewObservation(img, windows, cur, hasCursor, latency)
-	obs.ReadText = full // text is read on full observations, not on every verification poll
+	obs.HostX11 = r.hostX11 // only the host's window list may fall back to the X tree for windows it cannot describe
+	obs.ReadText = full     // text is read on full observations, not on every verification poll
 	if !full && r.recogRef != nil {
 		obs.DiffRef = r.recogRef // verify against the frame before the action
 	}
@@ -2778,9 +2866,45 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		realWindow := func(i *Instance) bool {
 			return i != nil && i.Anchor != nil && i.Anchor.ProberID == "x11.windows"
 		}
+		// A described look ("the little blue rectangle", "the orange button")
+		// is what the request is about: what the look prober found and how
+		// well it fits the description ranks the candidates before any other
+		// evidence of the same concept (another prober seeing the same box,
+		// or an icon the request did not describe).
+		lookTarget := r.s.LookTarget() == conceptID && r.s.VisualHints() != nil && len(r.s.VisualHints().Colors) > 0
+		var lookEvs []*Evidence
+		lookFitOf := func(inst *Instance) (float64, bool) {
+			if inst == nil {
+				return 0, false
+			}
+			for _, e := range lookEvs {
+				// The same thing seen another way (a label read inside the
+				// button, a smaller box of it) is the thing the look found.
+				overlap := e.Rect.Intersection(inst.Rect).Area()
+				same := e.Rect.IoU(inst.Rect) >= 0.7 ||
+					(abs64(e.Rect.X0-inst.Rect.X0) <= 6 && abs64(e.Rect.Y0-inst.Rect.Y0) <= 6) ||
+					(inst.Rect.Area() > 0 && overlap*10 >= inst.Rect.Area()*7) ||
+					(e.Rect.Area() > 0 && overlap*10 >= e.Rect.Area()*7)
+				if same {
+					s, _ := e.Details["lookScore"].(float64)
+					return s, true
+				}
+			}
+			return 0, false
+		}
 		better := func(a, b *Instance) bool {
 			if b == nil {
 				return true
+			}
+			if lookTarget {
+				sa, oka := lookFitOf(a)
+				sb, okb := lookFitOf(b)
+				if oka != okb {
+					return oka
+				}
+				if oka && sa != sb {
+					return sa > sb
+				}
 			}
 			// A window the window manager lists is the window itself; a word
 			// read on it (its title, a menu line, a taskbar label) is only a
@@ -2835,13 +2959,34 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		sel := r.selectorWords()
 		picked := len(sel) > 0 && r.s.graph.IsA(conceptID, "web.page.element")
 		candidates, matched := 0, false
-		for _, inst := range r.programInstances(ctx, obs, conceptID, maxAnchors) {
+		var textPick *Instance // the candidate whose own text reads as the selector words
+		textPickScore := 0
+		instances := r.programInstances(ctx, obs, conceptID, maxAnchors)
+		if lookTarget {
+			// The look prober runs inside the evaluation above (its evidence
+			// is what proposes the described thing), so its boxes are read
+			// now, after the evaluation.
+			for _, e := range obs.Evidence(conceptID) {
+				if e.ProberID == "pixel.look" {
+					lookEvs = append(lookEvs, e)
+				}
+			}
+		}
+		for _, inst := range instances {
 			if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
 				continue
 			}
 			candidates++
-			if picked && r.instanceTextMatch(inst) > 0 {
-				matched = true
+			if picked {
+				// The words of the request pick the candidate: the one whose
+				// label (or the line of the page it lies on) reads as they
+				// do, the best match first — never just the best-looking box.
+				if n := r.instanceTextMatch(inst); n > 0 {
+					matched = true
+					if textPick == nil || n > textPickScore || (n == textPickScore && better(inst, textPick)) {
+						textPick, textPickScore = inst, n
+					}
+				}
 			}
 			// An icon on the desktop is never inside a panel: what the
 			// pixels took for the icon there is a launcher (the panel's own
@@ -2879,6 +3024,9 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			r.selectorMiss = fmt.Sprintf("no %s matching %q on the page (%d %s seen, none reads as that)", kind, strings.Join(sel, " "), candidates, things)
 			r.event("recognize", conceptID, "", r.selectorMiss)
 			return nil
+		}
+		if picked && textPick != nil {
+			best = textPick
 		}
 		if best != nil {
 			r.ep.Instances = []*Instance{best}
@@ -3948,7 +4096,7 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		return false, att
 	}
 	mistake := ""
-	if !met && (plan.Primitive == "act.click" || plan.Primitive == "act.double-click" || plan.Primitive == "act.right-click" || plan.Primitive == "act.drag") && pointerGrabbed() {
+	if !met && r.hostActuator && (plan.Primitive == "act.click" || plan.Primitive == "act.double-click" || plan.Primitive == "act.right-click" || plan.Primitive == "act.drag") && pointerGrabbed() {
 		// Nothing on screen reacts while another client holds the pointer:
 		// the click went to the holder. The stale grab is ended (a stuck
 		// window manager is replaced — every window stays).
@@ -5992,6 +6140,7 @@ func (r *Runner) finish(status, msg string) error {
 	r.recordTaskMemory()
 	r.s.SetVisualHints(nil)
 	r.s.SetLookTarget("")
+	r.s.SetLookScope("", "")
 	r.s.Memory().RecordEvent("task-end", target, targetName, fmt.Sprintf("%s: %s", status, msg), time.Since(r.ep.StartedAt).Milliseconds())
 	// A file-system step remembers what it changed on disk and which windows
 	// were opened, before the episode is written down: undo reads them.

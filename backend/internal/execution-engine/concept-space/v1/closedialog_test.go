@@ -92,6 +92,7 @@ func TestCloseDialogCaptionReading(t *testing.T) {
 // positive button — never Cancel, never the dialog's own close button — and
 // both the terminal and its dialog end up closed.
 func TestCloseAllConfirmsTheProgramsCloseDialog(t *testing.T) {
+	setWaitScale(t, 0.15) // the fake desktop answers at once: only waits are shortened
 	if wdFontBytes() == nil {
 		t.Skip("no sans font to render the dialog text")
 	}
@@ -150,6 +151,7 @@ func TestCloseAllConfirmsTheProgramsCloseDialog(t *testing.T) {
 // "close the terminal" on a terminal that asks to confirm its close: the
 // dialog is answered with its positive button and the terminal closes.
 func TestCloseTerminalConfirmsItsCloseDialog(t *testing.T) {
+	setWaitScale(t, 0.15) // the fake desktop answers at once: only waits are shortened
 	if wdFontBytes() == nil {
 		t.Skip("no sans font to render the dialog text")
 	}
