@@ -2597,12 +2597,20 @@ func cursorExpectation(exps []*ExpectationState) bool {
 // envProbed reports whether a concept is recognized by probing the
 // environment (its probers are of the env kind) rather than from pixels.
 func (r *Runner) envProbed(c *Concept) bool {
+	if c == nil || len(c.Probers) == 0 {
+		return false
+	}
+	// A concept is probed from the environment only when everything that
+	// recognizes it is the environment: a concept that also has pixel probers
+	// (a panel, a program window) is still read from the screen and must not
+	// force a pixel re-probe on every unchanged frame.
 	for _, pid := range c.Probers {
-		if p := r.s.registry.Get(pid); p != nil && p.Kind() == "env" {
-			return true
+		p := r.s.registry.Get(pid)
+		if p == nil || p.Kind() != "env" {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // evaluateTarget evaluates the target concept of the episode.

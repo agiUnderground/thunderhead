@@ -489,8 +489,12 @@ func terminalTextRect(obs *Observation, term *x11Window) Rect {
 		if o.ID == term.ID || !o.app() || o.Minimized {
 			continue
 		}
-		if term.StackRank > 0 && o.StackRank > 0 && o.StackRank < term.StackRank {
-			continue // behind the terminal
+		if term.StackRank > 0 && o.StackRank > 0 {
+			if o.StackRank < term.StackRank {
+				continue // behind the terminal
+			}
+		} else if term.Active {
+			continue // no stacking order: the focused terminal is the one on top
 		}
 		ov := r.Intersection(o.rect())
 		if ov.Empty() || ov.Area() < 400 {
