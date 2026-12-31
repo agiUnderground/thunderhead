@@ -314,6 +314,15 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 					cFrame = ParseSemantics(s.graph, clause)
 				}
 			}
+			// "move one terminal to the left and one to the right": the
+			// second clause names only the thing and the side; the placement
+			// verb of the step before carries over, so it is a move to that
+			// side and not a press of the arrow key.
+			if eff, ok := carriedPlacementClause(s.graph, clause, last, request); ok {
+				logf("clause %q read as %q (the placement of the step before)", clause, eff)
+				clause = eff
+				cFrame = ParseSemantics(s.graph, clause)
+			}
 			// The report names the step as it was read once it was completed
 			// ("list it" → "list /root/alpha"), so the user sees what was done.
 			if condNote == "" && clause != origClause {
@@ -6373,4 +6382,43 @@ func openedFileBase(res *Resolution) string {
 		return filepath.Base(filepath.Clean(expandPath(p)))
 	}
 	return ""
+}
+
+// carriedPlacementClause rewrites a clause that names only a thing and a
+// side ("terminal to the right" after "move one terminal to the left") into
+// the placement the step before made ("move terminal to the right"), when the
+// step before was a placement (a move or a tile). Without the verb the clause
+// reads as a press of the arrow key. ok is false when nothing is changed.
+func carriedPlacementClause(g *Graph, clause string, last *Resolution, whole string) (string, bool) {
+	if last == nil || (last.ActionID != "act.move" && last.ActionID != "act.tile") {
+		return clause, false
+	}
+	if clauseNamesKeyVerb(clause) {
+		return clause, false
+	}
+	r := ResolveLocalCtx(g, clause, ResolveContext{Whole: whole})
+	if r == nil || r.ActionID != "act.key" {
+		return clause, false
+	}
+	if k, _ := r.Params["key"].(string); k != "left" && k != "right" && k != "top" && k != "bottom" {
+		return clause, false
+	}
+	moved := "move " + clause
+	if mv := ResolveLocalCtx(g, moved, ResolveContext{Whole: whole}); mv != nil && mv.ActionID == "act.move" {
+		return moved, true
+	}
+	return clause, false
+}
+
+// clauseNamesKeyVerb reports whether a clause says a key is pressed ("press
+// right", "hit enter", "type ..."): such a clause is a key press of its own,
+// never a placement carried over from the step before.
+func clauseNamesKeyVerb(clause string) bool {
+	for _, w := range Tokenize(clause) {
+		switch w {
+		case "press", "key", "hotkey", "shortcut", "tap", "hit", "type", "click", "push", "enter":
+			return true
+		}
+	}
+	return false
 }

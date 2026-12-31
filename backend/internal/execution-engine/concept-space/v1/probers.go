@@ -3512,6 +3512,18 @@ func (lockScreenProber) Desc() string {
 // panel itself to tell an unlocked desktop from a locked one.
 func (lockScreenProber) Needs() []string { return nil }
 
+// isLockerWindow reports whether a window the window manager lists is a
+// screen-locker program (its class, instance or title names the locker).
+func isLockerWindow(w x11Window) bool {
+	hay := strings.ToLower(w.Class + " " + w.Instance + " " + w.Title)
+	for _, cl := range lockerClasses {
+		if strings.Contains(hay, cl) {
+			return true
+		}
+	}
+	return false
+}
+
 // lockerWindowCovers reports whether a window the window manager lists is a
 // screen-locker program covering (nearly) the whole screen.
 func lockerWindowCovers(obs *Observation) bool {
@@ -3522,11 +3534,8 @@ func lockerWindowCovers(obs *Observation) bool {
 		if w.Minimized || w.Width < obs.W*9/10 || w.Height < obs.H*8/10 {
 			continue
 		}
-		hay := strings.ToLower(w.Class + " " + w.Instance + " " + w.Title)
-		for _, cl := range lockerClasses {
-			if strings.Contains(hay, cl) {
-				return true
-			}
+		if isLockerWindow(w) {
+			return true
 		}
 	}
 	return false
@@ -3556,6 +3565,21 @@ func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixel
 			if w.Conf >= 0.6 && w.Rect.Area() >= obs.W*obs.H/8 {
 				return nil, nil // a window is visible: the desktop is not hidden
 			}
+		}
+		// A window the window manager lists that covers a good part of the
+		// screen is an application window (the lock screen's own surface is
+		// the locker's window). The pixel evidence for a window may not be
+		// computed yet when this prober runs (probers run in probability
+		// order), so the window list answers it directly: a maximized file
+		// manager on a light desktop is not a lock screen.
+		for _, w := range x11WindowsOf(obs) {
+			if w.Minimized || w.Shaded || w.Width*w.Height < obs.W*obs.H/8 {
+				continue
+			}
+			if isLockerWindow(w) {
+				continue
+			}
+			return nil, nil
 		}
 	}
 	// A text field or a large text that lies inside an application window is
