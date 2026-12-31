@@ -325,6 +325,7 @@ func SeedGraph() *Graph {
 	seedImageEditor(g)
 	seedRootRefusals(g)
 	seedTerminalPrograms(g)
+	seedNeovim(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.
 	for _, c := range g.Concepts() {

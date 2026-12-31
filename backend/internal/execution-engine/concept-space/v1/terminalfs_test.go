@@ -111,6 +111,8 @@ type fakeFSDesktop struct {
 	keys     []string
 	commands []string
 	clicks   [][2]int
+	// tuiTyped records the keys typed in a TUI program running in a terminal.
+	tuiTyped []string
 	// runs records the commands the actuator ran on the host (Run/RunSync).
 	lastRunCode int
 	// activeID is the window-manager id of the focused window (0: no focus
@@ -213,6 +215,9 @@ func (d *fakeFSDesktop) screen() image.Image {
 				d.draw.draw(img, cx-220, r.Y0+320, "Vim is open source and freely distributable", color.RGBA{232, 232, 232, 255})
 			case "nano":
 				d.draw.draw(img, cx-60, r.Y0+60, "GNU nano 8.3", color.RGBA{232, 232, 232, 255})
+			}
+			if len(d.tuiTyped) > 0 {
+				d.draw.draw(img, r.X0+40, r.Y1-60, "keys: "+strings.Join(d.tuiTyped, " "), color.RGBA{232, 232, 232, 255})
 			}
 			return
 		}
@@ -321,27 +326,6 @@ func (d *fakeFSDesktop) runLine(line string) {
 		marker = strings.TrimSpace(line[i+len("; echo $? > "):])
 	}
 	exit := 0
-	if term.tui != "" {
-		// A program owns the terminal: the line typed goes to it, not a shell.
-		typed := strings.TrimSpace(core)
-		quit := typed == ":q"
-		if term.tui == "nano" {
-			quit = false
-		}
-		if term.tui == "htop" || term.tui == "btop" {
-			quit = typed == "q"
-		}
-		if quit {
-			term.tui = ""
-			term.lines = []string{d.prompt()}
-			if marker != "" {
-				_ = os.WriteFile(marker, []byte("0\n"), 0o644)
-			}
-			return
-		}
-		term.lines = append(term.lines, "E37: No write since last change")
-		return
-	}
 	before := term.cwd
 	term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ %s", before, core))
 	if extra, ex, ok := d.fakeShellExtra(core); ok {
@@ -616,6 +600,14 @@ func (a *fakeFSActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
 
 func (a *fakeFSActuator) TypeText(ctx context.Context, text string) error {
 	a.d.typed = append(a.d.typed, text)
+	// A TUI program reads keys as they are typed: only an ex command (":"…)
+	// or a search ("/"…) waits for Enter.
+	if a.d.term != nil && a.d.term.tui != "" && (a.d.fm == nil) && !strings.HasPrefix(text, ":") && !strings.HasPrefix(text, "/") {
+		if strings.TrimSpace(text) != "" {
+			a.d.tuiTyped = append(a.d.tuiTyped, text)
+		}
+		return nil
+	}
 	a.d.pending += text
 	if a.d.fm != nil {
 		switch {
@@ -679,6 +671,27 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 		}
 		fm.createOpen = false
 		fm.entry = ""
+	case term != nil && term.tui != "" && (key == "enter" || k == "esc"):
+		// A TUI program owns the terminal: keys go to it, not to a shell.
+		text := strings.TrimSpace(a.d.pending)
+		a.d.pending = ""
+		if text == "" && k == "esc" {
+			return nil
+		}
+		quit := text == ":q" || text == ":q!" || text == ":wq"
+		if term.tui == "nano" {
+			quit = false
+		}
+		if term.tui == "htop" || term.tui == "btop" {
+			quit = text == "q"
+		}
+		if quit {
+			term.tui = ""
+			term.lines = []string{a.d.prompt()}
+			return nil
+		}
+		a.d.term.typed = append(a.d.term.typed, text)
+		a.d.tuiTyped = append(a.d.tuiTyped, text)
 	case term != nil && key == "enter" && a.d.pending != "":
 		line := a.d.pending
 		a.d.pending = ""

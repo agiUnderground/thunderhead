@@ -353,13 +353,19 @@ var terminalProgramProcessRunning = func(bin string) bool {
 }
 
 func (r *Runner) terminalProgramProcessRunning(prog string) bool {
-	target := &Resolution{ConceptID: prog, ActOn: prog, ActionID: "act.open"}
-	for _, c := range r.commandsFor(target, Plan{Command: true}) {
-		if c == "" || strings.Contains(c, "{") {
-			continue
-		}
-		if bin := strings.ToLower(commandBinary(c)); bin != "" {
-			return terminalProgramProcessRunning(bin)
+	for _, cid := range append([]string{prog}, r.s.graph.Lineage(prog)...) {
+		for _, e := range r.s.graph.Out(cid, RelDoneBy) {
+			cmd := e.MetaString("cmd")
+			if cmd == "" || strings.ContainsAny(cmd, "{}") || e.MetaString("action") != "" {
+				continue
+			}
+			bin := strings.ToLower(commandBinary(cmd))
+			if bin == "" || strings.ContainsAny(bin, "{} ") {
+				continue
+			}
+			if terminalProgramProcessRunning(bin) {
+				return true
+			}
 		}
 	}
 	return false

@@ -1235,6 +1235,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if res.ActionID == "act.install" && r.s.graph.IsA(actOn, "program") {
 		return r.installProgram(ctx, res, actOn)
 	}
+	// Editing in Neovim when nvim is on screen in a terminal ("delete this
+	// line in neovim" -> dd, "save and quit" -> :wq, "insert hello at the top"
+	// -> ggIhello<Esc>): the keys are typed in the Neovim terminal and the
+	// screen confirms the change.
+	if did, err := r.neovimEditStep(ctx, res); did {
+		return err
+	}
 	// Working with a downloaded file ("unpack the downloaded archive", "go to
 	// the unpacked folder", "list files there"): unpacking happens in the
 	// visible terminal, the folder is shown in the file manager, the files
