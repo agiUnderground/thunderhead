@@ -735,6 +735,37 @@ func (r *Runner) windowForProgram(obs *Observation, programID string) *x11Window
 	return best
 }
 
+// tileableProgramWindows is the program's windows that can be tiled: the
+// window manager's visible, real-sized windows of it.
+func (r *Runner) tileableProgramWindows(obs *Observation, pid string) []x11Window {
+	var out []x11Window
+	for _, w := range r.x11ProgramWindows(obs, pid) {
+		if w.Minimized || w.Width <= 20 || w.Height <= 20 {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// launchCommandFor is the program's own launch command (the command the
+// concept space knows opens it), "" when none is known.
+func (r *Runner) launchCommandFor(pid string) string {
+	name := pid
+	if c, ok := r.s.graph.Get(pid); ok && c.Name != "" {
+		name = c.Name
+	}
+	for _, c := range r.commandsFor(&Resolution{ConceptID: pid, ActOn: pid, ActionID: "act.open", ConceptName: name}, Plan{Command: true}) {
+		if c != "" && !strings.Contains(c, "{") {
+			return c
+		}
+	}
+	if pid == "app.calculator" || pid == "desktop.calculator" {
+		return "galculator"
+	}
+	return ""
+}
+
 // x11ProgramInstance is a program's window as the window manager lists it,
 // named for the program concept the request is about.
 func x11ProgramInstance(w x11Window, conceptID, conceptName string) *Instance {
@@ -856,10 +887,75 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 		addProgram(nextProg, "left")
 		addProgram(programAct, "right")
 	case programAct != "":
-		if side == "" {
-			side = "left"
+		// Several windows of the one program named ("open two instances of
+		// the calculator and place them side by side", "tile the two
+		// terminal windows side by side"): the left one takes the left half
+		// and the right one the right half — never one window on a half and
+		// the other left where it was. With none on screen the program is
+		// opened first, as many instances as the request asks for.
+		count, _ := res.Params["count"].(int)
+		low := strings.ToLower(r.deps.Request)
+		explicitHalf := strings.Contains(low, "left half") || strings.Contains(low, "right half") ||
+			strings.Contains(low, "top half") || strings.Contains(low, "bottom half") || strings.Contains(low, "quarter")
+		ws := r.tileableProgramWindows(obs, programAct)
+		if len(ws) == 0 && r.raw != nil && count >= 2 {
+			n := count
+			if cmd := r.launchCommandFor(programAct); cmd != "" {
+				r.event("act", programAct, "", fmt.Sprintf("no window of it is on screen: opening %d instance(s) to place them side by side with: %s", n, cmd))
+				for i := 0; i < n; i++ {
+					if ctx.Err() != nil {
+						return r.cancel(ctx)
+					}
+					if err := r.raw.Run(ctx, cmd); err != nil {
+						break
+					}
+					deadline := time.Now().Add(8 * time.Second)
+					for time.Now().Before(deadline) {
+						if o := r.observe(ctx, false); o != nil && len(r.tileableProgramWindows(o, programAct)) >= i+1 {
+							break
+						}
+						sleepCtx(ctx, 250*time.Millisecond)
+					}
+				}
+				if o := r.observe(ctx, true); o != nil {
+					obs = o
+					ws = r.tileableProgramWindows(obs, programAct)
+				}
+			}
 		}
-		addProgram(programAct, side)
+		name := programAct
+		if c, ok := r.s.graph.Get(programAct); ok && c.Name != "" {
+			name = c.Name
+		}
+		switch {
+		case len(ws) >= 2 && !explicitHalf:
+			sort.SliceStable(ws, func(i, j int) bool {
+				ri, rj := ws[i].rect(), ws[j].rect()
+				if ri.X0 != rj.X0 {
+					return ri.X0 < rj.X0
+				}
+				return ri.Y0 < rj.Y0
+			})
+			left, right := ws[0], ws[len(ws)-1]
+			slots = append(slots, slot{label: name, side: "left", win: &left})
+			slots = append(slots, slot{label: name, side: "right", win: &right})
+		case len(ws) >= 1:
+			if side == "" {
+				side = "left"
+			}
+			w := ws[0]
+			if len(ws) > 1 && !explicitHalf {
+				for i := range ws {
+					if ws[i].Active {
+						w = ws[i]
+						break
+					}
+				}
+			}
+			slots = append(slots, slot{label: name, side: side, win: &w})
+		default:
+			missing = append(missing, name)
+		}
 	default:
 		ws := visibleAppWindows(obs)
 		sort.SliceStable(ws, func(i, j int) bool {

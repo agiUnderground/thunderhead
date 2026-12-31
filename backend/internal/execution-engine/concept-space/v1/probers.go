@@ -414,7 +414,22 @@ func growLabelToInk(px *Pixels, r Rect) Rect {
 func desktopColor(px *Pixels, scope Scope) rgb {
 	if scope.Space != nil {
 		if c, ok := scope.Space.DesktopColor(); ok {
-			return c
+			// The remembered desktop color is trusted only while it is still
+			// on screen: a remembered sample gone wrong (a window covering
+			// the screen when it was learned) must not make the wallpaper
+			// read as window content.
+			same, n := 0, 0
+			for i := 0; i < 32; i++ {
+				x := (i*67 + 13) % max(1, px.obs.W)
+				y := ((i*0x9e37 + 7) & 0x7fff) % max(1, px.obs.H)
+				n++
+				if dist(px.At(x, y), c) <= 40 {
+					same++
+				}
+			}
+			if n > 0 && same*100 >= n*15 {
+				return c
+			}
 		}
 	}
 	// Prefer consensus of screen corners/edges (inset past panels): if a large
@@ -3500,10 +3515,25 @@ func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixel
 			}
 		}
 	}
+	// A text field or a large text that lies inside an application window is
+	// the window's own (a calculator's display box, its keypad rows), not a
+	// lock screen's password field or clock over the desktop.
+	inAppWindow := func(r Rect) bool {
+		if r.Area() == 0 {
+			return false
+		}
+		for _, w := range obs.Evidence(CWindow) {
+			if w.Conf >= 0.6 && w.Rect.Area() >= obs.W*obs.H/40 &&
+				w.Rect.Intersection(r).Area()*10 >= r.Area()*7 {
+				return true
+			}
+		}
+		return false
+	}
 	field := false
 	for _, f := range obs.Evidence("desktop.text-field") {
 		cx, cy := float64(f.Rect.X0+f.Rect.W()/2)/float64(obs.W), float64(f.Rect.Y0+f.Rect.H()/2)/float64(obs.H)
-		if cx > 0.2 && cx < 0.8 && cy > 0.15 && cy < 0.9 {
+		if cx > 0.2 && cx < 0.8 && cy > 0.15 && cy < 0.9 && !inAppWindow(f.Rect) {
 			field = true
 			break
 		}
@@ -3520,10 +3550,13 @@ func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixel
 			}
 			t := strings.ToLower(strings.TrimSpace(l.DetailString("text")))
 			if strings.Contains(t, "password") || strings.Contains(t, "passwort") || strings.Contains(t, "contrase") || strings.Contains(t, "mot de passe") {
-				field = true
-				break
+				if !inAppWindow(l.Rect) {
+					field = true
+					break
+				}
+				continue
 			}
-			if l.Rect.H() >= 28 && l.Rect.W() >= 80 {
+			if l.Rect.H() >= 28 && l.Rect.W() >= 80 && !inAppWindow(l.Rect) {
 				bigText = true
 			}
 		}

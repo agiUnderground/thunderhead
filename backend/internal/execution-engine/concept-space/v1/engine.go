@@ -1289,6 +1289,12 @@ func (r *Runner) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	// Working the calculator itself: clearing it ("clear the calculator") and
+	// pressing a number on its keys ("press 77832 on the calculator") are
+	// done on its own keys and verified on its display.
+	if handled, err := r.calculatorStep(ctx, res, actOn); handled {
+		return err
+	}
 	// A program that runs with its window minimized is open: "open it" shows
 	// that window again (its panel entry, else Alt+Tab) instead of starting
 	// a second copy — and it is never reported as not open.

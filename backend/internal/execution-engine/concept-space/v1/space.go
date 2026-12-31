@@ -895,11 +895,24 @@ func (s *Space) ObserveEnv(obs *Observation) {
 	// The desktop's own color, remembered from frames where the desktop is
 	// mostly empty: whatever differs from it over a large area later is
 	// very likely a window, whatever the finer window probers say.
+	//
+	// A frame whose screen is mostly one or more application windows (two
+	// calculators tiled side by side fill the screen with their light bodies;
+	// a maximized window fills it all) is not the desktop: learning its
+	// dominant color as the desktop's would make the panels and the wallpaper
+	// look like window content from then on.
 	px := &Pixels{obs: obs, prober: "pixel.screen"}
 	est := px.RectEstimate(Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}, 64, 24)
+	covered := 0
+	for _, w := range x11WindowsOf(obs) {
+		if w.app() && !w.Minimized {
+			covered += w.rect().Clamp(obs.W, obs.H).Area()
+		}
+	}
+	windowsCover := int64(covered)*4 > int64(obs.W)*int64(obs.H)
 	var bgColor rgb
 	bgChanged := false
-	if est.Share >= 0.7 {
+	if est.Share >= 0.7 && !windowsCover {
 		bgColor = quantizeRGB(est.Color)
 		if old, ok := s.envStats["desktop.color"]; ok {
 			s.envStats["desktop.color"] = old*0.7 + float64(packColor(est.Color))*0.3

@@ -1,0 +1,263 @@
+{
+  "scenarios": [
+    {
+      "id": "calc-clear-and-recompute",
+      "title": "clear the calculator after a calculation, then compute again",
+      "setup": [],
+      "steps": [
+        "open the calculator",
+        "compute 7 times 6",
+        "clear the calculator",
+        "compute 9 times 9",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "0"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "81"
+        },
+        {
+          "after": 5,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "calc-press-number",
+      "title": "press a multi-digit number on the calculator's keys",
+      "setup": [],
+      "steps": [
+        "open the calculator",
+        "press 77832 on the calculator",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "77832"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "77832"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "calc-press-over-result",
+      "title": "press a number on the calculator after a result is showing",
+      "setup": [],
+      "steps": [
+        "open the calculator",
+        "compute 7 times 6",
+        "press 123 on the calculator",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "123"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "123"
+        }
+      ]
+    },
+    {
+      "id": "calc-press-expression",
+      "title": "press an expression on the calculator's keys",
+      "setup": [],
+      "steps": [
+        "open the calculator",
+        "press 12 plus 34 on the calculator",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "46"
+        }
+      ]
+    },
+    {
+      "id": "calc-two-instances",
+      "title": "open two calculator instances (a second really starts, the first stays)",
+      "setup": [],
+      "steps": [
+        "open two instances of calc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "calc-two-instances-close-right",
+      "title": "open two calculator instances and close the right one",
+      "setup": [],
+      "steps": [
+        "open two instances of calc",
+        "close the right calculator"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "closed 1 window"
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "calc-side-by-side",
+      "title": "open two calculator instances side by side (one left half, one right half, not maximized)",
+      "setup": [],
+      "steps": [
+        "open two instances of the calculator and place them side by side"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "left half"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "right half"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 2
+        },
+        {
+          "after": 1,
+          "kind": "window_side_by_side",
+          "class": "galculator"
+        }
+      ]
+    },
+    {
+      "id": "calc-side-by-side-close-right",
+      "title": "two calculators side by side, then close the right one (the left stays)",
+      "setup": [],
+      "steps": [
+        "open two instances of the calculator and place them side by side",
+        "close the right calculator"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "closed 1 window"
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        },
+        {
+          "after": 2,
+          "kind": "window_side",
+          "class": "galculator",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "calc-side-by-side-direct",
+      "title": "open two calculators side by side in one request",
+      "setup": [],
+      "steps": [
+        "open two calculators side by side"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 2
+        },
+        {
+          "after": 1,
+          "kind": "window_side_by_side",
+          "class": "galculator"
+        }
+      ]
+    },
+    {
+      "id": "calc-clock-over-calc",
+      "title": "open the clock while the calculator is open (the popup overlaps it)",
+      "setup": [],
+      "steps": [
+        "open the calculator",
+        "open the clock",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "current time"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "0"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "calc-series-compare",
+      "title": "a series of calculations compared",
+      "setup": [],
+      "steps": [
+        "calculate 5 + 5 then 8 * 45 then compare which one is bigger"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "360"
+        }
+      ]
+    }
+  ]
+}

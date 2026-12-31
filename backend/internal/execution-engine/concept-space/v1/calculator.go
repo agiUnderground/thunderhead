@@ -70,19 +70,26 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 		top := win.Y0 + header
 		var menuLabels []Rect
 		for _, l := range obs.Evidence("desktop.label") {
-			lr := l.Rect
-			if win.ContainsRect(lr) && lr.H() <= 16 && lr.W() >= 10 && lr.Y0 >= win.Y0+header-4 && lr.Y1 <= win.Y0+win.H()/4 {
+			// The row of menu names is taken inside the window: a label the
+			// reader merged across a neighboring window's menu row (two
+			// windows side by side) still marks this window's menu bar.
+			lr := l.Rect.Intersection(win)
+			if l.Rect.H() > 16 || lr.Empty() || lr.H() > 16 || lr.W() < 10 {
+				continue
+			}
+			if l.Rect.Y0 >= win.Y0+header-4 && l.Rect.Y1 <= win.Y0+win.H()/4 {
 				menuLabels = append(menuLabels, lr)
 			}
 		}
 		now := time.Now()
-		wideMenu := len(menuLabels) == 1 && menuLabels[0].W() >= win.W()*40/100
-		if len(menuLabels) >= 3 || wideMenu {
+		if len(menuLabels) > 0 {
 			mb := menuLabels[0]
 			for _, lr := range menuLabels[1:] {
 				mb = Rect{X0: min(mb.X0, lr.X0), Y0: min(mb.Y0, lr.Y0), X1: max(mb.X1, lr.X1), Y1: max(mb.Y1, lr.Y1)}
 			}
-			if mb.W() >= win.W()*40/100 {
+			// A row is the menu bar when it holds several labels or one wide
+			// one (a row read as one label, or as one per menu).
+			if len(menuLabels) >= 3 || mb.W() >= win.W()*40/100 {
 				bar := Rect{X0: win.X0 + 2, Y0: mb.Y0 - 5, X1: win.X1 - 2, Y1: mb.Y1 + 5}.Clamp(obs.W, obs.H)
 				out = append(out, &Evidence{ConceptID: "ui.menu-bar", ProberID: p.ID(), Conf: 0.85, Rect: bar, At: now,
 					Details: map[string]any{"static": true, "shape": "rectangle", "shapeConf": 0.7, "contentRect": rectDetails(mb), "note": "a row of menu names under the window's header", "via": "desktop.window"}})
