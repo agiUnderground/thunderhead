@@ -127,7 +127,7 @@
         {
           "after": 2,
           "kind": "detail_contains",
-          "text": "done"
+          "text": "closed 1 window"
         }
       ]
     },
