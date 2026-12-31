@@ -1394,6 +1394,32 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		if path := extractPath(text); path != "" {
 			params["path"] = path
 		}
+		// A question or a search "on the web" ("search what is vlc", "google
+		// X", "search online for ...") is looked up in the browser on the web,
+		// not on this computer's disk: only a file or folder name is a disk
+		// search. The search engine's page is what the browser is shown.
+		q, _ := params["query"].(string)
+		if q == "" && webSearchWanted(text, "", params["path"]) {
+			// "google what is thunar": the words after the verb are the query.
+			rest := strings.TrimSpace(text)
+			for _, lead := range []string{"google", "search the web for", "search the web", "search online for", "search online", "look up", "search for", "search", "look for"} {
+				if len(rest) >= len(lead) && strings.EqualFold(rest[:len(lead)], lead) {
+					rest = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rest[len(lead):]), " :,.-"))
+					break
+				}
+			}
+			if rest != "" {
+				q = rest
+				params["query"] = q
+			}
+		}
+		if q != "" && webSearchWanted(text, q, params["path"]) {
+			params["web"] = true
+			if c, ok := g.Get("desktop.web-browser"); ok {
+				target = c
+				reasonOverride = fmt.Sprintf("a web search for %q in the browser (not a search of this computer's disk)", q)
+			}
+		}
 	}
 	// Launching/opening a program that is not in the concept graph yet
 	// ("launch spotify", "open nonexistentapp", "start app foobar"): keep the
@@ -2463,6 +2489,30 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 	return round(score, 3)
 }
 
+// webSearchWanted reports whether a search is looked up on the web: the
+// request says so ("search the web", "online", "google"), or its query is a
+// question about something ("what is vlc", "how to ...") rather than a file
+// or folder name on this computer.
+func webSearchWanted(text, query string, path any) bool {
+	if p, _ := path.(string); p != "" {
+		return false
+	}
+	low := strings.ToLower(text)
+	for _, w := range []string{"web", "online", "internet", "google", "duckduckgo", "wikipedia"} {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	for _, pre := range []string{"what is", "what are", "what's", "who is", "who was", "how to", "how do", "how does",
+		"why ", "where can", "when was", "when is", "meaning of", "definition of", "which "} {
+		if strings.HasPrefix(q, pre) {
+			return true
+		}
+	}
+	return false
+}
+
 // indexToken returns the first position of a token in a token list (-1 when
 // absent).
 func indexToken(tokens []string, want string) int {
@@ -2940,7 +2990,7 @@ var (
 	reTileVerb  = regexp.MustCompile(`(?i)\b(?:tile|tiling|snap|split screen|split the screen|side[- ]by[- ]side)\b`)
 	// "takes exactly half of the screen", "half the screen", "fills half of it"
 	reHalfScreen = regexp.MustCompile(`(?i)\bhalf\b(?:\s+of)?(?:\s+(?:the|this|my))?\s+(?:screen|display|desktop)\b`)
-	reNextTo    = regexp.MustCompile(`(?i)\b(?:next to|beside|alongside)\b`)
+	reNextTo     = regexp.MustCompile(`(?i)\b(?:next to|beside|alongside)\b`)
 )
 
 // textProgram is a program named in a request and where its name sits in

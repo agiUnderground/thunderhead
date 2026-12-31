@@ -9,6 +9,7 @@ import (
 	"image"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -943,26 +944,26 @@ type Runner struct {
 	bestChain              []*ChainItem
 	bestPost               float64
 	bestReason             string
-	before                 []*Instance     // windows identified before the action of the current attempt
-	seen                   []*Instance     // everything identified on the last full observation (the on-screen summary is a capped view of it)
-	raw                    Actuator        // the actuator under the stepping guard (the guard itself uses it)
-	produced               map[string]bool // things already brought on screen by reaching for them
-	reached                map[string]bool // ways whose missing piece was already reached for once
+	before                 []*Instance         // windows identified before the action of the current attempt
+	seen                   []*Instance         // everything identified on the last full observation (the on-screen summary is a capped view of it)
+	raw                    Actuator            // the actuator under the stepping guard (the guard itself uses it)
+	produced               map[string]bool     // things already brought on screen by reaching for them
+	reached                map[string]bool     // ways whose missing piece was already reached for once
 	kindNames              map[string][]string // memo of programKindNames (the window manager's names of a concept's programs)
-	plan                   Plan            // the way of the current attempt
-	categoryTried          map[Rect]bool   // menu categories already opened for a representative (one try each)
-	parkedAt               image.Point     // where the pointer waits between actions (a quiet spot)
-	lastActed              Rect            // the thing last acted on: the pointer waits near it
-	typedRef               *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
-	actRef                 *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
-	typedRect              Rect            // the terminal the command was typed in
-	openBaseline           int             // windows of the program already on screen when an open began
-	x11Before              []x11Window     // the window manager's windows before the action of the current attempt
-	termOwned              bool            // a terminal window this runner opened for visible commands: closed when done
-	lastSessionDialogCheck time.Time       // the session-dialog check runs at most once a second
-	interrupted            *interruption   // something the plan did not open appeared during the action
-	interruptDismissed     bool            // the unexpected dialog was already dismissed once for this attempt
-	lastGeom               *windowGeom     // geometry the window manager reached for the current action (minimum size accepted etc.)
+	plan                   Plan                // the way of the current attempt
+	categoryTried          map[Rect]bool       // menu categories already opened for a representative (one try each)
+	parkedAt               image.Point         // where the pointer waits between actions (a quiet spot)
+	lastActed              Rect                // the thing last acted on: the pointer waits near it
+	typedRef               *Observation        // frame right after a command was typed in a terminal: its output is what changes after it
+	actRef                 *Observation        // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
+	typedRect              Rect                // the terminal the command was typed in
+	openBaseline           int                 // windows of the program already on screen when an open began
+	x11Before              []x11Window         // the window manager's windows before the action of the current attempt
+	termOwned              bool                // a terminal window this runner opened for visible commands: closed when done
+	lastSessionDialogCheck time.Time           // the session-dialog check runs at most once a second
+	interrupted            *interruption       // something the plan did not open appeared during the action
+	interruptDismissed     bool                // the unexpected dialog was already dismissed once for this attempt
+	lastGeom               *windowGeom         // geometry the window manager reached for the current action (minimum size accepted etc.)
 }
 
 // NewRunner creates a runner for one task.
@@ -1210,8 +1211,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if unk, _ := res.Params["unknownProgram"].(bool); unk && (res.ActionID == "act.open" || res.ActionID == "act.run") {
 		return r.handleUnknownProgram(ctx, res)
 	}
-	// Filesystem search ("find config.json in file system", "search for notes.txt").
+	// Search: a question or a search "on the web" ("search what is vlc") is
+	// looked up in the browser's search engine; a file or folder name is
+	// searched on this computer's disk ("find config.json in file system").
 	if (res.ActionID == "act.find" || res.ActionID == "act.search") && res.Params["query"] != nil {
+		if web, _ := res.Params["web"].(bool); web {
+			return r.webSearch(ctx, res)
+		}
 		return r.findInFilesystem(ctx, res)
 	}
 	// A lock screen hides the desktop: get past it before anything is tried
@@ -2739,6 +2745,24 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		}
 	}
 	return nil
+}
+
+// webSearch looks a question or a name up on the web: the browser is opened
+// (or brought forward) and the search engine's page for the words is shown.
+// It is a plain page request of the browser (the same flow as "go to a
+// site"), and the browser showing the results confirms it.
+func (r *Runner) webSearch(ctx context.Context, res *Resolution) error {
+	query, _ := res.Params["query"].(string)
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return r.fail(ctx, "no words were given to search the web for")
+	}
+	u := "https://duckduckgo.com/?q=" + url.QueryEscape(query)
+	r.event("plan", "web.search-engine", "browser", fmt.Sprintf("web search for %q: %s", query, u))
+	if err := r.runSubRequest(ctx, "go to "+u, "searching the web for "+query); err != nil {
+		return r.fail(ctx, fmt.Sprintf("the web search for %q did not open: %v", query, err))
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("searched the web for %q: the browser shows the search engine's results", query))
 }
 
 // clearDesktopSelection clicks on an empty spot of the desktop so a just

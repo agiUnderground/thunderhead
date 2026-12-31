@@ -246,3 +246,30 @@ func TestClosePreviousTabsResolvesToTabStrip(t *testing.T) {
 		t.Fatalf("count = %v, want 2", res.Params["count"])
 	}
 }
+
+// A question or a "search on the web" is a web search in the browser; a file
+// or folder name is still searched on this computer's disk.
+func TestSearchQuestionIsAWebSearch(t *testing.T) {
+	g := SeedGraph()
+	for _, text := range []string{"search what is vlc", "search the web for gimp", "google what is thunar"} {
+		res := ResolveLocalCtx(g, text, ResolveContext{})
+		if res == nil {
+			t.Fatalf("%q did not resolve", text)
+		}
+		if web, _ := res.Params["web"].(bool); !web {
+			t.Fatalf("%q is not read as a web search: %+v", text, res)
+		}
+		if res.ConceptID != "desktop.web-browser" {
+			t.Fatalf("%q target = %s, want the browser", text, res.ConceptID)
+		}
+	}
+	for _, text := range []string{"find config.json in file system", "search for notes.txt", "locate *.go in /tmp"} {
+		res := ResolveLocalCtx(g, text, ResolveContext{})
+		if res == nil {
+			t.Fatalf("%q did not resolve", text)
+		}
+		if web, _ := res.Params["web"].(bool); web {
+			t.Fatalf("%q is a filesystem search, not a web search: %+v", text, res)
+		}
+	}
+}
