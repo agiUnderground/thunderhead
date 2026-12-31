@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -572,6 +573,75 @@ func rootBrowserFlags(cmd string) string {
 	return cmd
 }
 
+// browserCommand is the command that opens an address in a browser: an
+// installed browser's own binary first (chromium, firefox, google-chrome — the
+// programs the ways know and the engine itself installs, a Chromium snapshot
+// in /usr/local/bin included), and only when none is installed the desktop's
+// generic opener (xdg-open). xdg-open cannot open a browser installed from
+// its own archive (a Chromium snapshot has no .desktop entry): on Xfce it
+// falls back to "www-browser" and fails in a terminal window ("Failed to
+// execute child process www-browser: No such file or directory").
+func (r *Runner) browserCommand() string {
+	for _, tool := range []string{"chromium", "firefox", "google-chrome", "chromium-browser", "brave-browser"} {
+		if toolAvailable(tool) {
+			return tool
+		}
+	}
+	if toolAvailable("xdg-open") {
+		return "xdg-open"
+	}
+	return ""
+}
+
+// fasterInstallCommand fills in an install command for the package manager
+// that will run it. By default a package manager pulls in every recommended
+// package of the program: on a fresh container that is two to five times as
+// many packages as the program needs — GIMP is 84 packages and ~2-3 minutes
+// with recommends, 42 packages and ~1 minute without — and a program works
+// the same without them (VLC's interface and output plugins, its
+// dependencies, stay: 119 packages without the recommends, 216 with). The
+// non-interactive front end is set for apt so a package that asks a question
+// never blocks the install; dnf and zypper get their own "no weak
+// dependencies" flags. A command that already carries its choice (the
+// release-archive ways name --no-install-recommends themselves) is left as
+// written.
+func fasterInstallCommand(tool, cmd string) string {
+	if strings.Contains(cmd, "{installer}") {
+		cmd = strings.ReplaceAll(cmd, "{installer}", tool)
+	}
+	if !strings.Contains(cmd, "install") {
+		return cmd
+	}
+	switch tool {
+	case "apt-get", "apt":
+		if !strings.Contains(cmd, "--no-install-recommends") {
+			cmd = addArgAfterVerb(cmd, "install", "--no-install-recommends")
+		}
+		if !strings.Contains(cmd, "DEBIAN_FRONTEND=") {
+			cmd = "DEBIAN_FRONTEND=noninteractive " + cmd
+		}
+	case "dnf", "yum":
+		if !strings.Contains(cmd, "install_weak_deps") {
+			cmd = addArgAfterVerb(cmd, "install", "--setopt=install_weak_deps=False")
+		}
+	case "zypper":
+		if !strings.Contains(cmd, "--no-recommends") {
+			cmd = addArgAfterVerb(cmd, "install", "--no-recommends")
+		}
+	}
+	return cmd
+}
+
+// addArgAfterVerb inserts an argument right after a command word ("install"
+// in `apt-get install -y gimp`), keeping the rest of the command as written.
+func addArgAfterVerb(cmd, verb, arg string) string {
+	re := regexp.MustCompile(`(\b` + regexp.QuoteMeta(verb) + `)(\s+)`)
+	if !re.MatchString(cmd) {
+		return cmd
+	}
+	return re.ReplaceAllString(cmd, "${1} "+arg+"${2}")
+}
+
 // fillCommand substitutes what the request names into a command line: the
 // program's own name ({name}), the color ({color}) and a flat image of it
 // ({image}).
@@ -586,15 +656,16 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		}
 		cmd = strings.ReplaceAll(cmd, "{downloader}", tool)
 	}
-	if strings.Contains(cmd, "{installer}") {
+	installing := strings.Contains(cmd, "{installer}")
+	if installing {
 		tool := pickTool([]string{"apt-get", "apt", "dnf", "yum", "pacman", "zypper"})
 		if tool == "" {
 			return "", fmt.Errorf("no package manager (apt, dnf, pacman, zypper) is installed")
 		}
-		cmd = strings.ReplaceAll(cmd, "{installer}", tool)
+		cmd = fasterInstallCommand(tool, cmd)
 	}
 	if strings.Contains(cmd, "{browser}") {
-		tool := pickTool([]string{"xdg-open", "firefox", "chromium", "google-chrome"})
+		tool := r.browserCommand()
 		if tool == "" {
 			return "", fmt.Errorf("no web browser command is installed")
 		}
@@ -628,7 +699,7 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 				}
 			}
 		}
-		if strings.Contains(cmd, "{installer}") {
+		if installing {
 			// Installing: the package is named after the program's command
 			// (firefox, thunar, galculator), not after its description
 			// ("web browser" is not a package).

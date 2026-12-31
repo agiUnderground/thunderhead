@@ -204,8 +204,16 @@ func (r *Runner) planRequirement(res *Resolution, p Plan, f *planFacts) string {
 		if !f.has("command:"+res.ActOn) && !r.anyCommandInstalled(res.ActOn) {
 			return "command:" + res.ActOn
 		}
-	} else if p.Command && len(r.commandsFor(res, p)) == 0 {
-		return "command:" + res.ActOn // the way needs a command for the target: none installed
+	} else if p.Command {
+		if len(r.commandsFor(res, p)) == 0 {
+			return "command:" + res.ActOn // the way needs a command for the target: none installed
+		}
+		// A command that needs a browser ({browser} {url}: open a site) cannot
+		// run on a computer with no browser installed: what the way lacks is a
+		// web browser — put on the computer first, then the site opens in it.
+		if miss := r.wayMissingProgram(res, p, f); miss != "" {
+			return miss
+		}
 	}
 	if p.Requires != "" && !f.has(p.Requires) && p.Requires != res.ConceptID && p.Requires != res.ActOn {
 		return p.Requires
@@ -227,6 +235,27 @@ func (r *Runner) planRequirement(res *Resolution, p Plan, f *planFacts) string {
 	// needs the thing — or what stands for it — on screen.
 	if p.Target == "" && !p.Part && (p.Primitive == "act.click" || p.Primitive == "act.double-click" || p.Primitive == "act.right-click" || p.Primitive == "act.drag") && !f.has(res.ActOn) {
 		return res.ActOn
+	}
+	return ""
+}
+
+// wayMissingProgram reports the program a way's command template needs and
+// this computer does not have: a command written with {browser} (opening a
+// site, a web search) with no browser installed — "a web browser" is what
+// has to be brought first ("install web browser": the browser's own release
+// archive or its package). A program the plan already put on the computer
+// (its "command:<concept>" fact in the simulated state) is not missing again.
+func (r *Runner) wayMissingProgram(res *Resolution, p Plan, f *planFacts) string {
+	for _, c := range r.commandsFor(res, p) {
+		if !strings.Contains(c, "{browser}") {
+			continue
+		}
+		if f != nil && f.has("command:desktop.web-browser") {
+			return ""
+		}
+		if !r.anyCommandInstalled("desktop.web-browser") {
+			return "desktop.web-browser"
+		}
 	}
 	return ""
 }
@@ -290,6 +319,16 @@ func (r *Runner) producers(missing string, res *Resolution) []planStep {
 			req := "open " + strings.ToLower(c.Name)
 			seen[req] = true
 			out = append(out, planStep{request: req, produces: missing, why: fmt.Sprintf("the %s is opened for this", c.Name)})
+		}
+		// A program (or a kind of program: "web browser") that this computer
+		// does not have yet is installed first: the package manager (or the
+		// program's own release archive) puts it on the computer.
+		if g.IsA(missing, "program") {
+			req := "install " + strings.ToLower(c.Name)
+			if !seen[req] {
+				seen[req] = true
+				out = append(out, planStep{request: req, produces: "command:" + missing, why: fmt.Sprintf("%s is not installed; the package manager puts it on the computer", c.Name)})
+			}
 		}
 	}
 	// A part (a button, a field, a pad) comes with its whole — up through the

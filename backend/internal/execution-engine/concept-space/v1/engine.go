@@ -326,7 +326,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
 			if hasBarePronoun(clause) {
-				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" {
+				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" && !clauseOwnsPronounObject(s.graph, clause) {
 					clause = replacePronoun(clause, tgt)
 					cFrame = ParseSemantics(s.graph, clause)
 				}
@@ -995,7 +995,7 @@ type Runner struct {
 	bestChain              []*ChainItem
 	bestPost               float64
 	bestReason             string
-	selectorMiss           string            // why the request's selector words picked nothing on screen (set by recognize)
+	selectorMiss           string               // why the request's selector words picked nothing on screen (set by recognize)
 	before                 []*Instance          // windows identified before the action of the current attempt
 	seen                   []*Instance          // everything identified on the last full observation (the on-screen summary is a capped view of it)
 	raw                    Actuator             // the actuator under the stepping guard (the guard itself uses it)
@@ -1114,6 +1114,18 @@ func (r *Runner) Run(ctx context.Context) error {
 	// never by looking at the screen for an action to take.
 	if text, ok := r.memoryRecallAnswer(); ok {
 		return r.answerFromMemory(ctx, text)
+	}
+	// A crash-reporter dialog a program left on screen when it crashed after
+	// an earlier task (GIMP's "GIMP Crash Debug" saying it crashed with a
+	// fatal error, a browser's crash reporter) is closed before anything is
+	// resolved or done: the request is about the desktop, not the crash
+	// reporter — and left standing, the dialog would be taken for the window
+	// a request names and the dialog guard would stop every way behind a
+	// dialog the task did not open.
+	if r.deps.Capture != nil && r.deps.Actuator != nil {
+		if obs := r.observe(ctx, false); obs != nil {
+			r.dismissStrayCrashReporters(ctx, obs)
+		}
 	}
 	r.setPhase(PhaseResolve)
 	r.subtask(1, "Resolve request → target concept", true, nil)
@@ -1460,6 +1472,13 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 	}
+	// A terminal whose child failed to start (the "Failed to execute child
+	// process" dialog, or the empty window left after it) is not an open
+	// terminal: the dialog is dismissed and the dead window closed before the
+	// request is judged, so "open a terminal" opens a working one.
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") && isTerminalConcept(r.s.graph, res.ConceptID) && !r.deps.BehindTheScenes {
+		r.recoverDeadTerminals(ctx)
+	}
 	if already := r.alreadySo(ctx, res, actOn); already && !wantsAnother(r.deps.Context) {
 		// Open but covered: the program's window is behind another one — a
 		// person brings it to the front ("show me the terminal") instead of
@@ -1528,6 +1547,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	// crashed.") with a Restore This Tab button: a person restores it before
 	// going on, and so does the engine.
 	r.recoverCrashedTab(ctx, obs0)
+	// A program that crashed after an earlier task left its crash reporter on
+	// screen (GIMP's "GIMP Crash Debug" saying it crashed with a fatal error):
+	// it is closed the way a person does — its Close button, never Restart or
+	// Send report — before anything is tried. Left to stand, the dialog guard
+	// (which trusts no dialog the task did not open) stops every way behind
+	// it: the next request would fail for a dialog it has nothing to do with.
+	if r.dismissStrayCrashReporters(ctx, obs0) {
+		if obs := r.observe(ctx, false); obs == nil && ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+	}
 	// Backward-chain from target goal to current observed state: rank plans by
 	// expected utility (probability / approx cost + risk, accounting for what
 	// is already on screen and which commands are installed locally).
@@ -4231,6 +4261,31 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	}
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
 	met := exitVerified || r.verify(ctx, res, exps, inst, actStart)
+	// A program that has just been installed or started for the first time
+	// takes longer to put up its window than the usual look (a cold start of
+	// GIMP is tens of seconds): the process is running, so the open is not a
+	// miss — the window is waited for rather than trying the next way (a menu,
+	// an application finder, a second launch) while the program is still
+	// starting.
+	openProg := res.ActOn
+	if openProg == "" {
+		openProg = res.ConceptID
+	}
+	if !met && !exitVerified && r.interrupted == nil && res.ActionID == "act.open" && r.s.graph.IsA(openProg, "program") && !r.s.graph.IsA(openProg, CWindow) && plan.Primitive == "act.run" && r.programProcessRunning(openProg) {
+		r.event("explore", openProg, "", fmt.Sprintf("the %s's process is running but its window is not up yet: waiting for it (up to 45s)", res.ConceptName))
+		r.subtask(4, fmt.Sprintf("Waiting for the %s window to come up", res.ConceptName), true, nil)
+		if r.waitForProgramWindow(ctx, openProg, 45*time.Second) {
+			met = true
+			now := time.Since(actStart).Milliseconds()
+			for _, e := range exps {
+				if e.Status == "waiting" || e.Status == "missed" {
+					e.Status = "met"
+					e.ActualMs = now
+					r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("%s on screen after the slow start", e.ConceptName), e.MinMs, e.MaxMs, now)
+				}
+			}
+		}
+	}
 	// A pointer action after which the screen is exactly as it was (nothing
 	// changed anywhere, nor inside the thing's box): the press may have been
 	// taken only to focus the window. The caller retries the same action once.

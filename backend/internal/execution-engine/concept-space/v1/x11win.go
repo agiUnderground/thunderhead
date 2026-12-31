@@ -356,6 +356,14 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 // class and instance name no program at all (a browser page titled after
 // Thunar is still the browser's window).
 func programNamedBy(g *Graph, w x11Window) string {
+	// A crash-reporter dialog ("GIMP Crash Debug", class "Gimp-debug-tool")
+	// names the program it belongs to, but it is not the program open: the
+	// program crashed. Counting it as the program's window made "open gimp"
+	// answer "already so — GIMP is on screen" with only the crash dialog
+	// there.
+	if crashReporterTitle(w) {
+		return ""
+	}
 	if c := programNamedByIdentity(g, w); c != "" {
 		return c
 	}

@@ -48,6 +48,9 @@ type X11Window struct {
 	// (1-based, bottom to top): the order of _NET_CLIENT_LIST_STACKING, the
 	// same order the list is in.
 	StackRank int `json:"stackRank,omitempty"`
+	// TransientFor is the window this one is a transient of (WM_TRANSIENT_FOR,
+	// e.g. a dialog of a terminal), 0 when none.
+	TransientFor uint32 `json:"transientFor,omitempty"`
 }
 
 // WindowPosition represents the window position
@@ -134,8 +137,12 @@ func GetX11WindowsWithDisplay(display string) (string, error) {
 		// minimized program still runs and still has its panel entry; the
 		// engine must not report it as not open — Visible stays false for
 		// them) and the shaded (rolled up) ones, which are on screen as their
-		// title bar.
-		if window.Title != "" && (window.Visible || x11HiddenState(window.State) || x11ShadedState(window.State)) {
+		// title bar. A dialog the window manager lists is kept even without a
+		// title: a failed child's error box inside a terminal ("Failed to
+		// execute child process www-browser") and other GtkDialogs have an
+		// empty title, and the engine must see them on screen.
+		if (window.Title != "" || x11DialogWindow(window) || x11ModalWindow(window.State)) &&
+			(window.Visible || x11HiddenState(window.State) || x11ShadedState(window.State)) {
 			windows = append(windows, window)
 		}
 	}
@@ -312,6 +319,11 @@ func getWindowInfo(conn *xgb.Conn, root xproto.Window, windowID xproto.Window, a
 		window.Desktop = desktop
 	}
 
+	// The window this one is transient for (a dialog of its parent window)
+	if parent, err := getWindowTransientFor(conn, windowID); err == nil {
+		window.TransientFor = parent
+	}
+
 	// Get PID if available
 	if pid, err := getWindowPID(conn, windowID); err == nil {
 		window.PID = pid
@@ -321,6 +333,48 @@ func getWindowInfo(conn *xgb.Conn, root xproto.Window, windowID xproto.Window, a
 	window.Buttons = detectWindowButtons(window.Position, window.Size, frameTop)
 
 	return window, nil
+}
+
+// x11DialogWindow reports whether a window manager entry is a dialog, a popup
+// or another transient window (by its _NET_WM_WINDOW_TYPE): such a window is
+// kept even when it has no title.
+func x11DialogWindow(w X11Window) bool {
+	t := strings.ToLower(w.WindowType)
+	for _, k := range []string{"dialog", "popup", "utility", "notification", "splash"} {
+		if strings.Contains(t, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// x11ModalWindow reports whether a window's state list marks it modal: a modal
+// window blocks its parent, so it is kept even with no title.
+func x11ModalWindow(states []string) bool {
+	for _, s := range states {
+		if strings.HasSuffix(strings.ToUpper(s), "MODAL") {
+			return true
+		}
+	}
+	return false
+}
+
+// getWindowTransientFor retrieves WM_TRANSIENT_FOR: the window this one is a
+// dialog / transient of (0 when none).
+func getWindowTransientFor(conn *xgb.Conn, windowID xproto.Window) (uint32, error) {
+	atom, err := xproto.InternAtom(conn, true, uint16(len("WM_TRANSIENT_FOR")), "WM_TRANSIENT_FOR").Reply()
+	if err != nil || atom.Atom == 0 {
+		return 0, fmt.Errorf("no WM_TRANSIENT_FOR atom")
+	}
+	prop, err := xproto.GetProperty(conn, false, windowID, atom.Atom, xproto.AtomWindow, 0, 1).Reply()
+	if err != nil || prop.ValueLen == 0 || len(prop.Value) < 4 {
+		return 0, fmt.Errorf("no WM_TRANSIENT_FOR property")
+	}
+	id := xgb.Get32(prop.Value)
+	if id == uint32(windowID) {
+		return 0, nil
+	}
+	return id, nil
 }
 
 // getWindowName retrieves the window title/name
