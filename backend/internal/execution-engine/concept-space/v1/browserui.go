@@ -335,7 +335,10 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			if a == b {
 				continue
 			}
-			if a.Rect.ContainsRect(b.Rect) && b.Rect.Area()*2 <= a.Rect.Area() {
+			// A couple of pixels of slack: a line read whole may be a pixel
+			// shorter than the label it swallowed ("Wikipedia, the free
+			// encyclopedia" ending one row above "Example Domain").
+			if a.Rect.Pad(2).ContainsRect(b.Rect) && b.Rect.Area()*2 <= a.Rect.Area() {
 				container = true
 				break
 			}
