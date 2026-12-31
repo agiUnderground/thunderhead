@@ -4844,6 +4844,21 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						}
 						continue
 					}
+					if (e.ConceptID == "web.page" || r.s.graph.IsA(e.ConceptID, "web.page.element") || r.s.graph.IsA(inst.ConceptID, "web.page.element")) && ref != nil {
+						// A page element's click shows in the page the way a
+						// page load does: a menu opens under a navigation item,
+						// another page loads, a tab of the page switches. That
+						// is a few per mille of the page's pixels — a hover's
+						// highlight is far less — so the page's area is compared
+						// with the frame before the action as a load is.
+						if page := browserPageArea(obs, inst.Rect); page.W() >= 100 && page.H() >= 60 && pageLoadedSince(obs, ref, page) {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							r.event("met", e.ConceptID, "", "the page reacted to the click: its area changed since before the action (a menu opened or another page loaded)", e.MinMs, e.MaxMs, e.ActualMs)
+							continue
+						}
+					}
 					before, after := textInk(ref, box), textInk(obs, box)
 					changed := regionChanged(obs, ref, box)
 					if changed || abs64(int(after*1000)-int(before*1000)) >= 15 && (after > 0.002 || before > 0.002) {
