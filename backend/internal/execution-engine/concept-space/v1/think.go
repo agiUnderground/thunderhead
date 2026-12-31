@@ -2878,7 +2878,10 @@ func popupOnlyRequest(request string, res *Resolution) bool {
 	if res == nil {
 		return false
 	}
-	if res.ConceptID == "desktop.popup" || res.ConceptID == "de.panel-clock" || res.ConceptID == CMenu {
+	// A menu named by the concept alone ("close a menu") is closed the
+	// graph's way (Escape — act.close means act.key esc for desktop.menu);
+	// only a popup/calendar/clock-popup request takes the popup-only path.
+	if res.ConceptID == "desktop.popup" || res.ConceptID == "de.panel-clock" {
 		return true
 	}
 	return strings.Contains(low, "popup") || strings.Contains(low, "calendar") || strings.Contains(low, "clock menu")
