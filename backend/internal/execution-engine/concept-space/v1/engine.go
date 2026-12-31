@@ -3102,6 +3102,14 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 				r.event("recognize", inst.ConceptID, "", fmt.Sprintf("%s at %s lies in a panel: a launcher, not the desktop's icon", inst.ConceptName, fmtRect(inst.Rect)))
 				continue
 			}
+			// An icon hidden behind a window (a browser page's pictures were
+			// taken for icons) is not an icon on the desktop: acting on it
+			// would click through the window in front. The desktop is shown
+			// and the icon looked for when none is visible.
+			if r.s.graph.IsA(inst.ConceptID, "desktop.icon") && inst.Anchor != nil && inst.Anchor.DetailBool("fullyOccluded") {
+				r.event("recognize", inst.ConceptID, "", fmt.Sprintf("%s at %s lies behind a window: not an icon shown on the desktop", inst.ConceptName, fmtRect(inst.Rect)))
+				continue
+			}
 			if conceptID == CWindow && r.bogusWindow(obs, inst) {
 				continue
 			}
@@ -3143,6 +3151,14 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			r.ep.Instances = []*Instance{best}
 			r.recogRef = obs
 			return best
+		}
+		// A desktop icon hidden behind the windows on the workspace: the
+		// desktop is shown (its windows minimized, what "show desktop" does)
+		// and the icon is looked for again — a request about an icon that is
+		// covered is still about the icon, never an honest "no icon on screen"
+		// while the icon is simply behind a window.
+		if best == nil && i == 0 && r.s.graph.IsA(conceptID, "desktop.icon") && r.uncoverDesktop(ctx) {
+			continue
 		}
 		if i < r.deps.RecognizeAttempts-1 {
 			select {

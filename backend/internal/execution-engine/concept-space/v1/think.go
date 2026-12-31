@@ -2982,6 +2982,41 @@ func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
 	return false
 }
 
+// uncoverDesktop brings the desktop's own icons back into view when the
+// windows on the workspace cover them: every visible application window is
+// minimized (what "show desktop" does), so the icons lie on the desktop
+// again. It reports whether anything was hidden.
+func (r *Runner) uncoverDesktop(ctx context.Context) bool {
+	if r.deps.Actuator == nil || ctx.Err() != nil {
+		return false
+	}
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return false
+	}
+	var ids []uint32
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.OverrideRedirect {
+			continue
+		}
+		if w.Width < 120 || w.Height < 80 {
+			continue
+		}
+		ids = append(ids, w.ID)
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	r.event("act", "desktop.icon", "x11.windows", fmt.Sprintf("the icon is hidden behind %d window(s) on the workspace: showing the desktop to reach it", len(ids)))
+	minimized := 0
+	for _, id := range ids {
+		if r.minimizeWindowByID(ctx, id) {
+			minimized++
+		}
+	}
+	return minimized > 0
+}
+
 // minimizeWindowByID minimizes a window through the window manager by its
 // id: the way a person does when the window's own minimize button cannot be
 // seen (covered, unfocused, a headerless window).

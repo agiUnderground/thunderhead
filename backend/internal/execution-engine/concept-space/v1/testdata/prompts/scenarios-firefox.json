@@ -1,0 +1,66 @@
+{
+ "scenarios": [
+  {
+   "id": "fx-freebsd-show-text-and-about",
+   "title": "Firefox: go to freebsd.org, show where the FreeBSD text is (a box over it), then click on About (the page's nav link, not a browser tab)",
+   "setup": [],
+   "steps": [
+    "open firefox",
+    "go to freebsd.org",
+    "show me where you see freeBSD text on the screen",
+    "click on About"
+   ],
+   "checks": [
+    {"after": 1, "kind": "window", "contains": "Firefox"},
+    {"after": 2, "kind": "window", "contains": "FreeBSD"},
+    {"after": 3, "kind": "detail_contains", "text": "I see it here", "not_text": "cannot see"},
+    {"after": 3, "kind": "detail_contains", "text": "freebsd"},
+    {"after": 4, "kind": "detail_contains", "text": "About", "not_text": "browser tab"}
+   ]
+  },
+  {
+   "id": "fx-iso-page-show-freebsd-text",
+   "title": "Firefox: the boxed FreeBSD download table (links drawn #a33): press the orange amd64 button, then show where the FreeBSD text is on the ISO page",
+   "setup": [],
+   "steps": [
+    "open firefox",
+    "go to freebsd.org",
+    "press on the orange button amd64",
+    "show me where you see freeBSD text on the screen"
+   ],
+   "checks": [
+    {"after": 3, "kind": "window", "contains": "amd64"},
+    {"after": 4, "kind": "detail_contains", "text": "I see it here", "not_text": "cannot see"},
+    {"after": 4, "kind": "detail_contains", "text": "freebsd"}
+   ]
+  },
+  {
+   "id": "fx-tabs-close-previous-three",
+   "title": "Firefox: two new tabs on example.com, then close the previous three tabs (the strip count drops by three, the active tab stays)",
+   "setup": [],
+   "steps": [
+    "open firefox",
+    "open a new tab and go to example.com",
+    "open a new tab and go to example.com",
+    "close previous three tabs"
+   ],
+   "checks": [
+    {"after": 4, "kind": "detail_contains", "text": "closed 3 tab", "not_text": "did not close"},
+    {"after": 4, "kind": "window", "contains": "Firefox"}
+   ]
+  },
+  {
+   "id": "fx-icon-drag-default-xfce-desktop",
+   "title": "default Xfce desktop: drag the Home icon to the center, then the File System icon to the bottom left (each by its own name, not the other icon)",
+   "setup": [],
+   "steps": [
+    "drag Home icon to the center of the screen",
+    "drag File System icon to the bottom left"
+   ],
+   "checks": [
+    {"after": 1, "kind": "detail_contains", "text": "Home icon"},
+    {"after": 2, "kind": "detail_contains", "text": "File System icon", "not_text": "Home icon"}
+   ]
+  }
+ ]
+}

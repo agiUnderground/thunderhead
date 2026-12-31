@@ -119,7 +119,7 @@ func (r *Runner) browserTabRects(ctx context.Context, obs *Observation, wr Rect)
 	sort.SliceStable(rects, func(i, j int) bool { return rects[i].X0 < rects[j].X0 })
 	var out []Rect
 	for _, r := range rects {
-		if n := len(out); n > 0 && r.Y0 < out[n-1].Y1 && r.Y1 > out[n-1].Y0 && r.X0-out[n-1].X1 <= 24 {
+		if n := len(out); n > 0 && r.Y0 < out[n-1].Y1 && r.Y1 > out[n-1].Y0 && r.X0-out[n-1].X1 <= 18 {
 			out[n-1] = Rect{X0: min(out[n-1].X0, r.X0), Y0: min(out[n-1].Y0, r.Y0), X1: max(out[n-1].X1, r.X1), Y1: max(out[n-1].Y1, r.Y1)}
 			continue
 		}
