@@ -591,3 +591,58 @@ func TestLiveChromiumStrips(t *testing.T) {
 		}
 	}
 }
+
+// "right click on the tab with wikipedia": a right click on that tab's label
+// opens its context menu — confirmed by the window manager listing the menu
+// window; no left click, no key, and the tab shown is not changed.
+func TestRightClickTabOpensItsMenu(t *testing.T) {
+	raw := crashPageTestFont(t)
+	tabs := []string{"Example Domain", "Wikipedia", "kernel.org"}
+	img, _ := chromiumStripScreen(t, raw, tabs, 2, "kernel.org - Chromium", "https://kernel.org/")
+	s := newTestSpace(t)
+	act := &fakeActuator{}
+	rep := &fakeReporter{}
+	src := &frameSource{frames: []image.Image{img, img}}
+	act.advance = src.advance
+	windows := func(ctx context.Context) (string, error) {
+		ws := browserX11JSON(31457286, "kernel.org - Chromium", "chromium-browser", true, chromiumWin)
+		if len(act.rightClicks) > 0 {
+			ws = strings.TrimSuffix(ws, "]}") + `,{"id":31457365,"title":"","class":"chromium-browser","instance":"chromium-browser","type":"menu","x":478,"y":39,"width":410,"height":578,"overrideRedirect":true,"state":[]}]}`
+		}
+		return ws, nil
+	}
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "rc1", Request: "right click on the tab with wikipedia", Reporter: rep, Actuator: act, NoSentinel: true,
+		Capture: src.capture, Windows: windows, PollBase: time.Millisecond, PollMax: 4 * time.Millisecond, RetryDelay: time.Millisecond, MaxTime: 10 * time.Second})
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("right click on the tab: %v", err)
+	}
+	if rep.status != executionengine.StatusCompleted {
+		t.Fatalf("status = %s (%s)", rep.status, rep.message)
+	}
+	if len(act.rightClicks) != 1 || len(act.clicks) != 0 || len(act.keys) != 0 {
+		t.Fatalf("right-clicks=%v clicks=%v keys=%v, want one right click only", act.rightClicks, act.clicks, act.keys)
+	}
+	cx, cy := act.rightClicks[0][0], act.rightClicks[0][1]
+	if cx < 238 || cx >= 476 || cy < 36 || cy > 64 {
+		t.Fatalf("the right click (%d,%d) is not on the second tab's label (238..476, 36..64)", cx, cy)
+	}
+	if !strings.Contains(rep.detail, "opened the menu of the tab") || !strings.Contains(strings.ToLower(rep.detail), "wikipedia") {
+		t.Fatalf("detail = %q", rep.message)
+	}
+	// Without a menu appearing, the right click is not claimed as a success.
+	act2 := &fakeActuator{}
+	rep2 := &fakeReporter{}
+	src2 := &frameSource{frames: []image.Image{img, img}}
+	act2.advance = src2.advance
+	r2 := NewRunner(RunnerDeps{Space: s, TaskID: "rc2", Request: "right click on the tab with wikipedia", Reporter: rep2, Actuator: act2, NoSentinel: true,
+		Capture: src2.capture, Windows: func(ctx context.Context) (string, error) {
+			return browserX11JSON(31457286, "kernel.org - Chromium", "chromium-browser", true, chromiumWin), nil
+		},
+		PollBase: time.Millisecond, PollMax: 4 * time.Millisecond, RetryDelay: time.Millisecond, MaxTime: 8 * time.Second})
+	if err := r2.Run(context.Background()); err != nil {
+		t.Fatalf("right click on the tab: %v", err)
+	}
+	if rep2.status == executionengine.StatusCompleted {
+		t.Fatalf("claimed the menu opened without one: %s", rep2.message)
+	}
+}

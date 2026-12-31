@@ -176,6 +176,26 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 	if strings.Contains(t, "tab") && (q.Kind == "what" || q.Kind == "count" || q.Kind == "exists" || q.Kind == "where") {
 		return tabQuestion(q, t)
 	}
+	// What the browser's address bar shows ("what does the address bar
+	// show?", "which site am I on?", "what page is open?"): read from the
+	// address bar of the browser open now.
+	if q.Kind == "what" || q.Kind == "exists" {
+		words := strings.Fields(t)
+		has := func(want ...string) bool {
+			for _, w := range words {
+				w = strings.Trim(w, "?,.!")
+				for _, x := range want {
+					if w == x {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		if has("address", "url", "site", "website") || (has("page") && has("open", "shown", "showing")) {
+			return &Question{Kind: "site", About: "browser.url-bar", Text: strings.TrimSpace(text)}
+		}
+	}
 	return q
 }
 
@@ -287,6 +307,8 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.showAnswer(ctx, res, q)
 	case "tabs":
 		text = r.tabsAnswer(ctx, res, q)
+	case "site":
+		text = r.siteAnswer(ctx)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}

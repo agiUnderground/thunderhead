@@ -319,7 +319,7 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 		// new-tab "+" or a tab's edge between them) is the strip's buttons,
 		// not a tab: a tab has a title, and a title has letters.
 		if txt := ""; readText != nil {
-			if txt = readText(r); txt != "" && textQuality(txt) == 0 {
+			if txt = readText(r); txt != "" && !hasLetters(txt) {
 				marks = append(marks, l)
 				continue
 			}
@@ -1018,13 +1018,31 @@ func labelRead(labels []*Evidence, r Rect) *Evidence {
 	return best
 }
 
+// hasLetters reports whether a reading has a letter in it: a tab's title has
+// letters, a line of marks has none.
+func hasLetters(s string) bool {
+	for _, r := range s {
+		if isASCIILetter(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // textQuality is how much a reading reads as text: its letters and digits
-// (a garbled line of marks scores near zero).
+// less the marks among them (a line that begins with a favicon or a close
+// mark read as marks — "1@ wikipedia", "x @) Example Domain" — is a worse
+// reading of the title than the title alone; a garbled line scores near
+// zero).
 func textQuality(s string) int {
 	n := 0
 	for _, r := range s {
-		if isASCIILetter(r) || isASCIIDigit(r) {
+		switch {
+		case isASCIILetter(r):
 			n++
+		case r == ' ' || r == '-' || r == '.' || r == ':' || r == '/' || isASCIIDigit(r):
+		default:
+			n--
 		}
 	}
 	return n

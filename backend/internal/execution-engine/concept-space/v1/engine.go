@@ -1414,6 +1414,13 @@ func (r *Runner) Run(ctx context.Context) error {
 		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
 			return r.switchBrowserTab(ctx, res)
 		}
+	case "act.right-click":
+		// "right click on the tab with wikipedia": the tab's own menu, opened
+		// by a right click on its label (the generic instance path knows no
+		// tab of the strip by name).
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
+			return r.rightClickBrowserTab(ctx, res)
+		}
 	case "act.switch-window":
 		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && (res.Params["select"] != nil || res.Params["tabPos"] != nil) {
 			return r.switchBrowserTab(ctx, res)

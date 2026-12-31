@@ -782,6 +782,9 @@ func (r *Runner) tabsAnswer(ctx context.Context, res *Resolution, q *Question) s
 		return "A browser window is open, but its tab strip could not be read."
 	}
 	n := len(st.tabs)
+	if q.Count {
+		return fmt.Sprintf("%d tab(s) are open in the browser window%s.", n, activeSuffix(st))
+	}
 	if q.Active {
 		if st.active < 0 {
 			return fmt.Sprintf("The browser shows %d tab(s) (%s), but which one is active could not be told.", n, strings.Join(st.labels, ", "))
@@ -792,10 +795,49 @@ func (r *Runner) tabsAnswer(ctx context.Context, res *Resolution, q *Question) s
 		}
 		return fmt.Sprintf("The active tab is %q (%d tab(s) open: %s).", st.labels[st.active], n, strings.Join(st.labels, ", "))
 	}
-	if q.Count {
-		return fmt.Sprintf("%d tab(s) are open in the browser window%s.", n, activeSuffix(st))
-	}
 	return fmt.Sprintf("%d tab(s) are open: %s%s.", n, strings.Join(st.labels, ", "), activeSuffix(st))
+}
+
+// siteAnswer says what the browser's address bar shows: the address and the
+// site, read from the address bar of the browser window in front.
+func (r *Runner) siteAnswer(ctx context.Context) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	_ = r.s.ensureEvidence(ctx, obs, "browser.url-bar", 0)
+	wins := r.browserWindows(obs)
+	if len(wins) == 0 {
+		return "No browser window is open."
+	}
+	// The address bar of the browser window in front, else of any browser
+	// window (the one whose reading is the longest).
+	var best *Evidence
+	bestActive := false
+	for _, e := range obs.Evidence("browser.url-bar") {
+		cx, cy := e.Rect.Center()
+		for _, w := range wins {
+			if !w.rect().ContainsPoint(cx, cy) {
+				continue
+			}
+			better := best == nil ||
+				(w.Active && !bestActive) ||
+				(w.Active == bestActive && len(e.DetailString("text")) > len(best.DetailString("text")))
+			if better {
+				best, bestActive = e, w.Active
+			}
+		}
+	}
+	if best == nil || strings.TrimSpace(best.DetailString("text")) == "" {
+		return "The browser's address bar could not be read."
+	}
+	text := strings.TrimSpace(best.DetailString("text"))
+	site := best.DetailString("site")
+	if site != "" && !strings.Contains(strings.ToLower(text), strings.ToLower(site)) {
+		text += " (" + site + ")"
+	}
+	r.event("met", "browser.url-bar", "pixel.browser", fmt.Sprintf("the address bar shows %q", text))
+	return fmt.Sprintf("The address bar shows %q.", text)
 }
 
 func activeSuffix(st *browserStrip) string {
@@ -819,4 +861,85 @@ func selOrPos(sel, pos string) string {
 		return sel
 	}
 	return pos
+}
+
+// rightClickBrowserTab opens the context menu of the tab the request names
+// ("right click on the tab with wikipedia"): a right click on its label, the
+// menu confirmed on the screen (a menu surface by the strip). The tab itself
+// is not shown; the entries of its menu ("Close tab", "Close other tabs")
+// are clicked by the menu-entry path afterwards.
+func (r *Runner) rightClickBrowserTab(ctx context.Context, res *Resolution) error {
+	sel, _ := res.Params["select"].(string)
+	pos, _ := res.Params["tabPos"].(string)
+	r.setPhase(PhaseObserve)
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		if ctx.Err() != nil {
+			return r.cancel(ctx)
+		}
+		return r.fail(ctx, "right click on the tab did not succeed: the screen could not be captured")
+	}
+	r.dismissSessionDialog(ctx)
+	st := r.activeBrowserStrip(ctx, obs)
+	if st == nil {
+		return r.fail(ctx, "right click on the tab did not succeed: no browser window with a readable tab strip is open")
+	}
+	idx, why := st.pickTab(sel, pos)
+	if idx < 0 {
+		r.event("missed", "browser.tab", "", why)
+		return r.fail(ctx, "right click on the tab did not succeed: "+why)
+	}
+	if r.deps.Actuator == nil {
+		return r.fail(ctx, "right click on the tab did not succeed: no actuator")
+	}
+	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("the strip shows %d tab(s) (%s); opening the menu of %q", len(st.tabs), strings.Join(st.labels, " | "), st.labels[idx]))
+	r.subtask(2, fmt.Sprintf("Right-click the tab %q on the strip", st.labels[idx]), true, nil)
+	r.setPhase(PhaseAct)
+	cx, cy := tabClickPoint(st.tabs[idx])
+	_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
+	sleepCtx(ctx, 60*time.Millisecond)
+	menuBefore := len(popupMenus(x11WindowsOf(obs)))
+	if err := r.deps.Actuator.RightClick(ctx, cx, cy); err != nil {
+		return r.fail(ctx, fmt.Sprintf("right click on the tab did not succeed: the tab at (%d,%d) could not be right-clicked: %v", cx, cy, err))
+	}
+	r.event("act", "browser.tab", "", fmt.Sprintf("right-clicked the tab %q at (%d,%d)", st.labels[idx], cx, cy))
+	r.s.Memory().RecordAction("browser.tab", "browser tab", "right click on a tab of the strip to open its menu")
+	actStart := time.Now()
+	// The window manager lists a menu as soon as it maps (a cheap look); the
+	// pixels are read only when the list shows none (a menu the manager does
+	// not name).
+	deadline := time.Now().Add(scaledWait(4000))
+	for time.Now().Before(deadline) {
+		sleepCtx(ctx, 150*time.Millisecond)
+		o2 := r.observe(ctx, false)
+		if o2 == nil {
+			break
+		}
+		if menus := popupMenus(x11WindowsOf(o2)); len(menus) > menuBefore {
+			r.event("met", "browser.tab-menu", "x11.windows", fmt.Sprintf("the tab's menu is open (%s)", menus[len(menus)-1]), 80, 4000, time.Since(actStart).Milliseconds())
+			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", "the tab's context menu opened", time.Since(actStart).Milliseconds())
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: opened the menu of the tab %q (right click on its label); its entries (Close, Close other tabs, Reopen closed tab) can be clicked now", epRequest(r), st.labels[idx]))
+		}
+	}
+	o2 := r.observe(ctx, true)
+	_ = r.s.ensureEvidence(ctx, o2, CMenu, 0)
+	if menus := menuRectsOf(o2); len(menus) > 0 {
+		r.event("met", "browser.tab-menu", CMenu, fmt.Sprintf("the tab's menu is open (%d menu(s) on screen)", len(menus)), 80, 4000, time.Since(actStart).Milliseconds())
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: opened the menu of the tab %q (right click on its label); its entries (Close, Close other tabs, Reopen closed tab) can be clicked now", epRequest(r), st.labels[idx]))
+	}
+	r.event("missed", "browser.tab-menu", CMenu, "no menu opened by the tab")
+	return r.fail(ctx, fmt.Sprintf("right click on the tab did not succeed: the tab %q was right-clicked but no menu opened", st.labels[idx]))
+}
+
+// popupMenus names the menu windows the window manager lists (override-redirect
+// popups of type menu, or menus the list names by kind).
+func popupMenus(ws []x11Window) []string {
+	var out []string
+	for _, w := range ws {
+		t := strings.ToLower(w.Type)
+		if t == "menu" || (w.OverrideRedirect && (t == "popup" || t == "dropdown-menu" || t == "context-menu")) {
+			out = append(out, fmt.Sprintf("%q %dx%d at (%d,%d)", w.Class, w.Width, w.Height, w.X, w.Y))
+		}
+	}
+	return out
 }
