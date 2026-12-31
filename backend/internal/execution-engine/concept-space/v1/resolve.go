@@ -1459,6 +1459,12 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				delete(params, "dy")
 			}
 		}
+		// "where there is space", "where it's empty", "where entropy is low":
+		// the window is placed in the free, quiet part of the named side, not
+		// on top of another window.
+		if freePlaceRequested(text) {
+			params["free"] = true
+		}
 	}
 	// "to 717 by 407", "to 717 407", "717x407": two numbers are a size for
 	// resizing and a point for moving.

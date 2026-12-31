@@ -4173,7 +4173,7 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 				if work.Empty() {
 					work = obsRectSize(r)
 				}
-				target, perr := placeTarget(res, plan, w.rect(), work)
+				target, perr := placeTargetFree(res, plan, w.rect(), work, obsG, w.ID)
 				if errors.Is(perr, errAlreadyThere) {
 					r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, perr))
 					att.Outcome, att.Note = "met", "already there"

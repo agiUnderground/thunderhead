@@ -1842,6 +1842,21 @@ func clauseSegments(text string) []ClauseSegment {
 			}
 		}
 	}
+	// A clause that only states where a window is to be placed ("move the
+	// calculator to the right side, where entropy is low", "put it on the
+	// left, where there is space") is a condition on the placement before it,
+	// not a task of its own: it is joined to that placement.
+	if len(out) > 1 {
+		merged := make([]ClauseSegment, 0, len(out))
+		for i := 0; i < len(out); i++ {
+			if i > 0 && freePlaceClause(out[i].Text) {
+				merged[len(merged)-1].Text = strings.TrimRight(merged[len(merged)-1].Text, " ,;") + ", " + out[i].Text
+				continue
+			}
+			merged = append(merged, out[i])
+		}
+		out = merged
+	}
 	// A trailing clause without any action word is not a task of its own
 	// ("open terminal and type ls" is; "open terminal and firefox" is one
 	// task naming two things — the last clause then belongs to the first).

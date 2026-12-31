@@ -1052,7 +1052,7 @@ func (r *Runner) windowDragGeometry(res *Resolution, plan Plan, inst *Instance, 
 		work = screen
 	}
 	cur := w.rect()
-	target, perr := placeTarget(res, plan, cur, work)
+	target, perr := placeTargetFree(res, plan, cur, work, obs, w.ID)
 	if errors.Is(perr, errAlreadyThere) {
 		return 0, 0, 0, 0, errAlreadyThere
 	}
@@ -1127,7 +1127,7 @@ func (r *Runner) dragExpectation(res *Resolution, plan Plan, inst *Instance) *Ex
 	// manager's minimum size kept it larger than asked, the size it reached
 	// is what is expected, and it is said plainly).
 	if w := r.x11WindowFor(obs, inst); w != nil {
-		target, err := placeTarget(res, plan, w.rect(), work)
+		target, err := placeTargetFree(res, plan, w.rect(), work, obs, w.ID)
 		if errors.Is(err, errAlreadyThere) {
 			target = w.rect()
 			err = nil
