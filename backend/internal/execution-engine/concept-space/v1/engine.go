@@ -3607,7 +3607,13 @@ func (r *Runner) selectionWhere() string {
 		return ""
 	}
 	switch r.ep.Target.ActionID {
-	case "act.move", "act.drag", "act.center", "act.resize", "act.tile", "act.cover", "act.maximize":
+	case "act.move", "act.drag":
+		// A side word before the destination names which window is meant
+		// ("move the left calculator window to the right side"); the
+		// destination itself is the corner, not "where".
+		where, _ := r.ep.Target.Params["where"].(string)
+		return where
+	case "act.center", "act.resize", "act.tile", "act.cover", "act.maximize":
 		return ""
 	}
 	where, _ := r.ep.Target.Params["where"].(string)

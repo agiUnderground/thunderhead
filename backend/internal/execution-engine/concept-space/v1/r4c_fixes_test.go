@@ -62,7 +62,7 @@ func TestCalcDisplayIgnoresMenuRowOverNumber(t *testing.T) {
 	drawTextAt(t, img, "File Edit View Calculator Help", 12, win.X0+13, win.Y0+50, color.RGBA{20, 20, 20, 255})
 	disp := Rect{win.X0 + 10, win.Y0 + 60, win.X1 - 10, win.Y0 + 110}
 	fill(disp, color.RGBA{255, 255, 255, 255})
-	drawTextAt(t, img, "96", 30, -20, disp.Y0+38, color.Black)
+	drawTextAt(t, img, "96", 30, disp.X1-70, disp.Y0+38, color.Black)
 	// Keys below so the parts prober sees the number pad.
 	for row := 0; row < 4; row++ {
 		for col := 0; col < 4; col++ {
@@ -193,6 +193,12 @@ func TestPlacementWhereEntropyLowPicksFreeRightSide(t *testing.T) {
 	}
 	if res.Params["free"] != true {
 		t.Fatalf("resolve params = %v, want free=true for the entropy-low condition", res.Params)
+	}
+	if res.Params["where"] != "left" {
+		t.Fatalf("resolve params = %v, want where=left (the left calculator window is the one picked; the right side is the destination)", res.Params)
+	}
+	if res.ActionID != "act.move" || (res.ActOn != "desktop.calculator" && res.ConceptID != "desktop.calculator") {
+		t.Fatalf("resolved to %s on %s/%s, want the calculator moved (the condition's words must not name the object)", res.ActionID, res.ConceptID, res.ActOn)
 	}
 	// Two calculators on the desktop: the right one fills the top of the right
 	// half, the rest of the right half (and the desktop) is empty.

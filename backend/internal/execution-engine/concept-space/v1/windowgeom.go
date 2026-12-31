@@ -441,8 +441,14 @@ func freePlaceClause(text string) bool {
 	if t == "" || len(strings.Fields(t)) > 10 || !freePlaceRe.MatchString(t) {
 		return false
 	}
-	for _, w := range Tokenize(t) {
-		if actionWords_[w] {
+	// The condition must be the whole clause ("where there is space"), not
+	// part of a task of its own ("move the calculator to where there is space"
+	// is a move, not a bare condition).
+	rest := strings.Trim(strings.TrimSpace(freePlaceRe.ReplaceAllString(t, "")), " .!?,")
+	for _, w := range strings.Fields(rest) {
+		switch w {
+		case "on", "in", "at", "to", "the", "a", "an", "side", "of", "screen", "desktop", "it", "is", "be", "placed", "put", "there":
+		default:
 			return false
 		}
 	}
