@@ -832,3 +832,96 @@ func TestClickWorkspaceOnPanelIsTheWorkspaceNotTheOneKey(t *testing.T) {
 		}
 	}
 }
+
+// "click it again" after a taskbar-button click repeats that click: the
+// thing clicked is the whole previous step ("click the calculator button on
+// the panel"), not the generic word "button" its resolution named — which
+// would click the window/button and, on screen, the applications button.
+func TestClickItAgainRepeatsThePreviousClick(t *testing.T) {
+	g := SeedGraph()
+	const prev = "click the calculator button on the panel"
+	for _, req := range []string{"click it again", "click that again", "press it again"} {
+		eff, ok := CompleteFollowup(g, req, prev)
+		if !ok || eff != prev {
+			t.Errorf("CompleteFollowup(%q, %q) = %q, %v; want the previous click once more", req, prev, eff, ok)
+		}
+	}
+	// A plain "again" still repeats the previous clause.
+	if eff, ok := CompleteFollowup(g, "again", prev); !ok || eff != prev {
+		t.Errorf("CompleteFollowup(again) = %q, %v", eff, ok)
+	}
+}
+
+// "restore the calculator" brings a minimized window back on screen and
+// makes it the window in front: a restored window is the active one (the
+// next click on its panel button then minimizes it, as a person sees it).
+func TestRestoreMinimizedWindowIsShownAndActive(t *testing.T) {
+	d := newWD()
+	d.docks = []Rect{{0, 1032, 1920, 1080}}
+	w := d.add(&wdWin{id: 81, title: "galculator", class: "Galculator", instance: "galculator",
+		rect: Rect{789, 365, 1130, 742}, minimized: true})
+	rep, _, _ := runWD(t, d, "restore the calculator")
+	if rep.status != executionengine.StatusCompleted {
+		t.Fatalf("status = %q (%q)", rep.status, rep.detail)
+	}
+	if w.minimized || !w.active {
+		t.Fatalf("after restore: minimized=%v active=%v; want shown and in front", w.minimized, w.active)
+	}
+}
+
+// The panel clock's own prober is run before the clock is chosen: on a
+// frame that did not change the concepts are kept and their probers are not
+// run again — and the stale pixel.synth proposal on the workspace switcher
+// (a panel item) was clicked as the clock while the real clock sat at the
+// right end of the panel.
+func TestPanelClockProbedEvenWhenEvidenceIsStale(t *testing.T) {
+	raw := crashPageTestFont(t)
+	s := newTestSpace(t)
+	img := newSynthScreen(1920, 1080).img
+	fill(img, Rect{0, 0, 1920, 27}, panelColor)
+	for i := 0; i < 4; i++ {
+		fill(img, Rect{1612 + i*48, 3, 1612 + i*48 + 42, 24}, color.RGBA{220, 220, 220, 255})
+	}
+	drawTestLine(t, raw, img, 10, "2026-12-31", 1820, 1)
+	drawTestLine(t, raw, img, 10, "20:22", 1832, 13)
+	clockRect := Rect{1816, 0, 1882, 27}
+	swRect := Rect{1612, 0, 1802, 27}
+	obs := s.NewObservation(img, "", image.Point{}, false, 0)
+	obs.ReadText = true
+	ctx := context.Background()
+	_ = obs.Add(&Evidence{ConceptID: "desktop.panel", ProberID: "pixel.panel", Conf: 0.9, Rect: Rect{0, 0, 1920, 27}})
+	_ = obs.Add(&Evidence{ConceptID: "desktop.panel-button", ProberID: "pixel.panel-items", Conf: 0.9, Rect: swRect,
+		Details: map[string]any{"contentRect": rectDetails(Rect{swRect.X0 + 3, 0, swRect.X1 - 3, 27})}})
+	_ = obs.Add(&Evidence{ConceptID: "desktop.panel-button", ProberID: "pixel.panel-items", Conf: 0.9, Rect: clockRect,
+		Details: map[string]any{"contentRect": rectDetails(Rect{clockRect.X0 + 3, 0, clockRect.X1 - 3, 27})}})
+	// The stale synthetic proposal left from the frame before (the switcher).
+	_ = obs.Add(&Evidence{ConceptID: "de.panel-clock", ProberID: "pixel.synth", Conf: 0.71, Rect: Rect{swRect.X0 + 1, 0, swRect.X1 - 1, 27}})
+	r := NewRunner(RunnerDeps{Space: s})
+	got := r.panelClockOnPanel(ctx, obs)
+	if got == nil {
+		t.Fatal("panelClockOnPanel found nothing")
+	}
+	if !clockRect.Pad(8).Overlaps(got.Rect) || got.Rect.X0 < 1700 {
+		t.Fatalf("panelClockOnPanel picked %v (anchor %s), not the panel clock at %v", got.Rect, func() string {
+			if got.Anchor != nil {
+				return got.Anchor.ProberID
+			}
+			return ""
+		}(), clockRect)
+	}
+}
+
+// A zero read as two strokes "()" (the panel's small clock text) is still a
+// zero: "2():36" is the time 20:36, so the panel clock is found and opened.
+func TestClockTimeReadWithMisreadZero(t *testing.T) {
+	for _, s := range []string{"20:36", "2():36", "2O:36", "9:05", "16:09", "4:09 pm"} {
+		if !clockTimeIn(s) {
+			t.Errorf("clockTimeIn(%q) = false; want a time", s)
+		}
+	}
+	for _, s := range []string{"2026-12-31", "hello", "12", "b I m", "odt"} {
+		if clockTimeIn(s) {
+			t.Errorf("clockTimeIn(%q) = true; want no time", s)
+		}
+	}
+}

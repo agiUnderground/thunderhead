@@ -60,7 +60,16 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	// "again", "do it again", "repeat that": the previous step once more.
-	if regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`).MatchString(strings.NewReplacer("please", "", "now", "").Replace(lower)) {
+	clean := strings.TrimSpace(strings.NewReplacer("please", "", "now", "").Replace(lower))
+	if regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`).MatchString(clean) {
+		clauses := Clauses(strings.TrimSpace(previous))
+		return clauses[len(clauses)-1], true
+	}
+	// "click it again", "press that again": the same click once more — the
+	// thing clicked is the whole previous step (the calculator's button on
+	// the panel, a link, an icon), not the generic word "button" its
+	// resolution happened to name.
+	if regexp.MustCompile(`^(click|press|tap|push|hit|double-click|right-click)\s+(it|that|this|the same thing)\s+again$`).MatchString(clean) {
 		clauses := Clauses(strings.TrimSpace(previous))
 		return clauses[len(clauses)-1], true
 	}

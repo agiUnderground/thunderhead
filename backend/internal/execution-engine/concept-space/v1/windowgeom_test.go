@@ -331,6 +331,9 @@ func (d *wdDesktop) onCommand(cmd string) {
 	for _, m := range wdActRe.FindAllStringSubmatch(cmd, -1) {
 		if id, err := strconv.ParseUint(m[1], 16, 32); err == nil {
 			for _, w := range d.wins {
+				if w.id == uint32(id) {
+					w.minimized = false // wmctrl -a de-iconifies the window as it activates it
+				}
 				w.active = w.id == uint32(id)
 			}
 		}

@@ -1230,6 +1230,7 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 	cmd := fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowmap %d 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID, w.ID)
 	_ = r.deps.Actuator.RunSync(ctx, cmd)
 	deadline := time.Now().Add(3 * time.Second)
+	shown, nudged := false, false
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false, ""
@@ -1239,11 +1240,25 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 		if obs == nil {
 			continue
 		}
+		active := false
 		for _, xw := range x11WindowsOf(obs) {
 			if xw.ID == w.ID && !xw.Minimized {
-				return true, "its window is shown again (restored from minimized)"
+				shown, active = true, xw.Active
 			}
 		}
+		if shown && active {
+			return true, "its window is shown again (restored from minimized)"
+		}
+		if shown && !nudged {
+			// The window is mapped but not focused (the window manager may
+			// only have de-iconified it): the restored window is the one in
+			// front, as it is when its own button is clicked.
+			nudged = true
+			_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d 2>/dev/null || wmctrl -i -a 0x%x 2>/dev/null", w.ID, w.ID))
+		}
+	}
+	if shown {
+		return true, "its window is shown again (restored from minimized)"
 	}
 	return false, ""
 }
@@ -2519,6 +2534,13 @@ func (r *Runner) panelClockOnPanel(ctx context.Context, obs *Observation) *Insta
 	if obs == nil {
 		return nil
 	}
+	// The clock's own prober (the panel item whose text reads a time) is run
+	// here: on a frame that did not change the concepts are kept and their
+	// probers are not run again, and the clock's text may have been
+	// unreadable on the frame that did (a misread at that minute) — a
+	// stale pixel.synth proposal of the workspace switcher would be clicked
+	// instead of the clock.
+	_ = r.s.ensureEvidence(ctx, obs, "de.panel-clock", 0)
 	var panels []Rect
 	for _, pn := range obs.Evidence("desktop.panel") {
 		pr := pn.Rect.Clamp(obs.W, obs.H)
