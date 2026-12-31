@@ -2748,6 +2748,71 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 	return report()
 }
 
+// closePanelClockPopup closes the panel clock's calendar popup the way a
+// person does: clicking the clock again (or Escape). The panel keeps the
+// popup's open/closed state itself — closing its window through the window
+// manager (wmctrl -c) leaves the panel thinking the calendar is still open,
+// so the next click on the clock shows nothing. handled is false when no
+// panel popup is on screen (the windows path is used then).
+func (r *Runner) closePanelClockPopup(ctx context.Context, res *Resolution) (bool, error) {
+	if r.deps.Actuator == nil {
+		return false, nil
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return false, nil
+	}
+	var popup x11Window
+	havePopup := false
+	for _, w := range x11WindowsOf(obs) {
+		if clockPopupWindow(w) && !w.app() {
+			popup, havePopup = w, true
+			break
+		}
+	}
+	if !havePopup {
+		return false, nil
+	}
+	gone := func() bool {
+		o := r.observe(ctx, false)
+		if o == nil {
+			return false
+		}
+		for _, w := range x11WindowsOf(o) {
+			if w.ID == popup.ID && !w.Minimized {
+				return false
+			}
+		}
+		return true
+	}
+	wait := func() bool {
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if gone() {
+				return true
+			}
+			sleepCtx(ctx, 150*time.Millisecond)
+		}
+		return false
+	}
+	// A person clicks the clock again: the calendar folds away.
+	if clk := r.panelClockOnPanel(ctx, obs); clk != nil {
+		cx, cy := clk.Rect.Center()
+		r.event("act", "desktop.popup", "pixel.panel-clock", fmt.Sprintf("close the clock's popup: click the panel clock again at (%d,%d)", cx, cy))
+		_ = r.deps.Actuator.Click(ctx, cx, cy)
+		if wait() {
+			return true, r.finish(executionengine.StatusCompleted, epRequest(r)+": closed the clock popup (clicked the panel clock again)")
+		}
+	}
+	// Escape closes a panel popup that has the focus.
+	r.event("act", "desktop.popup", "key.escape", "close the popup with Escape")
+	_ = r.deps.Actuator.TapKey(ctx, "Escape", nil)
+	if wait() {
+		return true, r.finish(executionengine.StatusCompleted, epRequest(r)+": closed the clock popup (Escape)")
+	}
+	return false, nil // the windows path closes it through the window manager
+}
+
 // popupOnlyRequest reports whether a close request is about a popup surface
 // (a panel's clock calendar, a menu, "that popup") rather than a program's
 // window or dialog: popups only are closed then — the calculator under a

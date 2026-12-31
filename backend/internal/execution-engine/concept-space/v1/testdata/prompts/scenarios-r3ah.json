@@ -324,7 +324,7 @@
   },
   {
    "id": "r3ah-panel-minimize-restore",
-   "title": "minimized, read while minimized, desktop shown, restored, then the taskbar button toggles it",
+   "title": "minimized, read while minimized, desktop shown, restored, then the taskbar button toggles it (click; click again restores), the window stays 1",
    "steps": [
     "open the calculator",
     "calculate 6 * 7",
@@ -335,9 +335,9 @@
     "restore the calculator",
     "what does the calculator show?",
     "click the calculator button on the panel",
-    "how many windows are open?",
     "click it again",
-    "what does the calculator show?"
+    "what does the calculator show?",
+    "how many windows are open?"
    ],
    "checks": [
     {
@@ -368,12 +368,17 @@
     {
      "after": 10,
      "kind": "detail_contains",
-     "text": "all minimized"
+     "text": "shown again"
+    },
+    {
+     "after": 11,
+     "kind": "detail_contains",
+     "text": "42"
     },
     {
      "after": 12,
      "kind": "detail_contains",
-     "text": "42"
+     "text": "1 window"
     }
    ]
   },

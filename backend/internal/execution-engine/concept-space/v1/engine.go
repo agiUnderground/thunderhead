@@ -1501,6 +1501,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		// through the windows' path, which closes popups only — never the
 		// program's window under it, whatever the pixels took for a dialog.
 		if actOn != CWindow && actOn != "display" && actOn != "desktop" && popupOnlyRequest(r.deps.Request, res) {
+			if handled, err := r.closePanelClockPopup(ctx, res); handled {
+				return err
+			}
 			return r.closeWindows(ctx, res, 1, false, false)
 		}
 		if n, _ := res.Params["count"].(int); n > 0 {
