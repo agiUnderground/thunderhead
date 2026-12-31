@@ -443,6 +443,39 @@ func (r *Runner) siteShownFor(shown, want string) time.Duration {
 	return 0
 }
 
+// r_namesBrowser reports whether the resolution works in the web browser open
+// now: a site or its page, the browser's tabs, its address bar or its window.
+func r_namesBrowser(res *Resolution) bool {
+	if res == nil {
+		return false
+	}
+	inBrowser := func(id string) bool {
+		if id == "" {
+			return false
+		}
+		switch id {
+		case "desktop.web-browser", "browser.window", "browser.chrome":
+			return true
+		}
+		return strings.HasPrefix(id, "browser.") || strings.HasPrefix(id, "web.")
+	}
+	return inBrowser(res.ConceptID) || inBrowser(res.ActOn)
+}
+
+// browserPageHook reports whether the browser window is to be brought to the
+// front before the request is acted on: a request that works in the browser
+// open now, never "open a browser" itself (its covered window is brought
+// forward where an already-open program is).
+func browserPageHook(res *Resolution) bool {
+	if res == nil {
+		return false
+	}
+	if res.ActionID == "act.open" && res.ConceptID == "desktop.web-browser" {
+		return false
+	}
+	return r_namesBrowser(res)
+}
+
 // r_namesTerminal reports whether the resolution is about a terminal.
 func r_namesTerminal(s *Space, res *Resolution) bool {
 	return s.graph.IsA(res.ConceptID, "desktop.terminal") || s.graph.IsA(res.ActOn, "desktop.terminal")
@@ -1335,6 +1368,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	// cannot be unlocked.
 	if !r.unlockIfLocked(ctx) {
 		return r.fail(ctx, "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked")
+	}
+	// A request that works in the browser (a site, its page, the browser's
+	// tabs and address bar): another window — a maximized player or editor —
+	// may cover the browser, and a browser handed an address by command does
+	// not raise its own window (the page loads behind the window on top and
+	// is never seen in the address bar, so the open looks failed and is tried
+	// again — a new tab on every try). A person brings the browser window to
+	// the front first; "open a browser" is about the program itself, whose
+	// covered window is brought forward where an already-open program is.
+	if browserPageHook(res) {
+		r.bringToFront(ctx, "desktop.web-browser", "web browser")
 	}
 	// Showing the time / panel clock ("show time", "show time on the panel", "what time is it").
 	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time" || res.ConceptID == "fn.show-time") && (res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "act.ask") {
