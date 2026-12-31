@@ -1134,6 +1134,15 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.bindArtifactContext(res)
 	ep.Target = res
 	r.s.SetLookTarget(res.ConceptID)
+	// A described look ("click the little blue rectangle", "show me where
+	// you see the yellow circle") says what context it is looked for in: the
+	// page the browser shows, the window the request names, else the screen.
+	if kind, _ := res.Params["scope"].(string); kind != "" {
+		win, _ := res.Params["window"].(string)
+		r.s.SetLookScope(kind, win)
+	} else {
+		r.s.SetLookScope("", "")
+	}
 	goal := fmt.Sprintf("%s %s", res.ActionName, res.ConceptName)
 	if res.ConceptID == "display" {
 		goal = res.ActionName
@@ -1494,6 +1503,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.cancel(ctx)
 		}
 	}
+	// A described look is on screen when the look prober finds it: the
+	// planner reads the frame's evidence to know what can be acted on, so the
+	// look is run on the frame it will read ("click the little blue
+	// rectangle" is about a thing that is right there).
+	if h := r.s.VisualHints(); h != nil && len(h.Colors) > 0 && actOn != "" {
+		if lf := r.s.LatestFrame(); lf != nil {
+			_ = r.s.ensureEvidence(ctx, lf, actOn, 0)
+		}
+	}
 	// No way can run now (what it needs is not on screen, the program is not
 	// installed): the path from the current state to one where the goal is
 	// executable is planned from both ends and walked step by step — "open
@@ -1513,6 +1531,17 @@ func (r *Runner) Run(ctx context.Context) error {
 			cr := &chainReporter{Reporter: r.deps.Reporter}
 			rd := r.deps
 			rd.Reporter = cr
+			// The look context of this request belongs to this episode: a
+			// step run on the way clears the space's task hints when it
+			// finishes, so they are put back after each step.
+			savedHints := r.s.VisualHints()
+			savedTarget := r.s.LookTarget()
+			savedScopeKind, savedScopeWin := r.s.LookScope()
+			restoreLook := func() {
+				r.s.SetVisualHints(savedHints)
+				r.s.SetLookTarget(savedTarget)
+				r.s.SetLookScope(savedScopeKind, savedScopeWin)
+			}
 			for i, st := range path {
 				if ctx.Err() != nil {
 					return r.cancel(ctx)
@@ -1520,7 +1549,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.subtask(2, fmt.Sprintf("Path step %d of %d: %s (%s)", i+1, len(path), st.request, st.why), true, nil)
 				nr := NewRunner(rd)
 				nr.deps.Request, nr.deps.Context = st.request, st.request
-				if err := nr.Run(ctx); err != nil {
+				err := nr.Run(ctx)
+				restoreLook()
+				if err != nil {
 					return r.fail(ctx, fmt.Sprintf("%s needs %s first, and that step did not succeed: %v", goal, st.request, err))
 				}
 				if nep := nr.Episode(); nep != nil && nep.Outcome != "" && nep.Outcome != executionengine.StatusCompleted {
@@ -2767,9 +2798,45 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		realWindow := func(i *Instance) bool {
 			return i != nil && i.Anchor != nil && i.Anchor.ProberID == "x11.windows"
 		}
+		// A described look ("the little blue rectangle", "the orange button")
+		// is what the request is about: what the look prober found and how
+		// well it fits the description ranks the candidates before any other
+		// evidence of the same concept (another prober seeing the same box,
+		// or an icon the request did not describe).
+		lookTarget := r.s.LookTarget() == conceptID && r.s.VisualHints() != nil && len(r.s.VisualHints().Colors) > 0
+		var lookEvs []*Evidence
+		lookFitOf := func(inst *Instance) (float64, bool) {
+			if inst == nil {
+				return 0, false
+			}
+			for _, e := range lookEvs {
+				// The same thing seen another way (a label read inside the
+				// button, a smaller box of it) is the thing the look found.
+				overlap := e.Rect.Intersection(inst.Rect).Area()
+				same := e.Rect.IoU(inst.Rect) >= 0.7 ||
+					(abs64(e.Rect.X0-inst.Rect.X0) <= 6 && abs64(e.Rect.Y0-inst.Rect.Y0) <= 6) ||
+					(inst.Rect.Area() > 0 && overlap*10 >= inst.Rect.Area()*7) ||
+					(e.Rect.Area() > 0 && overlap*10 >= e.Rect.Area()*7)
+				if same {
+					s, _ := e.Details["lookScore"].(float64)
+					return s, true
+				}
+			}
+			return 0, false
+		}
 		better := func(a, b *Instance) bool {
 			if b == nil {
 				return true
+			}
+			if lookTarget {
+				sa, oka := lookFitOf(a)
+				sb, okb := lookFitOf(b)
+				if oka != okb {
+					return oka
+				}
+				if oka && sa != sb {
+					return sa > sb
+				}
 			}
 			// A window the window manager lists is the window itself; a word
 			// read on it (its title, a menu line, a taskbar label) is only a
@@ -2817,7 +2884,18 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			// down the page, past the first few anchors.
 			maxAnchors = max(maxAnchors, 64)
 		}
-		for _, inst := range r.programInstances(ctx, obs, conceptID, maxAnchors) {
+		instances := r.programInstances(ctx, obs, conceptID, maxAnchors)
+		if lookTarget {
+			// The look prober runs inside the evaluation above (its evidence
+			// is what proposes the described thing), so its boxes are read
+			// now, after the evaluation.
+			for _, e := range obs.Evidence(conceptID) {
+				if e.ProberID == "pixel.look" {
+					lookEvs = append(lookEvs, e)
+				}
+			}
+		}
+		for _, inst := range instances {
 			if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
 				continue
 			}
@@ -5957,6 +6035,7 @@ func (r *Runner) finish(status, msg string) error {
 	r.recordTaskMemory()
 	r.s.SetVisualHints(nil)
 	r.s.SetLookTarget("")
+	r.s.SetLookScope("", "")
 	r.s.Memory().RecordEvent("task-end", target, targetName, fmt.Sprintf("%s: %s", status, msg), time.Since(r.ep.StartedAt).Milliseconds())
 	// A file-system step remembers what it changed on disk and which windows
 	// were opened, before the episode is written down: undo reads them.

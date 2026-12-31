@@ -725,6 +725,15 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			return res
 		}
 	}
+	// A request that describes what a thing looks like ("click the little
+	// blue rectangle", "press the orange button", "open the green round
+	// button", "show me where you see the yellow circle") is about the thing
+	// described: a custom look prober built on the fly from the colour,
+	// shape and size, scoped by the context (the web page, the window the
+	// request names, else the whole screen).
+	if res := lookResolution(g, text, tokens, rc); res != nil {
+		return withSemantics(g, text, res)
+	}
 
 	// Goal first: the longest action alias phrase in the request. Knowing the
 	// action span prevents single-word action verbs ("open", "find", "scroll")
@@ -3023,9 +3032,24 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 		}
 		for _, sz := range vh.Sizes {
 			lookWords[sz.Size] = true
+			if sz.Word != "" {
+				lookWords[strings.ToLower(sz.Word)] = true
+			}
 		}
 		for _, sh := range vh.Shapes {
 			lookWords[sh.Shape] = true
+			if sh.Word != "" {
+				lookWords[strings.ToLower(sh.Word)] = true
+			}
+			// A round or X thing on the page is no rectangle-shaped button
+			// (the button concept requires a rectangular shape): the
+			// described look finds it as a page element.
+			if sh.Shape == "circle" || sh.Shape == "x" {
+				return nil
+			}
+		}
+		if vh.Kind != "" {
+			lookWords[vh.Kind] = true
 		}
 	}
 	var selectors []string

@@ -24,6 +24,7 @@ type VisualHints struct {
 	Sizes     []VisualSizeHint  `json:"sizes,omitempty"`
 	Region    string            `json:"region,omitempty"`    // left | right | top | bottom | center | top-left | ...
 	Container string            `json:"container,omitempty"` // desktop | panel | window
+	Kind      string            `json:"kind,omitempty"`      // button | icon: what kind of thing the description named
 	Approx    bool              `json:"approx,omitempty"`    // descriptions are approximations by nature
 	Qualified bool              `json:"qualified,omitempty"` // the user said "looks like", "something like", "roughly"
 	Words     string            `json:"words,omitempty"`     // the phrase the hints were read from
@@ -40,12 +41,12 @@ type VisualShapeHint struct {
 // VisualColorHint is an approximate color: a family ("blue") that any shade
 // of the family satisfies, optionally qualified ("light blue", "dark blue").
 type VisualColorHint struct {
-	Family         string `json:"family"`
-	Modifier       string `json:"modifier,omitempty"`
-	Word           string `json:"word,omitempty"`
-	Representative [3]int `json:"rgb,omitempty"`
+	Family         string  `json:"family"`
+	Modifier       string  `json:"modifier,omitempty"`
+	Word           string  `json:"word,omitempty"`
+	Representative [3]int  `json:"rgb,omitempty"`
 	Conf           float64 `json:"conf"`
-	Approx         bool   `json:"approx,omitempty"`
+	Approx         bool    `json:"approx,omitempty"`
 }
 
 // VisualSizeHint is an approximate size ("small", "large", "wide", "thin").
@@ -77,6 +78,9 @@ func (h *VisualHints) Summary() string {
 	for _, s := range h.Shapes {
 		parts = append(parts, s.Shape)
 	}
+	if h.Kind != "" {
+		parts = append(parts, h.Kind)
+	}
 	desc := strings.Join(parts, " ")
 	if desc == "" {
 		desc = "appearance"
@@ -100,6 +104,8 @@ var (
 	reShapeWord = regexp.MustCompile(`(?i)\b(rectangle|rectangular|rect|box|square|circle|circular|round|oval|ellipse|triangle|triangular|line|bar|strip|dot|diamond)\b`)
 	reColorWord = regexp.MustCompile(`(?i)(?:^|[^a-z])((?:light|pale|dark|deep|bright|vivid|neon|pastel|faded|dim|sky|navy|royal|hot|cool|warm)[\s-]+)?(blue|red|green|yellow|orange|purple|violet|pink|magenta|cyan|teal|turquoise|brown|black|white|gr[ae]y|silver|gold|beige|maroon|lime|aqua|indigo)(?:$|[^a-z])`)
 	reSizeWord  = regexp.MustCompile(`(?i)\b(little|tiny|mini|small|medium|normal|big|large|huge|giant|enormous|wide|broad|narrow|slim|tall|short|thin|long)\b`)
+	reKindWord  = regexp.MustCompile(`(?i)\b(button|btn|icon)\b`)
+	reXWord     = regexp.MustCompile(`(?i)\b(x|cross)\b`)
 	reContainer = regexp.MustCompile(`(?i)\b(?:on|in|at)\s+(?:the\s+|my\s+)?(taskbar|task\s*bar|panel|dock|system\s+tray|systray|desktop|home\s+screen|wallpaper|window|browser|tab|menu)\b|\b(taskbar|task\s*bar|system\s+tray|systray|home\s+screen|wallpaper)\b`)
 )
 
@@ -194,6 +200,30 @@ func parseVisualHints(text string) *VisualHints {
 			Representative: [3]int{int(spec.rep.R), int(spec.rep.G), int(spec.rep.B)},
 			Conf:           conf, Approx: true,
 		})
+	}
+	// "the red X", "the red cross": an X is a shape only when the thing is
+	// described by its colour too (a bare "x" is the letter key or the
+	// multiply button, not a shape).
+	if len(h.Colors) > 0 {
+		for _, m := range reXWord.FindAllStringSubmatch(low, -1) {
+			word := strings.ToLower(m[1])
+			if word == "x" || word == "cross" {
+				if !seenShape["x"] {
+					seenShape["x"] = true
+					h.Shapes = append(h.Shapes, VisualShapeHint{Shape: "x", Word: word, Conf: 0.65, Approx: true})
+				}
+			}
+		}
+	}
+	// What kind of thing it is ("the orange button", "small yellow icon").
+	for _, m := range reKindWord.FindAllStringSubmatch(low, -1) {
+		word := strings.ToLower(m[1])
+		if word == "btn" {
+			word = "button"
+		}
+		if h.Kind == "" {
+			h.Kind = word
+		}
 	}
 	seenSize := map[string]bool{}
 	for _, m := range reSizeWord.FindAllStringSubmatch(low, -1) {
