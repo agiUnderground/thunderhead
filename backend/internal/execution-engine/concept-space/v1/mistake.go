@@ -91,7 +91,7 @@ func (r *Runner) reopenProgram(ctx context.Context, conceptID, name string) bool
 	if err := r.deps.Actuator.Run(ctx, cmds[0]); err != nil {
 		return false
 	}
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := scaledDeadline(6 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false

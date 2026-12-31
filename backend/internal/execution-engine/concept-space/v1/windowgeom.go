@@ -928,7 +928,7 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 					if err := r.raw.Run(ctx, cmd); err != nil {
 						break
 					}
-					deadline := time.Now().Add(8 * time.Second)
+					deadline := scaledDeadline(8 * time.Second)
 					for time.Now().Before(deadline) {
 						if o := r.observe(ctx, false); o != nil && len(r.tileableProgramWindows(o, programAct)) >= i+1 {
 							break
@@ -1293,7 +1293,7 @@ func (r *Runner) maximizeWindowByID(ctx context.Context, id uint32) bool {
 	if err := r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -r 0x%x -b add,maximized_vert,maximized_horz", id)); err != nil {
 		return false
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false
@@ -1517,7 +1517,7 @@ func (r *Runner) restoreWindowTarget(ctx context.Context, res *Resolution, actOn
 		if err := r.deps.Actuator.RunSync(ctx, unmaximizeCommand(w.ID, w.Fullscreen)); err != nil {
 			return false, nil
 		}
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := scaledDeadline(3 * time.Second)
 		for time.Now().Before(deadline) {
 			if ctx.Err() != nil {
 				return true, r.cancel(ctx)

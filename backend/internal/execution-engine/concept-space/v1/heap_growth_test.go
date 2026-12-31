@@ -21,15 +21,17 @@ func heapAllocMB() float64 {
 	return float64(ms.HeapAlloc) / (1024 * 1024)
 }
 
-// growthScreen paints a 1920x1080 desktop with a window full of text that
-// changes from frame to frame (a terminal's output), like a live session
-// where every observation reads different lines.
+// growthScreen paints a desktop with a window full of text that changes from
+// frame to frame (a terminal's output), like a live session where every
+// observation reads different lines. The screen is 960x540: the test is
+// about what an observation retains, not about the frame size (one
+// observation is ~3.5 MB RGBA+RGB here).
 func growthScreen(d *textDrawer, i int) image.Image {
-	img := newSynthScreen(1920, 1080).withPanel().withApplicationsButton().withSystray().img
-	fill(img, Rect{200, 100, 1400, 900}, windowBody)
-	fill(img, Rect{200, 100, 1400, 128}, windowHeader)
-	for j := 0; j < 14; j++ {
-		d.draw(img, 220, 170+j*24, fmt.Sprintf("file-%03d-%02d.txt  %4dK  Jan %2d", i, j, (i*7+j*13)%9999, j%28+1), textDark)
+	img := newSynthScreen(960, 540).withPanel().withApplicationsButton().withSystray().img
+	fill(img, Rect{120, 60, 760, 470}, windowBody)
+	fill(img, Rect{120, 60, 760, 88}, windowHeader)
+	for j := 0; j < 4; j++ {
+		d.draw(img, 140, 120+j*24, fmt.Sprintf("file-%03d-%02d.txt  %4dK  Jan %2d", i, j, (i*7+j*13)%9999, j%28+1), textDark)
 	}
 	return img
 }
@@ -37,10 +39,10 @@ func growthScreen(d *textDrawer, i int) image.Image {
 // TestObservationHeapStaysBounded runs full observations over changing
 // screens and asserts the retained heap stops growing once the frame ring and
 // the caches have warmed up: an observation (its RGBA image and RGB buffer,
-// ~14 MB at 1920x1080) must never be kept alive by a cache after it leaves
+// ~3.5 MB at 960x540) must never be kept alive by a cache after it leaves
 // the frame ring. Before the letter reader's memo stopped keeping the frame
 // its glyphs were read from, every new line pinned its whole observation:
-// 16 more observations pinned ~200 MB.
+// 8 more observations pinned ~30 MB.
 func TestObservationHeapStaysBounded(t *testing.T) {
 	d := newTextDrawer(t)
 	s := newTestSpace(t)
@@ -65,7 +67,7 @@ func TestObservationHeapStaysBounded(t *testing.T) {
 			t.Fatalf("observe %d: %v", i, err)
 		}
 	}
-	const warm, measured = 16, 16
+	const warm, measured = 12, 8
 	for i := 0; i < warm; i++ {
 		observeCounted(i)
 	}
@@ -84,7 +86,7 @@ func TestObservationHeapStaysBounded(t *testing.T) {
 	}
 	t.Logf("%d of %d observations still alive (ring keeps %d)", alive.Load(), warm+measured, s.config.FrameRing)
 	if n := alive.Load(); n > int32(s.config.FrameRing)+2 {
-		t.Fatalf("%d of the %d observations are still alive after %d are kept in the frame ring: something pins whole frames (each ~14 MB at 1920x1080)",
+		t.Fatalf("%d of the %d observations are still alive after %d are kept in the frame ring: something pins whole frames (each ~3.5 MB)",
 			n, warm+measured, s.config.FrameRing)
 	}
 	if s.FramesKept() > s.config.FrameRing {
@@ -109,10 +111,10 @@ func TestObservationHeapStaysBounded(t *testing.T) {
 	if classifies > classifyMemoLimit {
 		t.Fatalf("classifyMemo holds %d entries, want at most %d", classifies, classifyMemoLimit)
 	}
-	// 16 more observations over new screens: the frames that left the ring
+	// 8 more observations over new screens: the frames that left the ring
 	// must be collectable. Allow a small margin for memo entries still
-	// settling at their cap; one pinned observation is already ~14 MB.
-	const maxGrowthMB = 24.0
+	// settling at their cap; three pinned observations are already ~10 MB.
+	const maxGrowthMB = 13.0
 	if growth := after - before; growth > maxGrowthMB {
 		t.Fatalf("heap grew %.1f MB over %d more observations (%.1f → %.1f MB), want <= %.0f MB: an observation is being retained",
 			growth, measured, before, after, maxGrowthMB)

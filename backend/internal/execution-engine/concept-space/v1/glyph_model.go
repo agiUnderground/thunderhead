@@ -61,6 +61,7 @@ type glyphFeatures struct {
 type maskRef struct {
 	r        rune
 	font     string
+	fontID   int16 // index into refFonts: the match loop compares ids, not strings
 	px       int
 	xh, capH int
 	f        glyphFeatures
@@ -82,7 +83,7 @@ var (
 	refFonts      []refFont
 	parsedFonts   map[string]*opentype.Font
 	phaseMu       sync.Mutex
-	phaseCache    = map[phaseKey][4]glyphFeatures{}
+	phaseCache    = map[phaseKey]*[4]glyphFeatures{}
 	refFontByName = map[string][]byte{}
 )
 
@@ -155,44 +156,61 @@ func featuresFromCoverage(cov []float64, w, h int) glyphFeatures {
 		}
 		return cov[y*w+x]
 	}
+	var xs [glyphGridW]int
+	var xts [glyphGridW]float64
+	for i := 0; i < glyphGridW; i++ {
+		fx := (float64(i)+0.5)*float64(w)/float64(glyphGridW) - 0.5
+		x0 := int(math.Floor(fx))
+		xs[i] = x0
+		xts[i] = fx - float64(x0)
+	}
 	for j := 0; j < glyphGridH; j++ {
 		fy := (float64(j)+0.5)*float64(h)/float64(glyphGridH) - 0.5
 		y0 := int(math.Floor(fy))
 		ty := fy - float64(y0)
 		for i := 0; i < glyphGridW; i++ {
-			fx := (float64(i)+0.5)*float64(w)/float64(glyphGridW) - 0.5
-			x0 := int(math.Floor(fx))
-			tx := fx - float64(x0)
+			x0 := xs[i]
+			tx := xts[i]
 			v := (1-ty)*((1-tx)*at(x0, y0)+tx*at(x0+1, y0)) + ty*((1-tx)*at(x0, y0+1)+tx*at(x0+1, y0+1))
 			if v < 0 {
 				v = 0
 			} else if v > 1 {
 				v = 1
 			}
-			// A light 3×3 blur absorbs hinting and sub-pixel shift noise.
-			_ = v
 			buf[j*glyphGridW+i] = v
 		}
 	}
+	// A light 3×3 blur absorbs hinting and sub-pixel shift noise.
 	var blur [glyphGridN]float64
+	const gw = glyphGridW
 	for j := 0; j < glyphGridH; j++ {
 		for i := 0; i < glyphGridW; i++ {
+			if i > 0 && i < gw-1 && j > 0 && j < glyphGridH-1 {
+				// Interior cell: the eight neighbours all exist (the sum is
+				// accumulated in the same order as the loop below).
+				b := j*gw + i
+				s := 0.5*buf[b-gw-1] + 0.5*buf[b-gw] + 0.5*buf[b-gw+1] +
+					0.5*buf[b-1] + buf[b] + 0.5*buf[b+1] +
+					0.5*buf[b+gw-1] + 0.5*buf[b+gw] + 0.5*buf[b+gw+1]
+				blur[b] = s / 5
+				continue
+			}
 			s, wt := 0.0, 0.0
 			for dy := -1; dy <= 1; dy++ {
 				for dx := -1; dx <= 1; dx++ {
 					x, y := i+dx, j+dy
-					if x < 0 || y < 0 || x >= glyphGridW || y >= glyphGridH {
+					if x < 0 || y < 0 || x >= gw || y >= glyphGridH {
 						continue
 					}
 					wgt := 1.0
 					if dx != 0 || dy != 0 {
 						wgt = 0.5
 					}
-					s += wgt * buf[y*glyphGridW+x]
+					s += wgt * buf[y*gw+x]
 					wt += wgt
 				}
 			}
-			blur[j*glyphGridW+i] = s / wt
+			blur[j*gw+i] = s / wt
 		}
 	}
 	for i := 0; i < glyphGridN; i++ {
@@ -381,70 +399,76 @@ func coverageFromRGBA(im *image.RGBA, bg rgb) ([]float64, int, int, int, int, bo
 	ix0, iy0, ix1, iy1 := w, h, 0, 0
 	maxTone := 0
 	white := bgR == 255 && bgG == 255 && bgB == 255
+	pix := im.Pix
 	if white {
 		// Black on white paper (the reference renders): a background pixel
 		// is one test, and the tone is 255 - min(r,g,b) (the same max channel
 		// distance as below, without the three absences).
 		for y := 0; y < h; y++ {
-			row := im.Pix[offY+y*im.Stride+offX : offY+y*im.Stride+offX+w*4]
+			base := offY + y*im.Stride + offX
+			inkRow := false
 			for x := 0; x < w; x++ {
-				p := row[x*4 : x*4+3]
-				if p[0]&p[1]&p[2] == 0xff {
+				i := base + x*4
+				r, g, bb := pix[i], pix[i+1], pix[i+2]
+				if r&g&bb == 0xff {
 					continue
 				}
-				d := 255 - min(int(p[0]), min(int(p[1]), int(p[2])))
+				inkRow = true
+				d := 255 - min(int(r), min(int(g), int(bb)))
 				if x < ix0 {
 					ix0 = x
 				}
 				if x+1 > ix1 {
 					ix1 = x + 1
 				}
-				if y < iy0 {
-					iy0 = y
-				}
-				if y+1 > iy1 {
-					iy1 = y + 1
-				}
 				if d > maxTone {
 					maxTone = d
 				}
 			}
+			if inkRow {
+				if y < iy0 {
+					iy0 = y
+				}
+				iy1 = y + 1
+			}
 		}
 	} else {
 		for y := 0; y < h; y++ {
-			row := im.Pix[offY+y*im.Stride : offY+y*im.Stride+offX+w*4]
+			base := offY + y*im.Stride + offX
+			inkRow := false
 			for x := 0; x < w; x++ {
-				p := row[offX+x*4:]
-				d1 := int(p[0]) - bgR
+				i := base + x*4
+				d1 := int(pix[i]) - bgR
 				if d1 < 0 {
 					d1 = -d1
 				}
-				d2 := int(p[1]) - bgG
+				d2 := int(pix[i+1]) - bgG
 				if d2 < 0 {
 					d2 = -d2
 				}
-				d3 := int(p[2]) - bgB
+				d3 := int(pix[i+2]) - bgB
 				if d3 < 0 {
 					d3 = -d3
 				}
 				d := max(d1, max(d2, d3))
 				if d > 0 {
+					inkRow = true
 					if x < ix0 {
 						ix0 = x
 					}
 					if x+1 > ix1 {
 						ix1 = x + 1
 					}
-					if y < iy0 {
-						iy0 = y
-					}
-					if y+1 > iy1 {
-						iy1 = y + 1
-					}
 					if d > maxTone {
 						maxTone = d
 					}
 				}
+			}
+			if inkRow {
+				if y < iy0 {
+					iy0 = y
+				}
+				iy1 = y + 1
 			}
 		}
 	}
@@ -455,28 +479,28 @@ func coverageFromRGBA(im *image.RGBA, bg rgb) ([]float64, int, int, int, int, bo
 	vals := make([]int, bw*bh)
 	if white {
 		for y := 0; y < bh; y++ {
-			row := im.Pix[offY+(iy0+y)*im.Stride+offX+ix0*4:]
+			base := offY + (iy0+y)*im.Stride + offX + ix0*4
 			valsRow := vals[y*bw : (y+1)*bw]
 			for x := 0; x < bw; x++ {
-				p := row[x*4 : x*4+3]
-				valsRow[x] = 255 - min(int(p[0]), min(int(p[1]), int(p[2])))
+				i := base + x*4
+				valsRow[x] = 255 - min(int(pix[i]), min(int(pix[i+1]), int(pix[i+2])))
 			}
 		}
 	} else {
 		for y := 0; y < bh; y++ {
-			row := im.Pix[offY+(iy0+y)*im.Stride+offX+ix0*4:]
+			base := offY + (iy0+y)*im.Stride + offX + ix0*4
 			valsRow := vals[y*bw : (y+1)*bw]
 			for x := 0; x < bw; x++ {
-				p := row[x*4:]
-				d1 := int(p[0]) - bgR
+				i := base + x*4
+				d1 := int(pix[i]) - bgR
 				if d1 < 0 {
 					d1 = -d1
 				}
-				d2 := int(p[1]) - bgG
+				d2 := int(pix[i+1]) - bgG
 				if d2 < 0 {
 					d2 = -d2
 				}
-				d3 := int(p[2]) - bgB
+				d3 := int(pix[i+2]) - bgB
 				if d3 < 0 {
 					d3 = -d3
 				}
@@ -500,7 +524,12 @@ var (
 // dot position as a full square canvas, cropped to the area a glyph can ink
 // (blank paper costs a scan for every glyph rendered).
 func maskCanvasSize(asc, px int) (int, int) {
-	return px/2 + 4 + 2*px, asc + 2*px
+	// The dot sits at (px/2+4, asc+px); the widest rune of the reference
+	// alphabet reaches a little over 1.1× its size to the right and its
+	// descender about px/8 below the baseline, so the canvas only needs a
+	// small margin around that ink: every pixel of blank paper costs a scan
+	// in the coverage measurement, and the bank renders every glyph.
+	return px/2 + 4 + px*11/10 + 4, asc + px + px/8 + 6
 }
 
 // clearWhite resets a canvas to white paper.
@@ -567,7 +596,7 @@ func renderGlyphHeight(face font.Face, r rune, px int) int {
 // the 12×16 probability maps, plus aspect and overall ink density. A smaller
 // number is a closer shape; the probability of a reading is a softmax over
 // these distances (see classifyProbabilities).
-func maskDistance(a, b glyphFeatures) float64 {
+func maskDistance(a, b *glyphFeatures) float64 {
 	if !a.valid || !b.valid {
 		return 1e9
 	}
@@ -773,7 +802,7 @@ func buildMaskRefs() {
 					if !ok {
 						continue
 					}
-					ref := maskRef{r: r, font: bf.name, px: px, xh: xh, capH: capH, f: feat}
+					ref := maskRef{r: r, font: bf.name, fontID: int16(fi), px: px, xh: xh, capH: capH, f: feat}
 					if strings.ContainsRune(digitAlphabet, r) {
 						results[fi].maskRefs = append(results[fi].maskRefs, ref)
 					}
@@ -840,7 +869,7 @@ func unionAlphabet() []rune {
 // refSizeFits checks the reference's font size against the observed line's
 // x-height and cap/ascender band. This stops a 14 px capital from matching a
 // lowercase glyph rendered at 20 px, which has the same pixel height.
-func refSizeFits(ref maskRef, g *glyph) bool {
+func refSizeFits(ref *maskRef, g *glyph) bool {
 	if g == nil || g.m.XH <= 0 {
 		return true
 	}
@@ -887,7 +916,7 @@ func candidateHits(byH [][]int32, h int) []int32 {
 // phaseVariants returns the four quarter-pixel renderings of a reference
 // (phase 0 is the stored reference). They are computed on demand and cached:
 // only glyphs/sizes actually seen on screen pay for the extra renders.
-func phaseVariants(ref maskRef) [4]glyphFeatures {
+func phaseVariants(ref *maskRef) *[4]glyphFeatures {
 	key := phaseKey{font: ref.font, px: ref.px, r: ref.r}
 	phaseMu.Lock()
 	if v, ok := phaseCache[key]; ok {
@@ -895,7 +924,7 @@ func phaseVariants(ref maskRef) [4]glyphFeatures {
 		return v
 	}
 	phaseMu.Unlock()
-	var out [4]glyphFeatures
+	out := new([4]glyphFeatures)
 	out[0] = ref.f
 	if fnt := parsedFonts[ref.font]; fnt != nil {
 		face, err := opentype.NewFace(fnt, &opentype.FaceOptions{Size: float64(ref.px), DPI: 72, Hinting: font.HintingNone})
@@ -949,7 +978,7 @@ func newShapeScale(g *glyph) shapeScale {
 // shapeDistance is the shape distance between an observed glyph feature and
 // one reference feature: ink distribution plus size/class/height priors that
 // stop a same-shaped glyph at another font size or case winning a tie.
-func (sc shapeScale) shapeDistance(f glyphFeatures, ref maskRef, rf glyphFeatures) float64 {
+func (sc shapeScale) shapeDistance(f *glyphFeatures, ref *maskRef, rf *glyphFeatures) float64 {
 	d := maskDistance(f, rf) + 0.005*float64(abs64(f.h-rf.h))
 	if sc.hasXH {
 		// Prefer the reference whose x-height/cap-height is closest to the
@@ -1000,9 +1029,13 @@ type classifyVal struct {
 	probs      map[rune]float64
 }
 
+// classifyMemo is bounded FIFO: the oldest entries are evicted first, so a
+// batch of test screens that reads thousands of different glyphs keeps the
+// shapes still on screen instead of losing the whole cache at the cap.
 var classifyMemo = struct {
-	mu sync.Mutex
-	m  map[classifyKey]classifyVal
+	mu    sync.Mutex
+	m     map[classifyKey]classifyVal
+	order []classifyKey
 }{}
 
 const classifyMemoLimit = 8192
@@ -1016,6 +1049,35 @@ func cloneProbs(p map[rune]float64) map[rune]float64 {
 		out[k] = v
 	}
 	return out
+}
+
+// runeSlots is the size of the per-rune arrays in the match loop: one slot
+// per ASCII rune, then the calculator's × ÷ − and a spare bucket for any
+// other rune a reference set might hold.
+const runeSlots = 132
+
+func runeSlot(r rune) int {
+	if r >= 0 && r < 128 {
+		return int(r)
+	}
+	switch r {
+	case '×':
+		return 128
+	case '÷':
+		return 129
+	case '−':
+		return 130
+	}
+	return 131
+}
+
+func anySeen(b [runeSlots]bool) bool {
+	for _, v := range b {
+		if v {
+			return true
+		}
+	}
+	return false
 }
 
 // classifyRefSet matches a glyph's ink distribution against one reference
@@ -1049,17 +1111,29 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 	if hit {
 		return cached.r, cached.conf, cached.second, cached.dist, cached.tight, cloneProbs(cached.probs), true
 	}
+	// classifyRefSet is called thousands of times per process: the match
+	// loop keeps its per-rune state in arrays (ASCII runes are their own slot,
+	// the calculator's × ÷ − follow the ASCII range) and holds the references
+	// by pointer, so the hot loop allocates nothing per reference.
 	type candRef struct {
 		d   float64
 		idx int32
 	}
+	type fontCands struct {
+		fontID int16
+		font   string
+		n      int8
+		list   [3]candRef
+	}
+	const slots = runeSlots
+	var bestByRune [slots]float64
+	var seenRune [slots]bool
+	var slotRune [slots]rune
+	var byFont [slots][]fontCands
 	// match returns the best distance per rune and, for each rune, the best
-	// reference of each font. Keeping fonts (not every font size) ensures a
-	// crowd of monospaced clones cannot push the real font out of the
-	// sub-pixel phase shortlist.
-	// match returns the best distance per rune and, for each rune, up to two
-	// closest sizes of every font. Keeping the font identity lets the phase
-	// shortlist stay diverse instead of filling up with monospaced clones.
+	// reference of each font (up to three sizes of every font). Keeping the
+	// font identity lets the phase shortlist stay diverse instead of filling
+	// up with monospaced clones.
 	scale := newShapeScale(g)
 	estPx := 0
 	if g != nil && g.m.XH > 0 {
@@ -1068,16 +1142,13 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 			estPx = int(math.Round(float64(lineH) / 0.72))
 		}
 	}
-	type fontCands struct {
-		font string
-		list []candRef
-	}
-	match := func(applySize bool) (map[rune]float64, map[rune][]fontCands, float64) {
-		bestByRune := make(map[rune]float64, 96)
-		byFont := make(map[rune][]fontCands, 96)
+	match := func(applySize bool) float64 {
+		for i := range bestByRune {
+			bestByRune[i], seenRune[i], slotRune[i], byFont[i] = 0, false, 0, nil
+		}
 		dist := math.Inf(1)
 		for _, ii := range idxs {
-			ref := refs[ii]
+			ref := &refs[ii]
 			if applySize && !refSizeFits(ref, g) {
 				continue
 			}
@@ -1086,50 +1157,57 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 			if !applySize && useSize && estPx > 0 && abs64(ref.px-estPx) > 4 {
 				continue
 			}
-			d := scale.shapeDistance(f, ref, ref.f)
-			if old, seen := bestByRune[ref.r]; !seen || d < old {
-				bestByRune[ref.r] = d
+			d := scale.shapeDistance(&f, ref, &ref.f)
+			sl := runeSlot(ref.r)
+			if !seenRune[sl] || d < bestByRune[sl] {
+				bestByRune[sl] = d
+				seenRune[sl] = true
+				slotRune[sl] = ref.r
 			}
-			fcs := byFont[ref.r]
+			fcs := byFont[sl]
 			gi := -1
 			for i := range fcs {
-				if fcs[i].font == ref.font {
+				if fcs[i].fontID == ref.fontID {
 					gi = i
 					break
 				}
 			}
 			if gi < 0 {
-				fcs = append(fcs, fontCands{font: ref.font})
+				if fcs == nil {
+					fcs = make([]fontCands, 0, 8)
+				}
+				fcs = append(fcs, fontCands{fontID: ref.fontID, font: ref.font})
 				gi = len(fcs) - 1
-				byFont[ref.r] = fcs
+				byFont[sl] = fcs
 			}
-			list := fcs[gi].list
-			pos := len(list)
-			for i := range list {
-				if d < list[i].d {
+			fc := &fcs[gi]
+			pos := int(fc.n)
+			for i := 0; i < int(fc.n); i++ {
+				if d < fc.list[i].d {
 					pos = i
 					break
 				}
 			}
 			if pos < 3 {
-				if len(list) < 3 {
-					list = append(list, candRef{})
+				if int(fc.n) < 3 {
+					fc.n++
 				}
-				copy(list[pos+1:], list[pos:])
-				list[pos] = candRef{d: d, idx: ii}
-				fcs[gi].list = list
+				for i := int(fc.n) - 1; i > pos; i-- {
+					fc.list[i] = fc.list[i-1]
+				}
+				fc.list[pos] = candRef{d: d, idx: ii}
 			}
 			if d < dist {
 				dist = d
 			}
 		}
-		return bestByRune, byFont, dist
+		return dist
 	}
-	best, byFont, d := match(useSize)
-	if len(best) == 0 && useSize {
-		best, byFont, d = match(false)
+	d := match(useSize)
+	if len(idxs) > 0 && !anySeen(seenRune) && useSize {
+		d = match(false)
 	}
-	if len(best) == 0 {
+	if !anySeen(seenRune) {
 		return 0, 0, 0, 0, Rect{}, nil, false
 	}
 	// Refine the closest rune candidates with quarter-pixel reference phases.
@@ -1138,12 +1216,19 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 	type rc struct {
 		r rune
 		d float64
+		slot int
 	}
-	rank := make([]rc, 0, len(best))
+	rank := make([]rc, 0, len(idxs)/8+8)
 	dmin := math.Inf(1)
-	for rr, dd := range best {
-		rank = append(rank, rc{rr, dd})
-		dmin = math.Min(dmin, dd)
+	for sl := range seenRune {
+		if !seenRune[sl] {
+			continue
+		}
+		rank = append(rank, rc{slotRune[sl], bestByRune[sl], sl})
+		dmin = math.Min(dmin, bestByRune[sl])
+	}
+	if len(rank) == 0 {
+		return 0, 0, 0, 0, Rect{}, nil, false
 	}
 	sort.Slice(rank, func(i, j int) bool {
 		if rank[i].d != rank[j].d {
@@ -1158,8 +1243,8 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 			break
 		}
 	}
-	phaseRefine := func(rr rune) {
-		fm := byFont[rr]
+	phaseRefine := func(sl int) {
+		fm := byFont[sl]
 		if len(fm) == 0 {
 			return
 		}
@@ -1169,15 +1254,16 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 		type fontGroup struct {
 			name string
 			d    float64
-			list []candRef
+			n    int
+			list [3]candRef
 		}
 		groups := make([]fontGroup, 0, len(fm))
-		for _, fc := range fm {
+		for i := range fm {
 			d := math.Inf(1)
-			for _, cr := range fc.list {
-				d = math.Min(d, cr.d)
+			for k := 0; k < int(fm[i].n); k++ {
+				d = math.Min(d, fm[i].list[k].d)
 			}
-			groups = append(groups, fontGroup{name: fc.font, d: d, list: fc.list})
+			groups = append(groups, fontGroup{name: fm[i].font, d: d, n: int(fm[i].n), list: fm[i].list})
 		}
 		sort.Slice(groups, func(i, j int) bool {
 			if groups[i].d != groups[j].d {
@@ -1188,31 +1274,38 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 		if len(groups) > 20 {
 			groups = groups[:20]
 		}
-		bestRefined := best[rr]
-		for _, grp := range groups {
-			for _, cr := range grp.list {
-				ref := refs[cr.idx]
-				for _, rf := range phaseVariants(ref) {
+		bestRefined := bestByRune[sl]
+		for gi := range groups {
+			for k := 0; k < groups[gi].n; k++ {
+				ref := &refs[groups[gi].list[k].idx]
+				pv := phaseVariants(ref)
+				for p := range pv {
+					rf := &pv[p]
 					if !rf.valid {
 						continue
 					}
-					dd := scale.shapeDistance(f, ref, rf)
+					dd := scale.shapeDistance(&f, ref, rf)
 					if dd < bestRefined {
 						bestRefined = dd
 					}
 				}
 			}
 		}
-		best[rr] = bestRefined
+		bestByRune[sl] = bestRefined
 	}
-	phaseRefine(rank[0].r)
+	phaseRefine(rank[0].slot)
 	for i := 1; i < nRefine; i++ {
-		phaseRefine(rank[i].r)
+		phaseRefine(rank[i].slot)
 	}
+	best := make(map[rune]float64, len(rank))
 	d = math.Inf(1)
-	for _, dd := range best {
-		if dd < d {
-			d = dd
+	for sl := range seenRune {
+		if !seenRune[sl] {
+			continue
+		}
+		best[slotRune[sl]] = bestByRune[sl]
+		if bestByRune[sl] < d {
+			d = bestByRune[sl]
 		}
 	}
 	r, conf, second, probs = probabilityFromDistances(best)
@@ -1220,8 +1313,18 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set u
 		return 0, 0, 0, 0, Rect{}, nil, false
 	}
 	classifyMemo.mu.Lock()
-	if classifyMemo.m == nil || len(classifyMemo.m) >= classifyMemoLimit {
+	if classifyMemo.m == nil {
 		classifyMemo.m = make(map[classifyKey]classifyVal, 256)
+	}
+	if _, exists := classifyMemo.m[memoKey]; !exists {
+		if len(classifyMemo.order) >= classifyMemoLimit {
+			drop := classifyMemoLimit / 4
+			for _, old := range classifyMemo.order[:drop] {
+				delete(classifyMemo.m, old)
+			}
+			classifyMemo.order = append(classifyMemo.order[:0], classifyMemo.order[drop:]...)
+		}
+		classifyMemo.order = append(classifyMemo.order, memoKey)
 	}
 	classifyMemo.m[memoKey] = classifyVal{r: r, second: second, conf: conf, dist: d, tight: tightBox, probs: cloneProbs(probs)}
 	classifyMemo.mu.Unlock()

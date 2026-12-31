@@ -6291,6 +6291,14 @@ func scaledDur(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * waitScale)
 }
 
+// scaledDeadline returns the deadline of a polling loop that waits for the
+// screen (or a file) to change: d on a real desktop, shortened with waitScale
+// in the tests like the sleeps inside the loop, so a wait that never sees its
+// condition runs its usual number of polls in a fraction of the wall time.
+func scaledDeadline(d time.Duration) time.Time {
+	return time.Now().Add(scaledDur(d))
+}
+
 // scaledWait returns an expectation window in real time.
 func scaledWait(ms int64) time.Duration {
 	if ms <= 0 {

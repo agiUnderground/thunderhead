@@ -124,7 +124,7 @@ func (r *Runner) closeWelcomeDialog(ctx context.Context, w x11Window) bool {
 	r.focusWindow(ctx, w)
 	r.lastActionAt = time.Now()
 	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := scaledDeadline(4 * time.Second)
 	for time.Now().Before(deadline) {
 		sleepCtx(ctx, 300*time.Millisecond)
 		after := r.observe(ctx, false)
@@ -189,7 +189,7 @@ func (r *Runner) imageEditorStep(ctx context.Context, res *Resolution, actOn str
 				if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
 					continue
 				}
-				deadline := time.Now().Add(45 * time.Second)
+				deadline := scaledDeadline(45 * time.Second)
 				for time.Now().Before(deadline) && ctx.Err() == nil {
 					sleepCtx(ctx, 500*time.Millisecond)
 					if cur := r.observe(ctx, false); cur != nil {
@@ -312,7 +312,7 @@ func (r *Runner) newImageIn(ctx context.Context, res *Resolution, win x11Window,
 	// few seconds. An editor that makes the image at once titles its window
 	// after an untitled image instead.
 	var dialog *x11Window
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := scaledDeadline(8 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 300*time.Millisecond)
 		obs := r.observe(ctx, false)
@@ -346,7 +346,7 @@ func (r *Runner) newImageIn(ctx context.Context, res *Resolution, win x11Window,
 	r.lastActionAt = time.Now()
 	_ = r.deps.Actuator.TapKey(ctx, "enter", nil) // OK: the dialog's default button
 	// The dialog goes down; the editor's window names the new image.
-	deadline = time.Now().Add(10 * time.Second)
+	deadline = scaledDeadline(10 * time.Second)
 	titled := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 300*time.Millisecond)

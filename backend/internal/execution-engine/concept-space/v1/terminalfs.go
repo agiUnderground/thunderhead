@@ -33,6 +33,8 @@ import (
 // such a step (false: the usual ways). What the step changed on disk is
 // remembered for undo, and the window list before and after it is recorded
 // so a window the step opened can be closed again.
+var reLsOption = regexp.MustCompile(`(?i)\bls\s+(-[a-z]+(?:\s+-[a-z]+)*)`)
+
 func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, error) {
 	if res == nil || r.deps.Actuator == nil {
 		return false, nil
@@ -1380,7 +1382,7 @@ func (r *Runner) terminalTypeText(ctx context.Context, text string) error {
 			return r.fail(ctx, fmt.Sprintf("could not run %q in the terminal: %v", text, err))
 		}
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 200*time.Millisecond)
 		cur := r.observe(ctx, false)
@@ -1509,7 +1511,7 @@ func requestWantsTable(req string) bool {
 // requestLsOption reads an ls option the request names itself ("list files
 // with ls -la", "ls -R", "list -a"): "" when it names none.
 func requestLsOption(req string) string {
-	if m := regexp.MustCompile(`(?i)\bls\s+(-[a-z]+(?:\s+-[a-z]+)*)`).FindStringSubmatch(req); m != nil {
+	if m := reLsOption.FindStringSubmatch(req); m != nil {
 		return strings.Join(strings.Fields(m[1]), " ")
 	}
 	for _, f := range strings.Fields(req) {
@@ -1808,7 +1810,7 @@ func (r *Runner) ensureFileManagerAt(ctx context.Context, path string) (*x11Wind
 		if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
 			return nil, "", fmt.Errorf("could not start the file manager: %v", err)
 		}
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := scaledDeadline(10 * time.Second)
 		for time.Now().Before(deadline) && fm == nil {
 			sleepCtx(ctx, 300*time.Millisecond)
 			fm = r.fileManagerWindow(ctx)
@@ -1833,7 +1835,7 @@ func (r *Runner) ensureFileManagerAt(ctx context.Context, path string) (*x11Wind
 	}
 	// What the file manager shows now: its title and its location bar are
 	// read (and polled a moment: a folder with many files takes a moment).
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := scaledDeadline(4 * time.Second)
 	var evidence string
 	for {
 		cur := r.fileManagerWindow(ctx)
@@ -2139,7 +2141,7 @@ func (r *Runner) fileManagerCreateFolder(ctx context.Context, path, name string)
 	_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
 	// It is there when it is on disk; a moment is given for the entry to
 	// land, with one more Enter if a name dialog is still waiting.
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := scaledDeadline(6 * time.Second)
 	retried := false
 	exists := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
@@ -2215,7 +2217,7 @@ func (r *Runner) fileManagerCreateFile(ctx context.Context, path, name string) e
 	if err := r.deps.Actuator.RunSync(ctx, "touch -- "+shellQuote(target)); err != nil {
 		return r.fail(ctx, fmt.Sprintf("could not make the file %s in %s: %v", name, dir, err))
 	}
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := scaledDeadline(4 * time.Second)
 	exists := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if st, err := os.Stat(target); err == nil && !st.IsDir() {
@@ -2348,7 +2350,7 @@ func (r *Runner) fileManagerRename(ctx context.Context, path, oldName, newName s
 	_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
 	// The rename is done when the old name is gone and the new one is there
 	// on disk.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := scaledDeadline(5 * time.Second)
 	done, retried := false, false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		_, oldErr := os.Lstat(oldPath)
@@ -2481,7 +2483,7 @@ func (r *Runner) fileManagerDelete(ctx context.Context, path, name string) error
 	}
 	// Gone from disk: a moment is given, and a confirmation still waiting
 	// is confirmed once more.
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := scaledDeadline(6 * time.Second)
 	gone, retried := false, false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if _, err := os.Lstat(target); err != nil {
@@ -2725,7 +2727,7 @@ func (r *Runner) fmWindowIDs(ctx context.Context) map[uint32]bool {
 // dialog a way opens (the rename dialog, a delete confirmation, a name
 // entry). It returns nil when none appeared in time.
 func (r *Runner) fmWaitNewDialog(ctx context.Context, before map[uint32]bool, timeout time.Duration) *x11Window {
-	deadline := time.Now().Add(timeout)
+	deadline := scaledDeadline(timeout)
 	for {
 		if obs := r.observe(ctx, false, time.Now()); obs != nil {
 			for _, w := range x11WindowsOf(obs) {
@@ -2896,7 +2898,7 @@ func (r *Runner) fmScrollFindIn(ctx context.Context, fm x11Window, dir, item str
 // fmWaitVisible waits until the entry's caption is read in the file manager
 // window (unselecting first; refreshing the view once when it is not read).
 func (r *Runner) fmWaitVisible(ctx context.Context, fm *x11Window, name string, timeout time.Duration) (bool, string) {
-	deadline := time.Now().Add(timeout)
+	deadline := scaledDeadline(timeout)
 	refreshed := false
 	last := ""
 	for time.Now().Before(deadline) && ctx.Err() == nil {
@@ -2927,7 +2929,7 @@ func (r *Runner) fmWaitVisible(ctx context.Context, fm *x11Window, name string, 
 // fmWaitGone waits until no caption in the file manager window reads as the
 // entry any more.
 func (r *Runner) fmWaitGone(ctx context.Context, fm *x11Window, name string, timeout time.Duration) (bool, string) {
-	deadline := time.Now().Add(timeout)
+	deadline := scaledDeadline(timeout)
 	refreshed := false
 	last := ""
 	for time.Now().Before(deadline) && ctx.Err() == nil {
@@ -3070,7 +3072,7 @@ func (r *Runner) mkdirOnHost(ctx context.Context, dir, name string) error {
 	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
 		return r.fail(ctx, fmt.Sprintf("could not make the folder %s in %s: %v", name, dir, err))
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if st, err := os.Stat(target); err == nil && st.IsDir() {
 			r.s.Memory().SetFact("last.created", "folder", name, 0.95, "action", 0)
@@ -3164,7 +3166,7 @@ func (r *Runner) interpreterStep(ctx context.Context, res *Resolution) (bool, er
 	}
 	// The ">>>" prompt is read off the terminal's last line; every few polls
 	// the line above is read too, for a shell error.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := scaledDeadline(10 * time.Second)
 	said := ""
 	for i := 0; time.Now().Before(deadline) && ctx.Err() == nil; i++ {
 		sleepCtx(ctx, 300*time.Millisecond)

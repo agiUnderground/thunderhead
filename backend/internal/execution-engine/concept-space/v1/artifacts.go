@@ -471,7 +471,7 @@ func (r *Runner) verifyDownloadedFile(ctx context.Context, path string) error {
 	if sig == "" {
 		r.event("act", "signature-file", "", "no signature next to the file: the page's signature link on its row is clicked")
 		if err := r.clickSiblingSignatureLink(ctx, path); err == nil {
-			deadline := time.Now().Add(25 * time.Second)
+			deadline := scaledDeadline(25 * time.Second)
 			for time.Now().Before(deadline) && sig == "" && ctx.Err() == nil {
 				sleepCtx(ctx, 400*time.Millisecond)
 				sig = findSignatureFor(path)
