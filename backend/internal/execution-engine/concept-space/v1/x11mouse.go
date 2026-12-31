@@ -146,6 +146,17 @@ func restartWindowManager(de string) {
 	_ = HostActuator{}.Run(context.Background(), cmd)
 }
 
+// hostPopupMenuOpen reports whether an override-redirect popup menu is mapped
+// in the X window tree right now (the desktop shell's launcher menu, a
+// context menu, an open submenu). Tests replace it with a stub.
+var hostPopupMenuOpen = func() bool {
+	snap, err := X11Snapshot(*config.Display)
+	if err != nil || snap == "" {
+		return false
+	}
+	return len(popupMenuRects(snap, 1<<16, 1<<16)) > 0
+}
+
 // parkCursor moves the pointer to a quiet spot of the desktop — bare, away
 // from panels, windows and icons — where its pixels disturb no reading. The
 // pointer goes to a thing only for the action on it, and back here after:
@@ -158,6 +169,14 @@ func (r *Runner) parkCursor(ctx context.Context) {
 	// tests has none (reading the X server then just fails to connect and
 	// holds the action for nothing).
 	if !r.hostActuator {
+		return
+	}
+	// A popup menu open in the X server must survive the pointer being
+	// parked away: a shell's launcher menu (or a submenu opened by hover)
+	// closes when the pointer leaves it. While one is open the pointer stays
+	// where it is — the menu is what the screen is about.
+	if hostPopupMenuOpen() {
+		r.event("act", "desktop.cursor", "x11.windows", "a popup menu is open: the pointer stays where it is (parking it away would close the menu)")
 		return
 	}
 	// Near the thing that was acted on, when there is a quiet spot close to
