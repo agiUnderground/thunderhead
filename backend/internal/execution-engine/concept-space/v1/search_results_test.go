@@ -334,3 +334,24 @@ func TestCompoundFollowupKeepsItsOwnSubject(t *testing.T) {
 		t.Fatalf("follow-up = %q (ok=%v), want go to VLC's official website", eff, ok)
 	}
 }
+
+// A bubble (Chromium's "Restore pages?") covering the right end of the
+// address bar's edge leaves the field's bottom edge shorter than its top:
+// the two edges are still one field.
+func TestBrowserAddressFieldWithACoveredEdge(t *testing.T) {
+	img := newSynthScreen(1920, 1080).img
+	fill(img, Rect{0, 27, 1920, 1080}, color.RGBA{255, 255, 255, 255})
+	fill(img, Rect{0, 27, 1920, 61}, color.RGBA{211, 227, 253, 255})
+	fill(img, Rect{135, 73, 1821, 107}, color.RGBA{237, 242, 250, 255})
+	fill(img, Rect{1600, 100, 1915, 240}, color.RGBA{255, 255, 255, 255}) // the bubble
+	s := newTestSpace(t)
+	obs := s.NewObservation(img, "", image.Point{}, false, 0)
+	px := &Pixels{obs: obs, prober: "debug"}
+	got := browserAddressField(px, Rect{0, 27, 1920, 1080}, 61)
+	if got.Empty() {
+		t.Fatal("the address field was not found with a bubble over one end of its edge")
+	}
+	if abs64(got.X0-135) > 16 || abs64(got.X1-1821) > 16 || abs64(got.Y0-73) > 6 || abs64(got.Y1-107) > 8 {
+		t.Fatalf("field = %v, want about {135 73 1821 107}", got)
+	}
+}

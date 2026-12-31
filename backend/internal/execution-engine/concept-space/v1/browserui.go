@@ -602,7 +602,15 @@ func browserAddressField(px *Pixels, wr Rect, top int) Rect {
 		placed := false
 		for i := range groups {
 			g := &groups[i]
-			if abs64(r.x0-g.x0) <= tol && abs64(r.x1-g.x1) <= tol {
+			// The top and bottom edges of one field span the same columns;
+			// when a bubble or a popup covers an end of one edge, the rows
+			// still start at the same place and overlap most of the shorter
+			// one.
+			sameStart := abs64(r.x0-g.x0) <= tol
+			sameEnd := abs64(r.x1-g.x1) <= tol
+			overlap := min(g.x1, r.x1) - max(g.x0, r.x0)
+			wider := max(g.x1-g.x0, r.x1-r.x0)
+			if sameStart && (sameEnd || overlap > 0 && wider > 0 && overlap*10 >= wider*7) {
 				g.x0, g.x1 = min(g.x0, r.x0), max(g.x1, r.x1)
 				g.y0, g.y1 = min(g.y0, r.y), max(g.y1, r.y)
 				placed = true
