@@ -1,0 +1,523 @@
+{
+  "scenarios": [
+    {
+      "id": "r3am-window-management-sequence",
+      "title": "window management depth on one desktop (no cleanup, ends empty): three windows, maximize/unmaximize/restore, questions, tile/half left and right, corner, resize wider, drag, minimize/restore, show desktop, close the window on the right, close all except the terminal, close everything",
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "open a file manager",
+        "maximize the terminal window",
+        "unmaximize the terminal window",
+        "maximize the terminal window",
+        "restore the terminal window",
+        "how many windows are open?",
+        "is the terminal maximized?",
+        "which window is active?",
+        "what windows are open?",
+        "tile the terminal window to the left half",
+        "tile it to the right",
+        "make the terminal window take the left half of the screen",
+        "make it take the right half",
+        "move the calculator to the top right corner",
+        "resize the calculator window to be wider",
+        "drag the terminal window to the right side",
+        "minimize the calculator",
+        "restore the calculator",
+        "show the desktop",
+        "close the window on the right",
+        "close all windows except the terminal",
+        "close everything"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "already maximized"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "no longer maximized"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "827x517"
+        },
+        {
+          "after": 7,
+          "kind": "detail_contains",
+          "text": "no longer maximized"
+        },
+        {
+          "after": 8,
+          "kind": "detail_contains",
+          "text": "3 window(s) are open"
+        },
+        {
+          "after": 9,
+          "kind": "detail_contains",
+          "text": "not maximized",
+          "not_text": "is running"
+        },
+        {
+          "after": 10,
+          "kind": "detail_contains",
+          "text": "active window is"
+        },
+        {
+          "after": 11,
+          "kind": "detail_contains",
+          "text": "3 window(s) are open"
+        },
+        {
+          "after": 12,
+          "kind": "detail_contains",
+          "text": "terminal in the left half"
+        },
+        {
+          "after": 13,
+          "kind": "detail_contains",
+          "text": "terminal in the right half"
+        },
+        {
+          "after": 14,
+          "kind": "detail_contains",
+          "text": "terminal in the left half"
+        },
+        {
+          "after": 15,
+          "kind": "detail_contains",
+          "text": "terminal in the right half"
+        },
+        {
+          "after": 16,
+          "kind": "detail_contains",
+          "text": "calculator confirmed"
+        },
+        {
+          "after": 17,
+          "kind": "detail_contains",
+          "text": "resize"
+        },
+        {
+          "after": 18,
+          "kind": "detail_contains",
+          "text": "drag"
+        },
+        {
+          "after": 19,
+          "kind": "detail_contains",
+          "text": "minimized 1 window"
+        },
+        {
+          "after": 20,
+          "kind": "detail_contains",
+          "text": "restored from minimized"
+        },
+        {
+          "after": 21,
+          "kind": "detail_contains",
+          "text": "minimized through the window manager"
+        },
+        {
+          "after": 22,
+          "kind": "detail_contains",
+          "text": "closed 1 window"
+        },
+        {
+          "after": 23,
+          "kind": "detail_contains",
+          "text": "closed through the window manager"
+        },
+        {
+          "after": 24,
+          "kind": "detail_contains",
+          "text": "close everything"
+        },
+        {
+          "kind": "window_gone",
+          "contains": "Terminal"
+        },
+        {
+          "kind": "window_gone",
+          "contains": "Thunar"
+        },
+        {
+          "kind": "window_gone",
+          "contains": "galculator"
+        }
+      ]
+    },
+    {
+      "id": "r3am-window-ops-endstate",
+      "title": "maximize, unmaximize and restore leave the terminal at its saved 827x517 frame; the calculator and the file manager untouched",
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "open a file manager",
+        "maximize the terminal window",
+        "unmaximize the terminal window",
+        "maximize the terminal window",
+        "restore the terminal window"
+      ],
+      "checks": [
+        {
+          "kind": "window_geom",
+          "class": "xfce4-terminal",
+          "x": 0,
+          "y": 27,
+          "width": 827,
+          "height": 517,
+          "tol": 60,
+          "not_maximized": true
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "kind": "window_geom",
+          "class": "Galculator",
+          "x": 789,
+          "y": 365,
+          "width": 341,
+          "height": 377,
+          "tol": 60
+        },
+        {
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "r3am-tile-half-endstate",
+      "title": "tile the terminal to the left half, tile it to the right, make it take the left half of the screen, make it take the right half: it ends on the right half of the work area, not maximized, one terminal",
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "open a file manager",
+        "tile the terminal window to the left half",
+        "tile it to the right",
+        "make the terminal window take the left half of the screen",
+        "make it take the right half"
+      ],
+      "checks": [
+        {
+          "kind": "window_half",
+          "class": "xfce4-terminal",
+          "side": "right"
+        },
+        {
+          "kind": "window_geom",
+          "class": "xfce4-terminal",
+          "x": 960,
+          "y": 27,
+          "width": 957,
+          "height": 1049,
+          "tol": 40,
+          "not_maximized": true
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "kind": "window_count",
+          "class": "Galculator",
+          "count": 1
+        },
+        {
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "r3am-corner-resize-drag-endstate",
+      "title": "calculator moved to the top right corner, resized wider and still whole on screen; the terminal dragged to the right side",
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "move the calculator to the top right corner",
+        "resize the calculator window to be wider",
+        "drag the terminal window to the right side"
+      ],
+      "checks": [
+        {
+          "kind": "window_corner",
+          "class": "Galculator",
+          "corner": "top-right"
+        },
+        {
+          "kind": "window_geom",
+          "class": "Galculator",
+          "width": 481,
+          "height": 377,
+          "tol": 60
+        },
+        {
+          "kind": "window_geom",
+          "class": "Galculator",
+          "x": 1429,
+          "tol": 40
+        },
+        {
+          "kind": "window_side",
+          "class": "xfce4-terminal",
+          "side": "right"
+        }
+      ]
+    },
+    {
+      "id": "r3am-minimize-restore-steps",
+      "title": "minimize the calculator, restore it, then minimize it again through show the desktop: the window is hidden and shown again, never reopened",
+      "steps": [
+        "open a terminal",
+        "restore the terminal window",
+        "open a calculator",
+        "minimize the calculator",
+        "restore the calculator",
+        "minimize the calculator"
+      ],
+      "checks": [
+        {
+          "kind": "window_count",
+          "class": "Galculator",
+          "count": 0
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "minimized 1 window"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "restored from minimized"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "minimized 1 window"
+        }
+      ]
+    },
+    {
+      "id": "r3am-show-desktop-and-questions",
+      "title": "show the desktop hides every window; the questions then answer honestly: how many/windows open (all minimized), no active window, terminal not maximized and minimized",
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "open a file manager",
+        "show the desktop",
+        "how many windows are open?",
+        "what windows are open?",
+        "which window is active?",
+        "is the terminal maximized?",
+        "is the terminal minimized?",
+        "restore the terminal window",
+        "which window is active?"
+      ],
+      "checks": [
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "3 window(s) are open, all minimized"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "all minimized"
+        },
+        {
+          "after": 7,
+          "kind": "detail_contains",
+          "text": "No window is active"
+        },
+        {
+          "after": 8,
+          "kind": "detail_contains",
+          "text": "maximized",
+          "not_text": "is running"
+        },
+        {
+          "after": 9,
+          "kind": "detail_contains",
+          "text": "Yes",
+          "not_text": "running"
+        },
+        {
+          "after": 11,
+          "kind": "detail_contains",
+          "text": "active window is"
+        },
+        {
+          "after": 8,
+          "kind": "detail_contains",
+          "text": "minimized"
+        }
+      ]
+    },
+    {
+      "id": "r3am-close-right-minimized",
+      "title": "close the window on the right after show the desktop: the calculator on the right half is closed through the window manager, the terminal stays",
+      "steps": [
+        "open a terminal",
+        "restore the terminal window",
+        "open a calculator",
+        "make the calculator take the right half of the screen",
+        "show the desktop",
+        "close the window on the right"
+      ],
+      "checks": [
+        {
+          "kind": "window_gone",
+          "contains": "galculator"
+        },
+        {
+          "kind": "window_desktop",
+          "contains": "Terminal",
+          "desktop": 0
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "closed 1 window"
+        }
+      ]
+    },
+    {
+      "id": "r3am-close-except-and-everything",
+      "title": "close all windows except the terminal keeps the terminal and closes the calculator and the file manager; close everything closes the terminal too",
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "open a file manager",
+        "close all windows except the terminal"
+      ],
+      "checks": [
+        {
+          "kind": "window_desktop",
+          "contains": "Terminal",
+          "desktop": 0
+        },
+        {
+          "kind": "window_gone",
+          "contains": "galculator"
+        },
+        {
+          "kind": "window_gone",
+          "contains": "Thunar"
+        }
+      ]
+    },
+    {
+      "id": "r3am-close-everything",
+      "title": "close everything closes every open window",
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "open a file manager",
+        "close everything"
+      ],
+      "checks": [
+        {
+          "kind": "window_gone",
+          "contains": "Terminal"
+        },
+        {
+          "kind": "window_gone",
+          "contains": "galculator"
+        },
+        {
+          "kind": "window_gone",
+          "contains": "Thunar"
+        }
+      ]
+    },
+    {
+      "id": "r3am-workspaces",
+      "title": "move the file manager to workspace 2, switch to workspace 2, is it on this workspace (Yes), switch to workspace 1 (No), move it back to workspace 1 (Yes)",
+      "steps": [
+        "open a file manager",
+        "move the file manager to workspace 2",
+        "switch to workspace 2",
+        "is the file manager on this workspace?",
+        "switch to workspace 1",
+        "is the file manager on this workspace?",
+        "move it back to workspace 1",
+        "is the file manager on this workspace?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "moved the window"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "Yes",
+          "not_text": "not running"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "workspace 2"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "No.",
+          "not_text": "not running"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "workspace 2"
+        },
+        {
+          "after": 7,
+          "kind": "detail_contains",
+          "text": "moved the window"
+        },
+        {
+          "after": 8,
+          "kind": "detail_contains",
+          "text": "Yes"
+        },
+        {
+          "after": 8,
+          "kind": "detail_contains",
+          "text": "workspace 1"
+        },
+        {
+          "kind": "desktop",
+          "desktop": 0
+        },
+        {
+          "kind": "window_desktop",
+          "contains": "Thunar",
+          "desktop": 0
+        }
+      ]
+    }
+  ]
+}

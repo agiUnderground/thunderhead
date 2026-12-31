@@ -340,7 +340,15 @@ func placeTarget(res *Resolution, plan Plan, cur, work Rect) (Rect, error) {
 				H = work.H()
 			}
 		}
-		return Rect{X0: cur.X0, Y0: cur.Y0, X1: cur.X0 + W, Y1: cur.Y0 + H}, nil
+		out := Rect{X0: cur.X0, Y0: cur.Y0, X1: cur.X0 + W, Y1: cur.Y0 + H}
+		if !explicitlyOffscreen(res) {
+			// Growing a window at the right (or bottom) edge of the work
+			// area shifts it in so the new frame stays whole on screen: a
+			// calculator at the top right corner made wider must not run off
+			// the screen.
+			out = clampInto(out, work, false)
+		}
+		return out, nil
 	}
 	// A half of the work area: tiling one window to a side.
 	if res.ActionID == "act.tile" {
@@ -1092,7 +1100,11 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 		r.ep.Expectations = append(r.ep.Expectations, e)
 		r.event("met", CWindow, "x11.windows", e.ConceptName, 0, 0, 0)
 	}
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: side by side — %s", epRequest(r), strings.Join(parts, "; ")))
+	prefix := ""
+	if len(done) > 1 {
+		prefix = "side by side — "
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s%s", epRequest(r), prefix, strings.Join(parts, "; ")))
 }
 
 // coverSourceWindow picks the window that is put over the covered one: the

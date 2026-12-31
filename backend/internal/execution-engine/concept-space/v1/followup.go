@@ -72,7 +72,7 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		}
 	}
 	own := ResolveLocal(g, request)
-	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
+	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" && !followupOverridesOwn(g, request, own) {
 		return request, false // it names its own subject
 	}
 	// A click that names what to click on ("click on About", "press Submit"):
@@ -111,6 +111,60 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	return effective, true
+}
+
+// followupOverridesOwn reports whether a request that names a thing of its
+// own is still about the previous request's subject: a pronoun ("tile it to
+// the right", "make it take the right half", "move it back to workspace 1")
+// names the subject, so another concept the words happen to resolve to — the
+// generic window, the workspace destination, or a homonym the request never
+// writes ("make" resolving to Linux, "snap" to the snap tool) — is not a
+// subject of its own. A request that writes its own thing instead
+// ("maximize firefox", "add 6 to it") is left alone.
+func followupOverridesOwn(g *Graph, request string, own *Resolution) bool {
+	if own == nil || !pronounRe.MatchString(request) {
+		return false
+	}
+	if !requestNamesOwnSubject(g, request, own) {
+		return true
+	}
+	switch own.ActionID {
+	case "act.tile", "act.maximize", "act.restore", "act.minimize", "act.move", "act.drag", "act.center",
+		"act.resize", "act.cover", "act.switch-workspace", "act.move-to-workspace":
+		// A placement or state change: the pronoun is the window/thing that
+		// is placed ("snap it to the left" → the terminal, not the snap tool).
+		return true
+	}
+	return false
+}
+
+// requestNamesOwnSubject reports whether the thing a resolution names is
+// written in the request itself (its name or an alias), rather than a
+// generic window/workspace the words name only as a destination.
+func requestNamesOwnSubject(g *Graph, request string, own *Resolution) bool {
+	if own == nil {
+		return false
+	}
+	switch own.ConceptID {
+	case "display", "desktop", "workspace", CWindow, "background":
+		return false
+	}
+	low := strings.ToLower(request)
+	has := func(s string) bool {
+		s = strings.ToLower(strings.TrimSpace(s))
+		return s != "" && strings.Contains(low, s)
+	}
+	if has(own.ConceptName) {
+		return true
+	}
+	if c, ok := g.Get(own.ConceptID); ok {
+		for _, a := range append([]string{c.Name}, c.Aliases...) {
+			if has(a) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // clickNamesOwnText reports whether a click request names the words to click
@@ -214,7 +268,7 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 		return request, false
 	}
 	own := ResolveLocal(g, request)
-	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
+	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" && !followupOverridesOwn(g, request, own) {
 		return request, false // it names its own subject
 	}
 	// A click that names what to click on ("click on About", "press Submit"):
