@@ -511,6 +511,7 @@ func mustEdge(t *testing.T, s *Space, from, rel, to string) *Edge {
 }
 
 func TestRunnerMenuNeverAppears(t *testing.T) {
+	setWaitScale(t, 0.1) // the menu never appears: only the missed windows are waited out
 	s := newTestSpace(t)
 	before := newSynthScreen(1920, 1080).withPanel().withApplicationsButton().img
 	act := &fakeActuator{}

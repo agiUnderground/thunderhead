@@ -178,6 +178,7 @@ type Observation struct {
 	ColorShift     float64      // how much the color distribution of the sparse samples moved since the previous frame
 	Colors         []ColorShare // the dominant colors among the samples
 	Windows        string       // X11 window list JSON (diagnostics only, never evidence)
+	HostX11        bool         // the window list is the real X display's (a synthetic list is complete as given)
 	CaptureLatency time.Duration
 	Hint           Rect         // area an expectation is looked for in (zero = whole screen)
 	StaticOnly     bool         // run only static probers (diff probers would mistake a change for the concept)

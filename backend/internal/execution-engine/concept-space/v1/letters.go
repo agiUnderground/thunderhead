@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -2292,8 +2293,89 @@ func lookalikeDigit(r rune) rune {
 }
 
 // readLine reads a text line: metrics, segmentation into letters (the
-// cut that reads best), glyph posteriors and word decoding.
+// cut that reads best), glyph posteriors and word decoding. The reading is a
+// pure function of the pixels it looks at, the line box, the digit settings
+// and the vocabulary, so it is memoized: the engine reads the same lines on
+// every observation of an unchanged screen (a dialog's words while verifying
+// the close), and the second read is answered from the memo.
 func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
+	if k, ok := readLineKeyFor(px, line, vocab); ok {
+		readLineMemo.Lock()
+		rd, hit := readLineMemo.m[k]
+		readLineMemo.Unlock()
+		if hit {
+			return rd
+		}
+		rd = readLineUncached(px, line, vocab)
+		readLineMemo.Lock()
+		if readLineMemo.m == nil || len(readLineMemo.m) >= 4096 {
+			readLineMemo.m = map[readLineKey]reading{}
+		}
+		readLineMemo.m[k] = rd
+		readLineMemo.Unlock()
+		return rd
+	}
+	return readLineUncached(px, line, vocab)
+}
+
+// readLineKey identifies one readLine call by what it reads: the line box,
+// the reader's digit settings, the vocabulary map and a hash of every pixel
+// in the box the reader looks at (with any window-cover overlay applied).
+type readLineKey struct {
+	rect               Rect
+	digits, digitsOnly bool
+	vocab              uintptr
+	pixels             uint64
+}
+
+var readLineMemo struct {
+	sync.Mutex
+	m map[readLineKey]reading
+}
+
+func readLineKeyFor(px *Pixels, line Rect, vocab map[string]bool) (readLineKey, bool) {
+	w, h := px.obs.W, px.obs.H
+	if w <= 0 || h <= 0 {
+		return readLineKey{}, false
+	}
+	cl := line.Clamp(w, h)
+	k := readLineKey{rect: cl, digits: px.digits, digitsOnly: px.digitsOnly, vocab: reflect.ValueOf(vocab).Pointer()}
+	const off = uint64(1469598103934665603)
+	const prime = uint64(1099511628211)
+	hsh := off
+	mix := func(v uint8) { hsh = (hsh ^ uint64(v)) * prime }
+	for _, hr := range px.hide {
+		hsh = (hsh ^ uint64(hr.X0)) * prime
+		hsh = (hsh ^ uint64(hr.Y0)) * prime
+		hsh = (hsh ^ uint64(hr.X1)) * prime
+		hsh = (hsh ^ uint64(hr.Y1)) * prime
+	}
+	mix(px.hideRGB.R)
+	mix(px.hideRGB.G)
+	mix(px.hideRGB.B)
+	grown := Rect{X0: cl.X0 - lineInkPadX, Y0: cl.Y0 - lineInkPadY, X1: cl.X1 + lineInkPadX, Y1: cl.Y1 + lineInkPadY}.Clamp(w, h)
+	for y := grown.Y0; y < grown.Y1; y++ {
+		row := y * w
+		for x := grown.X0; x < grown.X1; x++ {
+			c := px.obs.Pix[row+x]
+			if len(px.hide) > 0 {
+				for _, hr := range px.hide {
+					if x >= hr.X0 && x < hr.X1 && y >= hr.Y0 && y < hr.Y1 {
+						c = px.hideRGB
+						break
+					}
+				}
+			}
+			mix(c.R)
+			mix(c.G)
+			mix(c.B)
+		}
+	}
+	k.pixels = hsh
+	return k, true
+}
+
+func readLineUncached(px *Pixels, line Rect, vocab map[string]bool) reading {
 	line = line.Clamp(px.obs.W, px.obs.H)
 	bg := lineBackground(px, line)
 	// The line's tone map is read once (the box grown by the most the
