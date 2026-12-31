@@ -1065,6 +1065,12 @@ func pageAreas(obs *Observation, g *Graph) []Rect {
 	if obs == nil {
 		return nil
 	}
+	// A crash page is read from its labels (the letter reader names the
+	// crash page and its Restore button), so on such an observation the page
+	// is not skipped.
+	if obs.forceLetterPage {
+		return nil
+	}
 	var out []Rect
 	for _, e := range obs.Evidence("web.page") {
 		if !e.Rect.Empty() {
