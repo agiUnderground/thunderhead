@@ -720,7 +720,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// in the page's context: what it asks for is an element of that page — a
 	// link, a button, a field, a text block — not the word's concept
 	// elsewhere in the world.
-	if rc.Site != "" {
+	// The page is the context even when its site is not known (a long
+	// address whose host the letter reader cannot read from the address
+	// bar): a browser page on screen is enough, or "click on the button
+	// amd64" fell back to the desktop's button and clicked the first button
+	// of any kind on the screen.
+	if rc.Site != "" || browserContextOnScreen(g, rc) {
 		if res := pageElementResolution(g, text, rc.Site, tokens); res != nil {
 			return res
 		}
@@ -3066,7 +3071,7 @@ func siteDomainIn(text string) (domain, url string, ok bool) {
 // content ("download latest stable kernel" while kernel.org is open) is
 // about a link on that page, not about the word elsewhere in the world.
 func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolution {
-	if site == "" || len(tokens) == 0 {
+	if len(tokens) == 0 {
 		return nil
 	}
 	actionID := ""
@@ -3084,19 +3089,47 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 		return nil
 	}
 	host := site
+	// Without a known site the page itself is the context (a browser page is
+	// on screen): the request must name a kind of page element by its own
+	// words, and must not be about another program's interface ("click the
+	// button in the terminal" is the terminal's button).
+	if site == "" {
+		vocab := vocabulary(g)
+		for _, p := range programsInText(g, tokens, vocab) {
+			if !g.IsA(p.id, "desktop.web-browser") && !notAProgramWord(tokens, p) {
+				return nil
+			}
+		}
+		kind := false
+		for _, w := range []string{"button", "buttons", "btn", "link", "links", "hyperlink", "field", "input", "textbox",
+			"text-field", "entry", "search-box", "text", "paragraph", "heading", "block", "image", "picture", "logo", "thumbnail"} {
+			if containsAnyToken(tokens, w) {
+				kind = true
+				break
+			}
+		}
+		if !kind {
+			return nil
+		}
+	}
 	if i := strings.IndexAny(host, "/?#"); i >= 0 {
 		host = host[:i]
 	}
-	labels := strings.Split(strings.Trim(strings.ToLower(host), "."), ".")
-	if len(labels) < 2 {
-		return nil
+	name := ""
+	if host != "" {
+		labels := strings.Split(strings.Trim(strings.ToLower(host), "."), ".")
+		if len(labels) < 2 {
+			return nil
+		}
+		name = labels[0]
 	}
-	name := labels[0]
 	named := false
-	for _, tok := range tokens {
-		if sameSiteName(tok, name) {
-			named = true
-			break
+	if name != "" {
+		for _, tok := range tokens {
+			if sameSiteName(tok, name) {
+				named = true
+				break
+			}
 		}
 	}
 	// The kind of element the request names.
@@ -3174,14 +3207,27 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 		if strings.Contains(elemID, "text-block") && tok == "text" {
 			continue
 		}
+		if site == "" && (chromeWord(tok) || pageWord(tok) || len(tok) < 2) {
+			// A word of the browser's own interface is not the label of a
+			// page element ("click the browser's menu button" is chrome), nor
+			// is the possessive's "s".
+			continue
+		}
 		selectors = append(selectors, tok)
+	}
+	if site == "" && len(selectors) == 0 {
+		return nil
+	}
+	where := "the page shown in the browser"
+	if site != "" {
+		where = "the " + site + " page shown in the browser"
 	}
 	res := &Resolution{ConceptID: c.ID, ConceptName: c.Name, ActionID: a.ID, ActionName: a.Name, Confidence: 0.85,
 		Tokens: tokens, ActOn: c.ID,
 		Params: map[string]any{"site": site, "select": strings.Join(selectors, " "), "query": strings.Join(selectors, " ")},
-		Reason: fmt.Sprintf("on the %s page shown in the browser: the %s is an element of that page", site, c.Name)}
+		Reason: fmt.Sprintf("on %s: the %s is an element of that page", where, c.Name)}
 	if elemID == "web.page.link" {
-		res.Reason = fmt.Sprintf("on the %s page shown in the browser: the request names the site's own content, so it is a link on that page", site)
+		res.Reason = fmt.Sprintf("on %s: the request names the site's own content, so it is a link on that page", where)
 	}
 	return res
 }

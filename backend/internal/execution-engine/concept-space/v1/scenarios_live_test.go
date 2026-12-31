@@ -66,6 +66,10 @@ type scenario struct {
 	Setup  []string        `json:"setup,omitempty"`
 	Steps  []string        `json:"steps"`
 	Checks []scenarioCheck `json:"checks,omitempty"`
+	// BrokenSteps lists the 1-based steps that are expected to end broken
+	// (a request for something that is not there: the honest answer is a
+	// failure that says what was missing, not a click on something else).
+	BrokenSteps []int `json:"broken_steps,omitempty"`
 	// fromSeq marks a scenario read from scenarios-sequence.json: the group
 	// meant to run back to back without cleaning the desktop.
 	fromSeq bool
@@ -282,7 +286,15 @@ func TestLiveScenarios(t *testing.T) {
 			r := runStep(session, step)
 			r.Shot = saveShot(fmt.Sprintf("%s_%d.png", sc.ID, i+1))
 			if r.Status != "completed" {
-				okSteps = false
+				expected := false
+				for _, n := range sc.BrokenSteps {
+					if n == i+1 && r.Status == "broken" {
+						expected = true
+					}
+				}
+				if !expected {
+					okSteps = false
+				}
 			}
 			sr.Steps = append(sr.Steps, r)
 			t.Logf("[%s] step %d %q -> %s (%.1fs) %s", sc.ID, i+1, step, r.Status, r.Seconds, r.Detail)

@@ -67,6 +67,7 @@ func (p lookProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 	}
 	vocab := s.words()
 	out := make([]*Evidence, 0, len(boxes))
+	labelReads := 0
 	for _, b := range boxes {
 		fill := boxFillRGB(px, b.Rect)
 		details := map[string]any{"look": "colour", "color": b.Color, "colorWord": b.ColorWord, "shape": b.Shape,
@@ -75,7 +76,11 @@ func (p lookProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 		// The label written on the box names it ("the orange button amd64"):
 		// read against the box's own fill colour, so the box the request
 		// names is the one picked. An X or a round blob carries no label.
-		if b.Shape != "x" && b.Rect.W() >= 20 && b.Rect.H() >= 12 && fill != (rgb{}) {
+		// The letter reader is costly, so only boxes of a button's size are
+		// read (a band of the colour is not a button whatever is written on
+		// it), and at most a dozen of them per look.
+		if b.Shape != "x" && b.Rect.W() >= 20 && b.Rect.W() <= 320 && b.Rect.H() >= 12 && b.Rect.H() <= 90 && fill != (rgb{}) && labelReads < 12 {
+			labelReads++
 			if label := readButtonLabel(px, b.Rect, fill, vocab); label != "" {
 				details["text"] = label
 				details["word"] = label
@@ -315,12 +320,27 @@ func colourBlobs(ctx context.Context, px *Pixels, area Rect, hint VisualColorHin
 	type pass struct {
 		step  int
 		widen float64
+		fams  []string
+		phase int // 0: the family itself, 1: its flavours, 2: the hue widened
 	}
 	// ~100 probes at 96 px spacing over a page-sized area; each pass is
-	// re-randomised (a new phase) and denser; the last two widen the hue.
-	passes := []pass{
-		{96, 0}, {72, 0}, {48, 0}, {32, 0}, {20, 0}, {14, 0}, {14, 12}, {10, 24},
+	// re-randomised (a new phase) and denser. The family itself is looked
+	// for first at every density; the neighbouring flavours of it (an orange
+	// look takes yellow and gold, and as a last resort red) and then the hue
+	// widened along the spectrum are tried only when the family itself found
+	// nothing — on a page with gold buttons under a dark red navigation bar,
+	// "the orange button" is a gold one, never a piece of the bar.
+	own := []string{hint.Family}
+	var passes []pass
+	for _, st := range []int{96, 72, 48, 32, 20, 14} {
+		passes = append(passes, pass{step: st, fams: own})
 	}
+	if len(fams) > 1 {
+		for _, st := range []int{96, 48, 20, 14} {
+			passes = append(passes, pass{step: st, fams: fams, phase: 1})
+		}
+	}
+	passes = append(passes, pass{step: 14, widen: 12, fams: fams, phase: 2}, pass{step: 10, widen: 24, fams: fams, phase: 2})
 	var boxes []lookBox
 	var covered []Rect // every blob grown (kept or not), so later probes skip it
 	added := 0
@@ -328,8 +348,9 @@ func colourBlobs(ctx context.Context, px *Pixels, area Rect, hint VisualColorHin
 		if ctx.Err() != nil {
 			return boxes
 		}
-		// The family itself found them: the hue is not widened.
-		if ps.widen > 0 && len(boxes) > 0 {
+		// The family (or an earlier phase) found them: the next phase is
+		// not tried.
+		if ps.phase > 0 && len(boxes) > 0 {
 			break
 		}
 		ox, oy := area.X0, area.Y0
@@ -337,7 +358,7 @@ func colourBlobs(ctx context.Context, px *Pixels, area Rect, hint VisualColorHin
 			ox += rng.Intn(ps.step)
 			oy += rng.Intn(ps.step)
 		}
-		same := func(c rgb) bool { return colourMatchesAny(c, fams, ps.widen) }
+		same := func(c rgb) bool { return colourMatchesAny(c, ps.fams, ps.widen) }
 		added = 0
 		for y := oy; y < area.Y1; y += ps.step {
 			for x := ox; x < area.X1; x += ps.step {

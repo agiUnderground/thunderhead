@@ -1,0 +1,121 @@
+{
+  "scenarios": [
+    {
+      "id": "web3-click-button-amd64-named",
+      "title": "open freebsd.org (maximized, 1920 px) and click on the button amd64: the request's words pick the amd64 button of the gold row by its label (never the first button of any kind), and the amd64 download page loads",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 3; cd /root/.config/chromium/Default/ 2>/dev/null && rm -rf History History-wal Sessions Sessions_Encrypted Shortcuts Shortcuts-journal \"Top Sites\" \"Top Sites\"-journal; true"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "click on the button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "amd64",
+          "not_text": "no button matching"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "amd64"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Chromium"
+        }
+      ]
+    },
+    {
+      "id": "web3-press-orange-button-amd64",
+      "title": "on freebsd.org (maximized) press on the orange button amd64: the colour staircase finds the gold boxes on the page content (its own family before the red navigation bar), reads each label against its fill, and the amd64 page loads",
+      "setup": [],
+      "steps": [
+        "go to freebsd.org",
+        "press on the orange button amd64"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "amd64",
+          "not_text": "no button matching"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "amd64"
+        }
+      ]
+    },
+    {
+      "id": "web3-no-such-button-is-honest",
+      "title": "on freebsd.org click on the button zzqqxx: no page button is named so, and the engine says so instead of clicking another button — the page does not change",
+      "setup": [],
+      "steps": [
+        "go to freebsd.org",
+        "click on the button zzqqxx"
+      ],
+      "broken_steps": [2],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "no button matching \"zzqqxx\""
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "The FreeBSD Project"
+        }
+      ]
+    },
+    {
+      "id": "web3-show-freebsd-text",
+      "title": "show me where you see freeBSD text on the screen (freebsd.org maximized): the word is found on the page and boxed",
+      "setup": [],
+      "steps": [
+        "show me where you see freeBSD text on the screen"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "I see it here",
+          "not_text": "cannot see"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "freebsd"
+        }
+      ]
+    },
+    {
+      "id": "web3-close-previous-three-tabs",
+      "title": "open two more tabs, then close previous three tabs: the tab strip count drops by three and the active tab stays",
+      "setup": [],
+      "steps": [
+        "open a new tab and go to example.com",
+        "open a new tab and go to example.org",
+        "close previous three tabs"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "tab",
+          "not_text": "timeout"
+        },
+        {
+          "after": 3,
+          "kind": "active_window",
+          "class": "Chromium"
+        }
+      ]
+    }
+  ]
+}
