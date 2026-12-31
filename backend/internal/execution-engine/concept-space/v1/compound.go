@@ -323,6 +323,62 @@ func pronounTarget(clause string, last *Resolution, made *createdThing) string {
 	return ""
 }
 
+// rePluralPronoun matches the plural pronouns a clause can point at something
+// named earlier or in the clause itself.
+var rePluralPronoun = regexp.MustCompile(`\b(?:them|those|these)\b`)
+
+// clauseOwnsPronounObject reports whether a clause with a plural pronoun
+// names the plural thing that pronoun refers to itself: "list files but
+// arrange them in table" — "them" is the files of that clause, not the
+// terminal the step before was about. A pronoun-only clause ("close it",
+// "list them") names no such object and keeps taking the thing from the step
+// before.
+func clauseOwnsPronounObject(g *Graph, clause string) bool {
+	if g == nil {
+		return false
+	}
+	low := strings.ToLower(clause)
+	if !rePluralPronoun.MatchString(low) {
+		return false
+	}
+	toks := Tokenize(low)
+	plural := false
+	for _, w := range toks {
+		switch w {
+		case "them", "those", "these", "this":
+			continue
+		}
+		if len(w) > 3 && strings.HasSuffix(w, "s") && !strings.HasSuffix(w, "ss") && !strings.HasSuffix(w, "us") && !strings.HasSuffix(w, "is") {
+			plural = true
+			break
+		}
+	}
+	if !plural {
+		return false
+	}
+	res := ResolveLocalCtx(g, clause, ResolveContext{})
+	if res == nil {
+		return false
+	}
+	c, ok := g.Get(res.ConceptID)
+	if !ok {
+		return false
+	}
+	for _, a := range append([]string{c.Name}, c.Aliases...) {
+		for _, w := range Tokenize(a) {
+			if w == "" {
+				continue
+			}
+			for _, t := range toks {
+				if t == w || t == w+"s" || t == w+"es" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func isWindowProgramRef(res *Resolution) bool {
 	if res == nil {
 		return false

@@ -326,7 +326,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
 			if hasBarePronoun(clause) {
-				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" {
+				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" && !clauseOwnsPronounObject(s.graph, clause) {
 					clause = replacePronoun(clause, tgt)
 					cFrame = ParseSemantics(s.graph, clause)
 				}
@@ -1459,6 +1459,13 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 			}
 		}
+	}
+	// A terminal whose child failed to start (the "Failed to execute child
+	// process" dialog, or the empty window left after it) is not an open
+	// terminal: the dialog is dismissed and the dead window closed before the
+	// request is judged, so "open a terminal" opens a working one.
+	if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") && isTerminalConcept(r.s.graph, res.ConceptID) && !r.deps.BehindTheScenes {
+		r.recoverDeadTerminals(ctx)
 	}
 	if already := r.alreadySo(ctx, res, actOn); already && !wantsAnother(r.deps.Context) {
 		// Open but covered: the program's window is behind another one — a
