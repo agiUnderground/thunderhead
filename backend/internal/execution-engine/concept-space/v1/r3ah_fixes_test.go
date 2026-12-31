@@ -4,8 +4,11 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"strings"
 	"testing"
 	"time"
+
+	executionengine "thunderhead/internal/execution-engine"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -130,7 +133,7 @@ func TestKeyButtonOnProgramResolvesToTheKey(t *testing.T) {
 		if res == nil {
 			t.Fatalf("%q did not resolve", text)
 		}
-		if res.ActOn != want && res.ConceptID != want {
+		if res.ActOn != want && res.ConceptID != want && !(strings.HasSuffix(want, "-") && strings.HasPrefix(res.ActOn, want)) {
 			t.Errorf("%q resolved to %s (actOn %s); want the key %s", text, res.ConceptID, res.ActOn, want)
 		}
 	}
@@ -523,5 +526,181 @@ func TestRecognizeUsesKeptInstanceOnUnchangedFrame(t *testing.T) {
 	}
 	if inst.Rect.X0 < 790 || inst.Rect.X0 > 870 || inst.Rect.Y0 < 600 || inst.Rect.Y0 > 680 {
 		t.Fatalf("the kept 4 key is at %v; want it on the pad's 4 key (around (801,621))", inst.Rect)
+	}
+}
+
+// A count is not a key ("open two instances of calc" is two calculators, not
+// the 2 button), and a key is opened by nothing: the key is the target only
+// when it is named as a key ("the 4 button") and the request acts on it.
+func TestCountWordsAreNotKeys(t *testing.T) {
+	g := SeedGraph()
+	for _, text := range []string{
+		"open two instances of calc",
+		"open three calculators and tile them",
+		"open two instances of the calculator and place them side by side",
+		"close two calculator windows",
+	} {
+		res := ResolveLocal(g, text)
+		if res == nil {
+			t.Fatalf("%q did not resolve", text)
+		}
+		if !g.IsA(res.ConceptID, "program") {
+			t.Errorf("%q resolved to %s (actOn %s); want the calculator program", text, res.ConceptID, res.ActOn)
+		}
+	}
+	for text, want := range map[string]string{
+		"click the 4 button on the calculator":  "desktop.button-digit-4",
+		"press the sqrt key on the calculator":  "desktop.button-op-sqrt",
+		"click the AC button of the calculator": "desktop.button-op-",
+		"click the 4 button":                    "desktop.button-digit-4",
+		"press the 7 button on the calculator":  "desktop.button-digit-7",
+		"click the 4 key on the calculator":     "desktop.button-digit-4",
+	} {
+		res := ResolveLocal(g, text)
+		if res == nil {
+			t.Fatalf("%q did not resolve", text)
+		}
+		if res.ActOn != want && res.ConceptID != want && !(strings.HasSuffix(want, "-") && strings.HasPrefix(res.ActOn, want)) {
+			t.Errorf("%q resolved to %s (actOn %s); want the key %s", text, res.ConceptID, res.ActOn, want)
+		}
+	}
+	// A key named as a key with no program: still the key.
+	if res := ResolveLocal(g, "click the 4 button"); res == nil || res.ActOn != "desktop.button-digit-4" {
+		t.Errorf("click the 4 button resolved to %+v", res)
+	}
+}
+
+// A calculator resized tall (half the screen): its menu bar is the row right
+// under the header, not every label in the window's upper quarter — the
+// memory row's MS, MR, M+ are keys. The display is found above the keys, and
+// the number it shows is read.
+func TestTallCalculatorDisplayAboveTheKeys(t *testing.T) {
+	win := Rect{960, 27, 1920, 1080}
+	img := newSynthScreen(1920, 1080).withPanel().withWindow(win).img
+	fill := func(r Rect, c color.RGBA) {
+		for y := r.Y0; y < r.Y1; y++ {
+			for x := r.X0; x < r.X1; x++ {
+				img.SetRGBA(x, y, c)
+			}
+		}
+	}
+	fill(Rect{win.X0 + 2, win.Y0 + 30, win.X1 - 2, win.Y1 - 2}, color.RGBA{0xf5, 0xf5, 0xf5, 255})
+	disp := Rect{win.X0 + 13, win.Y0 + 63, win.X1 - 12, win.Y0 + 113}
+	fill(disp, color.RGBA{255, 255, 255, 255})
+	raw := fontFile(t, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+	parsed, err := opentype.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 12, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	key := func(x0, y0, x1, y1 int, text string) {
+		fill(Rect{x0, y0, x1, y1}, color.RGBA{0xe9, 0xe9, 0xe9, 255})
+		d := &font.Drawer{Dst: img, Face: face, Src: image.NewUniform(color.Black)}
+		w := d.MeasureString(text).Ceil()
+		ascent := face.Metrics().Ascent.Ceil()
+		d.Dot = fixed.P(x0+(x1-x0-w)/2, y0+(y1-y0+ascent*2/3)/2)
+		d.DrawString(text)
+	}
+	// The menu row under the header.
+	d := &font.Drawer{Dst: img, Face: face, Src: image.NewUniform(color.Black)}
+	d.Dot = fixed.P(win.X0+13, win.Y0+49)
+	d.DrawString("File Edit View Calculator Help")
+	// C / AC / backspace, the memory row, then the digit grid — wide keys.
+	x := func(col int) int { return win.X0 + 13 + col*190 }
+	key(x(3)-40, win.Y0+126, x(3)+150, win.Y0+156, "C")
+	key(x(3)+200, win.Y0+126, x(4)+60, win.Y0+156, "AC")
+	for col, text := range []string{"(", ")", "MS", "MR", "M+"} {
+		key(x(col), win.Y0+196, x(col)+180, win.Y0+276, text)
+	}
+	rows := [][]string{{"7", "8", "9", "/", "sqrt"}, {"4", "5", "6", "*", "%"}, {"1", "2", "3", "-", "="}, {"0", ".", "+/-", "+"}}
+	for r, row := range rows {
+		for c, text := range row {
+			y0 := win.Y0 + 300 + r*180
+			y1 := y0 + 170
+			if text == "=" {
+				y1 = y0 + 350
+			}
+			key(x(c), y0, x(c)+180, y1, text)
+		}
+	}
+	// The display's number, large, at the right.
+	big, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 30, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer big.Close()
+	db := &font.Drawer{Dst: img, Face: big, Src: image.NewUniform(color.Black)}
+	w := db.MeasureString("42").Ceil()
+	db.Dot = fixed.P(disp.X1-20-w, disp.Y0+38)
+	db.DrawString("42")
+	s := newTestSpace(t)
+	wins := `{"windows":[{"id":42,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":` +
+		itoa(win.X0) + `,"y":` + itoa(win.Y0) + `,"width":` + itoa(win.W()) + `,"height":` + itoa(win.H()) + `}]}`
+	obs := s.NewObservation(img, wins, image.Point{}, false, 0)
+	obs.ReadText = true
+	ctx := context.Background()
+	_ = s.ensureProber(ctx, obs, "pixel.letters", "desktop.label", "desktop.label")
+	_ = s.ensureEvidence(ctx, obs, "calc.display", 0)
+	s.padKeysFromDigits(obs)
+	r := NewRunner(RunnerDeps{Space: s, Request: "what does the calculator show?"})
+	box := r.calcDisplay(obs)
+	if box.Empty() {
+		t.Fatal("no display box on the tall calculator")
+	}
+	if box.Y0 > 200 || box.Y1 > 260 {
+		t.Errorf("display box %v lies below the display (the memory row or the keys were taken for the menu bar)", box)
+	}
+	if got := strings.TrimSpace(readDisplay(obs, box)); got != "42" {
+		t.Errorf("the display reads %q, want 42", got)
+	}
+	for _, e := range obs.Evidence("ui.menu-bar") {
+		if e.Rect.H() > 60 {
+			t.Errorf("the menu bar %v is taller than a row: the memory row's keys were taken for menu names", e.Rect)
+		}
+	}
+}
+
+// "close the clock popup" closes the panel's popup window alone: the
+// calculator it overlaps stays (the popup was taken for a dialog over it,
+// and closing "the dialog" closed the calculator). With no popup open,
+// nothing is closed at all.
+func TestCloseClockPopupClosesOnlyThePopup(t *testing.T) {
+	for _, request := range []string{"close the clock popup", "close the popup", "close the calendar"} {
+		t.Run(request, func(t *testing.T) {
+			d := &fakeDesktop{wins: []*closeWin{
+				{id: 1, title: "galculator", class: "Galculator", instance: "galculator", rect: Rect{960, 27, 1920, 1080}},
+				{id: 2, title: "xfce4-panel", class: "Xfce4-panel", instance: "xfce4-panel", rect: Rect{1692, 27, 1920, 183}, wtype: "UTILITY"},
+			}}
+			rep, act := runCloseRequest(t, d, request)
+			if rep.status != executionengine.StatusCompleted {
+				t.Fatalf("status = %q (%q)", rep.status, rep.detail)
+			}
+			if d.has(2) {
+				t.Fatalf("the popup is still open (detail %q, commands %v)", rep.detail, act.commands)
+			}
+			if !d.has(1) {
+				t.Fatalf("the calculator under the popup was closed: clicks %v keys %v commands %v (detail %q)", act.clicks, act.keys, act.commands, rep.detail)
+			}
+			for _, c := range act.clicks {
+				if closeButtonRect(Rect{960, 27, 1920, 1080}).Pad(2).ContainsPoint(c[0], c[1]) {
+					t.Fatalf("clicked the calculator's close button at %v", c)
+				}
+			}
+		})
+	}
+	// Nothing to close: the calculator stays, and the answer says so.
+	d := &fakeDesktop{wins: []*closeWin{
+		{id: 1, title: "galculator", class: "Galculator", instance: "galculator", rect: Rect{960, 27, 1920, 1080}},
+	}}
+	rep, act := runCloseRequest(t, d, "close the clock popup")
+	if !d.has(1) {
+		t.Fatalf("the calculator was closed with no popup open: clicks %v keys %v commands %v", act.clicks, act.keys, act.commands)
+	}
+	if rep.status != executionengine.StatusCompleted || !strings.Contains(rep.detail, "nothing to close") {
+		t.Fatalf("status %s detail %q; want it said that no popup is open", rep.status, rep.detail)
 	}
 }

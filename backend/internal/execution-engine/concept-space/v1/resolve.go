@@ -1207,11 +1207,16 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// on the calculator", "press the sqrt button on the calculator"): the
 	// key is what is acted on and the program is where it is — the
 	// program's name at the end of the request must not take it (nor the
-	// generic "button"). The program is remembered as where the key is.
-	if actionID != "" && target != nil && (g.IsA(target.ID, "program") || target.ID == "desktop.button" || target.ID == "desktop.press-button") {
+	// generic "button"). Only a key named as a key ("the 4 button", "the
+	// sqrt key") counts: a count ("open two instances of calc") is not
+	// the 2 key, and nothing is opened by a key.
+	if actionID != "" && actionID != "act.open" && target != nil && (g.IsA(target.ID, "program") || target.ID == "desktop.button" || target.ID == "desktop.press-button") {
 		genericAt := -1
 		if target.ID == "desktop.button" || target.ID == "desktop.press-button" {
 			genericAt = objectAt
+		}
+		isKeyWord := func(i int) bool {
+			return i < len(tokens) && (tokens[i] == "button" || tokens[i] == "key" || tokens[i] == "keys")
 		}
 		var key, prog *match
 		for i := range matches {
@@ -1219,14 +1224,11 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			if m.c.ID == "desktop.button" || m.c.ID == "desktop.press-button" || m.at == genericAt {
 				continue
 			}
-			if !isPressKey(g, m.c) && !g.IsA(m.c.ID, "program") {
-				continue
-			}
 			if isPressKey(g, m.c) {
-				if key == nil || m.at > key.at {
+				if isKeyWord(m.at+len(m.phrase)) && (key == nil || m.at > key.at) {
 					key = m
 				}
-			} else if prog == nil {
+			} else if prog == nil && g.IsA(m.c.ID, "program") {
 				prog = m
 			}
 		}
@@ -1237,7 +1239,11 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			if prog != nil {
 				params["in"] = prog.c.ID
 			}
-			reasonOverride = fmt.Sprintf("the %s of the %s (named on it)", key.c.Name, progName(prog.c))
+			var pc *Concept
+			if prog != nil {
+				pc = prog.c
+			}
+			reasonOverride = fmt.Sprintf("the %s of the %s (named on it)", key.c.Name, progName(pc))
 			target, objectPhrase, objectAt = key.c, key.phrase, key.at
 		}
 	}

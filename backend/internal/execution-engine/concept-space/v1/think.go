@@ -302,13 +302,12 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	// "close the clock popup", "close the calendar", "close that menu": only
 	// popups are candidates — never the windows of programs, whatever the
 	// pixels make out elsewhere (the calculator under a clock popup stays).
-	popupOnly := false
-	if !minimize && programID == "" && res.ConceptID != CWindow && res.ConceptID != "display" && res.ConceptID != "desktop" {
-		low := strings.ToLower(r.deps.Request)
-		if res.ConceptID == "desktop.popup" || res.ConceptID == "de.panel-clock" || res.ConceptID == CMenu ||
-			strings.Contains(low, "popup") || strings.Contains(low, "calendar") || strings.Contains(low, "clock menu") {
-			popupOnly = true
-		}
+	// A popup ("the clock popup", "the calendar") is no program's window: the
+	// program a word like "calendar" also names (a calendar program) is not
+	// the scope — popups only are closed.
+	popupOnly := !minimize && res.ConceptID != CWindow && res.ConceptID != "display" && res.ConceptID != "desktop" && popupOnlyRequest(r.deps.Request, res)
+	if popupOnly {
+		programID = ""
 	}
 	// "close all windows except the terminal": the named program's windows are
 	// kept and everything else is closed — the scope is every window, and the
@@ -2725,6 +2724,21 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 		return r.fail(ctx, fmt.Sprintf("open clock did not succeed: clicking the panel clock at (%d,%d) opened no clock popup", cx, cy))
 	}
 	return report()
+}
+
+// popupOnlyRequest reports whether a close request is about a popup surface
+// (a panel's clock calendar, a menu, "that popup") rather than a program's
+// window or dialog: popups only are closed then — the calculator under a
+// clock popup stays.
+func popupOnlyRequest(request string, res *Resolution) bool {
+	low := strings.ToLower(request)
+	if res == nil {
+		return false
+	}
+	if res.ConceptID == "desktop.popup" || res.ConceptID == "de.panel-clock" || res.ConceptID == CMenu {
+		return true
+	}
+	return strings.Contains(low, "popup") || strings.Contains(low, "calendar") || strings.Contains(low, "clock menu")
 }
 
 // popupLikeWindow reports whether a window the window manager lists is a

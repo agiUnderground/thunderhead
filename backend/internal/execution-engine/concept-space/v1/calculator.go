@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -66,9 +67,12 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 		// the header: it is the window's menu bar, and the display is below it.
 		// The reader reads the row either as one label ("File Edit View
 		// Calculator Help") or as one per menu: a row is the menu bar when it
-		// holds several labels or one wide one.
+		// holds several labels or one wide one. Only the row right under the
+		// header counts: in a tall (resized) window the memory row's MS, MR,
+		// M+ lie within the window's upper quarter too, and they are keys.
 		top := win.Y0 + header
 		var menuLabels []Rect
+		menuWords := 0
 		for _, l := range obs.Evidence("desktop.label") {
 			// The row of menu names is taken inside the window: a label the
 			// reader merged across a neighboring window's menu row (two
@@ -77,8 +81,9 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 			if l.Rect.H() > 16 || lr.Empty() || lr.H() > 16 || lr.W() < 10 {
 				continue
 			}
-			if l.Rect.Y0 >= win.Y0+header-4 && l.Rect.Y1 <= win.Y0+win.H()/4 {
+			if l.Rect.Y0 >= win.Y0+header-4 && l.Rect.Y1 <= win.Y0+header+40 {
 				menuLabels = append(menuLabels, lr)
+				menuWords += countMenuWords(l.DetailString("text"))
 			}
 		}
 		now := time.Now()
@@ -88,8 +93,10 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 				mb = Rect{X0: min(mb.X0, lr.X0), Y0: min(mb.Y0, lr.Y0), X1: max(mb.X1, lr.X1), Y1: max(mb.Y1, lr.Y1)}
 			}
 			// A row is the menu bar when it holds several labels or one wide
-			// one (a row read as one label, or as one per menu).
-			if len(menuLabels) >= 3 || mb.W() >= win.W()*40/100 {
+			// one (a row read as one label, or as one per menu), or when its
+			// words are menu names ("File Edit View Calculator Help" on a
+			// window so wide that the row is under 40% of it).
+			if len(menuLabels) >= 3 || mb.W() >= win.W()*40/100 || menuWords >= 2 {
 				bar := Rect{X0: win.X0 + 2, Y0: mb.Y0 - 5, X1: win.X1 - 2, Y1: mb.Y1 + 5}.Clamp(obs.W, obs.H)
 				out = append(out, &Evidence{ConceptID: "ui.menu-bar", ProberID: p.ID(), Conf: 0.85, Rect: bar, At: now,
 					Details: map[string]any{"static": true, "shape": "rectangle", "shapeConf": 0.7, "contentRect": rectDetails(mb), "note": "a row of menu names under the window's header", "via": "desktop.window"}})
@@ -165,6 +172,19 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Conf > out[j].Conf })
 	return out, nil
+}
+
+// countMenuWords counts the menu names a label's text holds (the usual
+// menu bar words of a program's window).
+func countMenuWords(text string) int {
+	n := 0
+	low := strings.ToLower(text)
+	for _, w := range []string{"file", "edit", "view", "help", "calculator", "options", "settings", "window", "go", "bookmarks", "tools", "format", "insert", "history", "bookmarks"} {
+		if strings.Contains(low, w) {
+			n++
+		}
+	}
+	return n
 }
 
 // lightBoxWithin is the largest light rectangle inside r: a display is a

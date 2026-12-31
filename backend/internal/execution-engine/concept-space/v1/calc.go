@@ -345,10 +345,33 @@ func almostEqual(a, b float64) bool {
 
 // calcDisplay is where the calculator's display is on a frame.
 func (r *Runner) calcDisplay(obs *Observation) Rect {
+	var cands []Rect
 	for _, e := range obs.Evidence("calc.display") {
 		if e.Conf >= 0.4 {
+			cands = append(cands, e.Rect)
+		}
+	}
+	// The display is where a number reads: a box the parts prober placed
+	// wrongly (on a calculator resized tall, the keys under its menu row read
+	// as "l__lll__lll") is not the display, while the letter reader's own
+	// display-area (the big digits it read) is. The box that reads a number
+	// wins; else the first box the parts prober placed.
+	reads := func(c Rect) bool {
+		t := strings.TrimSpace(readDisplay(obs, c))
+		return t != "" && isNumericReading(t)
+	}
+	for _, c := range cands {
+		if reads(c) {
+			return c
+		}
+	}
+	for _, e := range obs.Evidence("desktop.display-area") {
+		if e.Conf >= 0.4 && reads(e.Rect) {
 			return e.Rect
 		}
+	}
+	if len(cands) > 0 {
+		return cands[0]
 	}
 	for _, w := range x11WindowsOf(obs) {
 		if w.app() && r.windowNamesProgram(w, "desktop.calculator") {

@@ -1452,6 +1452,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		if r.closingBrowserTab(res, actOn) {
 			return r.closeBrowserTab(ctx, res)
 		}
+		// "close the clock popup", "close the calendar": a popup is closed
+		// through the windows' path, which closes popups only — never the
+		// program's window under it, whatever the pixels took for a dialog.
+		if actOn != CWindow && actOn != "display" && actOn != "desktop" && popupOnlyRequest(r.deps.Request, res) {
+			return r.closeWindows(ctx, res, 1, false, false)
+		}
 		if n, _ := res.Params["count"].(int); n > 0 {
 			return r.closeWindows(ctx, res, n, false, false)
 		}
