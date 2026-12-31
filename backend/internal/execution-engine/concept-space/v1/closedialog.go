@@ -378,7 +378,7 @@ func (r *Runner) confirmCloseDialog(ctx context.Context, d *closeDialog, targetI
 				return false
 			}
 		}
-		deadline := time.Now().Add(2500 * time.Millisecond)
+		deadline := scaledDeadline(2500 * time.Millisecond)
 		dialogGone := false
 		for time.Now().Before(deadline) {
 			if ctx.Err() != nil {

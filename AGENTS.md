@@ -15,8 +15,9 @@
   - `SHARDS=N` workers (default: min(nproc, 8) — each test process holds a frame, the graph and the
     glyph reference bank, so far past the core count the workers thrash in GC/swap and the wall time
     gets *worse*).
-  - `BATCHES_PER_WORKER=N` (default 4): fewer, bigger batches mean fewer process startups (each
-    process builds the one-time glyph reference bank, ~0.4 s); more batches mean a shorter tail.
+  - `BATCHES_PER_WORKER=N` (default 2): fewer, bigger batches mean fewer process startups (each
+    process builds the one-time glyph reference bank, ~0.6 s, and fills its phase-reference cache on
+    the first tests it reads text in); more batches mean a shorter tail.
   - Per-test timings are cached in `/tmp/th-test-timings-<pkg>.txt` and refreshed after every run, so
     the packing gets better after the first run.
 - During iteration on one test, plain `go test ./internal/execution-engine/concept-space/v1/ -run <Name> -count=1`

@@ -219,7 +219,7 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 	}
 	r.event("act", "desktop.file-manager", "", fmt.Sprintf("open %s in the file manager and paste: Ctrl+V", dstDir))
 	_ = r.deps.Actuator.TapKey(ctx, "v", []string{"ctrl"})
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := scaledDeadline(8 * time.Second)
 	landed := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if _, err := os.Stat(dstPath); err == nil {

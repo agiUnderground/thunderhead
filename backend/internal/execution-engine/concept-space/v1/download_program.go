@@ -204,7 +204,7 @@ func (r *Runner) runPackageDownload(ctx context.Context, prog, pkg, tool, cmd, d
 	if err := r.runInstall(ctx, cmd, "downloading "+pkg, done); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := scaledDeadline(10 * time.Second)
 	for {
 		if findPackageFile(dir, before, pkg) != "" {
 			return nil
@@ -694,7 +694,7 @@ func (r *Runner) runSubRequest(ctx context.Context, request, why string) error {
 // waitForNewDownload waits for a file to land in dir (new since before, its
 // size holding between two polls).
 func waitForNewDownload(ctx context.Context, dir string, before downloadBaseline, since time.Time, timeout time.Duration) string {
-	deadline := time.Now().Add(timeout)
+	deadline := scaledDeadline(timeout)
 	sizes := map[string]int64{}
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		entries, err := os.ReadDir(dir)

@@ -38,6 +38,8 @@ type shellOp struct {
 // terminalCommandStep runs a request that names a shell command line or a
 // file operation done with one. It reports whether the request was such a
 // job (false: the usual ways, the file manager's or a program's).
+var reCmdFilesCount = regexp.MustCompile(`\b([a-z0-9]+)\s+files?\b`)
+
 func (r *Runner) terminalCommandStep(ctx context.Context, res *Resolution) (bool, error) {
 	req := strings.TrimSpace(r.deps.Request)
 	if req == "" {
@@ -641,7 +643,7 @@ func countOp(req string, paths []string) (*shellOp, string) {
 	ext := ""
 	if m := reExtToken.FindStringSubmatch(low); m != nil {
 		ext = "." + m[1]
-	} else if m := regexp.MustCompile(`\b([a-z0-9]+)\s+files?\b`).FindStringSubmatch(low); m != nil && m[1] != "the" && m[1] != "all" && m[1] != "of" {
+	} else if m := reCmdFilesCount.FindStringSubmatch(low); m != nil && m[1] != "the" && m[1] != "all" && m[1] != "of" {
 		ext = "." + m[1]
 	}
 	cmd := fmt.Sprintf("find %s -maxdepth 1 -type f | wc -l", shellQuote(target))

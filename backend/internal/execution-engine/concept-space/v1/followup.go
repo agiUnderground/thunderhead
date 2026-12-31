@@ -14,6 +14,8 @@ var pronounRe = regexp.MustCompile(`(?i)\b(it|them|that|this|one|him|her|same on
 
 // previousSubject resolves the thing the previous request was about: the
 // last clause's concept (and where it was), or "" when that named nothing.
+var reFollowupAgain = regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`)
+
 func previousSubject(g *Graph, previous string) (concept, where string) {
 	previous = strings.TrimSpace(previous)
 	if previous == "" {
@@ -60,7 +62,7 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	// "again", "do it again", "repeat that": the previous step once more.
-	if regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`).MatchString(strings.NewReplacer("please", "", "now", "").Replace(lower)) {
+	if reFollowupAgain.MatchString(strings.NewReplacer("please", "", "now", "").Replace(lower)) {
 		clauses := Clauses(strings.TrimSpace(previous))
 		return clauses[len(clauses)-1], true
 	}

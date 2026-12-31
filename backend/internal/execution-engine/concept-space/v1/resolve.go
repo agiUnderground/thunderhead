@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"thunderhead/internal/llm"
 )
@@ -295,8 +296,45 @@ func init() {
 	}
 }
 
-// Tokenize splits a request into lower-case words without stop words.
+// Tokenize splits a request into lower-case words without stop words. It is
+// a pure function of its text, and the same aliases and requests are
+// tokenized again for every label a screen shows (matchNames walks every
+// concept's aliases for every line it reads), so the result is memoized.
 func Tokenize(text string) []string {
+	tokenizeMemo.mu.Lock()
+	out, ok := tokenizeMemo.m[text]
+	tokenizeMemo.mu.Unlock()
+	if !ok {
+		out = tokenizeUncached(text)
+		if out == nil {
+			out = []string{}
+		}
+		tokenizeMemo.mu.Lock()
+		if tokenizeMemo.m == nil || len(tokenizeMemo.m) >= tokenizeMemoLimit {
+			tokenizeMemo.m = make(map[string][]string, 256)
+		}
+		tokenizeMemo.m[text] = out
+		tokenizeMemo.mu.Unlock()
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	// A fresh slice every call: the resolver lemmatizes the words in place
+	// (tokens[i] = lemmatize(...)), so the memoized words must never be
+	// handed out mutably.
+	cp := make([]string, len(out))
+	copy(cp, out)
+	return cp
+}
+
+const tokenizeMemoLimit = 8192
+
+var tokenizeMemo struct {
+	mu sync.Mutex
+	m  map[string][]string
+}
+
+func tokenizeUncached(text string) []string {
 	var words []string
 	for _, w := range wordSplit.FindAllString(normalizeMeasures(strings.ToLower(text)), -1) {
 		words = append(words, w)

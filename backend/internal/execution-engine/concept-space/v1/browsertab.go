@@ -388,7 +388,7 @@ func (r *Runner) closeBrowserTabs(ctx context.Context, res *Resolution, n int, p
 		// Confirm on the strip: fewer tabs, or the window gone, or the title
 		// naming another page (the active tab closed).
 		ok := false
-		deadline := time.Now().Add(3500 * time.Millisecond)
+		deadline := scaledDeadline(3500 * time.Millisecond)
 		for time.Now().Before(deadline) {
 			sleepCtx(ctx, 220*time.Millisecond)
 			o2 := r.observe(ctx, true)

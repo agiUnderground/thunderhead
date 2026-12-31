@@ -160,7 +160,7 @@ func terminalDead(obs *Observation, term *x11Window) bool {
 // waitWindowGone polls the light frame until the window manager no longer
 // lists the window (up to ~2.5 s, or until the context is done).
 func waitWindowGone(ctx context.Context, r *Runner, id uint32) bool {
-	deadline := time.Now().Add(2500 * time.Millisecond)
+	deadline := scaledDeadline(2500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false

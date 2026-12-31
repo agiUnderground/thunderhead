@@ -182,7 +182,7 @@ func (r *Runner) dismissInterruption(ctx context.Context, itr *interruption) boo
 	// A dialog takes a moment to go down (a loaded desktop, a big dialog
 	// GIMP draws): the screen is looked at for up to two seconds rather than
 	// once, so a dialog that closes on Escape is not reported as staying.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := scaledDeadline(2 * time.Second)
 	for {
 		sleepCtx(ctx, 400*time.Millisecond)
 		after := r.observe(ctx, false)
