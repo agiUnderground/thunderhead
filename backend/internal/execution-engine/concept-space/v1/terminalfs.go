@@ -169,12 +169,26 @@ func (r *Runner) filesystemStepRun(ctx context.Context, res *Resolution) (bool, 
 		}
 		return true, r.terminalTypeText(ctx, text)
 	}
+	// Copying or moving a file the file manager shows by its name
+	// ("copy summary.txt to /root/office/archive/") is the file manager's own
+	// copy/cut and paste. A request that writes both paths out in full is the
+	// shell's (cp/mv typed in the terminal).
+	if did, err := r.fmTransferStep(ctx, res); did {
+		return true, err
+	}
 	// A command line the user named, or a file-system job done at a shell
 	// prompt (rename, move, copy, delete, count, find, read a file, disk
 	// space, pwd, compress, write text into a file, mkdir/cd on a written
 	// path): typed into the visible terminal, run there, verified.
 	if did, err := r.terminalCommandStep(ctx, res); did {
 		return true, err
+	}
+	// Sorting the file list ("sort the files by name"): the file manager's
+	// View -> Arrange Items menu.
+	if res.ActionID == "act.sort" {
+		if isFileManagerConcept(r.s.graph, res.ActOn) || isFileManagerConcept(r.s.graph, res.ConceptID) {
+			return true, r.fmSortStep(ctx, res)
+		}
 	}
 	term := r.terminalFS()
 	switch res.ActionID {
@@ -2267,7 +2281,7 @@ func (r *Runner) fileManagerRename(ctx context.Context, path, oldName, newName s
 		return r.fail(ctx, fmt.Sprintf("%s already exists in %s: %s was left as it is", newBase, dir, oldBase))
 	}
 	r.rememberFolder(dir)
-	label, found := r.fmSelectItem(ctx, *fm, oldBase)
+	label, found := r.fmSelectItemIn(ctx, *fm, dir, oldBase)
 	if !found {
 		return r.fail(ctx, fmt.Sprintf("the %s %s is not shown in the file manager window (%s): nothing was renamed", kind, oldBase, fm.Title))
 	}
@@ -2409,7 +2423,7 @@ func (r *Runner) fileManagerDelete(ctx context.Context, path, name string) error
 		kind = "folder"
 	}
 	r.rememberFolder(dir)
-	label, found := r.fmSelectItem(ctx, *fm, base)
+	label, found := r.fmSelectItemIn(ctx, *fm, dir, base)
 	if !found {
 		return r.fail(ctx, fmt.Sprintf("the %s %s is not shown in the file manager window (%s): nothing was deleted", kind, base, fm.Title))
 	}
@@ -2533,12 +2547,27 @@ func (r *Runner) fmFileAreaLabelsIn(ctx context.Context, obs *Observation, fm x1
 	if area.W() < 60 || area.H() < 40 {
 		return nil
 	}
+	return r.textLabelsIn(obs, area)
+}
+
+// textLabelsIn reads the text drawn in a region of the frame: the text
+// prober's glyph segments plus the word-sized runs its shape test drops, each
+// read with the geometric letter reader. Any region of a window (the file
+// area, a menu bar, an open menu) is read the same way.
+func (r *Runner) textLabelsIn(obs *Observation, area Rect) []fmLabel {
+	if obs == nil || area.Empty() {
+		return nil
+	}
+	area = area.Clamp(obs.W, obs.H)
+	if area.W() < 8 || area.H() < 6 {
+		return nil
+	}
 	textProber := r.s.registry.Get("pixel.text")
 	if textProber == nil {
 		return nil
 	}
 	px := &Pixels{obs: obs, prober: "pixel.text"}
-	evs, err := textProber.Probe(ctx, obs, px, Scope{Rect: area})
+	evs, err := textProber.Probe(context.Background(), obs, px, Scope{Rect: area})
 	if err != nil {
 		return nil
 	}
@@ -2697,18 +2726,40 @@ func (r *Runner) fmDialogOpen(ctx context.Context, id uint32) bool {
 // entry is read in the file area and clicked. It returns the label read and
 // whether the entry was found on screen.
 func (r *Runner) fmSelectItem(ctx context.Context, fm x11Window, item string) (fmLabel, bool) {
+	return r.fmSelectItemIn(ctx, fm, "", item)
+}
+
+// fmSelectItemIn selects the caption of the entry item of folder dir in the
+// file manager. With the folder on disk known, a caption is the entry it
+// reads closest to: another file's name can read as a similar name
+// ("agendas.txt" and "taxes.txt" share most of their letters), so the
+// folder's own entries decide which caption is the file named — never a
+// caption that is a better reading of another entry.
+func (r *Runner) fmSelectItemIn(ctx context.Context, fm x11Window, dir, item string) (fmLabel, bool) {
 	if r.deps.Actuator == nil {
 		return fmLabel{}, false
 	}
+	pick := func(labels []fmLabel) (fmLabel, bool) {
+		return fmPickLabelFor(labels, dir, item)
+	}
+	// The file manager's window has to be in front for the click on the
+	// caption to reach it (an editor or a terminal may cover it).
+	r.focusWindow(ctx, fm)
 	r.fmClearSelection(ctx, fm)
-	label, ok := fmFindReadLabel(r.fmFileAreaLabels(ctx, fm), item)
+	label, ok := pick(r.fmFileAreaLabels(ctx, fm))
 	if !ok {
 		// A re-read after a refresh: a caption can be cut short or misread
 		// once.
 		_ = r.deps.Actuator.TapKey(ctx, "f5", nil)
 		sleepCtx(ctx, 350*time.Millisecond)
 		r.fmClearSelection(ctx, fm)
-		label, ok = fmFindReadLabel(r.fmFileAreaLabels(ctx, fm), item)
+		label, ok = pick(r.fmFileAreaLabels(ctx, fm))
+	}
+	if !ok {
+		// The folder may hold more entries than fit in the window (a crowded
+		// folder): the view is scrolled a page at a time until the caption is
+		// in view, the way a person scrolls down to find a file.
+		label, ok = r.fmScrollFindIn(ctx, fm, dir, item)
 	}
 	if !ok {
 		return fmLabel{}, false
@@ -2717,6 +2768,91 @@ func (r *Runner) fmSelectItem(ctx context.Context, fm x11Window, item string) (f
 	_ = r.deps.Actuator.Click(ctx, cx, cy)
 	sleepCtx(ctx, 250*time.Millisecond)
 	return label, true
+}
+
+// fmPickLabelFor picks, among the captions read off the file manager, the
+// one that names the entry item of the folder dir: when the folder is known
+// on disk every caption is matched to the folder's own entries (the closest
+// one), and only the caption that is that entry is taken.
+func fmPickLabelFor(labels []fmLabel, dir, item string) (fmLabel, bool) {
+	want := normalizeName(item)
+	if dir == "" || want == "" {
+		return fmFindReadLabel(labels, item)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return fmFindReadLabel(labels, item)
+	}
+	best := fmLabel{}
+	bestScore := -1
+	for _, l := range labels {
+		got := entryNameFor(l.Text, entries)
+		if got == "" || normalizeName(got) != want {
+			continue
+		}
+		if sc := lcsLen(normalizeName(l.Text), want); sc > bestScore {
+			best, bestScore = l, sc
+		}
+	}
+	return best, bestScore >= 0
+}
+
+// fmScrollFind scrolls the file manager's view down a page at a time looking
+// for the caption of an entry that is below the fold of a crowded folder.
+// The view is left scrolled back to the top when the entry is not found (and
+// the found caption's screen position is what is clicked).
+func (r *Runner) fmScrollFindIn(ctx context.Context, fm x11Window, dir, item string) (fmLabel, bool) {
+	if r.deps.Actuator == nil || fm.Width < 200 || fm.Height < 150 {
+		return fmLabel{}, false
+	}
+	wr := fm.rect()
+	area := Rect{X0: wr.X0 + 180, Y0: wr.Y0 + 100, X1: wr.X1, Y1: wr.Y1 - 30}
+	if area.W() < 60 || area.H() < 40 {
+		return fmLabel{}, false
+	}
+	cx, cy := area.Center()
+	_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
+	prev := ""
+	stalled := 0
+	for page := 0; page < 12; page++ {
+		if ctx.Err() != nil {
+			return fmLabel{}, false
+		}
+		if err := r.deps.Actuator.Scroll(ctx, cx, cy, -4); err != nil {
+			break
+		}
+		sleepCtx(ctx, 650*time.Millisecond)
+		r.fmClearSelection(ctx, fm)
+		labels := r.fmFileAreaLabels(ctx, fm)
+		cur := fmLabelSummary(labels)
+		r.event("explore", "desktop.file-manager", "pixel.letters", fmt.Sprintf("scrolled down (page %d) looking for %s: captions read: %s", page+1, item, cur))
+		if l, ok := fmPickLabelFor(labels, dir, item); ok {
+			return l, true
+		}
+		if cur == prev {
+			stalled++
+			if stalled >= 2 {
+				break // the view does not move any more: the end of the folder
+			}
+		} else {
+			stalled = 0
+		}
+		prev = cur
+	}
+	// Back to the top of the folder: the next look starts where a person
+	// expects it.
+	for page := 0; page < 3; page++ {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := r.deps.Actuator.Scroll(ctx, cx, cy, 6); err != nil {
+			break
+		}
+		sleepCtx(ctx, 250*time.Millisecond)
+	}
+	sleepCtx(ctx, 300*time.Millisecond)
+	r.fmClearSelection(ctx, fm)
+	return fmLabel{}, false
 }
 
 // fmWaitVisible waits until the entry's caption is read in the file manager

@@ -284,6 +284,19 @@ func (r *Runner) editorStep(ctx context.Context, res *Resolution) (bool, error) 
 			return false, nil
 		}
 		return true, r.editorOpenFile(ctx, res, path)
+	case "act.find", "act.search", "act.replace", "text.search":
+		// "find and replace draft with final": the editor's own Find and
+		// Replace dialog (Ctrl+R, Ctrl+H on older versions).
+		if find, repl, ok := findReplaceRequest(r.deps.Request); ok {
+			w := r.editorWindow(ctx)
+			if w == nil {
+				if res.ConceptID == "text.search" || res.ActionID == "text.search" || editorish(res.ConceptID) || editorish(res.ActOn) {
+					return true, r.fail(ctx, "no text editor window is on screen to find and replace in")
+				}
+				return false, nil
+			}
+			return true, r.editorFindReplace(ctx, res, *w, find, repl)
+		}
 	case "act.type":
 		text, _ := res.Params["text"].(string)
 		if text == "" {
@@ -374,7 +387,14 @@ func editorIsDialog(w x11Window) bool {
 		return true
 	}
 	t := strings.ToLower(strings.TrimSpace(w.Title))
-	for _, n := range []string{"save as", "save file", "save", "open file", "open", "select file", "confirm"} {
+	// A window titled with just the program's name is a startup dialog of
+	// the editor (Mousepad's "previous session did not end normally —
+	// restore?" prompt), not a document window ("Untitled 1 - Mousepad").
+	if t == "mousepad" || t == "gedit" || t == "kate" || t == "leafpad" || t == "xed" || t == "pluma" {
+		return true
+	}
+	for _, n := range []string{"save as", "save file", "save", "open file", "open", "select file", "confirm",
+		"find and replace", "find", "replace", "go to"} {
 		if t == n || strings.HasPrefix(t, n+" ") {
 			return true
 		}
@@ -685,6 +705,11 @@ func (r *Runner) editorOpenFile(ctx context.Context, res *Resolution, path strin
 		sleepCtx(ctx, 250*time.Millisecond)
 		w := r.editorWindowShowing(ctx, abs)
 		if w == nil {
+			// A crashed previous session leaves the editor asking whether to
+			// restore its old data ("It seems that the previous session did
+			// not end normally"): that stale data is not what was asked to
+			// open — No, and the editor goes on to open the file.
+			r.dismissEditorCrashDialog(ctx)
 			continue
 		}
 		r.raiseEditor(ctx, *w)
@@ -892,10 +917,21 @@ func (r *Runner) editorSave(ctx context.Context, res *Resolution) error {
 	}
 	if dlg != nil {
 		r.event("met", "editor.save-dialog", "x11.windows", fmt.Sprintf("the Save As dialog is open: %q (%s)", dlg.Title, dlg.Class), 0, 2500, 0)
-		// The dialog's Name field has the focus: replace what is in it with
-		// the full path and Enter saves straight to that file.
+		// The dialog's widget (and the Name field's focus and its selection of
+		// the old name) is ready a moment after the window is listed: typing
+		// before that replaces only the selected base name, leaving the old
+		// extension behind ("agenda-final.txt" + ".txt" → "agenda-final.txt.txt").
+		sleepCtx(ctx, 400*time.Millisecond)
+		// Click into the dialog's Name field (the entry along its top): the
+		// field is the dialog's own and it has to have the keyboard focus.
+		if dr := dlg.rect(); dr.W() > 200 && dr.H() > 100 {
+			_ = r.deps.Actuator.Click(ctx, dr.X0+dr.W()/2, dr.Y0+50)
+			sleepCtx(ctx, 250*time.Millisecond)
+		}
+		// Replace what is in the Name field with the full path: Enter saves
+		// straight to that file.
 		_ = r.deps.Actuator.TapKey(ctx, "a", []string{"ctrl"})
-		sleepCtx(ctx, 80*time.Millisecond)
+		sleepCtx(ctx, 150*time.Millisecond)
 		if err := r.deps.Actuator.TypeText(ctx, want); err != nil {
 			return r.fail(ctx, fmt.Sprintf("could not type the path %s into the Save dialog: %v", want, err))
 		}
@@ -977,4 +1013,303 @@ func editorFileSaved(path string, before []byte, hadBefore bool, beforeMod time.
 		return true
 	}
 	return st.ModTime().After(beforeMod.Add(10 * time.Millisecond))
+}
+
+// ---- Find and replace in the text editor ------------------------------------
+
+var reFindReplace = regexp.MustCompile(`(?i)\b(?:find\s+and\s+replace|find\s*&\s*replace|search\s+and\s+replace|replace(?:\s+all)?(?:\s+occurrences?\s+of)?)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:with|by|to|->)\s+(?:"([^"]+)"|'([^']+)'|(\S+))`)
+
+// findReplaceRequest reads the search and replacement text of a find-and-
+// replace request ("find and replace draft with final", "replace all
+// occurrences of draft with final").
+func findReplaceRequest(text string) (find, repl string, ok bool) {
+	m := reFindReplace.FindStringSubmatch(text)
+	if m == nil {
+		return "", "", false
+	}
+	pick := func(a, b, c string) string {
+		for _, v := range []string{a, b, c} {
+			if v != "" {
+				return strings.Trim(v, `.,;:!?`)
+			}
+		}
+		return ""
+	}
+	find, repl = pick(m[1], m[2], m[3]), pick(m[4], m[5], m[6])
+	if find == "" || repl == "" {
+		return "", "", false
+	}
+	return find, repl, true
+}
+
+// findLabelExact finds the label that reads as want: an exact reading first,
+// then one that contains the wanted words (a button "Replace" over a line
+// "Replace all in:").
+func findLabelExact(labels []fmLabel, want string) (fmLabel, bool) {
+	w := normalizeName(want)
+	if w == "" {
+		return fmLabel{}, false
+	}
+	best := fmLabel{}
+	bestScore := -1
+	for _, l := range labels {
+		n := normalizeName(l.Text)
+		if n == "" {
+			continue
+		}
+		if n == w {
+			return l, true
+		}
+		if strings.Contains(n, w) {
+			score := 100 - abs64(len(n)-len(w))
+			if score > bestScore {
+				best, bestScore = l, score
+			}
+		}
+	}
+	return best, bestScore >= 0
+}
+
+// editorFindReplace does "find and replace X with Y" in the text editor's
+// own Find and Replace dialog: the dialog is opened (Ctrl+R, Ctrl+H on
+// older editors), the search text and the replacement are typed into its
+// fields and Replace is clicked once for each occurrence in the document
+// (the document on disk is what the count is read from). What proves it is
+// the document area of the editor changing.
+func (r *Runner) editorFindReplace(ctx context.Context, res *Resolution, w x11Window, find, repl string) error {
+	w = r.raiseEditor(ctx, w)
+	if !r.focusEditor(ctx, w) {
+		return r.fail(ctx, "the text editor window could not be given the keyboard focus")
+	}
+	path := editorTitlePath(w.Title)
+	occurrences := 0
+	if path != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			occurrences = strings.Count(string(data), find)
+		}
+	}
+	r.subtask(3, fmt.Sprintf("replace %q with %q in the text editor", find, repl), true, nil)
+	beforeFrame := r.observe(ctx, false, time.Now())
+	r.event("act", "desktop.text-editor", "", fmt.Sprintf("open the Find and Replace dialog in %q (Ctrl+R) for %q → %q", w.Title, find, repl))
+	before := r.editorDialogIDs(ctx)
+	_ = r.deps.Actuator.TapKey(ctx, "r", []string{"ctrl"})
+	dlg := r.editorWaitDialog(ctx, before, 2500*time.Millisecond)
+	if dlg == nil {
+		// Older editors bind Find and Replace to Ctrl+H.
+		_ = r.deps.Actuator.TapKey(ctx, "h", []string{"ctrl"})
+		dlg = r.editorWaitDialog(ctx, before, 1500*time.Millisecond)
+	}
+	if dlg == nil {
+		return r.fail(ctx, "the Find and Replace dialog did not open in the text editor")
+	}
+	r.event("met", "editor.find-dialog", "x11.windows", fmt.Sprintf("the Find and Replace dialog is open: %q (%s)", dlg.Title, dlg.Class), 0, 2500, 0)
+	labels := r.textLabelsIn(r.observe(ctx, true, time.Now()), dlg.rect())
+	// The two fields are clicked in by their captions ("Search for" /
+	// "Replace with:") — Tab from the search entry lands on its drop-down
+	// arrow, not in the replacement field, and the text typed there is lost.
+	clickField := func(caption string) bool {
+		for _, l := range labels {
+			if labelNamesText(l.Text, caption) {
+				fx := l.Rect.X1 + 60
+				fy := (l.Rect.Y0 + l.Rect.Y1) / 2
+				if l.Rect.X1+60 > dlg.rect().X1-20 {
+					fx = l.Rect.X1 + 30
+				}
+				_ = r.deps.Actuator.Click(ctx, fx, fy)
+				sleepCtx(ctx, 180*time.Millisecond)
+				return true
+			}
+		}
+		return false
+	}
+	// The "Search for" field has the keyboard focus when the dialog opens.
+	if !clickField("search for") {
+		_ = r.deps.Actuator.TapKey(ctx, "a", []string{"ctrl"})
+		sleepCtx(ctx, 90*time.Millisecond)
+	}
+	_ = r.deps.Actuator.TapKey(ctx, "a", []string{"ctrl"})
+	sleepCtx(ctx, 90*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, find); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not type the search text %q into the dialog: %v", find, err))
+	}
+	sleepCtx(ctx, 140*time.Millisecond)
+	if !clickField("replace with") {
+		_ = r.deps.Actuator.TapKey(ctx, "tab", nil)
+		sleepCtx(ctx, 140*time.Millisecond)
+	}
+	_ = r.deps.Actuator.TapKey(ctx, "a", []string{"ctrl"})
+	sleepCtx(ctx, 90*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, repl); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not type the replacement text %q into the dialog: %v", repl, err))
+	}
+	sleepCtx(ctx, 180*time.Millisecond)
+	// The dialog's Replace button: once for each occurrence in the document
+	// (a person clicks Replace until no match is left).
+	labels = r.textLabelsIn(r.observe(ctx, true, time.Now()), dlg.rect())
+	var seen []string
+	for _, l := range labels {
+		seen = append(seen, strings.TrimSpace(l.Text))
+	}
+	r.event("explore", "editor.find-dialog", "pixel.letters", fmt.Sprintf("the dialog's labels read: %s", strings.Join(seen, " | ")))
+	btn, ok := findButtonLabel(labels, "replace all")
+	if !ok {
+		btn, ok = findButtonLabel(labels, "replace")
+	}
+	if !ok {
+		// A dialog without a readable button: its default action is Enter.
+		_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+		sleepCtx(ctx, 300*time.Millisecond)
+	} else {
+		cx, cy := btn.Rect.Center()
+		clicks := occurrences
+		if clicks <= 0 {
+			clicks = 1
+		}
+		for i := 0; i < clicks; i++ {
+			r.event("act", "editor.find-dialog", "", fmt.Sprintf("click %q at (%d,%d) (%d of %d)", strings.TrimSpace(btn.Text), cx, cy, i+1, clicks))
+			_ = r.deps.Actuator.Click(ctx, cx, cy)
+			sleepCtx(ctx, 350*time.Millisecond)
+		}
+	}
+	// Close the dialog: the editor is left ready for the next step ("save").
+	if r.editorDialogOpen(ctx, dlg.ID) {
+		labels = r.textLabelsIn(r.observe(ctx, true, time.Now()), dlg.rect())
+		if closeBtn, ok := findButtonLabel(labels, "close"); ok {
+			ccx, ccy := closeBtn.Rect.Center()
+			r.event("act", "editor.find-dialog", "", fmt.Sprintf("close the dialog: click %q at (%d,%d)", strings.TrimSpace(closeBtn.Text), ccx, ccy))
+			_ = r.deps.Actuator.Click(ctx, ccx, ccy)
+			sleepCtx(ctx, 300*time.Millisecond)
+		}
+	}
+	for i := 0; i < 3 && r.editorDialogOpen(ctx, dlg.ID); i++ {
+		// Escape closes the dialog (its Close button may read badly).
+		r.event("act", "editor.find-dialog", "", "close the dialog: Escape")
+		_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+		sleepCtx(ctx, 300*time.Millisecond)
+	}
+	if r.editorDialogOpen(ctx, dlg.ID) {
+		r.event("also", "editor.find-dialog", "", fmt.Sprintf("the dialog %q is still open after Replace and Escape", dlg.Title))
+	}
+	// What proves it: the document area of the editor changed.
+	sleepCtx(ctx, 200*time.Millisecond)
+	afterFrame := r.observe(ctx, false, time.Now())
+	cur, hasCursor := r.deps.Cursor()
+	changed := editorInkChanged(beforeFrame, afterFrame, editorBodyBand(w), cur, hasCursor)
+	if changed < 20 {
+		return r.fail(ctx, fmt.Sprintf("replace %q with %q ran in the Find and Replace dialog but the document did not change (%d samples differ)", find, repl, changed))
+	}
+	note := fmt.Sprintf("replaced %q with %q in the text editor (%d occurrence(s) clicked in the Find and Replace dialog; the document changed, %d samples)", find, repl, occurrences, changed)
+	if path != "" {
+		r.s.Memory().SetFact("last.edited", "file", path, 0.95, "action", 30*time.Minute)
+		r.s.Memory().SetFact("last.file", "file", path, 0.95, "action", 30*time.Minute)
+	}
+	r.event("met", "editor.document", "", note)
+	return r.finish(executionengine.StatusCompleted, note)
+}
+
+// dismissEditorCrashDialog answers the editor's "previous session did not
+// end normally — restore the available data?" prompt with No: the editor is
+// being opened for a file now, and stale autosaved tabs would only be in the
+// way. It does nothing when no such dialog is on screen.
+func (r *Runner) dismissEditorCrashDialog(ctx context.Context) {
+	if r.deps.Actuator == nil || r.deps.Windows == nil {
+		return
+	}
+	obs := r.observe(ctx, false, time.Now())
+	if obs == nil {
+		return
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width < 120 || w.Height < 60 {
+			continue
+		}
+		isEditorWindow := editorIsDialog(w) || strings.EqualFold(strings.TrimSpace(w.Title), "Mousepad") ||
+			strings.Contains(strings.ToLower(w.Class+" "+w.Instance), "mousepad")
+		if !isEditorWindow {
+			continue
+		}
+		area := w.rect().Pad(30).Clamp(obs.W, obs.H)
+		labels := r.textLabelsIn(obs, area)
+		if len(labels) == 0 {
+			continue
+		}
+		var words []string
+		for _, l := range labels {
+			words = append(words, strings.ToLower(strings.TrimSpace(l.Text)))
+		}
+		joined := strings.Join(words, " ")
+		noBtn, hasNo := findButtonLabel(labels, "no")
+		_, hasYes := findButtonLabel(labels, "yes")
+		asksRestore := strings.Contains(joined, "restore") || strings.Contains(joined, "session") || strings.Contains(joined, "previous")
+		// A small editor dialog with No and Yes buttons at startup is the
+		// "previous session did not end normally — restore?" prompt (its
+		// sentence may read badly as letters).
+		if !asksRestore && !(hasNo && hasYes && w.Height < 260 && strings.EqualFold(strings.TrimSpace(w.Title), "Mousepad")) {
+			r.event("explore", "desktop.text-editor", "pixel.letters", fmt.Sprintf("editor dialog %q: labels read: %s", w.Title, strings.Join(words, " | ")))
+			continue
+		}
+		btn, ok := noBtn, hasNo
+		if !ok {
+			continue
+		}
+		cx, cy := btn.Rect.Center()
+		r.event("act", "desktop.text-editor", "", fmt.Sprintf("the text editor asks whether to restore a previous session (%q): clicking No at (%d,%d)", w.Title, cx, cy))
+		_ = r.deps.Actuator.Click(ctx, cx, cy)
+		sleepCtx(ctx, 350*time.Millisecond)
+		return
+	}
+}
+
+// findButtonLabel finds a button among the labels of a dialog by its own
+// words: the label must be just those words (a field's caption "Replace
+// with:" is not the "Replace" button), allowing the letter reader one wrong
+// letter per word.
+func findButtonLabel(labels []fmLabel, want string) (fmLabel, bool) {
+	w := strings.Fields(strings.ToLower(want))
+	if len(w) == 0 {
+		return fmLabel{}, false
+	}
+	best := fmLabel{}
+	bestScore := -1
+	for _, l := range labels {
+		ws := splitWords(strings.ToLower(strings.TrimSpace(l.Text)))
+		if len(ws) < len(w) {
+			continue
+		}
+		// The label may carry the button's icon or a mnemonic in front
+		// ("(2 Repl", "x Close"): the button's own words are at the end.
+		if len(ws) > len(w) {
+			ws = ws[len(ws)-len(w):]
+		}
+		ok := true
+		score := 0
+		for i := range w {
+			x := normalizeName(ws[i])
+			y := normalizeName(w[i])
+			if x == y {
+				score += 10
+				continue
+			}
+			need := len(y) - 1
+			if len(y) >= 6 {
+				need = len(y) - 2
+			}
+			if len(y) >= 3 && lcsLen(x, y) >= need {
+				score += 5
+				continue
+			}
+			// A button's label cut short at the end ("Repl" for "Replace"):
+			// the first letters of the word are the word's own.
+			if len(x) >= 4 && strings.HasPrefix(y, x) {
+				score += 4
+				continue
+			}
+			ok = false
+			break
+		}
+		if ok && score > bestScore {
+			best, bestScore = l, score
+		}
+	}
+	return best, bestScore >= 0
 }
