@@ -2436,8 +2436,18 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 		}
 		rd = readLineUncached(px, line, vocab)
 		readLineMemo.Lock()
-		if readLineMemo.m == nil || len(readLineMemo.m) >= 4096 {
+		if readLineMemo.m == nil {
 			readLineMemo.m = map[readLineKey]reading{}
+		}
+		if _, exists := readLineMemo.m[k]; !exists {
+			if len(readLineMemo.order) >= readLineMemoLimit {
+				drop := readLineMemoLimit / 4
+				for _, old := range readLineMemo.order[:drop] {
+					delete(readLineMemo.m, old)
+				}
+				readLineMemo.order = append(readLineMemo.order[:0], readLineMemo.order[drop:]...)
+			}
+			readLineMemo.order = append(readLineMemo.order, k)
 		}
 		readLineMemo.m[k] = rd
 		readLineMemo.Unlock()
@@ -2509,9 +2519,18 @@ func vocabHash(vocab map[string]bool) uint64 {
 	return hash
 }
 
+// readLineMemoLimit bounds the reading memo. A reading keeps its glyphs (the
+// boxes, scores and entropy grids — tens of kilobytes per line), so the memo
+// holds the most recent lines only: a long session that reads thousands of
+// different lines must not accumulate them, while the lines read again and
+// again (the labels of an unchanged screen) stay. The oldest entries are
+// evicted first.
+const readLineMemoLimit = 512
+
 var readLineMemo struct {
 	sync.Mutex
-	m map[readLineKey]reading
+	m     map[readLineKey]reading
+	order []readLineKey // keys in insertion order (oldest first)
 }
 
 func readLineKeyFor(px *Pixels, line Rect, vocab map[string]bool) (readLineKey, bool) {
@@ -2657,6 +2676,20 @@ func readLineUncached(px *Pixels, line Rect, vocab map[string]bool) reading {
 		}
 	}
 	best.Score = max(0, best.Score)
+	// The reading is memoized (readLineMemo) and kept after the frame it was
+	// read from is gone: the glyphs must not keep the pixel reader (and
+	// through it the whole observation: its RGBA image and RGB buffer) nor
+	// the line's tone map (the big per-pixel tone array) alive. Nothing past
+	// readLine looks at them; the posteriors (s.s), which name matching
+	// (alignScore) does read after the line is returned, are kept.
+	for _, word := range best.Words {
+		for i := range word {
+			word[i].g.px = nil
+			word[i].g.li = nil
+			word[i].g.bmp = nil
+			word[i].g.mask = nil
+		}
+	}
 	return best
 }
 

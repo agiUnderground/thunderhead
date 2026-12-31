@@ -189,6 +189,221 @@
           "text": "line three"
         }
       ]
+    },
+    {
+      "id": "nvim-edit-goto-line-replace-word",
+      "title": "go to line 3 (3G) and replace the current word with cat (ciwcat<Esc>), saved to disk",
+      "setup": [
+        "printf 'alpha one\\nbeta two\\ngamma three\\n' > /tmp/nvim_goto.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_goto.txt in neovim",
+        "go to line 3 in neovim",
+        "replace the current word with cat in neovim",
+        "save and quit in neovim"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "3G"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "ciwcat<Esc>"
+        },
+        {
+          "after": 4,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_goto.txt",
+          "text": "cat three"
+        },
+        {
+          "after": 4,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_goto.txt",
+          "text": "alpha one"
+        }
+      ]
+    },
+    {
+      "id": "nvim-edit-comment-indent",
+      "title": "comment the current line (I#<Esc>) and indent it (>>), saved to disk",
+      "setup": [
+        "printf 'line one\\nline two\\n' > /tmp/nvim_comment.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_comment.txt in neovim",
+        "comment this line in neovim",
+        "indent this line in neovim",
+        "save and quit in neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "I#"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": ">>"
+        },
+        {
+          "after": 4,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_comment.txt",
+          "text": "#line one"
+        },
+        {
+          "after": 4,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_comment.txt",
+          "text": "line two"
+        }
+      ]
+    },
+    {
+      "id": "nvim-edit-find-replace",
+      "title": "find and replace through the file (:%s/foo/bar/g), saved to disk",
+      "setup": [
+        "printf 'foo one\\nbar foo\\n' > /tmp/nvim_subst.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_subst.txt in neovim",
+        "find and replace foo with bar in neovim",
+        "save and quit in neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "%s/foo/bar/g"
+        },
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_subst.txt",
+          "text": "bar one"
+        },
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_subst.txt",
+          "text": "bar bar"
+        }
+      ]
+    },
+    {
+      "id": "nvim-edit-duplicate-undo-redo",
+      "title": "duplicate the line (yyp), undo it (u), redo it (Ctrl-R), then save",
+      "setup": [
+        "printf 'one\\ntwo\\n' > /tmp/nvim_dup.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_dup.txt in neovim",
+        "duplicate this line in neovim",
+        "undo in neovim",
+        "redo in neovim",
+        "save and quit in neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "yyp"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "u"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "<C-R>"
+        },
+        {
+          "after": 5,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_dup.txt",
+          "text": "one\none\ntwo"
+        }
+      ]
+    },
+    {
+      "id": "nvim-edit-goto-end-delete",
+      "title": "go to the end of the file (G) and delete that last line (dd), saved to disk",
+      "setup": [
+        "printf 'a\\nb\\nc\\nz last\\n' > /tmp/nvim_end.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_end.txt in neovim",
+        "go to the end of the file in neovim",
+        "delete this line in neovim",
+        "save and quit in neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "G"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "dd"
+        },
+        {
+          "after": 4,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_end.txt",
+          "text": "a\nb\nc"
+        },
+        {
+          "after": 4,
+          "kind": "file_not_contains",
+          "path": "/tmp/nvim_end.txt",
+          "text": "z last"
+        }
+      ]
+    },
+    {
+      "id": "nvim-edit-split-tab",
+      "title": "split the window (:split) and open a new tab (:tabnew) inside the Neovim terminal",
+      "setup": [
+        "printf 'x\\ny\\n' > /tmp/nvim_split.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_split.txt in neovim",
+        "split the window in neovim",
+        "open a new tab in neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": ":split"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": ":tabnew"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
     }
   ]
 }

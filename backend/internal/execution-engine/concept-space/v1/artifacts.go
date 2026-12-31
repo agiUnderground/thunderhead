@@ -239,10 +239,16 @@ func betterFMWindow(a, b x11Window) bool {
 }
 
 // focusWindow brings a window forward by clicking its header away from the
-// buttons.
+// buttons. A window that is behind another one cannot be reached by clicking
+// where its header is (the click lands on the window in front): the window
+// manager raises it by its id first (wmctrl -a / xdotool windowactivate).
 func (r *Runner) focusWindow(ctx context.Context, w x11Window) {
 	if r.deps.Actuator == nil || w.Width <= 0 {
 		return
+	}
+	if w.ID != 0 {
+		_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID))
+		sleepCtx(ctx, 250*time.Millisecond)
 	}
 	x := w.X + max(30, w.Width/3)
 	y := w.Y + 10

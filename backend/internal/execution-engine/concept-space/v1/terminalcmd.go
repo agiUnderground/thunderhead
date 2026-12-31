@@ -68,8 +68,19 @@ func (r *Runner) terminalCommandStep(ctx context.Context, res *Resolution) (bool
 		return false, nil
 	}
 	// "go to /etc in terminal": the folder step's own cd (checked with pwd
-	// and seen on the prompt line).
+	// and seen on the prompt line). A request that names a shell job of its
+	// own — "count the lines in /root/x.txt" when the file is missing fell
+	// back to the open terminal window's own way (go to folder) — is that
+	// job, not a cd.
 	if res != nil && res.ActionID == "act.cd" {
+		if !reGoToFolder.MatchString(strings.ToLower(req)) {
+			if op, why := r.shellOpForRequest(req); op != nil || why != "" {
+				if op == nil {
+					return true, r.fail(ctx, why)
+				}
+				return true, r.runShellOp(ctx, op)
+			}
+		}
 		return false, nil
 	}
 	// The user named the command line itself: typed as given, run, checked.
@@ -334,8 +345,11 @@ func (r *Runner) shellOpForRequest(req string) (*shellOp, string) {
 	low := strings.ToLower(req)
 	paths := pathsIn(req)
 
-	// Questions about the shell itself need no path: where it is, how full
-	// the disk is.
+	// Questions about the shell itself: where it is, how full the disk is,
+	// how much space a folder takes (du).
+	if op := duQuestionOp(low, paths); op != nil {
+		return op, ""
+	}
 	if op := shellQuestionOp(low); op != nil {
 		return op, ""
 	}
@@ -369,6 +383,10 @@ func (r *Runner) shellOpForRequest(req string) (*shellOp, string) {
 	if op, why := deleteOp(req, paths); op != nil || why != "" {
 		return op, why
 	}
+	// how many times each line appears in a file ("sort | uniq -c").
+	if op, why := uniqCountOp(req, paths); op != nil || why != "" {
+		return op, why
+	}
 	// count ("count the .txt files in /root/samples", "count the lines in F").
 	if op, why := countOp(req, paths); op != nil || why != "" {
 		return op, why
@@ -376,6 +394,10 @@ func (r *Runner) shellOpForRequest(req string) (*shellOp, string) {
 	// search / find ("find all .txt files in /root/docs", "search for
 	// banana in /root/fruits.txt").
 	if op, why := findOp(req, paths); op != nil || why != "" {
+		return op, why
+	}
+	// extract an archive ("extract the archive /root/x.tar.gz into /root/dst").
+	if op, why := extractOp(req, low, paths); op != nil || why != "" {
 		return op, why
 	}
 	// compress ("compress the folder X into Y").
@@ -442,6 +464,11 @@ func readFileOp(low string, paths []string) (*shellOp, string) {
 		return nil, "" // a folder: the listing's job
 	}
 	target := expandPath(p)
+	// An archive is not text: "list the contents of /root/x.tar.gz" reads
+	// its entries with tar/unzip instead of printing its bytes.
+	if op, why := archiveListOp(low, p, target); op != nil || why != "" {
+		return op, why
+	}
 	return &shellOp{
 		cmd: "cat -- " + shellQuote(target), what: fmt.Sprintf("reading %s", p), readOut: true,
 		check: func() bool { _, err := os.Stat(target); return err == nil },
@@ -661,7 +688,9 @@ func findOp(req string, paths []string) (*shellOp, string) {
 			return nil, ""
 		}
 		return &shellOp{
-			cmd:     fmt.Sprintf("grep -n -- %s %s", shellQuote(term), shellQuote(target)),
+			// grep exits 1 when no line matches: that is the answer "not
+			// found", not a failed command.
+			cmd:     fmt.Sprintf("grep -n -- %s %s || [ $? -eq 1 ]", shellQuote(term), shellQuote(target)),
 			what:    fmt.Sprintf("searching for %q in %s", term, p),
 			readOut: true,
 			message: func(out string) string {
@@ -705,8 +734,12 @@ func searchTerm(rest, low, path string) string {
 			r = strings.TrimSpace(r[len(pre):])
 		}
 	}
+	// The term is kept as written (the search is case-sensitive like grep:
+	// "grep ERROR in app.log" searches for ERROR, not error).
 	for _, suf := range []string{" in", " inside"} {
-		r = strings.TrimSuffix(strings.ToLower(r), suf)
+		if len(r) >= len(suf) && strings.EqualFold(r[len(r)-len(suf):], suf) {
+			r = r[:len(r)-len(suf)]
+		}
 	}
 	return strings.Trim(strings.TrimSpace(r), `"'`)
 }
@@ -740,10 +773,10 @@ func findPattern(rest, path string) string {
 
 // ---- compress --------------------------------------------------------------------
 
-var reCompress = regexp.MustCompile(`(?i)\b(?:compress|archive|pack|tarball|tar)\b`)
+var reCompress = regexp.MustCompile(`(?i)\b(?:compress|pack|tarball|create\s+(?:an?\s+)?archive|make\s+(?:an?\s+)?archive|archive\s+[^\s]+\s+into)\b`)
 
 func compressOp(low string, paths []string) (*shellOp, string) {
-	if !reCompress.MatchString(low) {
+	if reExtractVerb.MatchString(low) || !reCompress.MatchString(low) {
 		return nil, ""
 	}
 	if len(paths) < 2 {
@@ -837,6 +870,10 @@ func mkdirPathOp(req string, paths []string) (*shellOp, string) {
 }
 
 var reCdPath = regexp.MustCompile(`(?i)^\s*(?:go\s+to|cd\s+to|cd|change\s+(?:to|into)|enter|navigate\s+to|move\s+into)\s+(.+?)\s*$`)
+
+// reGoToFolder matches a request to change the terminal's folder (the cd
+// step's own wording).
+var reGoToFolder = regexp.MustCompile(`(?i)\b(?:go to|go into|cd|change (?:to|directory|dir|folder)|enter|navigate|move (?:to|into))\b`)
 
 func (r *Runner) cdOp(low string, paths []string) (*shellOp, string) {
 	if !reCdPath.MatchString(low) || len(paths) == 0 {

@@ -724,7 +724,7 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 		if text == "" && k == "esc" {
 			return nil
 		}
-		quit := text == ":q" || text == ":q!" || text == ":wq"
+		quit := text == ":q" || text == ":q!" || text == ":wq" || text == ":qa" || text == ":qa!" || text == ":wqa"
 		if term.tui == "nano" {
 			quit = false
 		}

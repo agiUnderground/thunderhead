@@ -527,6 +527,39 @@ func (r *Runner) siteShownFor(shown, want string) time.Duration {
 	return 0
 }
 
+// r_namesBrowser reports whether the resolution works in the web browser open
+// now: a site or its page, the browser's tabs, its address bar or its window.
+func r_namesBrowser(res *Resolution) bool {
+	if res == nil {
+		return false
+	}
+	inBrowser := func(id string) bool {
+		if id == "" {
+			return false
+		}
+		switch id {
+		case "desktop.web-browser", "browser.window", "browser.chrome":
+			return true
+		}
+		return strings.HasPrefix(id, "browser.") || strings.HasPrefix(id, "web.")
+	}
+	return inBrowser(res.ConceptID) || inBrowser(res.ActOn)
+}
+
+// browserPageHook reports whether the browser window is to be brought to the
+// front before the request is acted on: a request that works in the browser
+// open now, never "open a browser" itself (its covered window is brought
+// forward where an already-open program is).
+func browserPageHook(res *Resolution) bool {
+	if res == nil {
+		return false
+	}
+	if res.ActionID == "act.open" && res.ConceptID == "desktop.web-browser" {
+		return false
+	}
+	return r_namesBrowser(res)
+}
+
 // r_namesTerminal reports whether the resolution is about a terminal.
 func r_namesTerminal(s *Space, res *Resolution) bool {
 	return s.graph.IsA(res.ConceptID, "desktop.terminal") || s.graph.IsA(res.ActOn, "desktop.terminal")
@@ -1304,10 +1337,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	// Explicit unlock / log in request ("unlock", "unlock the lock screen").
 	if res.ConceptID == "de.lock-screen" || res.ActionID == "act.unlock" {
-		if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
+		obs := r.observe(ctx, true)
+		if obs == nil && ctx.Err() != nil {
 			return r.cancel(ctx)
 		}
-		if !r.onScreen("de.lock-screen") {
+		if !r.onScreen("de.lock-screen") || !lockScreenCovers(obs) {
 			return r.finish(executionengine.StatusCompleted, "screen is already unlocked")
 		}
 		if r.unlockScreen(ctx) {
@@ -1421,6 +1455,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	// cannot be unlocked.
 	if !r.unlockIfLocked(ctx) {
 		return r.fail(ctx, "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked")
+	}
+	// A request that works in the browser (a site, its page, the browser's
+	// tabs and address bar): another window — a maximized player or editor —
+	// may cover the browser, and a browser handed an address by command does
+	// not raise its own window (the page loads behind the window on top and
+	// is never seen in the address bar, so the open looks failed and is tried
+	// again — a new tab on every try). A person brings the browser window to
+	// the front first; "open a browser" is about the program itself, whose
+	// covered window is brought forward where an already-open program is.
+	if browserPageHook(res) {
+		r.bringToFront(ctx, "desktop.web-browser", "web browser")
 	}
 	// Showing the time / panel clock ("show time", "show time on the panel", "what time is it").
 	if (res.ConceptID == "de.panel-clock" || res.ConceptID == "time" || res.ConceptID == "fn.show-time") && (res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "act.ask") {
@@ -5517,8 +5562,10 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					// The change that was meant is inside the thing acted on;
 					// a change elsewhere only counts when it is a large one
 					// (a window, a menu, a dialog opening) — not the clock
-					// ticking or a cursor blinking.
-					met := rectChanged(obs, inst.Rect)
+					// ticking or a cursor blinking. A small change inside a
+					// window (a few words in a text editor reverted by undo)
+					// is found by the finer sampling.
+					met := rectChanged(obs, inst.Rect) || rectChangedFinely(obs, inst.Rect)
 					why := "the thing acted on changed"
 					if !met {
 						if box, changed, total := sentinelChange(obs); total > 0 && changed >= 18 {
@@ -6049,14 +6096,14 @@ func (r *Runner) unlockIfLocked(ctx context.Context) bool {
 	if obs == nil {
 		return ctx.Err() == nil
 	}
-	if !r.onScreen("de.lock-screen") && !lockerWindowCovers(obs) {
+	if !lockScreenCovers(obs) {
 		return true
 	}
 	r.event("judge", "de.lock-screen", "", "the screen is locked: unlocking it before anything else")
 	if r.unlockScreen(ctx) {
 		return true
 	}
-	if f := r.s.LatestFrame(); f != nil && !r.onScreen("de.lock-screen") && !lockerWindowCovers(f) {
+	if f := r.s.LatestFrame(); f != nil && !lockScreenCovers(f) {
 		return true
 	}
 	return false
@@ -6097,11 +6144,11 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
 		}
 		sleepCtx(ctx, 900*time.Millisecond)
-		r.observe(ctx, true)
+		f := r.observe(ctx, true)
 		if ctx.Err() != nil {
 			return false
 		}
-		if !r.onScreen("de.lock-screen") {
+		if f == nil || !lockScreenCovers(f) {
 			r.event("met", "de.lock-screen", "", "the lock screen is gone")
 			return true
 		}
@@ -6127,18 +6174,20 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			}
 			_ = r.deps.Actuator.Run(ctx, cmd)
 			sleepCtx(ctx, 600*time.Millisecond)
-			r.observe(ctx, true)
-			if !r.onScreen("de.lock-screen") {
+			f := r.observe(ctx, true)
+			if f == nil || !lockScreenCovers(f) {
 				r.event("met", "de.lock-screen", "", "unlocked via "+bin)
 				return true
 			}
 		}
 	}
 	if r.onScreen("de.lock-screen") {
-		return false
+		if f := r.s.LatestFrame(); f != nil && lockScreenCovers(f) {
+			return false
+		}
 	}
 	f := r.s.LatestFrame()
-	return f == nil || !lockerWindowCovers(f)
+	return f == nil || !lockScreenCovers(f)
 }
 
 // meetAlternatives: expectations of one concept in alternative relations (a
@@ -6270,6 +6319,43 @@ func colorChangedIn(obs, ref *Observation, r Rect, wantHex string) (bool, string
 		return true, fmt.Sprintf("%d of %d samples changed color", changed, total)
 	}
 	return false, fmt.Sprintf("%d of %d samples changed color", changed, total)
+}
+
+// rectChangedFinely samples the frame against the frame before the action
+// every 3 pixels inside a rectangle: a few words changed in a text editor's
+// document are a couple of dozen pixels there, too little for the coarse
+// 5×5 grid of rectChanged over the whole window. The cursor's own box is
+// skipped (its blink is not a change).
+func rectChangedFinely(obs *Observation, r Rect) bool {
+	if obs == nil || r.Empty() {
+		return false
+	}
+	ref := obs.DiffRef
+	if ref == nil {
+		ref = obs.Prev()
+	}
+	if ref == nil || ref.W != obs.W || ref.H != obs.H {
+		return false
+	}
+	box := r.Clamp(obs.W, obs.H)
+	if box.W() < 4 || box.H() < 4 {
+		return false
+	}
+	changed := 0
+	for y := box.Y0; y < box.Y1; y += 3 {
+		for x := box.X0; x < box.X1; x += 3 {
+			if obs.HasCursor && abs64(x-obs.CursorX) <= 14 && abs64(y-obs.CursorY) <= 14 {
+				continue
+			}
+			if dist(obs.Pix[y*obs.W+x], ref.Pix[y*ref.W+x]) > 28 {
+				changed++
+				if changed >= 24 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func rectChanged(obs *Observation, r Rect) bool {
