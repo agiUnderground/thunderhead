@@ -6,13 +6,27 @@
 # Testing
 
 - Run the test suite with the parallel runner: `./test.sh` (from the repo root). It compiles the
-  concept-space package's test binary once, lists all its tests and runs them split across all cores
-  as parallel shards (300+ tests finish in ~2 min instead of ~8 min serially). Pass a package or a
-  filter if needed: `./test.sh ./internal/execution-engine/concept-space/v1 -run TestClose`.
-  `SHARDS=N` sets the number of shards (default: all cores, max 12); per-test timings are cached in
-  `/tmp` to balance the shards.
+  concept-space package's test binary once, lists all its tests, packs them into a few balanced
+  batches (longest tests first, from the cached per-test timings in `/tmp`) and hands batches to
+  worker processes that pull the next batch as soon as they finish one — so a slow test never leaves
+  the other workers idle at the end. The whole suite (470+ tests) takes well under a minute on an
+  idle 12-core machine. Pass a package or a filter if needed:
+  `./test.sh ./internal/execution-engine/concept-space/v1 -run TestClose`.
+  - `SHARDS=N` workers (default: min(nproc, 8) — each test process holds a frame, the graph and the
+    glyph reference bank, so far past the core count the workers thrash in GC/swap and the wall time
+    gets *worse*).
+  - `BATCHES_PER_WORKER=N` (default 4): fewer, bigger batches mean fewer process startups (each
+    process builds the one-time glyph reference bank, ~0.4 s); more batches mean a shorter tail.
+  - Per-test timings are cached in `/tmp/th-test-timings-<pkg>.txt` and refreshed after every run, so
+    the packing gets better after the first run.
 - During iteration on one test, plain `go test ./internal/execution-engine/concept-space/v1/ -run <Name> -count=1`
   is fine (fast, one test). Do NOT run the whole package serially with plain `go test` — it takes minutes.
 - Many concept-space tests render synthetic screens and run the letter/digit readers (CPU-heavy): while
-  the shards run concurrently a test can take several times longer than alone, so keep the runner
-  `MaxTime` budget in new tests generous (>= 60s for tests that recognize rendered pixels).
+  the workers run concurrently a test can take several times longer than alone, so keep the runner
+  `MaxTime` budget in new tests generous (>= 60s for tests that recognize rendered pixels). Under
+  heavy machine load (other containers/agents busy) timing-sensitive tests can still flake; run
+  `SHARDS=4 ./test.sh` to confirm a failure is just contention.
+- The test timings are low by design: `waitScale` is 0.5 in tests (see `testscale_test.go`,
+  `TH_TEST_TIME_SCALE` overrides it) and the tests' in-memory spaces skip writing the seeded catalog
+  to the throwaway SQLite store (`openTestSpace`); a test that needs the real timings/persistence can
+  set `TH_TEST_TIME_SCALE=1` or call `Open` directly.

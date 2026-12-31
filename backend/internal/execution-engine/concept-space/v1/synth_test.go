@@ -19,9 +19,19 @@ func newSynthScreen(w, h int) *synthScreen {
 }
 
 func fill(img *image.RGBA, r Rect, c color.RGBA) {
-	for y := r.Y0; y < r.Y1; y++ {
-		for x := r.X0; x < r.X1; x++ {
-			img.SetRGBA(x, y, c)
+	b := img.Bounds()
+	x0, y0 := max(r.X0, b.Min.X), max(r.Y0, b.Min.Y)
+	x1, y1 := min(r.X1, b.Max.X), min(r.Y1, b.Max.Y)
+	if x1 <= x0 || y1 <= y0 {
+		return
+	}
+	pr, pg, pb, pa := c.RGBA()
+	cr, cg, cb, ca := uint8(pr>>8), uint8(pg>>8), uint8(pb>>8), uint8(pa>>8)
+	n := (x1 - x0) * 4
+	for y := y0; y < y1; y++ {
+		row := img.Pix[(y-b.Min.Y)*img.Stride+(x0-b.Min.X)*4:]
+		for i := 0; i < n; i += 4 {
+			row[i], row[i+1], row[i+2], row[i+3] = cr, cg, cb, ca
 		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -228,6 +229,18 @@ func coverageFromMaskedTones(x0, y0, w, h int, mask []bool, tone func(x, y int) 
 			maxTone = max(maxTone, d)
 		}
 	}
+	cov, sw, sh, bx0, by0, ok := coverageFromVals(vals, w, h, maxTone)
+	if !ok {
+		return nil, 0, 0, 0, 0, false
+	}
+	return cov, sw, sh, x0 + bx0, y0 + by0, true
+}
+
+// coverageFromVals finishes a glyph's coverage from an already-measured w×h
+// tone map (the distance of each pixel from the background): it trims the
+// map to the glyph's ink extent and returns the normalized ink probability
+// (anti-aliasing is a probability) and the tight box inside the map.
+func coverageFromVals(vals []int, w, h, maxTone int) ([]float64, int, int, int, int, bool) {
 	if maxTone < 22 {
 		return nil, 0, 0, 0, 0, false
 	}
@@ -281,7 +294,7 @@ func coverageFromMaskedTones(x0, y0, w, h int, mask []bool, tone func(x, y int) 
 			cov[y*sw+x] = clamp(v, 0, 1)
 		}
 	}
-	return cov, sw, sh, x0 + bx0, y0 + by0, true
+	return cov, sw, sh, bx0, by0, true
 }
 
 // toneMap returns the tone (distance from the line background) at (x, y)
@@ -331,13 +344,20 @@ func softGlyphFeatures(g *glyph) (glyphFeatures, Rect, bool) {
 // imageCoverage extracts a glyph's ink probabilities from a rendered RGBA
 // image (white paper, black ink).
 func imageCoverage(img image.Image, bg rgb) (glyphFeatures, bool) {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	tone := func(x, y int) int {
-		r, g, bb, _ := img.At(x+b.Min.X, y+b.Min.Y).RGBA()
-		return dist(rgb{uint8(r >> 8), uint8(g >> 8), uint8(bb >> 8)}, bg)
+	var cov []float64
+	var sw, sh int
+	var ok bool
+	if im, isRGBA := img.(*image.RGBA); isRGBA {
+		cov, sw, sh, _, _, ok = coverageFromRGBA(im, bg)
+	} else {
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		tone := func(x, y int) int {
+			r, g, bb, _ := img.At(x+b.Min.X, y+b.Min.Y).RGBA()
+			return dist(rgb{uint8(r >> 8), uint8(g >> 8), uint8(bb >> 8)}, bg)
+		}
+		cov, sw, sh, _, _, ok = coverageFromTones(0, 0, w, h, tone)
 	}
-	cov, sw, sh, _, _, ok := coverageFromTones(0, 0, w, h, tone)
 	if !ok || sw == 0 || sh == 0 {
 		return glyphFeatures{}, false
 	}
@@ -345,21 +365,141 @@ func imageCoverage(img image.Image, bg rgb) (glyphFeatures, bool) {
 	return f, f.valid
 }
 
-// renderMaskGlyph renders one rune black on white and measures its ink
-// probability map.
-func renderMaskGlyph(face font.Face, r rune, px int) (glyphFeatures, bool) {
-	size := max(64, px*3)
-	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	draw.Draw(img, img.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-	d := &font.Drawer{Dst: img, Face: face, Src: image.NewUniform(color.Black)}
+// coverageFromRGBA is imageCoverage's fast path for an *image.RGBA: it reads
+// the pixel buffer directly (no per-pixel interface call), finds the ink
+// bounding box in one pass over the paper, and only then builds the tone map
+// for the area that actually carries ink.
+func coverageFromRGBA(im *image.RGBA, bg rgb) ([]float64, int, int, int, int, bool) {
+	b := im.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, 0, 0, 0, 0, false
+	}
+	bgR, bgG, bgB := int(bg.R), int(bg.G), int(bg.B)
+	offX := (b.Min.X - im.Rect.Min.X) * 4
+	offY := (b.Min.Y - im.Rect.Min.Y) * im.Stride
+	ix0, iy0, ix1, iy1 := w, h, 0, 0
+	maxTone := 0
+	for y := 0; y < h; y++ {
+		row := im.Pix[offY+y*im.Stride : offY+y*im.Stride+offX+w*4]
+		for x := 0; x < w; x++ {
+			p := row[offX+x*4:]
+			d1 := int(p[0]) - bgR
+			if d1 < 0 {
+				d1 = -d1
+			}
+			d2 := int(p[1]) - bgG
+			if d2 < 0 {
+				d2 = -d2
+			}
+			d3 := int(p[2]) - bgB
+			if d3 < 0 {
+				d3 = -d3
+			}
+			d := max(d1, max(d2, d3))
+			if d > 0 {
+				if x < ix0 {
+					ix0 = x
+				}
+				if x+1 > ix1 {
+					ix1 = x + 1
+				}
+				if y < iy0 {
+					iy0 = y
+				}
+				if y+1 > iy1 {
+					iy1 = y + 1
+				}
+				if d > maxTone {
+					maxTone = d
+				}
+			}
+		}
+	}
+	if maxTone < 22 || ix1 <= ix0 || iy1 <= iy0 {
+		return nil, 0, 0, 0, 0, false
+	}
+	bw, bh := ix1-ix0, iy1-iy0
+	vals := make([]int, bw*bh)
+	for y := 0; y < bh; y++ {
+		row := im.Pix[offY+(iy0+y)*im.Stride+offX+ix0*4:]
+		valsRow := vals[y*bw : (y+1)*bw]
+		for x := 0; x < bw; x++ {
+			p := row[x*4:]
+			d1 := int(p[0]) - bgR
+			if d1 < 0 {
+				d1 = -d1
+			}
+			d2 := int(p[1]) - bgG
+			if d2 < 0 {
+				d2 = -d2
+			}
+			d3 := int(p[2]) - bgB
+			if d3 < 0 {
+				d3 = -d3
+			}
+			valsRow[x] = max(d1, max(d2, d3))
+		}
+	}
+	cov, sw, sh, bx0, by0, ok := coverageFromVals(vals, bw, bh, maxTone)
+	if !ok {
+		return nil, 0, 0, 0, 0, false
+	}
+	return cov, sw, sh, ix0 + bx0, iy0 + by0, true
+}
+
+var (
+	glyphWhite = image.NewUniform(color.White)
+	glyphBlack = image.NewUniform(color.Black)
+)
+
+// maskCanvasSize is the drawing canvas for a reference glyph at px: the same
+// dot position as a full square canvas, cropped to the area a glyph can ink
+// (blank paper costs a scan for every glyph rendered).
+func maskCanvasSize(asc, px int) (int, int) {
+	return px/2 + 4 + 2*px, asc + 2*px
+}
+
+// clearWhite resets a canvas to white paper.
+func clearWhite(im *image.RGBA) {
+	if len(im.Pix) < 4 {
+		return
+	}
+	words := unsafe.Slice((*uint32)(unsafe.Pointer(&im.Pix[0])), len(im.Pix)/4)
+	for i := range words {
+		words[i] = 0xffffffff
+	}
+}
+
+// renderMaskGlyphCanvas draws one rune black on white into a reusable canvas
+// and measures its ink probability map. phase is the sub-pixel x offset in
+// 1/64 px units (0 for the reference render).
+func renderMaskGlyphCanvas(canvas *image.RGBA, face font.Face, r rune, px, phase int) (glyphFeatures, bool) {
+	clearWhite(canvas)
+	d := &font.Drawer{Dst: canvas, Face: face, Src: glyphBlack}
 	asc := face.Metrics().Ascent.Ceil()
-	d.Dot = fixed.P(px/2+4, asc+px)
+	if phase == 0 {
+		d.Dot = fixed.P(px/2+4, asc+px)
+	} else {
+		d.Dot = fixed.Point26_6{
+			X: fixed.Int26_6((px/2+4)<<6) + fixed.Int26_6(phase),
+			Y: fixed.Int26_6((asc + px) << 6),
+		}
+	}
 	d.DrawString(string(r))
-	f, ok := imageCoverage(img, rgb{255, 255, 255})
+	f, ok := imageCoverage(canvas, rgb{255, 255, 255})
 	if !ok || f.w > 80 || f.h > 64 {
 		return glyphFeatures{}, false
 	}
 	return f, true
+}
+
+// renderMaskGlyph renders one rune black on white and measures its ink
+// probability map.
+func renderMaskGlyph(face font.Face, r rune, px int) (glyphFeatures, bool) {
+	w, h := maskCanvasSize(face.Metrics().Ascent.Ceil(), px)
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	return renderMaskGlyphCanvas(img, face, r, px, 0)
 }
 
 // renderMaskGlyphPhase renders a glyph at a sub-pixel x phase (0..63 in
@@ -367,21 +507,9 @@ func renderMaskGlyph(face font.Face, r rune, px int) (glyphFeatures, bool) {
 // the same letter can have a slightly different anti-aliased bitmap from one
 // word to the next; phase references cover that variation.
 func renderMaskGlyphPhase(face font.Face, r rune, px, phase int) (glyphFeatures, bool) {
-	size := max(64, px*3)
-	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	draw.Draw(img, img.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-	d := &font.Drawer{Dst: img, Face: face, Src: image.NewUniform(color.Black)}
-	asc := face.Metrics().Ascent.Ceil()
-	d.Dot = fixed.Point26_6{
-		X: fixed.Int26_6((px/2+4)<<6) + fixed.Int26_6(phase),
-		Y: fixed.Int26_6((asc + px) << 6),
-	}
-	d.DrawString(string(r))
-	f, ok := imageCoverage(img, rgb{255, 255, 255})
-	if !ok || f.w > 80 || f.h > 64 {
-		return glyphFeatures{}, false
-	}
-	return f, true
+	w, h := maskCanvasSize(face.Metrics().Ascent.Ceil(), px)
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	return renderMaskGlyphCanvas(img, face, r, px, phase)
 }
 
 func renderGlyphHeight(face font.Face, r rune, px int) int {
@@ -576,14 +704,22 @@ func buildMaskRefs() {
 				if err != nil {
 					continue
 				}
-				xh := renderGlyphHeight(face, 'x', px)
-				capH := renderGlyphHeight(face, 'H', px)
+				cw, ch := maskCanvasSize(face.Metrics().Ascent.Ceil(), px)
+				canvas := image.NewRGBA(image.Rect(0, 0, cw, ch))
+				xh := 0
+				if f, ok := renderMaskGlyphCanvas(canvas, face, 'x', px, 0); ok {
+					xh = f.h
+				}
+				capH := 0
+				if f, ok := renderMaskGlyphCanvas(canvas, face, 'H', px, 0); ok {
+					capH = f.h
+				}
 				if xh == 0 || capH == 0 {
 					face.Close()
 					continue // symbol fonts and fonts without Latin shapes
 				}
 				for _, r := range alphabet {
-					feat, ok := renderMaskGlyph(face, r, px)
+					feat, ok := renderMaskGlyphCanvas(canvas, face, r, px, 0)
 					if !ok {
 						continue
 					}
@@ -776,13 +912,53 @@ func shapeDistance(f glyphFeatures, g *glyph, ref maskRef, rf glyphFeatures) flo
 	return d
 }
 
+// classification memo: a glyph shape (its ink distribution) at a line scale
+// is read the same way every time, and a screen's labels are read again on
+// every observation. The key is everything classifyRefSet depends on; the
+// memo is bounded so a long run cannot grow without limit.
+type classifyKey struct {
+	set     uint8
+	useSize bool
+	w, h    int16
+	xh      int16
+	lineH   int16
+	ink     uint64
+	aspect  uint64
+	dense   [glyphGridN]uint8
+}
+
+type classifyVal struct {
+	r, second  rune
+	conf, dist float64
+	tight      Rect
+	probs      map[rune]float64
+}
+
+var classifyMemo = struct {
+	mu sync.Mutex
+	m  map[classifyKey]classifyVal
+}{}
+
+const classifyMemoLimit = 8192
+
+func cloneProbs(p map[rune]float64) map[rune]float64 {
+	if p == nil {
+		return nil
+	}
+	out := make(map[rune]float64, len(p))
+	for k, v := range p {
+		out[k] = v
+	}
+	return out
+}
+
 // classifyRefSet matches a glyph's ink distribution against one reference
 // set. It returns the best rune, its posterior, the runner-up, the best
 // distance, the tight box and the full posterior map. When useSize is set,
 // references whose font size does not match the observed line are rejected;
 // if that rejects everything, the filter is dropped once so a strange line
 // metric can never make a glyph unreadable.
-func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool) (r rune, conf float64, second rune, dist float64, tight Rect, probs map[rune]float64, ok bool) {
+func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool, set uint8) (r rune, conf float64, second rune, dist float64, tight Rect, probs map[rune]float64, ok bool) {
 	f, tightBox, ok := softGlyphFeatures(g)
 	if !ok {
 		return 0, 0, 0, 0, Rect{}, nil, false
@@ -794,6 +970,18 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool) (r ru
 	idxs := candidateHits(byH, h)
 	if len(idxs) == 0 {
 		return 0, 0, 0, 0, Rect{}, nil, false
+	}
+	memoKey := classifyKey{set: set, useSize: useSize, w: int16(f.w), h: int16(f.h), ink: math.Float64bits(f.ink), aspect: math.Float64bits(f.aspect), dense: f.dense}
+	if g != nil && g.m.XH > 0 {
+		lineH := g.m.Base - min(g.m.AscTop, g.m.XTop) + 1
+		memoKey.xh = int16(g.m.XH)
+		memoKey.lineH = int16(lineH)
+	}
+	classifyMemo.mu.Lock()
+	cached, hit := classifyMemo.m[classifyKey(memoKey)]
+	classifyMemo.mu.Unlock()
+	if hit {
+		return cached.r, cached.conf, cached.second, cached.dist, cached.tight, cloneProbs(cached.probs), true
 	}
 	type candRef struct {
 		d   float64
@@ -953,6 +1141,12 @@ func classifyRefSet(g *glyph, refs []maskRef, byH [][]int32, useSize bool) (r ru
 	if r == 0 {
 		return 0, 0, 0, 0, Rect{}, nil, false
 	}
+	classifyMemo.mu.Lock()
+	if classifyMemo.m == nil || len(classifyMemo.m) >= classifyMemoLimit {
+		classifyMemo.m = make(map[classifyKey]classifyVal, 256)
+	}
+	classifyMemo.m[memoKey] = classifyVal{r: r, second: second, conf: conf, dist: d, tight: tightBox, probs: cloneProbs(probs)}
+	classifyMemo.mu.Unlock()
 	return r, conf, second, d, tightBox, probs, true
 }
 
