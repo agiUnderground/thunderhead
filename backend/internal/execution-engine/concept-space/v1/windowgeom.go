@@ -1157,6 +1157,37 @@ func (r *Runner) coverWindow(ctx context.Context, res *Resolution, actOn string)
 		epRequest(r), src.Title, bestRatio*100, res.ConceptName, bestSide, bestGeom.Actual.X0, bestGeom.Actual.Y0, bestGeom.Actual.W(), bestGeom.Actual.H()))
 }
 
+// maximizeWindowByID maximizes a window through the window manager by its
+// id: the way used when the window's own maximize button cannot be read on
+// screen (a small window whose header shows no button, a phantom button from
+// another window over the same band).
+func (r *Runner) maximizeWindowByID(ctx context.Context, id uint32) bool {
+	if r.deps.Actuator == nil || id == 0 {
+		return false
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("maximize the window (id %d) through the window manager", id))
+	if err := r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -r 0x%x -b add,maximized_vert,maximized_horz", id)); err != nil {
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		for _, w := range x11WindowsOf(obs) {
+			if w.ID == id && w.Maximized {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // maximizeWindowAxis maximizes a window along one axis only: the window
 // keeps its other dimension and position, takes the work area's height
 // (vertical) or width (horizontal), and is verified to span it without
@@ -1250,4 +1281,139 @@ func (r *Runner) maximizeWindowAxis(ctx context.Context, res *Resolution, axis s
 	r.ep.Expectations = []*ExpectationState{e}
 	r.event("met", res.ActOn, "x11.windows", e.ConceptName, 0, 0, 0)
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the %s window is maximized %s — %s", epRequest(r), res.ConceptName, axis, detail))
+}
+
+// targetWindow picks the window a window-level request acts on: a program's
+// own window when the request names a program, else the active application
+// window, else a maximized one (for a restore), else the topmost.
+func (r *Runner) targetWindow(obs *Observation, res *Resolution, actOn string, preferMaximized bool) *x11Window {
+	if obs == nil {
+		return nil
+	}
+	for _, pid := range []string{actOn, res.ConceptID, res.ActOn} {
+		if pid == "" || pid == CWindow || pid == "desktop.window" || pid == "display" {
+			continue
+		}
+		if r.s != nil && r.s.graph != nil && r.s.graph.IsA(pid, "program") {
+			// A program's window is what the request is about: when none is
+			// on screen the caller falls back to the minimized-window path.
+			return r.windowForProgram(obs, pid)
+		}
+	}
+	ws := visibleAppWindows(obs)
+	if len(ws) == 0 {
+		return nil
+	}
+	for i := range ws {
+		if ws[i].Active {
+			w := ws[i]
+			return &w
+		}
+	}
+	if preferMaximized {
+		for i := range ws {
+			if ws[i].Maximized || ws[i].Fullscreen || ws[i].Shaded {
+				w := ws[i]
+				return &w
+			}
+		}
+	}
+	sort.SliceStable(ws, func(i, j int) bool { return ws[i].StackRank > ws[j].StackRank })
+	w := ws[0]
+	return &w
+}
+
+// maximizeWindowTarget maximizes the window a request names through the
+// window manager: a window that already fills the screen is left alone
+// ("already maximized") — clicking its maximize button would toggle it back
+// to its old size — and any other is maximized by id and confirmed. It
+// reports handled=false when there is no window to act on (so the
+// click-the-button way still applies where the window manager is absent).
+func (r *Runner) maximizeWindowTarget(ctx context.Context, res *Resolution, actOn string) (bool, error) {
+	if r.deps.Actuator == nil {
+		return false, nil
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return false, nil
+	}
+	w := r.targetWindow(obs, res, actOn, false)
+	if w == nil {
+		return false, nil
+	}
+	if w.Maximized {
+		r.event("judge", CWindow, "x11.windows", fmt.Sprintf("the window (id %d) is already maximized: nothing to do", w.ID))
+		return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the window is already maximized (%dx%d)", epRequest(r), w.Width, w.Height))
+	}
+	if w.Shaded || w.Minimized {
+		return false, nil
+	}
+	if !r.maximizeWindowByID(ctx, w.ID) {
+		return false, nil
+	}
+	after := r.observe(ctx, true)
+	if after != nil {
+		if nw := x11WindowInObs(after, w.ID); nw != nil {
+			w = nw
+		}
+	}
+	r.event("met", CWindow, "x11.windows", fmt.Sprintf("the window is maximized (%dx%d at %d,%d)", w.Width, w.Height, w.X, w.Y))
+	return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the window is maximized (%dx%d at %d,%d)", epRequest(r), w.Width, w.Height, w.X, w.Y))
+}
+
+// restoreWindowTarget un-maximizes (or unshades) the window a request names
+// through the window manager: the toggle a maximise button would do, done
+// exactly and confirmed from the window manager's state. It reports
+// handled=false when there is no such window (a minimized program's window
+// is the minimized-window path's; a synthetic screen has no window manager).
+func (r *Runner) restoreWindowTarget(ctx context.Context, res *Resolution, actOn string) (bool, error) {
+	if r.deps.Actuator == nil {
+		return false, nil
+	}
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return false, nil
+	}
+	w := r.targetWindow(obs, res, actOn, true)
+	if w == nil {
+		return false, nil
+	}
+	if w.Shaded {
+		r.event("act", CWindow, "x11.windows", fmt.Sprintf("unshade the window (id %d) through the window manager", w.ID))
+		_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -r 0x%x -b remove,shaded 2>/dev/null", w.ID))
+		sleepCtx(ctx, 200*time.Millisecond)
+		if after := r.observe(ctx, false); after != nil {
+			if nw := x11WindowInObs(after, w.ID); nw != nil && !nw.Shaded {
+				return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the window is no longer rolled up (%dx%d)", epRequest(r), nw.Width, nw.Height))
+			}
+		}
+	}
+	if w.Maximized || w.Fullscreen {
+		r.event("act", CWindow, "x11.windows", fmt.Sprintf("restore the window (id %d): its maximized state is removed through the window manager", w.ID))
+		if err := r.deps.Actuator.RunSync(ctx, unmaximizeCommand(w.ID, w.Fullscreen)); err != nil {
+			return false, nil
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				return true, r.cancel(ctx)
+			}
+			sleepCtx(ctx, 120*time.Millisecond)
+			o := r.observe(ctx, false)
+			if o == nil {
+				continue
+			}
+			nw := x11WindowInObs(o, w.ID)
+			if nw == nil {
+				break
+			}
+			if !nw.Maximized && !nw.Fullscreen && !nw.Shaded {
+				r.event("met", CWindow, "x11.windows", fmt.Sprintf("the window is restored: no longer maximized (%dx%d at %d,%d)", nw.Width, nw.Height, nw.X, nw.Y))
+				return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the window is restored — no longer maximized (%dx%d at %d,%d)", epRequest(r), nw.Width, nw.Height, nw.X, nw.Y))
+			}
+		}
+		return true, r.fail(ctx, fmt.Sprintf("the window (id %d) is still reported maximized by the window manager after asking it to restore", w.ID))
+	}
+	// Not maximized, not shaded: nothing to restore.
+	return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the window is not maximized — nothing to restore", epRequest(r)))
 }

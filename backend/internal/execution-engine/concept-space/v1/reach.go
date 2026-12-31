@@ -565,6 +565,15 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		}
 		cmd = strings.ReplaceAll(cmd, "{browser}", tool)
 	}
+	// Opening a named file or place ("open /root/shopping.txt in a text
+	// editor"): the program's command gets the path as its argument
+	// ("mousepad /root/shopping.txt") when the command does not name it
+	// itself.
+	if res.ActionID == "act.open" {
+		if p, _ := res.Params["path"].(string); p != "" && !strings.Contains(cmd, "{path}") && !strings.Contains(cmd, "{name}") && !strings.Contains(cmd, "{url}") && !strings.Contains(cmd, "{domain}") {
+			cmd = strings.TrimSpace(cmd) + " " + shellQuote(expandPath(p))
+		}
+	}
 	if !strings.Contains(cmd, "{") {
 		return cmd, nil
 	}

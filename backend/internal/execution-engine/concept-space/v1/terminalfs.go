@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -27,10 +28,151 @@ import (
 
 // filesystemStep runs a request about a folder (go to it, list it, make a
 // folder in it) the way a person would. It reports whether the request was
-// such a step (false: the usual ways).
+// such a step (false: the usual ways). What the step changed on disk is
+// remembered for undo, and the window list before and after it is recorded
+// so a window the step opened can be closed again.
 func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, error) {
 	if res == nil || r.deps.Actuator == nil {
 		return false, nil
+	}
+	// The step ends by finishing its episode (inside the branch that did the
+	// work), so what it changed is recorded there: finish() reads these.
+	r.fsStepRes = res
+	r.fsStepWinsBefore = r.appWindowsNow(ctx)
+	defer func() {
+		r.fsStepRes = nil
+		r.fsStepWinsBefore = nil
+	}()
+	return r.filesystemStepRun(ctx, res)
+}
+
+// appWindowsNow lists the window manager's application window ids now.
+func (r *Runner) appWindowsNow(ctx context.Context) []uint32 {
+	if r.deps.Windows == nil {
+		return nil
+	}
+	wj, err := r.deps.Windows(ctx)
+	if err != nil || wj == "" {
+		return nil
+	}
+	return appWindowIDs(x11WindowsOf(&Observation{Windows: wj}))
+}
+
+// recordFSEffect remembers what a file-system step changed, for undo: the
+// folder or file it made, a rename (both paths), a deletion.
+func (r *Runner) recordFSEffect(ctx context.Context, res *Resolution) {
+	if r == nil || res == nil || r.ep == nil {
+		return
+	}
+	folderFact := func() string {
+		if f, ok := r.s.Memory().GetFact("last.folder"); ok {
+			if p, ok := f.Value.(string); ok && p != "" {
+				return p
+			}
+		}
+		if fm := r.fileManagerWindow(ctx); fm != nil {
+			return r.fmCurrentFolder(ctx, fm)
+		}
+		return ""
+	}
+	switch res.ActionID {
+	case "act.create":
+		name := cleanEntryName(strParam(res.Params, "name"))
+		if name == "" {
+			return
+		}
+		dir := strParam(res.Params, "path")
+		if dir == "" {
+			dir = folderFact()
+		}
+		if dir == "" {
+			dir = homeDir()
+		}
+		p := filepath.Join(expandPath(dir), name)
+		st, err := os.Stat(p)
+		if err != nil {
+			return
+		}
+		kind := "file"
+		if st.IsDir() {
+			kind = "folder"
+		}
+		r.ep.Effects = append(r.ep.Effects, EpisodeEffect{Op: "create", Path: p, Kind: kind})
+	case "act.rename":
+		oldName, newName := r.renameNames(res)
+		if oldName == "" || newName == "" {
+			return
+		}
+		dir := r.fsPath(res)
+		if dir == "" {
+			dir = folderFact()
+		}
+		if dir == "" {
+			dir = homeDir()
+		}
+		resolve := func(n string) string {
+			if filepath.IsAbs(n) || strings.HasPrefix(n, "~/") {
+				return filepath.Clean(expandPath(n))
+			}
+			return filepath.Join(expandPath(dir), filepath.Base(n))
+		}
+		from, to := resolve(oldName), resolve(newName)
+		if _, err := os.Stat(to); err != nil {
+			return
+		}
+		r.ep.Effects = append(r.ep.Effects, EpisodeEffect{Op: "rename", Path: from, To: to})
+	case "act.delete":
+		name := r.deleteName(res)
+		if name == "" {
+			return
+		}
+		p := name
+		if filepath.IsAbs(name) || strings.HasPrefix(name, "~/") {
+			p = filepath.Clean(expandPath(name))
+		} else {
+			dir := r.fsPath(res)
+			if dir == "" {
+				dir = folderFact()
+			}
+			if dir == "" {
+				dir = homeDir()
+			}
+			p = filepath.Join(expandPath(dir), filepath.Base(name))
+		}
+		if _, err := os.Lstat(p); err == nil {
+			return // still there: nothing was deleted
+		}
+		r.ep.Effects = append(r.ep.Effects, EpisodeEffect{Op: "delete", Path: p})
+	}
+}
+
+func strParam(params map[string]any, key string) string {
+	if params == nil {
+		return ""
+	}
+	s, _ := params[key].(string)
+	return s
+}
+
+func (r *Runner) filesystemStepRun(ctx context.Context, res *Resolution) (bool, error) {
+	// "type ls" in a terminal is the terminal's own act.type: typed at its
+	// prompt, where a person sees it (the terminal's content is what changes).
+	if res.ActionID == "act.type" {
+		text, _ := res.Params["text"].(string)
+		if text == "" {
+			return false, nil
+		}
+		if !isTerminalConcept(r.s.graph, res.ActOn) && !isTerminalConcept(r.s.graph, res.ConceptID) {
+			return false, nil
+		}
+		return true, r.terminalTypeText(ctx, text)
+	}
+	// A command line the user named, or a file-system job done at a shell
+	// prompt (rename, move, copy, delete, count, find, read a file, disk
+	// space, pwd, compress, write text into a file, mkdir/cd on a written
+	// path): typed into the visible terminal, run there, verified.
+	if did, err := r.terminalCommandStep(ctx, res); did {
+		return true, err
 	}
 	term := r.terminalFS()
 	switch res.ActionID {
@@ -52,30 +194,59 @@ func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, err
 		return true, r.fileManagerList(ctx, path, dirsOnly)
 	case "act.create":
 		name, _ := res.Params["name"].(string)
+		name = cleanEntryName(name)
 		if name == "" {
 			return false, nil
 		}
 		path := r.fsPath(res)
 		if term {
+			if r.requestCreatesFile(res) {
+				return true, r.terminalCreateFile(ctx, path, name)
+			}
 			return true, r.terminalCreateFolder(ctx, path, name)
 		}
+		if r.requestCreatesFile(res) {
+			return true, r.fileManagerCreateFile(ctx, path, name)
+		}
 		return true, r.fileManagerCreateFolder(ctx, path, name)
-	case "act.type":
-		// "type ls" in a terminal: typed at its prompt, where a person sees
-		// it (the terminal's own content is what changes).
-		text, _ := res.Params["text"].(string)
-		if text == "" {
+	case "act.rename":
+		oldName, newName := r.renameNames(res)
+		if oldName == "" || newName == "" {
 			return false, nil
 		}
-		if !isTerminalConcept(r.s.graph, res.ActOn) && !isTerminalConcept(r.s.graph, res.ConceptID) {
+		if term {
+			return false, nil // renamed at the terminal: the shell's way
+		}
+		return true, r.fileManagerRename(ctx, r.fsPath(res), oldName, newName)
+	case "act.delete":
+		name := r.deleteName(res)
+		if name == "" {
 			return false, nil
 		}
-		return true, r.terminalTypeText(ctx, text)
+		if term {
+			return false, nil // deleted at the terminal: the shell's way
+		}
+		return true, r.fileManagerDelete(ctx, r.fsPath(res), name)
 	case "act.open":
 		// "go to /etc" kept its act.open shape when no terminal is named
 		// (desktop.file-manager / act.open on a folder), and "open file
 		// manager at /etc" opens it at the folder.
 		path := r.fsPath(res)
+		fmTarget := isFileManagerConcept(r.s.graph, res.ActOn) || isFileManagerConcept(r.s.graph, res.ConceptID)
+		if path == "" && fmTarget && !term {
+			// "open a file manager" opens it at the home folder: a file
+			// manager started by its bare command by the server inherits the
+			// server's working directory (/app), which is no place a person
+			// works in. A window already showing home is left ("already so").
+			if fm := r.fileManagerWindow(ctx); fm != nil {
+				if ok, _ := r.fileManagerShows(ctx, *fm, homeDir()); ok {
+					return false, nil
+				}
+			} else if r.fileManagerLaunch(homeDir()) == "" {
+				return false, nil // no command known: the usual ways find one
+			}
+			path = homeDir()
+		}
 		if path == "" {
 			return false, nil
 		}
@@ -85,11 +256,147 @@ func (r *Runner) filesystemStep(ctx context.Context, res *Resolution) (bool, err
 			}
 			return true, r.fileManagerGoTo(ctx, path)
 		}
-		if res.ActOn == "desktop.file-manager" && res.ConceptID == "desktop.file-manager" {
+		if fmTarget {
 			return true, r.fileManagerGoTo(ctx, path)
 		}
 	}
 	return false, nil
+}
+
+// isFileManagerConcept reports whether a concept is the file manager or a
+// file manager program (Thunar, Nautilus, Dolphin…).
+func isFileManagerConcept(g *Graph, id string) bool {
+	if id == "" {
+		return false
+	}
+	if id == "desktop.file-manager" || g.IsA(id, "desktop.file-manager") {
+		return true
+	}
+	switch id {
+	case "app.thunar", "app.nautilus", "app.dolphin", "app.nemo", "app.caja", "app.pcmanfm":
+		return true
+	}
+	for _, e := range g.Out(id, RelIs) {
+		if e.To == "desktop.file-manager" {
+			return true
+		}
+	}
+	for _, e := range g.In("desktop.file-manager", RelIs) {
+		if e.From == id {
+			return true
+		}
+	}
+	return false
+}
+
+// requestCreatesFile reports whether a create request makes a file rather
+// than a folder: the request names a file ("create a new file called
+// todo.txt"), or names no folder and the name carries an extension.
+func (r *Runner) requestCreatesFile(res *Resolution) bool {
+	if res != nil && (res.ConceptID == "file" || res.ActOn == "file") {
+		return true
+	}
+	fileWord, folderWord := false, false
+	for _, w := range Tokenize(strings.ToLower(r.deps.Request)) {
+		switch w {
+		case "file", "files", "document", "documents":
+			fileWord = true
+		case "folder", "folders", "directory", "directories", "dir", "dirs", "subfolder", "subfolders":
+			folderWord = true
+		}
+	}
+	// "desktop" is where the thing is made, not what kind of thing it is:
+	// "create a file called notes.txt on the desktop" makes a file.
+	if folderWord {
+		return false
+	}
+	if fileWord {
+		return true
+	}
+	if res != nil {
+		if name, _ := res.Params["name"].(string); name != "" {
+			if ext := filepath.Ext(cleanEntryName(name)); len(ext) > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cleanEntryName turns the name a request gives for a file or folder into
+// the bare entry name: no quotes, no trailing punctuation, no trailing place
+// clause ("notes.txt in my project folder" → notes.txt).
+func cleanEntryName(s string) string {
+	s = strings.TrimSpace(s)
+	low := strings.ToLower(s)
+	for _, cut := range []string{" in ", " on ", " inside ", " within ", " from ", " into ",
+		" and everything", " and all ", " including ", ", everything"} {
+		if i := strings.Index(low, cut); i > 0 {
+			s, low = s[:i], low[:i]
+		}
+	}
+	s = strings.TrimSpace(s)
+	s = strings.Trim(s, "\"'`")
+	s = strings.TrimRight(s, ".,;:!?")
+	s = strings.Trim(s, "\"'`")
+	s = strings.TrimPrefix(s, "the ")
+	return strings.TrimSpace(s)
+}
+
+var (
+	reRenameTo   = regexp.MustCompile(`(?i)\brename\s+(?:the\s+)?(?:(?:folder|file|directory|dir|item|document|desktop)\s+)?(.+?)\s+(?:to|as|into)\s+(.+)$`)
+	reChangeName = regexp.MustCompile(`(?i)\b(?:change|set|give)\s+(?:the\s+)?(?:file\s+)?name\s+of\s+(.+?)\s+(?:to|as)\s+(.+)$`)
+	reDeleteName = regexp.MustCompile(`(?i)\b(?:delete|remove|trash|erase)\s+(?:the\s+)?(?:(?:folder|file|directory|dir|item|document)\s+)?(.+)$`)
+)
+
+// renameNames reads the old and new names a rename request gives ("rename
+// the folder drafts to finals", "rename /root/a.txt to b.txt").
+func (r *Runner) renameNames(res *Resolution) (oldName, newName string) {
+	if res != nil && res.Params != nil {
+		get := func(k string) string {
+			s, _ := res.Params[k].(string)
+			return cleanEntryName(s)
+		}
+		to := get("to")
+		if to == "" {
+			to = get("new")
+		}
+		old := get("from")
+		if old == "" {
+			old = get("old")
+		}
+		if old == "" {
+			old = get("name")
+		}
+		if old != "" && to != "" {
+			return old, to
+		}
+		// "path" is the old file itself when the new name is a path too.
+		if p := get("path"); p != "" && to != "" && (strings.HasPrefix(to, "/") || strings.HasPrefix(to, "~/")) {
+			return p, to
+		}
+	}
+	text := strings.TrimSpace(r.deps.Request)
+	for _, re := range []*regexp.Regexp{reRenameTo, reChangeName} {
+		if m := re.FindStringSubmatch(text); m != nil {
+			return cleanEntryName(m[1]), cleanEntryName(m[2])
+		}
+	}
+	return "", ""
+}
+
+// deleteName reads the entry a delete request names ("delete the file
+// junk.txt", "remove /root/junk.txt").
+func (r *Runner) deleteName(res *Resolution) string {
+	if res != nil && res.Params != nil {
+		if n, _ := res.Params["name"].(string); n != "" {
+			return cleanEntryName(n)
+		}
+	}
+	if m := reDeleteName.FindStringSubmatch(strings.TrimSpace(r.deps.Request)); m != nil {
+		return cleanEntryName(m[1])
+	}
+	return ""
 }
 
 // terminalFS reports whether the file system work is done in a terminal: the
@@ -99,15 +406,20 @@ func (r *Runner) terminalFS() bool {
 }
 
 // requestNamesDirectories reports whether the request asks for folders only
-// ("list all directories", "list the folders").
+// ("list all directories", "show the folders in it"): a folder word is what
+// is to be listed — "list the files in the Downloads folder" names the
+// folder as the place, the files are what is listed.
 func (r *Runner) requestNamesDirectories() bool {
+	folderWord, fileWord := false, false
 	for _, w := range Tokenize(strings.ToLower(r.deps.Request)) {
 		switch w {
 		case "directory", "directories", "folder", "folders", "dir", "dirs", "subdirectory", "subdirectories", "subfolder", "subfolders":
-			return true
+			folderWord = true
+		case "file", "files":
+			fileWord = true
 		}
 	}
-	return false
+	return folderWord && !fileWord
 }
 
 // fsPath is the absolute host path a resolution's folder stands for: its
@@ -175,7 +487,7 @@ func terminalLastLines(obs *Observation, r Rect, n int) []string {
 	}
 	px := &Pixels{obs: obs, prober: "desktop.output"}
 	bg := lineBackground(px, r)
-	bands := textBands(px, r, bg)
+	bands := terminalTextLines(px, r, bg)
 	if len(bands) > n {
 		bands = bands[len(bands)-n:]
 	}
@@ -186,6 +498,103 @@ func terminalLastLines(obs *Observation, r Rect, n int) []string {
 		}
 	}
 	return out
+}
+
+// terminalTextLines cuts the terminal's content area into the lines of text
+// it shows. A terminal's lines sit close together — close enough that the
+// generic text bands merge two or three lines into one, and a band read as
+// one line is a jumble — and its scrollbar runs the full height at the right
+// edge, which makes every row look like it carries ink. So the columns that
+// carry ink in many rows (the scrollbar, a frame) are left out first, the
+// lines are the runs of rows that still carry ink, and each line is trimmed
+// to the rows that carry a fair share of its ink: the few pixels of an
+// ascender top or a descender tip make a band taller than the line and the
+// reader measures the line by its core rows.
+func terminalTextLines(px *Pixels, r Rect, bg rgb) []Rect {
+	cols := max(1, (r.W()+1)/2)
+	nrows := r.H()
+	colInk := make([]int, cols)
+	for i := 0; i < cols; i++ {
+		x := r.X0 + i*2
+		n := 0
+		for y := r.Y0; y < r.Y1; y++ {
+			if dist(px.At(x, y), bg) > 48 {
+				n++
+			}
+		}
+		colInk[i] = n
+	}
+	// A column with ink in a good share of the rows is not text: text covers
+	// only a few rows per column (the scrollbar, a frame, a rule).
+	bar := make([]bool, cols)
+	for i := range bar {
+		bar[i] = colInk[i]*100 >= nrows*30
+	}
+	rowInk := make([]int, nrows)
+	for j := 0; j < nrows; j++ {
+		y := r.Y0 + j
+		n := 0
+		for i := 0; i < cols; i++ {
+			if bar[i] {
+				continue
+			}
+			if dist(px.At(r.X0+i*2, y), bg) > 48 {
+				n++
+			}
+		}
+		rowInk[j] = n
+	}
+	var out []Rect
+	run, blank := -1, 0
+	for j := 0; j < nrows; j++ {
+		// A row with a solid bar across most of the window is a rule or a
+		// filled control, not text.
+		texty := rowInk[j] >= 1 && rowInk[j] <= cols*92/100
+		if texty {
+			if run < 0 {
+				run = j
+			}
+			blank = 0
+		} else if run >= 0 {
+			blank++
+			if blank >= 1 {
+				if j-blank+1-run >= 5 {
+					out = append(out, trimLineRows(r, rowInk, run, j-blank+1))
+				}
+				run = -1
+			}
+		}
+	}
+	if run >= 0 && nrows-run >= 5 {
+		out = append(out, trimLineRows(r, rowInk, run, nrows))
+	}
+	return out
+}
+
+// trimLineRows tightens a band's rows to the rows that carry a fair share of
+// the band's ink (a line's core, without the tips of its ascenders and
+// descenders):
+func trimLineRows(r Rect, rowInk []int, y0, y1 int) Rect {
+	maxInk := 0
+	for j := y0; j < y1; j++ {
+		if rowInk[j] > maxInk {
+			maxInk = rowInk[j]
+		}
+	}
+	thr := max(2, maxInk/4)
+	lo, hi := -1, -1
+	for j := y0; j < y1; j++ {
+		if rowInk[j] >= thr {
+			if lo < 0 {
+				lo = j
+			}
+			hi = j
+		}
+	}
+	if lo < 0 || hi+1-lo < 5 {
+		return Rect{X0: r.X0, Y0: r.Y0 + y0, X1: r.X1, Y1: r.Y0 + y1}
+	}
+	return Rect{X0: r.X0, Y0: r.Y0 + lo, X1: r.X1, Y1: r.Y0 + hi + 1}
 }
 
 // replPromptLine reads the last line at the left edge of the terminal — the
@@ -616,20 +1025,34 @@ func (r *Runner) terminalShowsFolder(ctx context.Context, path string) bool {
 	if term == nil {
 		return true
 	}
-	// The prompt is the last line the terminal shows.
-	lines := terminalLastLines(obs, term.rect(), 1)
+	// The prompt is the line that says where the shell is (the typed command
+	// line names the folder too, so only prompt lines count).
+	lines := terminalLastLines(obs, term.rect(), 4)
 	if len(lines) == 0 {
 		return true // the prompt cannot be read: the pwd check is the proof
 	}
-	last := strings.ToLower(lines[0])
-	if base != "" && base != "/" && strings.Contains(last, strings.ToLower(base)) {
-		return true
+	readPrompt := false
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !shellPromptLine(lines[i]) {
+			continue
+		}
+		readPrompt = true
+		last := strings.ToLower(lines[i])
+		if base != "" && base != "/" && strings.Contains(last, strings.ToLower(base)) {
+			return true
+		}
+		if home != "" && path == filepath.Clean(home) && strings.Contains(last, "~") {
+			return true
+		}
+		// The prompt names a folder: it must be the one asked for.
+		if strings.Contains(last, strings.ToLower(path)) {
+			return true
+		}
 	}
-	if home != "" && path == filepath.Clean(home) && strings.Contains(last, "~") {
-		return true
+	if !readPrompt {
+		return true // no prompt line could be read: the pwd check is the proof
 	}
-	// The prompt names a folder: it must be the one asked for.
-	return strings.Contains(last, strings.ToLower(path))
+	return false
 }
 
 // terminalTypeText types text at the terminal's prompt the way a person does
@@ -702,11 +1125,10 @@ func (r *Runner) terminalLooksLikeCommand(text string) bool {
 func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) error {
 	dir := path
 	if dir == "" {
-		if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
-			if p, ok := f.Value.(string); ok {
-				dir = p
-			}
-		}
+		// "list the files there": the folder the terminal's shell is really
+		// in — asked of the shell, not assumed from what an earlier task left
+		// in memory (another task may have cd'ed elsewhere).
+		dir = r.terminalCwd(ctx)
 	}
 	if dir != "" {
 		st, err := os.Stat(dir)
@@ -719,7 +1141,7 @@ func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) e
 	if dirsOnly {
 		listCmd = "ls -d */ 2>/dev/null || echo '(no directories)'"
 	}
-	outFile := filepath.Join(os.TempDir(), fmt.Sprintf(".thunderhead-list-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	outFile := tempPath(".tl-") // short: the whole line is typed into the terminal
 	defer os.Remove(outFile)
 	cmd := listCmd
 	if dir != "" {
@@ -815,25 +1237,45 @@ func expectedNames(dir string, dirsOnly bool) []string {
 }
 
 // terminalCreateFolder makes a folder in the terminal: mkdir at its prompt,
-// its exit status and the folder on disk the proof it worked.
+// the exit status and the folder on disk the proof it worked. The folder it
+// is made in is always known — the one the request named ("in your home
+// folder", "in /root/…"), or the one the terminal's shell is in, asked of
+// the shell itself — and the folder is checked on disk before anything is
+// reported: never claimed without checking.
 func (r *Runner) terminalCreateFolder(ctx context.Context, path, name string) error {
-	dir := path
-	if dir == "" {
-		if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
-			if p, ok := f.Value.(string); ok {
-				dir = p
-			}
+	// "a folder called work in your home folder": the name is "work", the
+	// folder is ~ (what the request called the thing can carry the place);
+	// "notes in the terminal" is just the name notes.
+	if base, dir := splitCreateNameFolder(name); base != name {
+		name = base
+		if dir != "" && path == "" {
+			path = dir
 		}
 	}
-	target := name
-	if dir != "" {
-		target = filepath.Join(dir, name)
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(expandPath(dir), name)
+	// "the folder /root/nest/a/b/c": the whole target is written as a path.
+	if p, ok := pathToken(name); ok && (strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~")) {
+		abs := expandPath(p)
+		path, name = filepath.Dir(abs), filepath.Base(abs)
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == "/" {
+		return r.fail(ctx, "no folder name was given to make")
+	}
+	dir := ""
+	if path != "" {
+		dir = expandPath(path)
+	}
+	if dir == "" {
+		// The folder the terminal's shell is in: asked of the shell, so the
+		// folder made can be checked on disk afterwards.
+		dir = r.terminalCwd(ctx)
+		if dir == "" {
+			return r.fail(ctx, fmt.Sprintf("could not tell which folder the terminal is in to make %s in", name))
 		}
-		if st, err := os.Stat(target); err == nil && st.IsDir() {
-			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the folder %s already exists in %s", name, dir))
-		}
+	}
+	target := filepath.Join(dir, name)
+	if st, err := os.Stat(target); err == nil && st.IsDir() {
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the folder %s already exists in %s", name, dir))
 	}
 	r.ensureTerminalFront(ctx)
 	q := shellQuote(target)
@@ -842,9 +1284,6 @@ func (r *Runner) terminalCreateFolder(ctx context.Context, path, name string) er
 	r.event("act", "desktop.terminal", "desktop.terminal", fmt.Sprintf("%s: %s", what, cmd))
 	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
 	done := func() bool {
-		if dir == "" {
-			return true // the shell's own folder: the exit status is the proof
-		}
 		st, err := os.Stat(target)
 		return err == nil && st.IsDir()
 	}
@@ -855,11 +1294,146 @@ func (r *Runner) terminalCreateFolder(ctx context.Context, path, name string) er
 	if err != nil {
 		return r.fail(ctx, err.Error())
 	}
-	r.s.Memory().SetFact("last.created", "folder", name, 0.95, "action", 0)
-	if dir != "" {
-		r.s.Memory().SetFact("last.folder", "folder", dir, 0.95, "action", 30*time.Minute)
+	if st, serr := os.Stat(target); serr != nil || !st.IsDir() {
+		return r.fail(ctx, fmt.Sprintf("made the folder %s in the terminal but it is not there on disk", target))
 	}
+	r.s.Memory().SetFact("terminal.cwd", "folder", dir, 0.95, "action", 30*time.Minute)
+	r.s.Memory().SetFact("last.created", "folder", name, 0.95, "action", 0)
+	r.s.Memory().SetFact("last.folder", "folder", dir, 0.95, "action", 30*time.Minute)
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the folder %s in %s (mkdir at the terminal, and it is there)", name, dirLabel(dir)))
+}
+
+// terminalCwd asks the terminal's shell which folder it is in (pwd written
+// to a small file): the folder is read from the shell itself, never assumed.
+func (r *Runner) terminalCwd(ctx context.Context) string {
+	outFile := tempPath(".tp-")
+	defer os.Remove(outFile)
+	ran, err := r.runVisible(ctx, fmt.Sprintf("pwd > %s", shellQuote(outFile)), "asking the terminal which folder it is in",
+		func() bool { _, err := os.Stat(outFile); return err == nil })
+	if !ran || err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(outFile)
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimSpace(string(b))
+	if p != "" && filepath.IsAbs(p) && hostDir(p) {
+		return p
+	}
+	return ""
+}
+
+// splitCreateNameFolder splits what a request called the thing to make
+// ("work in your home folder") into the name itself and the folder it goes
+// in: a person says "a folder called work in your home folder" — the name is
+// "work", the folder is "~".
+func splitCreateNameFolder(name string) (string, string) {
+	low := strings.ToLower(name)
+	// "create a folder called notes in the terminal": the place the folder
+	// is made in is the terminal itself, not a folder named "terminal".
+	for _, suf := range []string{" in the terminal", " in a terminal", " in the shell", " in a console"} {
+		if strings.HasSuffix(low, suf) {
+			return strings.TrimSpace(name[:len(name)-len(suf)]), ""
+		}
+	}
+	for _, sep := range []string{" in ", " inside ", " under ", " at ", " on "} {
+		i := strings.Index(low, sep)
+		if i <= 0 {
+			continue
+		}
+		base := strings.TrimSpace(name[:i])
+		place := strings.TrimSpace(name[i+len(sep):])
+		if base == "" || strings.ContainsAny(base, "/\\") {
+			continue
+		}
+		if dir := folderPhrasePath(place); dir != "" {
+			return base, dir
+		}
+	}
+	return name, ""
+}
+
+// folderPhrasePath turns the words a request uses for a folder into a path:
+// "your home folder" / "my home directory" / "home" → "~", "the desktop" →
+// "~/Desktop", "the Downloads folder" → "~/Downloads", a written path as it
+// is written. "" when the words name no folder.
+func folderPhrasePath(phrase string) string {
+	p := strings.ToLower(strings.Trim(strings.TrimSpace(phrase), ".,;:"))
+	for _, pre := range []string{"the ", "my ", "your ", "our ", "their ", "a ", "an "} {
+		p = strings.TrimPrefix(p, pre)
+	}
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "/") {
+		return p
+	}
+	if p == "home" || strings.HasPrefix(p, "home folder") || strings.HasPrefix(p, "home directory") || strings.HasPrefix(p, "home dir") {
+		return "~"
+	}
+	switch strings.TrimSuffix(p, " folder") {
+	case "desktop":
+		return "~/Desktop"
+	case "downloads":
+		return "~/Downloads"
+	case "documents":
+		return "~/Documents"
+	case "pictures":
+		return "~/Pictures"
+	case "music":
+		return "~/Music"
+	case "videos":
+		return "~/Videos"
+	case "templates":
+		return "~/Templates"
+	case "public":
+		return "~/Public"
+	case "tmp", "temporary":
+		return "/tmp"
+	}
+	return ""
+}
+
+// terminalCreateFile makes an empty file in the terminal: touch at its prompt,
+// its exit status and the file on disk the proof it worked.
+func (r *Runner) terminalCreateFile(ctx context.Context, path, name string) error {
+	dir := path
+	if dir == "" {
+		if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
+			if p, ok := f.Value.(string); ok {
+				dir = p
+			}
+		}
+	}
+	if dir == "" {
+		dir = homeDir()
+	}
+	target := filepath.Join(expandPath(dir), name)
+	if st, err := os.Lstat(target); err == nil {
+		if st.IsDir() {
+			return r.fail(ctx, fmt.Sprintf("%s is a folder in %s, not a file: the file was not created", name, dir))
+		}
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the file %s already exists in %s", name, dir))
+	}
+	r.ensureTerminalFront(ctx)
+	q := shellQuote(target)
+	cmd := fmt.Sprintf("touch -- %s && test -f %s", q, q)
+	what := fmt.Sprintf("making the file %s in the terminal", target)
+	r.event("act", "desktop.terminal", "desktop.terminal", fmt.Sprintf("%s: %s", what, cmd))
+	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
+	done := func() bool {
+		st, err := os.Stat(target)
+		return err == nil && !st.IsDir()
+	}
+	ran, err := r.runVisible(ctx, cmd, what, done)
+	if !ran {
+		return r.fail(ctx, fmt.Sprintf("no terminal window could be opened to make %s", target))
+	}
+	if err != nil {
+		return r.fail(ctx, err.Error())
+	}
+	r.s.Memory().SetFact("last.created", "file", name, 0.95, "action", 0)
+	r.s.Memory().SetFact("last.folder", "folder", dir, 0.95, "action", 30*time.Minute)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the file %s in %s (touch at the terminal, and it is there)", name, dirLabel(dir)))
 }
 
 // ---- The file manager's side -----------------------------------------------
@@ -958,17 +1532,42 @@ func (r *Runner) fileManagerShows(ctx context.Context, fm x11Window, path string
 	if loc != "" {
 		evidence += fmt.Sprintf(", location bar %q", loc)
 	}
-	if base != "" && base != "/" && strings.Contains(lowLoc, strings.ToLower(base)) {
-		return true, evidence
-	}
-	if strings.Contains(lowLoc, strings.ToLower(path)) {
-		return true, evidence
+	// The location bar names the folder itself: the path as a whole, not a
+	// prefix or a part of another folder (/root is neither /root/Downloads
+	// nor a folder inside it).
+	want := strings.TrimSuffix(strings.ToLower(filepath.Clean(path)), "/")
+	lbase := strings.ToLower(base)
+	home := strings.ToLower(homeDir())
+	for _, f := range strings.Fields(lowLoc) {
+		f = strings.Trim(f, "\"'.,;:!?()[]{}")
+		f = strings.TrimSuffix(f, "/")
+		if f == "" || f == "/" {
+			continue
+		}
+		if f == want {
+			return true, evidence
+		}
+		// The home folder written from home ("~/Downloads").
+		if home != "" && strings.HasPrefix(want, home+"/") && f == "~"+strings.TrimPrefix(want, home) {
+			return true, evidence
+		}
+		// A path bar that shows only the folder's name ("Downloads").
+		if lbase != "" && lbase != "/" && f == lbase {
+			return true, evidence
+		}
 	}
 	if path == "/" && (strings.Contains(lowTitle, "file system") || strings.Contains(lowLoc, "/")) {
 		return true, evidence
 	}
-	if home := homeDir(); home != "" && filepath.Clean(path) == filepath.Clean(home) && strings.Contains(lowLoc, "~") {
-		return true, evidence
+	// The home folder written from home: a token that is just "~" in the
+	// location bar (not any tilde in whatever else was read off the bar).
+	if home := homeDir(); home != "" && filepath.Clean(path) == filepath.Clean(home) {
+		for _, f := range strings.Fields(lowLoc) {
+			f = strings.Trim(f, "\"'.,;:!?()[]{}")
+			if f == "~" || f == "~/" {
+				return true, evidence
+			}
+		}
 	}
 	return false, evidence
 }
@@ -1131,10 +1730,11 @@ func (r *Runner) fmCurrentFolder(ctx context.Context, fm *x11Window) string {
 
 // fileManagerCreateFolder makes a folder the way a person does in the file
 // manager: the folder shown is verified first (by an earlier navigation, the
-// location bar or the title), Ctrl+Shift+N opens the name field, the name is
-// typed and Enter is pressed, and the folder is checked to exist in the
-// folder shown. When the file manager shows no folder that can be verified
-// nothing is created anywhere else: the task fails and says why.
+// location bar or the title), Ctrl+Shift+N opens the name dialog (expected,
+// never an interruption), the name is typed and Enter is pressed, and the
+// folder is checked to exist AND to be shown in the window. When the file
+// manager shows no folder that can be verified nothing is created anywhere
+// else: the task fails and says why.
 func (r *Runner) fileManagerCreateFolder(ctx context.Context, path, name string) error {
 	fm := r.fileManagerWindow(ctx)
 	if fm == nil {
@@ -1169,19 +1769,26 @@ func (r *Runner) fileManagerCreateFolder(ctx context.Context, path, name string)
 	if st, err := os.Stat(target); err == nil && st.IsDir() {
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the folder %s already exists in %s", name, dir))
 	}
-	// A person: click into the window, Ctrl+Shift+N, type the name, Enter.
+	// A person: click into the window, Ctrl+Shift+N, the name dialog (the
+	// "Create New Folder" dialog: expected, never an interruption) takes the
+	// name, Enter confirms.
 	r.focusWindow(ctx, *fm)
-	r.event("act", "desktop.file-manager", "", fmt.Sprintf("make the folder %s in the file manager (shown: %s): Ctrl+Shift+N, type the name, Enter", name, dir))
 	r.subtask(3, fmt.Sprintf("make the folder %s in the file manager (in %s)", name, dir), true, nil)
+	before := r.fmWindowIDs(ctx)
+	r.event("act", "desktop.file-manager", "", fmt.Sprintf("make the folder %s in the file manager (shown: %s): Ctrl+Shift+N, type the name, Enter", name, dir))
+	r.event("expect", "fm.create-folder-dialog", "", fmt.Sprintf("the new-folder name field for %q is expected after Ctrl+Shift+N: the name is typed into it and confirmed", name))
 	_ = r.deps.Actuator.TapKey(ctx, "n", []string{"ctrl", "shift"})
-	sleepCtx(ctx, 500*time.Millisecond)
+	dlg := r.fmWaitNewDialog(ctx, before, 2*time.Second)
+	if dlg != nil {
+		r.event("met", "fm.create-folder-dialog", "x11.windows", fmt.Sprintf("the name dialog is open: %q (%s)", dlg.Title, dlg.Class), 0, 2000, 0)
+	}
 	if err := r.deps.Actuator.TypeText(ctx, name); err != nil {
 		return r.fail(ctx, fmt.Sprintf("could not type the folder name %s: %v", name, err))
 	}
 	sleepCtx(ctx, 150*time.Millisecond)
 	_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
 	// It is there when it is on disk; a moment is given for the entry to
-	// land, with one more Enter if a name field is still waiting.
+	// land, with one more Enter if a name dialog is still waiting.
 	deadline := time.Now().Add(6 * time.Second)
 	retried := false
 	exists := false
@@ -1192,15 +1799,790 @@ func (r *Runner) fileManagerCreateFolder(ctx context.Context, path, name string)
 		}
 		if !retried && time.Since(deadline.Add(-6*time.Second)) > 2*time.Second {
 			retried = true
-			_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+			if dlg != nil && r.fmDialogOpen(ctx, dlg.ID) {
+				_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+			}
 		}
 		sleepCtx(ctx, 250*time.Millisecond)
 	}
 	if !exists {
+		if dlg != nil && r.fmDialogOpen(ctx, dlg.ID) {
+			return r.fail(ctx, fmt.Sprintf("the name dialog stayed open: the folder %s was not made in %s", name, dir))
+		}
 		return r.fail(ctx, fmt.Sprintf("the folder %s did not appear in %s: the file manager did not make it", name, dir))
 	}
+	// The window has to show it too: the caption is read in the file area.
+	if ok, note := r.fmWaitVisible(ctx, fm, name, 3*time.Second); !ok {
+		return r.fail(ctx, fmt.Sprintf("the folder %s was made on disk in %s but is not shown in the file manager window (%s)", name, dir, note))
+	} else {
+		r.event("met", "fm.create-folder-dialog", "", fmt.Sprintf("the folder is shown in the window: %s (read %q)", name, note))
+	}
 	r.s.Memory().SetFact("last.created", "folder", name, 0.95, "action", 0)
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the folder %s in %s: it is there on disk and in the folder the file manager shows (%s)", name, dir, fm.Title))
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the folder %s in %s: it is there on disk and shown in the file manager window (%s)", name, dir, fm.Title))
+}
+
+// fileManagerCreateFile makes an empty file in the folder the file manager
+// shows (or the folder named) the way a person does: the folder shown is
+// verified first, the empty file is made in it (a file manager has no key for
+// a new empty file — Thunar offers it only in its context menu, so the file
+// is made on disk), and the file is checked to exist AND to be shown in the
+// window.
+func (r *Runner) fileManagerCreateFile(ctx context.Context, path, name string) error {
+	fm := r.fileManagerWindow(ctx)
+	if fm == nil {
+		dir := path
+		if dir == "" {
+			dir = homeDir()
+		}
+		return r.touchOnHost(ctx, dir, name)
+	}
+	dir := path
+	if dir == "" {
+		dir = r.fmCurrentFolder(ctx, fm)
+	}
+	if dir == "" {
+		return r.fail(ctx, fmt.Sprintf("the file manager is open but the folder it shows cannot be read (title %q): %s was not created anywhere else", fm.Title, name))
+	}
+	if path != "" {
+		if cur, _, err := r.ensureFileManagerAt(ctx, path); err != nil {
+			return r.fail(ctx, err.Error())
+		} else {
+			fm = cur
+		}
+	} else if ok, ev := r.fileManagerShows(ctx, *fm, dir); !ok {
+		return r.fail(ctx, fmt.Sprintf("the file manager is not showing %s (%s): %s was not created elsewhere", dir, ev, name))
+	}
+	r.rememberFolder(dir)
+	target := filepath.Join(dir, name)
+	if st, err := os.Lstat(target); err == nil {
+		if st.IsDir() {
+			return r.fail(ctx, fmt.Sprintf("%s is a folder in %s, not a file: the file was not created", name, dir))
+		}
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the file %s already exists in %s", name, dir))
+	}
+	r.subtask(3, fmt.Sprintf("make the file %s in the file manager (in %s)", name, dir), true, nil)
+	r.event("act", "desktop.file-manager", "", fmt.Sprintf("make the empty file %s in %s (shown in the file manager): touch, then the file is looked for in the window", name, dir))
+	if err := r.deps.Actuator.RunSync(ctx, "touch -- "+shellQuote(target)); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not make the file %s in %s: %v", name, dir, err))
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	exists := false
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		if st, err := os.Stat(target); err == nil && !st.IsDir() {
+			exists = true
+			break
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+	}
+	if !exists {
+		return r.fail(ctx, fmt.Sprintf("the file %s did not appear in %s", name, dir))
+	}
+	if ok, note := r.fmWaitVisible(ctx, fm, name, 3*time.Second); !ok {
+		return r.fail(ctx, fmt.Sprintf("the file %s was made on disk in %s but is not shown in the file manager window (%s)", name, dir, note))
+	} else {
+		r.event("met", "file", "", fmt.Sprintf("the file manager shows the file: %s (read %q)", name, note))
+	}
+	r.s.Memory().SetFact("last.created", "file", name, 0.95, "action", 0)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the file %s in %s: it is there on disk and shown in the file manager window (%s)", name, dir, fm.Title))
+}
+
+// touchOnHost makes an empty file on disk when no file manager is on screen:
+// the file is made in the folder named (or the home folder) and checked.
+func (r *Runner) touchOnHost(ctx context.Context, dir, name string) error {
+	target := filepath.Join(dir, name)
+	if st, err := os.Lstat(target); err == nil {
+		if st.IsDir() {
+			return r.fail(ctx, fmt.Sprintf("%s is a folder in %s, not a file: the file was not created", name, dir))
+		}
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("the file %s already exists in %s", name, dir))
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return r.fail(ctx, fmt.Sprintf("the folder %s is not there: %s was not created", dir, name))
+	}
+	r.event("act", "file", "", fmt.Sprintf("make the empty file %s (no file manager on screen): touch %s", name, target))
+	if err := r.deps.Actuator.RunSync(ctx, "touch -- "+shellQuote(target)); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not make the file %s in %s: %v", name, dir, err))
+	}
+	if st, err := os.Stat(target); err != nil || st.IsDir() {
+		return r.fail(ctx, fmt.Sprintf("the file %s was not found in %s after touch", name, dir))
+	}
+	r.s.Memory().SetFact("last.created", "file", name, 0.95, "action", 0)
+	r.s.Memory().SetFact("last.folder", "folder", dir, 0.95, "action", 30*time.Minute)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("made the file %s in %s (touch succeeded and the file is there)", name, dir))
+}
+
+// fileManagerRename renames an entry the way a person does in the file
+// manager: the item is selected with a click in the folder the window shows,
+// F2 opens the rename field — in Thunar a dialog (Rename "drafts") which is
+// expected, never an interruption — the new name is typed over the old one
+// and confirmed, and the rename is verified on disk and on the window's
+// captions.
+func (r *Runner) fileManagerRename(ctx context.Context, path, oldName, newName string) error {
+	oldBase, newBase := filepath.Base(oldName), filepath.Base(newName)
+	dir := path
+	absOld := strings.HasPrefix(oldName, "/") || strings.HasPrefix(oldName, "~/")
+	absNew := strings.HasPrefix(newName, "/") || strings.HasPrefix(newName, "~/")
+	if absOld {
+		abs := filepath.Clean(expandPath(oldName))
+		dir, oldBase = filepath.Dir(abs), filepath.Base(abs)
+	} else if absNew {
+		dir = filepath.Dir(filepath.Clean(expandPath(newName)))
+	}
+	if dir != "" {
+		dir = filepath.Clean(expandPath(dir))
+	}
+	fm := r.fileManagerWindow(ctx)
+	if fm == nil {
+		if dir == "" {
+			dir = homeDir()
+		}
+		return r.renameOnHost(ctx, filepath.Join(dir, oldBase), filepath.Join(dir, newBase))
+	}
+	if dir == "" {
+		dir = r.fmCurrentFolder(ctx, fm)
+	}
+	if dir == "" {
+		return r.fail(ctx, fmt.Sprintf("the file manager is open but the folder it shows cannot be read (title %q): nothing was renamed", fm.Title))
+	}
+	if path != "" || absOld || absNew {
+		if cur, _, err := r.ensureFileManagerAt(ctx, dir); err != nil {
+			return r.fail(ctx, err.Error())
+		} else {
+			fm = cur
+		}
+	} else if ok, ev := r.fileManagerShows(ctx, *fm, dir); !ok {
+		return r.fail(ctx, fmt.Sprintf("the file manager is not showing %s (%s): nothing was renamed", dir, ev))
+	}
+	oldPath, newPath := filepath.Join(dir, oldBase), filepath.Join(dir, newBase)
+	if oldBase == newBase {
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is already called %s in %s", oldBase, newBase, dir))
+	}
+	st, err := os.Lstat(oldPath)
+	if err != nil {
+		return r.fail(ctx, fmt.Sprintf("%s is not in %s: nothing was renamed", oldBase, dir))
+	}
+	kind := "file"
+	if st.IsDir() {
+		kind = "folder"
+	}
+	if _, err := os.Lstat(newPath); err == nil {
+		return r.fail(ctx, fmt.Sprintf("%s already exists in %s: %s was left as it is", newBase, dir, oldBase))
+	}
+	r.rememberFolder(dir)
+	label, found := r.fmSelectItem(ctx, *fm, oldBase)
+	if !found {
+		return r.fail(ctx, fmt.Sprintf("the %s %s is not shown in the file manager window (%s): nothing was renamed", kind, oldBase, fm.Title))
+	}
+	r.subtask(3, fmt.Sprintf("rename the %s %s to %s in the file manager", kind, oldBase, newBase), true, nil)
+	cx, cy := label.Rect.Center()
+	before := r.fmWindowIDs(ctx)
+	r.event("act", "desktop.file-manager", "", fmt.Sprintf("rename %s to %s in %s: selected %q at (%d,%d), F2, type the new name, Enter", oldBase, newBase, dir, strings.TrimSpace(label.Text), cx, cy))
+	r.event("expect", "fm.rename-dialog", "", fmt.Sprintf("F2 opens the rename dialog for %s (expected: the new name %q is typed into it and confirmed)", oldBase, newBase))
+	_ = r.deps.Actuator.TapKey(ctx, "f2", nil)
+	dlg := r.fmWaitNewDialog(ctx, before, 2500*time.Millisecond)
+	if dlg != nil {
+		r.event("met", "fm.rename-dialog", "x11.windows", fmt.Sprintf("the rename dialog is open: %q (%s)", dlg.Title, dlg.Class), 0, 2500, 0)
+	} else {
+		// Some file managers rename in place (no dialog window): the field
+		// is in the view.
+		r.event("expect", "fm.rename-field", "", "no rename dialog window: the name is typed in place")
+	}
+	// The old name is selected in the entry: Ctrl+A makes sure of it, the
+	// new name is typed over it, Enter confirms (Rename is the default).
+	_ = r.deps.Actuator.TapKey(ctx, "a", []string{"ctrl"})
+	sleepCtx(ctx, 80*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, newBase); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not type the new name %s: %v", newBase, err))
+	}
+	sleepCtx(ctx, 120*time.Millisecond)
+	_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+	// The rename is done when the old name is gone and the new one is there
+	// on disk.
+	deadline := time.Now().Add(5 * time.Second)
+	done, retried := false, false
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		_, oldErr := os.Lstat(oldPath)
+		_, newErr := os.Lstat(newPath)
+		if oldErr != nil && newErr == nil {
+			done = true
+			break
+		}
+		if !retried && time.Since(deadline.Add(-5*time.Second)) > 1500*time.Millisecond {
+			retried = true
+			if dlg != nil && r.fmDialogOpen(ctx, dlg.ID) {
+				_ = r.deps.Actuator.TapKey(ctx, "enter", nil) // a confirmation still waiting
+			}
+		}
+		sleepCtx(ctx, 200*time.Millisecond)
+	}
+	if !done {
+		if dlg != nil && r.fmDialogOpen(ctx, dlg.ID) {
+			return r.fail(ctx, fmt.Sprintf("the rename dialog stayed open: %s was not renamed to %s", oldBase, newBase))
+		}
+		if _, err := os.Lstat(oldPath); err == nil {
+			return r.fail(ctx, fmt.Sprintf("%s is still called %s in %s: it was not renamed", oldBase, oldBase, dir))
+		}
+		return r.fail(ctx, fmt.Sprintf("%s is gone but %s is not in %s: the rename did not land where expected", oldBase, newBase, dir))
+	}
+	// What the window shows: the new caption is read in the file area.
+	if ok, note := r.fmWaitVisible(ctx, fm, newBase, 3*time.Second); !ok {
+		return r.fail(ctx, fmt.Sprintf("%s was renamed to %s on disk, but %s is not read in the file manager window (%s)", oldBase, newBase, newBase, note))
+	} else {
+		r.event("met", "fm.rename-dialog", "", fmt.Sprintf("the renamed %s is shown in the window (read %q)", newBase, note))
+	}
+	r.s.Memory().SetFact("last.renamed", "file", newBase, 0.95, "action", 0)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("renamed the %s %s to %s in %s: %s is gone, %s is there on disk and shown in the file manager window (%s)", kind, oldBase, newBase, dir, oldBase, newBase, fm.Title))
+}
+
+// renameOnHost renames an entry on disk when no file manager is on screen,
+// checked afterwards.
+func (r *Runner) renameOnHost(ctx context.Context, oldPath, newPath string) error {
+	st, err := os.Lstat(oldPath)
+	if err != nil {
+		return r.fail(ctx, fmt.Sprintf("%s is not there: nothing was renamed", oldPath))
+	}
+	kind := "file"
+	if st.IsDir() {
+		kind = "folder"
+	}
+	if _, err := os.Lstat(newPath); err == nil {
+		return r.fail(ctx, fmt.Sprintf("%s already exists: %s was not renamed", newPath, oldPath))
+	}
+	r.event("act", "file", "", fmt.Sprintf("rename %s to %s (no file manager on screen): mv", oldPath, newPath))
+	if err := os.Rename(oldPath, newPath); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not rename %s to %s: %v", oldPath, newPath, err))
+	}
+	if _, err := os.Lstat(oldPath); err == nil {
+		return r.fail(ctx, fmt.Sprintf("%s is still there after the rename", oldPath))
+	}
+	if _, err := os.Lstat(newPath); err != nil {
+		return r.fail(ctx, fmt.Sprintf("%s is not there after the rename", newPath))
+	}
+	r.s.Memory().SetFact("last.renamed", "file", filepath.Base(newPath), 0.95, "action", 0)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("renamed the %s %s to %s (no file manager on screen: renamed on disk and checked)", kind, oldPath, filepath.Base(newPath)))
+}
+
+// fileManagerDelete deletes an entry the way a person does in the file
+// manager: the item is selected with a click in the folder the window shows,
+// Delete removes it — the confirmation dialog (Thunar's Attention: "Are you
+// sure that you want to permanently delete…?") is expected, never an
+// interruption, and is confirmed — and the entry is checked to be gone from
+// disk and from the window.
+func (r *Runner) fileManagerDelete(ctx context.Context, path, name string) error {
+	base := filepath.Base(name)
+	dir := path
+	absName := strings.HasPrefix(name, "/") || strings.HasPrefix(name, "~/")
+	if absName {
+		abs := filepath.Clean(expandPath(name))
+		dir, base = filepath.Dir(abs), filepath.Base(abs)
+	}
+	if dir != "" {
+		dir = filepath.Clean(expandPath(dir))
+	}
+	fm := r.fileManagerWindow(ctx)
+	if fm == nil {
+		if dir == "" {
+			dir = homeDir()
+		}
+		return r.deleteOnHost(ctx, filepath.Join(dir, base))
+	}
+	if dir == "" {
+		dir = r.fmCurrentFolder(ctx, fm)
+	}
+	if dir == "" {
+		return r.fail(ctx, fmt.Sprintf("the file manager is open but the folder it shows cannot be read (title %q): nothing was deleted", fm.Title))
+	}
+	if path != "" || absName {
+		if cur, _, err := r.ensureFileManagerAt(ctx, dir); err != nil {
+			return r.fail(ctx, err.Error())
+		} else {
+			fm = cur
+		}
+	} else if ok, ev := r.fileManagerShows(ctx, *fm, dir); !ok {
+		return r.fail(ctx, fmt.Sprintf("the file manager is not showing %s (%s): nothing was deleted", dir, ev))
+	}
+	target := filepath.Join(dir, base)
+	st, err := os.Lstat(target)
+	if err != nil {
+		return r.fail(ctx, fmt.Sprintf("%s is not in %s: nothing was deleted", base, dir))
+	}
+	kind := "file"
+	if st.IsDir() {
+		kind = "folder"
+	}
+	r.rememberFolder(dir)
+	label, found := r.fmSelectItem(ctx, *fm, base)
+	if !found {
+		return r.fail(ctx, fmt.Sprintf("the %s %s is not shown in the file manager window (%s): nothing was deleted", kind, base, fm.Title))
+	}
+	r.subtask(3, fmt.Sprintf("delete the %s %s in the file manager", kind, base), true, nil)
+	cx, cy := label.Rect.Center()
+	before := r.fmWindowIDs(ctx)
+	r.event("act", "desktop.file-manager", "", fmt.Sprintf("delete the %s %s in %s: selected %q at (%d,%d), Delete, confirm if asked", kind, base, dir, strings.TrimSpace(label.Text), cx, cy))
+	r.event("expect", "fm.delete-confirmation", "", fmt.Sprintf("Delete asks to confirm deleting %s (expected: the confirmation is confirmed, never dismissed)", base))
+	_ = r.deps.Actuator.TapKey(ctx, "delete", nil)
+	dlg := r.fmWaitNewDialog(ctx, before, 1800*time.Millisecond)
+	if dlg != nil {
+		r.event("met", "fm.delete-confirmation", "x11.windows", fmt.Sprintf("the delete confirmation is open: %q (%s)", dlg.Title, dlg.Class), 0, 1800, 0)
+		sleepCtx(ctx, 200*time.Millisecond)
+		// Delete is the default button of the confirmation (Thunar's
+		// Attention dialog focuses Delete): Enter confirms.
+		_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+	}
+	// Gone from disk: a moment is given, and a confirmation still waiting
+	// is confirmed once more.
+	deadline := time.Now().Add(6 * time.Second)
+	gone, retried := false, false
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		if _, err := os.Lstat(target); err != nil {
+			gone = true
+			break
+		}
+		if dlg != nil && !retried && time.Since(deadline.Add(-6*time.Second)) > 1500*time.Millisecond {
+			retried = true
+			if r.fmDialogOpen(ctx, dlg.ID) {
+				_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+			}
+		}
+		sleepCtx(ctx, 200*time.Millisecond)
+	}
+	if !gone {
+		if dlg != nil && r.fmDialogOpen(ctx, dlg.ID) {
+			return r.fail(ctx, fmt.Sprintf("the delete confirmation stayed open: %s was not deleted", base))
+		}
+		return r.fail(ctx, fmt.Sprintf("%s is still in %s: it was not deleted", base, dir))
+	}
+	// Gone from the window too: no caption in the file area reads as it.
+	if ok, note := r.fmWaitGone(ctx, fm, base, 3*time.Second); !ok {
+		return r.fail(ctx, fmt.Sprintf("%s was deleted from %s on disk but is still read in the file manager window (%s)", base, dir, note))
+	}
+	r.s.Memory().SetFact("last.deleted", "file", base, 0.95, "action", 0)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("deleted the %s %s from %s: it is gone from disk and no longer shown in the file manager window (%s)", kind, base, dir, fm.Title))
+}
+
+// deleteOnHost deletes an entry on disk when no file manager is on screen,
+// checked afterwards.
+func (r *Runner) deleteOnHost(ctx context.Context, target string) error {
+	st, err := os.Lstat(target)
+	if err != nil {
+		return r.fail(ctx, fmt.Sprintf("%s is not there: nothing was deleted", target))
+	}
+	if st.IsDir() {
+		if names := dirNames(target); len(names) > 0 {
+			return r.fail(ctx, fmt.Sprintf("the folder %s is not empty (%d entries): deleting it and its content needs the file manager or the terminal", target, len(names)))
+		}
+		if err := os.Remove(target); err != nil {
+			return r.fail(ctx, fmt.Sprintf("could not delete the folder %s: %v", target, err))
+		}
+	} else if err := os.Remove(target); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not delete %s: %v", target, err))
+	}
+	if _, err := os.Lstat(target); err == nil {
+		return r.fail(ctx, fmt.Sprintf("%s is still there after deleting it", target))
+	}
+	r.s.Memory().SetFact("last.deleted", "file", filepath.Base(target), 0.95, "action", 0)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("deleted %s (no file manager on screen: deleted on disk and checked)", target))
+}
+
+// ---- What the file manager window shows -------------------------------------
+
+// fmIsDialog reports whether a window manager entry is a dialog of a
+// program (a prompt, a confirmation, a name entry) rather than its main
+// window: by its window type or its modal flag.
+func fmIsDialog(w x11Window) bool {
+	if w.Modal {
+		return true
+	}
+	t := strings.ToLower(w.Type)
+	if i := strings.LastIndex(t, "_"); i >= 0 && strings.HasPrefix(t, "_net_") {
+		t = t[i+1:]
+	}
+	for _, k := range []string{"dialog", "utility", "popup", "notification", "splash"} {
+		if strings.Contains(t, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// fmLabel is one text read off the file manager's file area (an entry's
+// caption or a row's name).
+type fmLabel struct {
+	Text string
+	Rect Rect
+}
+
+// fmFileAreaLabels reads the captions drawn in the file manager's file area:
+// below its toolbar, right of the places sidebar, above the status bar. Only
+// the area is probed (a whole-screen look at every label is slow) and the
+// text is read with the geometric letter reader.
+func (r *Runner) fmFileAreaLabels(ctx context.Context, fm x11Window) []fmLabel {
+	// A fresh frame: the view was just changed (a click, a key, a file made)
+	// and a cached frame would show the folder as it was before.
+	obs := r.observe(ctx, false, time.Now())
+	if obs == nil {
+		return nil
+	}
+	return r.fmFileAreaLabelsIn(ctx, obs, fm)
+}
+
+func (r *Runner) fmFileAreaLabelsIn(ctx context.Context, obs *Observation, fm x11Window) []fmLabel {
+	wr := fm.rect().Clamp(obs.W, obs.H)
+	if wr.W() < 200 || wr.H() < 150 {
+		return nil
+	}
+	area := Rect{X0: wr.X0 + 180, Y0: wr.Y0 + 100, X1: wr.X1, Y1: wr.Y1 - 30}
+	if area.W() < 60 || area.H() < 40 {
+		return nil
+	}
+	textProber := r.s.registry.Get("pixel.text")
+	if textProber == nil {
+		return nil
+	}
+	px := &Pixels{obs: obs, prober: "pixel.text"}
+	evs, err := textProber.Probe(ctx, obs, px, Scope{Rect: area})
+	if err != nil {
+		return nil
+	}
+	// The text prober's glyph shape test drops a word whose letters touch:
+	// at 12px "reports" or "drafts" is one wide segment. A caption like that
+	// is read from its line band's segments as well (a short line, one
+	// word-sized run, twice as wide as high).
+	bg := regionColor(px, area)
+	for _, band := range textBands(px, area, bg) {
+		if band.H() < 6 || band.H() > 26 {
+			continue
+		}
+		sp := px.bandProfile(band, bg, 60)
+		for _, sg := range px.segments(sp, 0) {
+			w, h := sg.X1-sg.X0+1, sg.YMax-sg.YMin+1
+			if w <= 34 || w > 240 || h < 6 || h > 24 || w < h*2 {
+				continue
+			}
+			rct := Rect{X0: sg.X0 - 1, Y0: band.Y0, X1: sg.X1 + 2, Y1: band.Y1}.Clamp(obs.W, obs.H)
+			dup := false
+			for _, e := range evs {
+				if e != nil && e.Rect.IoU(rct) >= 0.5 {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			evs = append(evs, &Evidence{ConceptID: "desktop.label", ProberID: "pixel.text", Conf: 0.6, Rect: rct})
+		}
+	}
+	lpx := &Pixels{obs: obs, prober: "pixel.letters"}
+	vocab := r.s.words()
+	var out []fmLabel
+	for _, e := range evs {
+		if e == nil || e.Rect.Empty() {
+			continue
+		}
+		rd := readLine(lpx, e.Rect, vocab)
+		txt := strings.TrimSpace(rd.Text)
+		if txt == "" {
+			continue
+		}
+		out = append(out, fmLabel{Text: txt, Rect: e.Rect})
+	}
+	return out
+}
+
+// fmClearSelection clears the selection and the focus ring of the view: a
+// selected caption is drawn white on the selection highlight and a focused
+// one has a dotted ring around it, and neither can be read by the letter
+// reader. A click on an empty spot of the file area does both (a person
+// clicks in the empty space to deselect); where the folder has no empty spot
+// Escape unselects (Thunar: unselect-all-files).
+func (r *Runner) fmClearSelection(ctx context.Context, fm x11Window) {
+	if r.deps.Actuator == nil {
+		return
+	}
+	if obs := r.observe(ctx, false, time.Now()); obs != nil {
+		wr := fm.rect().Clamp(obs.W, obs.H)
+		area := Rect{X0: wr.X0 + 180, Y0: wr.Y0 + 100, X1: wr.X1, Y1: wr.Y1 - 30}
+		if area.W() > 60 && area.H() > 40 {
+			if x, y, ok := r.fmEmptyPoint(obs, area); ok {
+				_ = r.deps.Actuator.Click(ctx, x, y)
+				sleepCtx(ctx, 180*time.Millisecond)
+				return
+			}
+		}
+	}
+	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+	sleepCtx(ctx, 180*time.Millisecond)
+}
+
+// fmEmptyPoint finds a spot in the file area with no ink around it (empty
+// space of the view). It tries a few places from the lower half upward.
+func (r *Runner) fmEmptyPoint(obs *Observation, area Rect) (int, int, bool) {
+	px := &Pixels{obs: obs, prober: "pixel.fm"}
+	bg := regionColor(px, area)
+	for _, f := range [][2]float64{{0.8, 0.8}, {0.5, 0.8}, {0.2, 0.8}, {0.8, 0.55}, {0.5, 0.55}, {0.2, 0.55}, {0.8, 0.35}, {0.5, 0.35}, {0.2, 0.35}, {0.8, 0.15}, {0.5, 0.15}, {0.2, 0.15}} {
+		x := area.X0 + int(float64(area.W())*f[0])
+		y := area.Y0 + int(float64(area.H())*f[1])
+		clear := true
+		for dy := -18; dy <= 18 && clear; dy += 6 {
+			for dx := -18; dx <= 18; dx += 6 {
+				xx, yy := x+dx, y+dy
+				if xx < area.X0 || xx >= area.X1 || yy < area.Y0 || yy >= area.Y1 {
+					continue
+				}
+				if dist(px.At(xx, yy), bg) > 40 {
+					clear = false
+					break
+				}
+			}
+		}
+		if clear {
+			return x, y, true
+		}
+	}
+	return 0, 0, false
+}
+
+// fmWindowIDs is the set of windows the window manager lists now.
+func (r *Runner) fmWindowIDs(ctx context.Context) map[uint32]bool {
+	set := map[uint32]bool{}
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return set
+	}
+	for _, w := range x11WindowsOf(obs) {
+		set[w.ID] = true
+	}
+	return set
+}
+
+// fmWaitNewDialog waits for a dialog window that was not listed before — the
+// dialog a way opens (the rename dialog, a delete confirmation, a name
+// entry). It returns nil when none appeared in time.
+func (r *Runner) fmWaitNewDialog(ctx context.Context, before map[uint32]bool, timeout time.Duration) *x11Window {
+	deadline := time.Now().Add(timeout)
+	for {
+		if obs := r.observe(ctx, false, time.Now()); obs != nil {
+			for _, w := range x11WindowsOf(obs) {
+				if before[w.ID] || !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 {
+					continue
+				}
+				if fmIsDialog(w) || isDialogWindow(w) {
+					ww := w
+					return &ww
+				}
+			}
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return nil
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+	}
+}
+
+// fmDialogOpen reports whether the window manager still lists the dialog.
+func (r *Runner) fmDialogOpen(ctx context.Context, id uint32) bool {
+	obs := r.observe(ctx, false, time.Now())
+	if obs == nil {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if w.ID == id && !w.Minimized {
+			return true
+		}
+	}
+	return false
+}
+
+// fmSelectItem selects an entry of the folder shown the way a person does:
+// the view is unselected (so captions are readable), the caption naming the
+// entry is read in the file area and clicked. It returns the label read and
+// whether the entry was found on screen.
+func (r *Runner) fmSelectItem(ctx context.Context, fm x11Window, item string) (fmLabel, bool) {
+	if r.deps.Actuator == nil {
+		return fmLabel{}, false
+	}
+	r.fmClearSelection(ctx, fm)
+	label, ok := fmFindReadLabel(r.fmFileAreaLabels(ctx, fm), item)
+	if !ok {
+		// A re-read after a refresh: a caption can be cut short or misread
+		// once.
+		_ = r.deps.Actuator.TapKey(ctx, "f5", nil)
+		sleepCtx(ctx, 350*time.Millisecond)
+		r.fmClearSelection(ctx, fm)
+		label, ok = fmFindReadLabel(r.fmFileAreaLabels(ctx, fm), item)
+	}
+	if !ok {
+		return fmLabel{}, false
+	}
+	cx, cy := label.Rect.Center()
+	_ = r.deps.Actuator.Click(ctx, cx, cy)
+	sleepCtx(ctx, 250*time.Millisecond)
+	return label, true
+}
+
+// fmWaitVisible waits until the entry's caption is read in the file manager
+// window (unselecting first; refreshing the view once when it is not read).
+func (r *Runner) fmWaitVisible(ctx context.Context, fm *x11Window, name string, timeout time.Duration) (bool, string) {
+	deadline := time.Now().Add(timeout)
+	refreshed := false
+	last := ""
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		cur := r.fileManagerWindow(ctx)
+		if cur == nil {
+			cur = fm
+		}
+		if cur == nil {
+			return false, "no file manager window"
+		}
+		r.fmClearSelection(ctx, *cur)
+		labels := r.fmFileAreaLabels(ctx, *cur)
+		last = fmLabelSummary(labels)
+		if l, ok := fmFindReadLabel(labels, name); ok {
+			return true, l.Text
+		}
+		if !refreshed && time.Since(deadline.Add(-timeout)) > timeout/2 {
+			refreshed = true
+			_ = r.deps.Actuator.TapKey(ctx, "f5", nil) // refresh the view
+			sleepCtx(ctx, 350*time.Millisecond)
+		} else {
+			sleepCtx(ctx, 300*time.Millisecond)
+		}
+	}
+	return false, "captions read: " + last
+}
+
+// fmWaitGone waits until no caption in the file manager window reads as the
+// entry any more.
+func (r *Runner) fmWaitGone(ctx context.Context, fm *x11Window, name string, timeout time.Duration) (bool, string) {
+	deadline := time.Now().Add(timeout)
+	refreshed := false
+	last := ""
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		cur := r.fileManagerWindow(ctx)
+		if cur == nil {
+			cur = fm
+		}
+		if cur == nil {
+			return false, "no file manager window"
+		}
+		r.fmClearSelection(ctx, *cur)
+		labels := r.fmFileAreaLabels(ctx, *cur)
+		last = fmLabelSummary(labels)
+		if l, still := fmFindReadLabel(labels, name); !still {
+			return true, name
+		} else {
+			last = fmt.Sprintf("%q still read", l.Text)
+		}
+		if !refreshed && time.Since(deadline.Add(-timeout)) > timeout/2 {
+			refreshed = true
+			_ = r.deps.Actuator.TapKey(ctx, "f5", nil) // refresh the view
+			sleepCtx(ctx, 350*time.Millisecond)
+		} else {
+			sleepCtx(ctx, 300*time.Millisecond)
+		}
+	}
+	return false, "captions read: " + last
+}
+
+// fmLabelSummary joins the captions read into a short line for a note.
+func fmLabelSummary(labels []fmLabel) string {
+	if len(labels) == 0 {
+		return "(none)"
+	}
+	var parts []string
+	for _, l := range labels {
+		if len(parts) >= 12 {
+			parts = append(parts, "…")
+			break
+		}
+		parts = append(parts, strings.TrimSpace(l.Text))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// fmFindReadLabel finds the caption that reads as name: the closest reading
+// when more than one fits.
+func fmFindReadLabel(labels []fmLabel, name string) (fmLabel, bool) {
+	want := normalizeName(name)
+	best := fmLabel{}
+	bestScore := -1
+	for _, l := range labels {
+		if !nameReadMatch(l.Text, name) {
+			continue
+		}
+		if sc := lcsLen(normalizeName(l.Text), want); sc > bestScore {
+			best, bestScore = l, sc
+		}
+	}
+	return best, bestScore >= 0
+}
+
+// normalizeName keeps only the letters and digits of a name read off the
+// screen (a misread space or punctuation does not matter).
+func normalizeName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// nameReadMatch reports whether a caption read off the screen names want:
+// the same after normalization, one containing the other, or a close reading
+// (the geometric letter reader misses or misreads a letter now and then).
+func nameReadMatch(read, want string) bool {
+	a, b := normalizeName(read), normalizeName(want)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	// A caption is about the length of the name: a warning line or a menu
+	// label is not one ("... may harm your system" is not junk.txt).
+	if len(a) > len(b)*2+2 {
+		return false
+	}
+	if len(a) >= 3 && len(b) >= 4 && (strings.Contains(a, b) || strings.Contains(b, a)) {
+		return true
+	}
+	if len(a) >= 3 && len(b) >= 4 {
+		if lcs := lcsLen(a, b); float64(lcs) >= 0.6*float64(len(b)) {
+			return true
+		}
+	}
+	return false
+}
+
+// lcsLen is the length of the longest common subsequence of two short
+// strings (how much of one reading the other still reads as).
+func lcsLen(a, b string) int {
+	if a == "" || b == "" {
+		return 0
+	}
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	cur := make([]int, len(rb)+1)
+	for i := 1; i <= len(ra); i++ {
+		for j := 1; j <= len(rb); j++ {
+			switch {
+			case ra[i-1] == rb[j-1]:
+				cur[j] = prev[j-1] + 1
+			case prev[j] >= cur[j-1]:
+				cur[j] = prev[j]
+			default:
+				cur[j] = cur[j-1]
+			}
+		}
+		prev, cur = cur, prev
+		for j := range cur {
+			cur[j] = 0
+		}
+	}
+	return prev[len(rb)]
 }
 
 // mkdirOnHost makes a folder on disk when no file manager is on screen to

@@ -203,6 +203,7 @@ func (d *wdDesktop) windowsJSON() string {
 
 var (
 	wdUnmaxRe = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -b remove,([a-z_,]+)`)
+	wdMaxRe   = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -b add,maximized_vert,maximized_horz`)
 	wdEdgeRe  = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -e 0,(-?\d+),(-?\d+),(-?\d+),(-?\d+)`)
 	wdActRe   = regexp.MustCompile(`wmctrl -i -a 0x([0-9a-fA-F]+)`)
 	wdCloseRe = regexp.MustCompile(`wmctrl -i -c 0x([0-9a-fA-F]+)`)
@@ -228,6 +229,15 @@ func (d *wdDesktop) onCommand(cmd string) {
 		}
 		if was && !w.maximized && !w.fullscreen && !w.saved.Empty() {
 			w.rect = w.saved
+		}
+	}
+	if m := wdMaxRe.FindStringSubmatch(cmd); m != nil {
+		if id, err := strconv.ParseUint(m[1], 16, 32); err == nil {
+			if w := d.byID(uint32(id)); w != nil && !w.maximized {
+				w.saved = w.rect
+				w.maximized = true
+				w.rect = Rect{X0: 0, Y0: 27, X1: d.w, Y1: d.h - 27}
+			}
 		}
 	}
 	if m := wdEdgeRe.FindStringSubmatch(cmd); m != nil {

@@ -1,0 +1,239 @@
+{
+ "scenarios": [
+  {
+   "id": "ed-todo-multiline",
+   "title": "write a multi-line todo list in the text editor and save it as /root/todo.md",
+   "setup": [
+    "pkill -x mousepad 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-* /root/todo.md; sleep 0.4"
+   ],
+   "steps": [
+    "open the text editor",
+    "write this text: buy milk\ncall mom\nfinish report",
+    "save the file as /root/todo.md"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/todo.md",
+     "text": "buy milk"
+    },
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/todo.md",
+     "text": "call mom"
+    },
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/todo.md",
+     "text": "finish report"
+    }
+   ]
+  },
+  {
+   "id": "ed-type-multiline",
+   "title": "type two lines with type: into the editor and save them",
+   "setup": [
+    "pkill -x mousepad 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-* /root/lines.txt; sleep 0.4"
+   ],
+   "steps": [
+    "open the text editor",
+    "type: line one\nline two",
+    "save the file as /root/lines.txt"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/lines.txt",
+     "text": "line one"
+    },
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/lines.txt",
+     "text": "line two"
+    }
+   ]
+  },
+  {
+   "id": "ed-script-write-run",
+   "title": "write a shell script in the editor, save it, and run it in a terminal",
+   "setup": [
+    "pkill -x mousepad 2>/dev/null; pkill -x xfce4-terminal 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-* /root/hello.sh; sleep 0.4"
+   ],
+   "steps": [
+    "open the text editor",
+    "write this text: #!/bin/sh\necho hello from the script",
+    "save the file as /root/hello.sh",
+    "open a terminal and run /root/hello.sh"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/hello.sh",
+     "text": "echo hello from the script"
+    },
+    {
+     "after": 4,
+     "kind": "window",
+     "contains": "terminal"
+    }
+   ]
+  },
+  {
+   "id": "ed-open-read",
+   "title": "open an existing file in the text editor and read it back",
+   "setup": [
+    "pkill -x mousepad 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-*; printf 'shopping list\\napples\\nbananas\\n' > /root/shopping.txt; sleep 0.4"
+   ],
+   "steps": [
+    "open /root/shopping.txt in a text editor",
+    "what does the file say?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window",
+     "contains": "shopping"
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "shopping list"
+    }
+   ]
+  },
+  {
+   "id": "ed-edit-existing",
+   "title": "open an existing file, go to the end, add a line and save",
+   "setup": [
+    "pkill -x mousepad 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-*; printf 'one\\ntwo\\n' > /root/todo.txt; sleep 0.4"
+   ],
+   "steps": [
+    "open /root/todo.txt in the text editor",
+    "go to the end and add a new line: three",
+    "save the file"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/todo.txt",
+     "text": "three"
+    },
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/todo.txt",
+     "text": "two"
+    }
+   ]
+  },
+  {
+   "id": "ed-save-as-copy",
+   "title": "open a file in the editor and save it under a new name",
+   "setup": [
+    "pkill -x mousepad 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-* /root/copy.txt; printf 'alpha\\nbeta\\n' > /root/source.txt; sleep 0.4"
+   ],
+   "steps": [
+    "open /root/source.txt in the text editor",
+    "save the file as /root/copy.txt"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "file_contains",
+     "path": "/root/copy.txt",
+     "text": "alpha"
+    },
+    {
+     "after": 2,
+     "kind": "file_contains",
+     "path": "/root/copy.txt",
+     "text": "beta"
+    }
+   ]
+  },
+  {
+   "id": "ed-desktop-create",
+   "title": "create a folder and a file on the desktop",
+   "setup": [
+    "rm -rf /root/Desktop/Projects /root/Desktop/Archive /root/Desktop/notes.txt; sleep 0.2"
+   ],
+   "steps": [
+    "create a folder called Projects on the desktop",
+    "create a file called notes.txt on the desktop",
+    "create a folder called Archive on the desktop"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "dir",
+     "path": "/root/Desktop/Projects"
+    },
+    {
+     "after": 3,
+     "kind": "file",
+     "path": "/root/Desktop/notes.txt"
+    },
+    {
+     "after": 3,
+     "kind": "dir",
+     "path": "/root/Desktop/Archive"
+    }
+   ]
+  },
+  {
+   "id": "ed-desktop-delete",
+   "title": "delete a file from the desktop",
+   "setup": [
+    "rm -f /root/Desktop/notes.txt; touch /root/Desktop/notes.txt; sleep 0.2"
+   ],
+   "steps": [
+    "delete the file notes.txt from the desktop"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "absent",
+     "path": "/root/Desktop/notes.txt"
+    },
+    {
+     "after": 1,
+     "kind": "detail_contains",
+     "text": "notes.txt"
+    }
+   ]
+  },
+  {
+   "id": "ed-python-script-run",
+   "title": "write a python script in the editor and run it from a terminal",
+   "setup": [
+    "pkill -x mousepad 2>/dev/null; pkill -x xfce4-terminal 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-* /root/hello.py; sleep 0.4"
+   ],
+   "steps": [
+    "open the text editor",
+    "write this text: print(21 * 2)",
+    "save the file as /root/hello.py",
+    "open a terminal and run /root/hello.py"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/hello.py",
+     "text": "print(21 * 2)"
+    },
+    {
+     "after": 4,
+     "kind": "window",
+     "contains": "terminal"
+    }
+   ]
+  }
+ ]
+}

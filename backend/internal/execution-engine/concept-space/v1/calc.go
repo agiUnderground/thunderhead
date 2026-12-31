@@ -42,17 +42,21 @@ func calcExpr(clause string) (string, bool) {
 	}
 	t = strings.TrimRight(strings.TrimSpace(t), "=?")
 	t = regexp.MustCompile(`(?i)\s+`).ReplaceAllString(t, " ")
-	words := strings.Split(t, " ")
+	// Two-word operators are one symbol ("divided by", "multiplied by").
+	low := strings.ToLower(t)
+	low = regexp.MustCompile(`\bdivided\s+by\b`).ReplaceAllString(low, "/")
+	low = regexp.MustCompile(`\bmultiplied\s+by\b`).ReplaceAllString(low, "*")
+	words := strings.Fields(low)
 	var out []string
 	for _, w := range words {
-		switch strings.ToLower(w) {
+		switch w {
 		case "plus":
 			out = append(out, "+")
 		case "minus", "−":
 			out = append(out, "-")
-		case "x", "×", "times", "multiplied by":
+		case "x", "×", "times":
 			out = append(out, "*")
-		case "over", "divided by", "÷":
+		case "over", "÷":
 			out = append(out, "/")
 		case "+", "-", "*", "/":
 			out = append(out, w)
@@ -236,6 +240,9 @@ func (r *Runner) calculate(ctx context.Context, expr string) (calcResult, error)
 	}
 	r.event("met", "calc.series", "", fmt.Sprintf("%s: the display reads %q", expr, res.Display), 80, 1500, 0)
 	r.s.Memory().RecordEvent("calc-result", "calc.series", "series of calculations", fmt.Sprintf("%s = %s (read from the calculator's display)", expr, res.Display), 0)
+	// The result shown is remembered: "then add 6 to the result" continues
+	// from it.
+	r.s.Memory().SetFact("last.calc", "calc.series", res.Display, 0.95, "action", 30*time.Minute)
 	return res, nil
 }
 
@@ -394,7 +401,12 @@ func (r *Runner) typeCalc(ctx context.Context, win x11Window, expr string) error
 	logf("calc: type %s by keyboard", expr)
 	if win.ID != 0 {
 		_ = act.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d", win.ID))
-		sleepCtx(ctx, 120*time.Millisecond)
+		// The desktop's focus follows the pointer: the pointer is put over
+		// the calculator's window, or the keys are typed into nothing.
+		if win.Width > 0 && win.Height > 0 {
+			_ = act.RunSync(ctx, fmt.Sprintf("xdotool mousemove %d %d", win.X+win.Width/2, win.Y+win.Height/2))
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
 	}
 	_ = act.RunSync(ctx, "xdotool key --clearmodifiers Escape")
 	sleepCtx(ctx, 150*time.Millisecond)

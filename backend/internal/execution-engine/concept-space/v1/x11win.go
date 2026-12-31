@@ -95,11 +95,14 @@ func x11WindowsOf(obs *Observation) []x11Window {
 				xw.Fullscreen = true
 			}
 		}
-		if (w.Visible != nil && !*w.Visible) || x11HiddenState(w.State) {
+		xw.Shaded = w.Shaded || x11ShadedState(w.State)
+		// A shaded (rolled up) window is unmapped too (the host list reports
+		// it visible=false) but it is on screen as its title bar: not a
+		// minimized window.
+		if ((w.Visible != nil && !*w.Visible) || x11HiddenState(w.State)) && !xw.Shaded {
 			xw.Minimized = true
 		}
 		xw.Maximized = xw.Maximized || x11MaximizedState(w.State)
-		xw.Shaded = w.Shaded || x11ShadedState(w.State)
 		out = append(out, xw)
 	}
 	return out
@@ -162,6 +165,11 @@ func (r *Runner) programNames(conceptID string) []string {
 // programKindNames adds the names of the programs that are kinds of the
 // concept: a Firefox window is a web browser window too.
 func (r *Runner) programKindNames(conceptID string) []string {
+	if r.kindNames != nil {
+		if names, ok := r.kindNames[conceptID]; ok {
+			return names
+		}
+	}
 	names := r.programNames(conceptID)
 	for _, e := range r.s.graph.In(conceptID, RelIsA) {
 		names = append(names, r.programNames(e.From)...)
@@ -172,7 +180,27 @@ func (r *Runner) programKindNames(conceptID string) []string {
 	for _, e := range r.s.graph.In(conceptID, RelIs) {
 		names = append(names, r.programNames(e.From)...)
 	}
-	return uniqStrings(names)
+	// A program the concept's own commands start is the concept's window
+	// too: "open the text editor" runs mousepad (or gedit on GNOME, kate on
+	// KDE) and the window manager names that window after the program
+	// ("Untitled - Mousepad"), not after the job. Without this the window
+	// the action just opened was not recognised as the concept's, so the
+	// engine opened another editor on every try and never confirmed one.
+	for _, e := range r.s.graph.Out(conceptID, RelDoneBy) {
+		cmd := commandBinary(e.MetaString("cmd"))
+		if cmd == "" || strings.ContainsAny(cmd, "{}") {
+			continue
+		}
+		if pid := programNamedIn(r.s.graph, strings.ToLower(cmd)); pid != "" && pid != conceptID {
+			names = append(names, r.programNames(pid)...)
+		}
+	}
+	names = uniqStrings(names)
+	if r.kindNames == nil {
+		r.kindNames = map[string][]string{}
+	}
+	r.kindNames[conceptID] = names
+	return names
 }
 
 // x11ProgramWindows returns the windows the window manager attributes to the

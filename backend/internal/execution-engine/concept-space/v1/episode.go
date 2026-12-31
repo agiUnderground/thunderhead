@@ -76,27 +76,32 @@ type Attempt struct {
 
 // ExpectationState tracks one expected consequence of an action over time.
 type ExpectationState struct {
-	ConceptID   string    `json:"conceptId"`
-	ConceptName string    `json:"conceptName"`
-	Relation    string    `json:"relation,omitempty"`
-	Group       string    `json:"group,omitempty"`    // expectations of one group are alternatives: any one met is enough
-	Target      string    `json:"target,omitempty"`   // for "window-of": the program whose window is expected
-	Gone        bool      `json:"gone,omitempty"`     // the concept must have disappeared
-	Hidden      bool      `json:"hidden,omitempty"`   // a minimized window: still listed by the window manager, but not shown
-	WindowID    uint32    `json:"windowId,omitempty"` // the window manager's id of the window the concept is (gone is judged by id then, never by place)
-	MatchSize   bool      `json:"matchSize,omitempty"`   // at-rect also matches the window's width and height
-	InsideWork  bool      `json:"insideWork,omitempty"`  // at-rect: the window must stay whole inside the screen work area (panels excluded)
-	Want        string    `json:"want,omitempty"`     // the text the thing should show after the action (the digit a calculator's display shows after its key)
-	WantColor   string    `json:"wantColor,omitempty"` // the #rrggbb color the thing should now show (a named color given to the background)
-	MayHold     bool      `json:"mayHold,omitempty"`   // the thing may also show what it showed (an operation key holds the number)
-	MinMs       int64     `json:"minMs"`
-	MaxMs       int64     `json:"maxMs"`
-	Status      string    `json:"status"` // pending | waiting | met | missed
-	ActualMs    int64     `json:"actualMs"`
-	Posterior   float64   `json:"posterior"`
-	Rect        Rect      `json:"rect"`
-	Test        *TestView `json:"test,omitempty"` // sequential confirmation state
-	Polls       int       `json:"polls"`
+	ConceptID   string `json:"conceptId"`
+	ConceptName string `json:"conceptName"`
+	Relation    string `json:"relation,omitempty"`
+	Group       string `json:"group,omitempty"`      // expectations of one group are alternatives: any one met is enough
+	Target      string `json:"target,omitempty"`     // for "window-of": the program whose window is expected
+	Gone        bool   `json:"gone,omitempty"`       // the concept must have disappeared
+	Hidden      bool   `json:"hidden,omitempty"`     // a minimized window: still listed by the window manager, but not shown
+	WindowID    uint32 `json:"windowId,omitempty"`   // the window manager's id of the window the concept is (gone is judged by id then, never by place)
+	MatchSize   bool   `json:"matchSize,omitempty"`  // at-rect also matches the window's width and height
+	InsideWork  bool   `json:"insideWork,omitempty"` // at-rect: the window must stay whole inside the screen work area (panels excluded)
+	Want        string `json:"want,omitempty"`       // the text the thing should show after the action (the digit a calculator's display shows after its key)
+	WantColor   string `json:"wantColor,omitempty"`  // the #rrggbb color the thing should now show (a named color given to the background)
+	MayHold     bool   `json:"mayHold,omitempty"`    // the thing may also show what it showed (an operation key holds the number)
+	// Optional: the thing is expected (a dialog the way opens — F2 rename,
+	// the new-folder name field, the delete confirmation) but it is not
+	// awaited on its own: the dialog is not an interruption (interrupt.go)
+	// and the way goes on to fill it in and confirm.
+	Optional  bool      `json:"optional,omitempty"`
+	MinMs     int64     `json:"minMs"`
+	MaxMs     int64     `json:"maxMs"`
+	Status    string    `json:"status"` // pending | waiting | met | missed
+	ActualMs  int64     `json:"actualMs"`
+	Posterior float64   `json:"posterior"`
+	Rect      Rect      `json:"rect"`
+	Test      *TestView `json:"test,omitempty"` // sequential confirmation state
+	Polls     int       `json:"polls"`
 }
 
 // TimelineEvent is a dated step of an episode; expectation events carry the
@@ -114,6 +119,17 @@ type TimelineEvent struct {
 	ActualMs    int64     `json:"actualMs,omitempty"`
 }
 
+// EpisodeEffect is a change a step made to the file system: undo reads it to
+// reverse the step (a created folder or file is removed, a renamed entry is
+// renamed back; a deleted file's content is not kept, so it cannot be
+// restored).
+type EpisodeEffect struct {
+	Op   string `json:"op"`             // create | rename | delete
+	Path string `json:"path"`           // the file or folder (the old path for rename, the deleted path)
+	To   string `json:"to,omitempty"`   // the new path of a rename
+	Kind string `json:"kind,omitempty"` // file | folder (create)
+}
+
 // Episode is one engine run: the request, how it was conceptualized, what
 // was recognized, which actions were tried and what came of them.
 type Episode struct {
@@ -126,6 +142,7 @@ type Episode struct {
 	StartedAt    time.Time           `json:"startedAt"`
 	UpdatedAt    time.Time           `json:"updatedAt"`
 	Target       *Resolution         `json:"target,omitempty"`
+	Effects      []EpisodeEffect     `json:"effects,omitempty"` // file-system changes the episode made (undo reads them)
 	Attempts     []Attempt           `json:"attempts"`
 	Plans        []Plan              `json:"plans,omitempty"`
 	Expectations []*ExpectationState `json:"expectations"`

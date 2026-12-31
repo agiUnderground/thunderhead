@@ -105,7 +105,7 @@ func TestRunVisibleRefusesTerminalRunningAProgram(t *testing.T) {
 	if len(d.term.typed) != 1 || !strings.Contains(d.term.typed[0], "apt-get download 'gimp'") {
 		t.Fatalf("the fresh terminal did not get the full command: %q", d.term.typed)
 	}
-	if !strings.Contains(d.term.typed[0], "; echo $? > /tmp/.thunderhead-exit-") {
+	if !strings.Contains(d.term.typed[0], "; echo $? > /tmp/.te-") {
 		t.Fatalf("the exit-code write is missing from the typed command: %q", d.term.typed[0])
 	}
 	if f := newDownloadFile(dl, downloadBaseline{}, "gimp"); f == "" {
@@ -171,7 +171,9 @@ func TestRunVisibleTypesWhenTerminalFocused(t *testing.T) {
 	if !ran {
 		t.Fatal("runVisible did not run with the terminal focused")
 	}
-	if len(d.term.typed) != 1 || !strings.HasPrefix(d.term.typed[0], "echo hi") {
+	// The line starts with a space: the first key after the click is the one
+	// the terminal can lose, and a lost space does no harm.
+	if len(d.term.typed) != 1 || !strings.HasPrefix(strings.TrimLeft(d.term.typed[0], " "), "echo hi") {
 		t.Fatalf("typed = %q", d.term.typed)
 	}
 }

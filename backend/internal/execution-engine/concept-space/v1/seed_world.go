@@ -834,7 +834,7 @@ func seedTheWorld(g *Graph) {
 		{"act.close-others", "close others", "close others,close other windows,close everything else", "close every window but one", ""},
 		{"act.close-all", "close everything", "close everything,close all windows,close every window,close everything else,close all apps,shut everything", "close every window and menu", ""},
 		{"act.minimize-all", "minimize all", "minimize all,hide all windows,show desktop", "hide every window", ""},
-		{"act.restore", "restore", "restore,unmaximize,unmaximize the window,bring back", "bring a window back from maximized or minimized", ""},
+		{"act.restore", "restore", "restore,unmaximize,bring back,unshade", "bring a window back from maximized or minimized", ""},
 		{"act.format-disk", "format disk", "format disk,format,format drive,erase disk,wipe disk,wipe drive", "erase everything on a disk", "critical"},
 		{"act.delete-system-files", "delete system files", "delete system files,remove system files,rm rf root,delete everything on disk,wipe the system,erase the system", "delete the operating system's own files", "critical"},
 		{"act.shutdown", "shut down", "shut down,shutdown,power off,poweroff,turn off computer,turn off the computer", "end the session and power off", "critical"},

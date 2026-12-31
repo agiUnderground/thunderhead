@@ -568,6 +568,21 @@ func (m *ConceptMemory) ApplySemantics(f *SemanticFrame, taskID, episodeID strin
 				Kind: ElemInstruction, Text: f.Remember.Value, Importance: 0.92, Confidence: 0.9,
 				Source: "user", Tier: tier, TaskIDs: []string{taskID},
 			})
+			// "remember that my project folder is /root/projects" also names a
+			// place: it is kept as a name → value fact, so a later request can
+			// use it ("in my project folder" → "in /root/projects") and a
+			// question about it can be answered ("what is my favorite
+			// color?" → blue). Remembering the name again with another value
+			// updates it and keeps the old value in its revisions.
+			if phrase, value, ok := parseRememberedKV(f.Remember.Value); ok {
+				key := "remembered:" + strings.Join(contentTokens(phrase), " ")
+				if key != "remembered:" {
+					m.RememberElement(SemanticElement{
+						Kind: ElemRemembered, Key: key, Text: phrase, Value: value,
+						Importance: 0.92, Confidence: 0.9, Source: "user", Tier: tier, TaskIDs: []string{taskID},
+					})
+				}
+			}
 		}
 	}
 	if f.Feedback != nil {

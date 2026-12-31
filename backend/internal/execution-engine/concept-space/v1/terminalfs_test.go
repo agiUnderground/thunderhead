@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +26,10 @@ import (
 // python3) and draws the terminal's lines on the synthetic screen with a real
 // font: the pixel reader is exercised end to end, with no display.
 
-type textDrawer struct{ face font.Face }
+type textDrawer struct {
+	face font.Face
+	mu   sync.Mutex // the sentinel goroutine draws on the same screen: the font face is not safe for concurrent use
+}
 
 func newTextDrawer(t *testing.T) *textDrawer {
 	t.Helper()
@@ -59,6 +63,8 @@ func newTextDrawer(t *testing.T) *textDrawer {
 }
 
 func (d *textDrawer) draw(img *image.RGBA, x, y int, text string, c color.RGBA) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	dr := &font.Drawer{Dst: img, Face: d.face, Src: image.NewUniform(c), Dot: fixed.P(x, y)}
 	dr.DrawString(text)
 }
@@ -77,6 +83,16 @@ type fakeFMWindow struct {
 	location   bool   // Ctrl+L location entry is open
 	createOpen bool   // Ctrl+Shift+N name field is open
 	entry      string // what was typed into the open field
+	// selected is the entry a click in the file area picked.
+	selected string
+	// renameOpen is the Rename dialog (F2): it holds the new name being
+	// typed (renameEntry) for the selected entry (renameFrom).
+	renameOpen  bool
+	renameFrom  string
+	renameEntry string
+	// deletePending is the confirmation dialog a Delete key opened.
+	deletePending bool
+	deleteName    string
 	// frozen: Ctrl+L + Enter does nothing (the navigation fails).
 	frozen bool
 }
@@ -154,15 +170,27 @@ func (d *fakeFSDesktop) fmTitle() string {
 func (d *fakeFSDesktop) screen() image.Image {
 	img := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
 	fill(img, Rect{0, 0, 1920, 1080}, color.RGBA{30, 34, 40, 255})
-	if d.fm != nil {
+	drawFM := func() {
+		if d.fm == nil {
+			return
+		}
 		r := d.fm.rect
 		fill(img, r, color.RGBA{0xf4, 0xf4, 0xf4, 255})
 		fill(img, Rect{r.X0, r.Y0, r.X1, r.Y0 + 28}, color.RGBA{0x88, 0x90, 0x9c, 255})
 		// the location bar, as the file manager draws it
 		d.draw.draw(img, r.X0+20, r.Y0+58, d.fm.folder+"/", color.RGBA{20, 20, 20, 255})
 		d.draw.draw(img, r.X0+20, r.Y0+90, "File Edit View Go Bookmarks Help", color.RGBA{20, 20, 20, 255})
+		// the folder's entries as captions in the file area (right of the
+		// places sidebar, below the toolbar): what a look at the window reads
+		for i, name := range fakeListDir(d.fm.folder, false, false) {
+			col, row := i%5, i/5
+			d.draw.draw(img, r.X0+200+col*170, r.Y0+180+row*52, name, color.RGBA{20, 20, 20, 255})
+		}
 	}
-	if d.term != nil {
+	drawTerm := func() {
+		if d.term == nil {
+			return
+		}
 		r := d.term.rect
 		fill(img, r, color.RGBA{24, 24, 24, 255})
 		lines := d.term.lines
@@ -174,6 +202,14 @@ func (d *fakeFSDesktop) screen() image.Image {
 			d.draw.draw(img, r.X0+16, y+14, ln, color.RGBA{232, 232, 232, 255})
 			y += 22
 		}
+	}
+	// The focused window is drawn on top, as the window manager stacks it.
+	if d.activeID == 1 && d.fm != nil && d.term != nil {
+		drawTerm()
+		drawFM()
+	} else {
+		drawFM()
+		drawTerm()
 	}
 	return img
 }
@@ -206,6 +242,23 @@ func (d *fakeFSDesktop) windowsJSON() string {
 			ID: 1, Title: d.fmTitle(), Class: "Thunar", Instance: "thunar", Visible: true, Active: d.activeID == 1,
 			Position: map[string]int{"x": r.X0, "y": r.Y0}, Size: map[string]int{"width": r.W(), "height": r.H()}, WindowType: "NORMAL",
 		})
+		// The dialogs the file manager opens: the name field (Ctrl+Shift+N),
+		// the rename dialog (F2) and the delete confirmation (Delete).
+		dialog := func(id int, title string) {
+			out.Windows = append(out.Windows, win{
+				ID: id, Title: title, Class: "Thunar", Instance: "thunar", Visible: true,
+				Position: map[string]int{"x": 700, "y": 400}, Size: map[string]int{"width": 320, "height": 160}, WindowType: "DIALOG",
+			})
+		}
+		if d.fm.createOpen {
+			dialog(5, "Create New Folder")
+		}
+		if d.fm.renameOpen {
+			dialog(3, `Rename "`+d.fm.renameFrom+`"`)
+		}
+		if d.fm.deletePending {
+			dialog(4, "Attention")
+		}
 	}
 	if d.term != nil {
 		r := d.term.rect
@@ -237,6 +290,7 @@ func shellUnquote(s string) string {
 // writes the exit status to the marker when the line asks for it.
 func (d *fakeFSDesktop) runLine(line string) {
 	term := d.term
+	line = strings.TrimLeft(line, " ") // the engine types a leading space
 	core := line
 	marker := ""
 	if i := strings.Index(line, "; echo $? > "); i >= 0 {
@@ -246,6 +300,15 @@ func (d *fakeFSDesktop) runLine(line string) {
 	exit := 0
 	before := term.cwd
 	term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ %s", before, core))
+	if extra, ex, ok := d.fakeShellExtra(core); ok {
+		term.lines = append(term.lines, extra...)
+		term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ ", term.cwd))
+		if marker != "" {
+			_ = os.WriteFile(marker, []byte(fmt.Sprintf("%d\n", ex)), 0o644)
+		}
+		d.trim()
+		return
+	}
 	switch {
 	case core == "python3" || core == "python":
 		if d.noPython {
@@ -325,6 +388,18 @@ func (d *fakeFSDesktop) runLine(line string) {
 		}
 	case strings.HasPrefix(core, "echo "):
 		term.lines = append(term.lines, strings.TrimSpace(strings.TrimPrefix(core, "echo ")))
+	case strings.HasPrefix(core, "touch -- "):
+		target := strings.TrimSpace(strings.TrimPrefix(core, "touch -- "))
+		if j := strings.Index(target, " && "); j >= 0 {
+			target = strings.TrimSpace(target[:j])
+		}
+		target = shellUnquote(target)
+		if f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+			term.lines = append(term.lines, "touch: cannot touch: "+err.Error())
+			exit = 1
+		} else {
+			_ = f.Close()
+		}
 	case strings.HasPrefix(core, "mkdir -p -- "):
 		rest := strings.TrimPrefix(core, "mkdir -p -- ")
 		target := shellUnquote(rest)
@@ -397,7 +472,29 @@ type fakeFSActuator struct {
 
 func (a *fakeFSActuator) Click(ctx context.Context, x, y int) error {
 	a.d.clicks = append(a.d.clicks, [2]int{x, y})
+	if fm := a.d.fm; fm != nil && fm.rect.ContainsPoint(x, y) {
+		fm.selected = a.d.fmEntryAt(x, y)
+	}
 	return nil
+}
+
+// fmEntryAt is the entry whose caption is at (x,y) in the file manager's
+// file area ("" when the point is on empty space).
+func (d *fakeFSDesktop) fmEntryAt(x, y int) string {
+	fm := d.fm
+	if fm == nil {
+		return ""
+	}
+	r := fm.rect
+	for i, name := range fakeListDir(fm.folder, false, false) {
+		col, row := i%5, i/5
+		ex := r.X0 + 200 + col*170
+		ey := r.Y0 + 180 + row*52
+		if x >= ex-8 && x <= ex+150 && y >= ey-18 && y <= ey+8 {
+			return name
+		}
+	}
+	return ""
 }
 func (a *fakeFSActuator) DoubleClick(ctx context.Context, x, y int) error { return nil }
 func (a *fakeFSActuator) RightClick(ctx context.Context, x, y int) error  { return nil }
@@ -410,8 +507,13 @@ func (a *fakeFSActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
 func (a *fakeFSActuator) TypeText(ctx context.Context, text string) error {
 	a.d.typed = append(a.d.typed, text)
 	a.d.pending += text
-	if a.d.fm != nil && (a.d.fm.location || a.d.fm.createOpen) {
-		a.d.fm.entry += text
+	if a.d.fm != nil {
+		switch {
+		case a.d.fm.location || a.d.fm.createOpen:
+			a.d.fm.entry += text
+		case a.d.fm.renameOpen:
+			a.d.fm.renameEntry += text
+		}
 	}
 	return nil
 }
@@ -422,12 +524,34 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 	fm := a.d.fm
 	term := a.d.term
 	switch {
+	case fm != nil && k == "ctrl+a" && fm.renameOpen:
+		fm.renameEntry = "" // all selected: typing replaces it
 	case fm != nil && k == "ctrl+l":
 		fm.location = true
 		fm.entry = ""
 	case fm != nil && k == "ctrl+shift+n":
 		fm.createOpen = true
 		fm.entry = ""
+	case fm != nil && key == "f2" && fm.selected != "" && !fm.renameOpen && !fm.createOpen && !fm.location:
+		fm.renameOpen, fm.renameFrom, fm.renameEntry = true, fm.selected, ""
+	case fm != nil && key == "delete" && fm.selected != "" && !fm.renameOpen && !fm.createOpen && !fm.location:
+		fm.deletePending, fm.deleteName = true, fm.selected
+	case fm != nil && key == "enter" && fm.renameOpen:
+		a.d.pending = ""
+		if fm.renameEntry != "" && fm.renameFrom != "" {
+			oldP := filepath.Join(fm.folder, fm.renameFrom)
+			newP := filepath.Join(fm.folder, fm.renameEntry)
+			if _, err := os.Lstat(newP); err != nil {
+				_ = os.Rename(oldP, newP)
+			}
+		}
+		fm.renameOpen, fm.renameFrom, fm.renameEntry, fm.selected = false, "", "", ""
+	case fm != nil && key == "enter" && fm.deletePending:
+		a.d.pending = ""
+		if fm.deleteName != "" {
+			_ = os.RemoveAll(filepath.Join(fm.folder, fm.deleteName))
+		}
+		fm.deletePending, fm.deleteName, fm.selected = false, "", ""
 	case fm != nil && key == "enter" && fm.location:
 		a.d.pending = ""
 		path := shellUnquote(fm.entry)
@@ -452,6 +576,13 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 		a.d.runLine(line)
 	case k == "esc":
 		if fm != nil {
+			if fm.renameOpen {
+				fm.renameOpen, fm.renameFrom, fm.renameEntry = false, "", ""
+			} else if fm.deletePending {
+				fm.deletePending, fm.deleteName = false, ""
+			} else if !fm.location && !fm.createOpen {
+				fm.selected = "" // unselect all
+			}
 			fm.location, fm.createOpen, fm.entry = false, false, ""
 		}
 	}
@@ -481,11 +612,13 @@ func (a *fakeFSActuator) Run(ctx context.Context, command string) error {
 			folder = homeDir()
 		}
 		a.d.openFileManager(folder)
+		a.d.activeID = 1
 	}
 	if strings.Contains(command, "terminal") || command == "xterm" {
 		if a.d.newTerminalOnRun || a.d.term == nil {
 			a.d.openTerminal(a.d.homeDirOr())
 		}
+		a.d.activeID = 2
 	}
 	return nil
 }
@@ -495,11 +628,25 @@ func (a *fakeFSActuator) RunSync(ctx context.Context, command string) error {
 	if a.d.onRunSync != nil {
 		return a.d.onRunSync(command, ctx)
 	}
+	if strings.Contains(command, "wmctrl -i -a 0x2") || strings.Contains(command, "windowactivate 2") {
+		a.d.activeID = 2
+	}
+	if strings.Contains(command, "wmctrl -i -a 0x1") || strings.Contains(command, "windowactivate 1") {
+		a.d.activeID = 1
+	}
 	if strings.HasPrefix(command, "mkdir -p -- ") {
 		target := shellUnquote(strings.TrimPrefix(command, "mkdir -p -- "))
 		if err := os.MkdirAll(target, 0o755); err != nil {
 			return err
 		}
+	}
+	if strings.HasPrefix(command, "touch -- ") {
+		target := shellUnquote(strings.TrimPrefix(command, "touch -- "))
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		_ = f.Close()
 	}
 	return nil
 }
@@ -928,5 +1075,390 @@ func TestTerminalTypeCommand(t *testing.T) {
 	}
 	if !strings.Contains(rep.detail, "typed \"ls\"") {
 		t.Fatalf("detail = %q", rep.detail)
+	}
+}
+
+// ---- The file manager's everyday changes ------------------------------------
+
+// timelineHas reports whether the episode recorded an event of a kind about a
+// concept.
+func timelineHas(ep *Episode, typ, concept string) bool {
+	if ep == nil {
+		return false
+	}
+	for _, ev := range ep.Timeline {
+		if ev.Type == typ && ev.Concept == concept {
+			return true
+		}
+	}
+	return false
+}
+
+// "rename the folder drafts to finals": the item is clicked, F2 opens the
+// rename dialog — expected (fm.rename-dialog), never dismissed as an
+// interruption — the new name is typed and confirmed, and the folder is
+// renamed on disk and read in the window.
+func TestFileManagerRenameFolder(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, "drafts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "rename the folder drafts to finals", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if st, err := os.Stat(filepath.Join(home, "finals")); err != nil || !st.IsDir() {
+		t.Fatalf("finals was not made: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "drafts")); err == nil {
+		t.Fatalf("drafts is still there")
+	}
+	keys := strings.Join(d.keys, ",")
+	if !strings.Contains(keys, "f2") {
+		t.Fatalf("F2 was not pressed: %q", keys)
+	}
+	if !strings.Contains(keys, "ctrl+a") {
+		t.Fatalf("the old name was not selected before typing: %q", keys)
+	}
+	if !strings.Contains(strings.Join(d.typed, "|"), "finals") {
+		t.Fatalf("the new name was not typed: %q", d.typed)
+	}
+	// The dialog the way opens is expected and met, never an interruption.
+	if !timelineHas(r.Episode(), "expect", "fm.rename-dialog") {
+		t.Fatalf("the rename dialog was not expected in the timeline: %+v", r.Episode().Timeline)
+	}
+	if !timelineHas(r.Episode(), "met", "fm.rename-dialog") {
+		t.Fatalf("the rename dialog was not seen: %+v", r.Episode().Timeline)
+	}
+	if timelineHas(r.Episode(), "interrupt", "desktop.dialog") {
+		t.Fatalf("the rename dialog was treated as an interruption: %+v", r.Episode().Timeline)
+	}
+	if !strings.Contains(rep.detail, "shown in the file manager window") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+}
+
+// A rename of an item the window does not show fails honestly: nothing is
+// renamed anywhere.
+func TestFileManagerRenameMissingItemFails(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "rename the folder drafts to finals", false)
+	_ = r.Run(context.Background())
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusBroken {
+		t.Fatalf("outcome = %+v, want broken", r.Episode())
+	}
+	if !strings.Contains(rep.detail, "drafts") || !strings.Contains(rep.detail, "not in") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+	if _, err := os.Stat(filepath.Join(home, "finals")); err == nil {
+		t.Fatalf("finals was made although drafts was not there")
+	}
+}
+
+// "delete the file junk.txt": the item is clicked, Delete removes it — the
+// confirmation dialog is expected and confirmed, never dismissed — and the
+// file is gone from disk and from the window.
+func TestFileManagerDeleteFile(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "junk.txt"), []byte("junk\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "delete the file junk.txt", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "junk.txt")); err == nil {
+		t.Fatalf("junk.txt is still there")
+	}
+	if !strings.Contains(strings.Join(d.keys, ","), "delete") {
+		t.Fatalf("Delete was not pressed: %q", d.keys)
+	}
+	if !timelineHas(r.Episode(), "expect", "fm.delete-confirmation") {
+		t.Fatalf("the delete confirmation was not expected: %+v", r.Episode().Timeline)
+	}
+	if !timelineHas(r.Episode(), "met", "fm.delete-confirmation") {
+		t.Fatalf("the delete confirmation was not seen: %+v", r.Episode().Timeline)
+	}
+	if timelineHas(r.Episode(), "interrupt", "desktop.dialog") {
+		t.Fatalf("the delete confirmation was treated as an interruption: %+v", r.Episode().Timeline)
+	}
+	if !strings.Contains(rep.detail, "gone from disk") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+}
+
+// Deleting something that is not in the folder shown fails honestly.
+func TestFileManagerDeleteMissingFails(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "delete the file junk.txt", false)
+	_ = r.Run(context.Background())
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusBroken {
+		t.Fatalf("outcome = %+v, want broken", r.Episode())
+	}
+	if !strings.Contains(rep.detail, "not in") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+}
+
+// "create a new file called todo.txt" makes a FILE (not a folder) in the
+// folder the file manager shows, and reads it in the window.
+func TestFileManagerCreateFile(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "create a new file called todo.txt", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	st, err := os.Stat(filepath.Join(home, "todo.txt"))
+	if err != nil {
+		t.Fatalf("todo.txt was not made: %v", err)
+	}
+	if st.IsDir() {
+		t.Fatalf("todo.txt was made as a folder, not a file")
+	}
+	if !strings.Contains(rep.detail, "made the file todo.txt") {
+		t.Fatalf("detail = %q", rep.detail)
+	}
+	if strings.Contains(strings.Join(d.keys, ","), "ctrl+shift+n") {
+		t.Fatalf("the new-folder key was used for a file: %q", d.keys)
+	}
+}
+
+// "open a file manager" starts the file manager at the home folder (a bare
+// command inherits the server's working directory, which is no place a
+// person works in).
+func TestOpenFileManagerStartsAtHome(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	s := newTestSpace(t)
+	if r0 := NewRunner(RunnerDeps{Space: s}); r0.fileManagerLaunch(home) == "" {
+		t.Skip("no file manager command installed")
+	}
+	d := newFakeFSDesktop(t, home)
+	r, rep := d.runner(s, "open a file manager", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if d.fm == nil {
+		t.Fatal("no file manager window was opened")
+	}
+	if filepath.Clean(d.fm.folder) != filepath.Clean(home) {
+		t.Fatalf("file manager opened at %q, want the home folder %q", d.fm.folder, home)
+	}
+	if !strings.Contains(strings.Join(d.commands, "|"), home) {
+		t.Fatalf("the file manager command did not name the home folder: %q", d.commands)
+	}
+}
+
+// "open a file manager" when one is already open at another folder brings it
+// to the home folder (the folder a file manager opens at).
+func TestOpenFileManagerShowsHomeWhenOpenElsewhere(t *testing.T) {
+	home := shortTempDir(t)
+	other := shortTempDir(t)
+	t.Setenv("HOME", home)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(other)
+	r, rep := d.runner(s, "open a file manager", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if filepath.Clean(d.fm.folder) != filepath.Clean(home) {
+		t.Fatalf("file manager shows %q, want the home folder %q", d.fm.folder, home)
+	}
+}
+
+// A folder inside home is not home: the location bar showing
+// "/root/Downloads" is not "/root", so "open a file manager" moves it home
+// (the path is compared as a whole, never as a prefix or a substring).
+func TestOpenFileManagerSubfolderIsNotHome(t *testing.T) {
+	home := shortTempDir(t)
+	downloads := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(downloads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(downloads)
+	r, rep := d.runner(s, "open a file manager", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if filepath.Clean(d.fm.folder) != filepath.Clean(home) {
+		t.Fatalf("file manager shows %q, want the home folder %q (a subfolder of home is not home)", d.fm.folder, home)
+	}
+}
+
+// "open the Downloads folder in the file manager": the "~" in the path is
+// expanded to the home folder (not left literal) and the window is walked
+// there and verified.
+func TestOpenFolderInFileManagerExpandsTilde(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	downloads := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(downloads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openFileManager(home)
+	r, rep := d.runner(s, "open the Downloads folder in the file manager", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if filepath.Clean(d.fm.folder) != filepath.Clean(downloads) {
+		t.Fatalf("file manager shows %q, want %q", d.fm.folder, downloads)
+	}
+	if strings.Contains(rep.detail, "~") {
+		t.Fatalf("the literal ~ is in the detail: %q", rep.detail)
+	}
+}
+
+// The name parsers read what the requests say.
+func TestEntryNameParsing(t *testing.T) {
+	s := newTestSpace(t)
+	rn := func(text string) (string, string) {
+		r := NewRunner(RunnerDeps{Space: s, Request: text})
+		return r.renameNames(&Resolution{Params: map[string]any{}})
+	}
+	if a, b := rn("rename the folder drafts to finals"); a != "drafts" || b != "finals" {
+		t.Fatalf("rename parse = %q → %q", a, b)
+	}
+	if a, b := rn("rename the file /root/oldname.txt to /root/newname.txt"); a != "/root/oldname.txt" || b != "/root/newname.txt" {
+		t.Fatalf("rename parse (paths) = %q → %q", a, b)
+	}
+	if a, b := rn("rename notes.txt as todo.txt"); a != "notes.txt" || b != "todo.txt" {
+		t.Fatalf("rename parse (as) = %q → %q", a, b)
+	}
+	// The names a resolution carries in its parameters (after resolve.go has
+	// read them): name/to for a rename, name for a delete.
+	if a, b := NewRunner(RunnerDeps{Space: s, Request: "rename the folder drafts to finals"}).renameNames(&Resolution{Params: map[string]any{"name": "drafts", "to": "finals"}}); a != "drafts" || b != "finals" {
+		t.Fatalf("rename params = %q → %q", a, b)
+	}
+	if a, b := NewRunner(RunnerDeps{Space: s, Request: "rename /root/a.txt to /root/b.txt"}).renameNames(&Resolution{Params: map[string]any{"path": "/root/a.txt", "to": "/root/b.txt"}}); a != "/root/a.txt" || b != "/root/b.txt" {
+		t.Fatalf("rename params (paths) = %q → %q", a, b)
+	}
+	dn := func(text string) string {
+		r := NewRunner(RunnerDeps{Space: s, Request: text})
+		return r.deleteName(&Resolution{Params: map[string]any{}})
+	}
+	for text, want := range map[string]string{
+		"delete the file junk.txt":                            "junk.txt",
+		"delete the folder drafts":                            "drafts",
+		"remove /root/junk.txt":                               "/root/junk.txt",
+		"delete the file junk.txt in Downloads":               "junk.txt",
+		"delete the folder /root/drafts and everything in it": "/root/drafts",
+	} {
+		if got := dn(text); got != want {
+			t.Errorf("deleteName(%q) = %q, want %q", text, got, want)
+		}
+	}
+	// File vs folder.
+	cf := func(text string) bool {
+		r := NewRunner(RunnerDeps{Space: s, Request: text})
+		return r.requestCreatesFile(ResolveLocalCtx(s.Graph(), text, ResolveContext{}))
+	}
+	if !cf("create a new file called todo.txt") {
+		t.Errorf("create a new file called todo.txt should be a file")
+	}
+	if cf("create a new folder called reports") {
+		t.Errorf("create a new folder called reports should be a folder")
+	}
+	if !cf("create an empty file named notes.txt") {
+		t.Errorf("create an empty file named notes.txt should be a file")
+	}
+}
+
+// A caption read off the screen matches the name it reads as, tolerating a
+// misread letter.
+func TestNameReadMatch(t *testing.T) {
+	yes := []struct{ read, want string }{
+		{"drafts", "drafts"},
+		{"f:inals", "finals"},
+		{"dmfts", "drafts"},
+		{"download!", "Downloads"},
+		{"I junk.txtI", "junk.txt"},
+		{"quartedy-mport.txt", "quarterly-report.txt"},
+	}
+	for _, c := range yes {
+		if !nameReadMatch(c.read, c.want) {
+			t.Errorf("nameReadMatch(%q, %q) = false, want true", c.read, c.want)
+		}
+	}
+	no := []struct{ read, want string }{
+		{"Downloads", "finals"},
+		{"e", "reports"},
+		{"finals", "reports"},
+		{"mm", "finals"},
+	}
+	for _, c := range no {
+		if nameReadMatch(c.read, c.want) {
+			t.Errorf("nameReadMatch(%q, %q) = true, want false", c.read, c.want)
+		}
+	}
+}
+
+// A create request that names its own thing takes no subject from the
+// previous request ("create a new file called todo.txt" after "open a file
+// manager" made a file called "todo.txt file manager").
+func TestNamesOwnItemStopsFollowupCompletion(t *testing.T) {
+	for _, s := range []string{
+		"create a new file called todo.txt",
+		"create a folder called reports",
+		"make a folder named drafts",
+	} {
+		if !namesOwnItem(s) {
+			t.Errorf("namesOwnItem(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{
+		"open a file manager",
+		"maximize the window",
+		"create a folder in downloads",
+	} {
+		if namesOwnItem(s) {
+			t.Errorf("namesOwnItem(%q) = true, want false", s)
+		}
 	}
 }

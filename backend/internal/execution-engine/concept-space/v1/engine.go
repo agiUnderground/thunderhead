@@ -51,6 +51,16 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	if err != nil {
 		return fmt.Errorf("open concept space: %w", err)
 	}
+	// Everything this task changed in memory (its goals and their progress,
+	// the facts and constraints it kept, what it learned) is written before
+	// the task ends: a restart right after it must not lose the outcome. Goals
+	// are completed after the last action's own flush, so without this a
+	// finished task came back "in-progress" from SQLite.
+	defer func() {
+		if err := s.Flush(); err != nil {
+			logf("flush after task: %v", err)
+		}
+	}()
 	// A crashed browser tab is restored as soon as it is seen, even when no
 	// task is running: the crash watcher looks at the screen while the engine
 	// is idle (a running task restores a crash page it meets itself).
@@ -61,25 +71,39 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		chain := &chainReporter{Reporter: deps.Reporter}
 		chain.Reporter.UpdateSubtask(task.ID, 1, "Undo the previous task", true, nil)
 		if err := undoPrevious(ctx, task, deps, s); err != nil {
+			// "nothing to take back" is an answer to the undo, not a
+			// failure: the report says plainly what (if anything) could not
+			// be taken back and why.
+			if strings.HasPrefix(err.Error(), "nothing to take back") {
+				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, err.Error())
+				return nil
+			}
 			chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusBroken, err.Error())
 			return err
 		}
 		return nil
 	}
-	// A follow-up ("close it", "maximize", "make it bigger", "again") names
-	// no subject: it is what the previous request was about.
-	// A question is never completed with the previous subject: it asks about
-	// what it names ("which user is logged in?" is not about the last window).
-	if task.PreviousMessage != "" && task.PreviousMessage != request && parseQuestion(request, "", "") == nil {
-		if effective, ok := CompleteFollowupWith(s.graph, s.Memory(), request, task.PreviousMessage); ok {
-			logf("follow-up %q read as %q (subject from the previous request or memory)", request, effective)
-			request = effective
-		}
-	}
 	// The semantic reading of the message: what kind of message it is, the
 	// goals, preferences and constraints it states, what it refers to, and the
 	// appearance it describes (a soft prior for the visual probers).
 	frame := ParseSemantics(s.graph, request)
+	// A follow-up ("close it", "maximize", "make it bigger", "again") names
+	// no subject: it is what the previous request was about.
+	// A question is never completed with the previous subject: it asks about
+	// what it names ("which user is logged in?" is not about the last window).
+	// Nor is a statement that only keeps something ("remember that my
+	// favorite color is blue", "never close the terminal"): its "that" is not
+	// the previous window. Neither is a request that creates its own named
+	// thing: "create a new file called todo.txt" after "open a file manager"
+	// names its own object (appending the previous subject made a file called
+	// "todo.txt file manager").
+	if task.PreviousMessage != "" && task.PreviousMessage != request && !semanticOnlyKind(frame) && parseQuestion(request, "", "") == nil && !namesOwnItem(request) {
+		if effective, ok := CompleteFollowupWith(s.graph, s.Memory(), request, task.PreviousMessage); ok {
+			logf("follow-up %q read as %q (subject from the previous request or memory)", request, effective)
+			request = effective
+			frame = ParseSemantics(s.graph, request)
+		}
+	}
 	// "continue"/"resume": pick up the next goal left undone. The resumed
 	// goal becomes the parent of this task's goal, so finishing the task
 	// finishes it.
@@ -109,6 +133,17 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// memory and answered: there is no desktop action in it.
 	if semanticOnlyKind(frame) {
 		return finishSemanticTask(s, task, deps, request, frame, "")
+	}
+	// A remembered name or place ("my project folder" → /root/projects) is put
+	// into the request before it is read, so the task acts on the real place
+	// the user named. A question is left as asked: it is answered from what
+	// was kept ("what is my favorite color?").
+	if frame.Kind != SemQuestion {
+		if expanded, ok := s.Memory().ExpandRemembered(request); ok {
+			logf("remembered name expanded in %q: %q", request, expanded)
+			request = expanded
+			frame = ParseSemantics(s.graph, request)
+		}
 	}
 	task.Subject = request
 	// A request that names several tasks ("open a menu and click settings")
@@ -144,7 +179,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		deps.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, fmt.Sprintf("%s: the display reads %s", expr, res.Display))
 		return nil
 	}
-	if len(clauses) > 1 {
+	if len(clauses) > 1 || hasConditionalClause(clauses) {
 		// The chain is one task: its status is reported once, when the last
 		// clause is done (or a clause failed and the rest were abandoned),
 		// never after the first.
@@ -153,6 +188,9 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		cdeps.Reporter = chain
 		var results []string
 		var last *Resolution
+		// The folder or file a step of the chain just made: the next step can
+		// refer to it with "it" ("create a file in it", "list it").
+		var lastCreated *createdThing
 		// "open terminal and update packages": the terminal the request opened
 		// is where its commands are run, visibly, not on the host in the back.
 		inTerminal := false
@@ -161,6 +199,7 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 		// its result kept; a comparison of them is answered.
 		var calcResults []calcResult
 		for i, clause := range clauses {
+			origClause := clause
 			cFrame := ParseSemantics(s.graph, clause)
 			// A clause that only states something to keep (a preference, a
 			// constraint, a request to remember) is applied to memory between
@@ -199,6 +238,39 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
 				return nil
 			}
+			// A conditional clause ("if the terminal is open, close it" /
+			// "close the terminal if it is open"): the condition is checked
+			// against the screen right before its step, and the step is only
+			// done when the condition holds.
+			reportClause := origClause
+			condNote := ""
+			if action, cond, negate, isCond := splitConditionalClause(clause); isCond {
+				holds, subjName, why, ok := conditionHoldsNow(ctx, s, deps, cond, negate, action)
+				if ok {
+					if !holds {
+						sub := subgoalFor(s, task.ID, taskGoal, origClause, ParseSemantics(s.graph, origClause))
+						msg := fmt.Sprintf("not done: %s", why)
+						completeGoalIf(s.Memory(), sub, msg)
+						chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), origClause), true, nil)
+						results = append(results, fmt.Sprintf("%d. %s — %s", i+1, origClause, msg))
+						continue
+					}
+					// The condition holds: do the step it guards, on the thing
+					// the condition is about ("close it" → close the terminal).
+					act := action
+					if hasBarePronoun(act) && subjName != "" {
+						act = replacePronoun(act, subjName)
+					} else if subjName != "" && ResolveLocalCtx(s.graph, act, ResolveContext{Whole: request}) == nil {
+						if eff, ok2 := completeWith(s.graph, act, subjName, ""); ok2 {
+							act = eff
+						}
+					}
+					logf("conditional %q: %s → %q", origClause, why, act)
+					clause = act
+					cFrame = ParseSemantics(s.graph, clause)
+					condNote = " (" + why + ")"
+				}
+			}
 			// "open terminal and using its window cover half of the
 			// calculator": "its window" is the window of the thing the step
 			// before was about (the terminal that was just opened).
@@ -209,8 +281,11 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
-			if last != nil && hasBarePronoun(clause) {
-				clause = replacePronoun(clause, last.ConceptName)
+			if hasBarePronoun(clause) {
+				if tgt := pronounTarget(clause, last, lastCreated); tgt != "" {
+					clause = replacePronoun(clause, tgt)
+					cFrame = ParseSemantics(s.graph, clause)
+				}
 			} else if last != nil && ResolveLocalCtx(s.graph, clause, ResolveContext{Whole: request}) == nil && leadingActionWord(clause) != "" {
 				if eff, ok := completeWith(s.graph, clause, last.ConceptName, whereOf(last)); ok {
 					logf("clause %q read as %q (subject from the step before)", clause, eff)
@@ -218,19 +293,37 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 					cFrame = ParseSemantics(s.graph, clause)
 				}
 			}
+			// The report names the step as it was read once it was completed
+			// ("list it" → "list /root/alpha"), so the user sees what was done.
+			if condNote == "" && clause != origClause {
+				reportClause = clause
+			}
 			sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
 			chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
 			res, err := runOneInContext(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal, request, hints)
-			if res != nil && (res.ConceptID == "desktop.terminal" || r_namesTerminal(s, res)) {
-				inTerminal = true
+			if err == nil {
+				// A step that says done while the file it named is not on disk
+				// did not do its work: stop the chain here instead of letting
+				// the steps after it build on nothing.
+				if verr := verifyStepOnDisk(res); verr != nil {
+					err = verr
+				}
 			}
-			if res != nil {
+			if err == nil && res != nil {
+				if r_namesTerminal(s, res) {
+					inTerminal = true
+				} else if resNamesOtherProgram(s, res) {
+					inTerminal = false
+				}
 				last = res
+				if made := createdThingFrom(s, res); made != nil {
+					lastCreated = made
+				}
 			}
 			if err != nil {
 				failGoalIf(s.Memory(), sub, err.Error())
 				failGoalIf(s.Memory(), taskGoal, err.Error())
-				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, clause, err.Error()))
+				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, reportClause, err.Error()))
 				for j := i + 1; j < len(clauses); j++ {
 					results = append(results, fmt.Sprintf("%d. %s — not tried: the step before it failed", j+1, clauses[j]))
 				}
@@ -250,8 +343,19 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				chain.Reporter.UpdateTaskStatus(task.ID, chain.lastStatus, strings.Join(results, "; "))
 				return nil
 			}
-			completeGoalIf(s.Memory(), sub, "done")
-			results = append(results, fmt.Sprintf("%d. %s — done", i+1, clause))
+			// What the clause reported (the count it read, the file's text,
+			// what it made) is kept in the task's answer: "done" alone hides
+			// the very thing the user asked to see.
+			if d := chain.takeClauseDetail(); d != "" {
+				if len(d) > 400 {
+					d = d[:400] + "…"
+				}
+				completeGoalIf(s.Memory(), sub, d)
+				results = append(results, fmt.Sprintf("%d. %s — %s%s", i+1, reportClause, d, condNote))
+			} else {
+				completeGoalIf(s.Memory(), sub, "done")
+				results = append(results, fmt.Sprintf("%d. %s — done%s", i+1, reportClause, condNote))
+			}
 		}
 		completeGoalIf(s.Memory(), taskGoal, strings.Join(results, "; "))
 		chain.Reporter.UpdateTaskStatus(task.ID, executionengine.StatusCompleted, strings.Join(results, "; "))
@@ -342,9 +446,23 @@ type chainReporter struct {
 	ended      bool // a user assist ended the task during a clause (set by steerByAssist)
 	lastStatus string
 	lastDetail string
+	// clauseDetail is what the clause last run reported (its own finish):
+	// kept for the chain's final report (what the clause actually did or
+	// answered — the count read off the terminal, the file's text), never
+	// forwarded as the task's status on its own.
+	clauseDetail string
 }
 
-func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {}
+func (c *chainReporter) UpdateTaskStatus(taskID, status, message string) {
+	c.clauseDetail = message
+}
+
+// takeClauseDetail returns what the last clause reported and clears it.
+func (c *chainReporter) takeClauseDetail() string {
+	d := c.clauseDetail
+	c.clauseDetail = ""
+	return d
+}
 
 // hasBarePronoun reports whether a clause says "it", "them" or "that".
 func hasBarePronoun(clause string) bool {
@@ -366,6 +484,22 @@ func replacePronoun(clause, name string) string {
 		}
 	}
 	return clause + " " + name
+}
+
+// namesOwnItem reports whether a request creates a thing it names itself
+// ("create a new file called todo.txt", "make a folder named reports"): it
+// has its own object and takes no subject from the previous request.
+func namesOwnItem(request string) bool {
+	low := strings.ToLower(request)
+	if !strings.Contains(low, "create") && !strings.Contains(low, "make") && !strings.Contains(low, "new") {
+		return false
+	}
+	for _, phrase := range []string{" called ", " named ", " with the name "} {
+		if strings.Contains(low, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // replaceItsWindow puts the thing the previous step was about in place of
@@ -392,6 +526,17 @@ func runOne(ctx context.Context, task *executionengine.Task, deps *executionengi
 // (what a user-assist follow-up during the clause is about). hints is the
 // appearance the request described, handed to the visual probers.
 func runOneInContext(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string, hints *VisualHints) (*Resolution, error) {
+	return runOnePart(ctx, task, deps, s, request, index, total, inTerminal, contextOf, hints, false)
+}
+
+// runOneUndo runs one inverse step of an undo: it is the user's own explicit
+// request to take the action back, so a remembered constraint does not block
+// it.
+func runOneUndo(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, contextOf string) (*Resolution, error) {
+	return runOnePart(ctx, task, deps, s, request, index, total, false, contextOf, nil, true)
+}
+
+func runOnePart(ctx context.Context, task *executionengine.Task, deps *executionengine.Dependencies, s *Space, request string, index, total int, inTerminal bool, contextOf string, hints *VisualHints, undo bool) (*Resolution, error) {
 	r := NewRunner(RunnerDeps{
 		Space:           s,
 		TaskID:          task.ID,
@@ -399,6 +544,7 @@ func runOneInContext(ctx context.Context, task *executionengine.Task, deps *exec
 		Context:         contextOf,
 		PreferTerminal:  inTerminal,
 		BehindTheScenes: behindTheScenes(contextOf),
+		Undo:            undo,
 		Hints:           hints,
 		Reporter:        deps.Reporter,
 		LLM:             deps.LLM,
@@ -745,6 +891,7 @@ type RunnerDeps struct {
 	NoSentinel      bool          // do not start background entropy probing (tests)
 	PreferTerminal  bool          // run commands inside a terminal window when one is there (the request opened one for it)
 	BehindTheScenes bool          // the request asked to work without showing it (in the background): skip the human-observer filter
+	Undo            bool          // the step is the inverse of an action the user asked to take back: done as asked, even against a standing constraint
 	Context         string        // the whole request the clause Request belongs to: what a user-assist follow-up is about
 	Hints           *VisualHints  // the appearance the request described ("a little blue rectangle"): a soft prior for the visual probers
 
@@ -761,6 +908,8 @@ type RunnerDeps struct {
 type Runner struct {
 	deps                   RunnerDeps
 	ctx                    context.Context // the task's context (steps wait on it)
+	fsStepRes              *Resolution     // the file-system step running now (finish records its effect)
+	fsStepWinsBefore       []uint32        // application windows before that step
 	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
 	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)
 	s                      *Space
@@ -779,6 +928,7 @@ type Runner struct {
 	raw                    Actuator        // the actuator under the stepping guard (the guard itself uses it)
 	produced               map[string]bool // things already brought on screen by reaching for them
 	reached                map[string]bool // ways whose missing piece was already reached for once
+	kindNames              map[string][]string // memo of programKindNames (the window manager's names of a concept's programs)
 	plan                   Plan            // the way of the current attempt
 	categoryTried          map[Rect]bool   // menu categories already opened for a representative (one try each)
 	parkedAt               image.Point     // where the pointer waits between actions (a quiet spot)
@@ -869,6 +1019,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.ep.Semantics != nil {
 		r.s.Memory().ApplySemantics(r.ep.Semantics, r.deps.TaskID, r.ep.ID)
 	}
+	// A question about what the engine did or about what the user asked it
+	// to keep ("what did you do?", "what is my favorite color?", "when is my
+	// meeting?") is answered from the task memory and the semantic memory,
+	// never by looking at the screen for an action to take.
+	if text, ok := r.memoryRecallAnswer(); ok {
+		return r.answerFromMemory(ctx, text)
+	}
 	r.setPhase(PhaseResolve)
 	r.subtask(1, "Resolve request → target concept", true, nil)
 	res := r.resolve(ctx)
@@ -890,6 +1047,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 	if res == nil {
+		// A request no concept was named by may still be a command line or a
+		// file-system job a person does at a shell prompt ("count the lines in
+		// /root/notes.txt"): it is typed into the visible terminal.
+		if did, err := r.terminalCommandStep(ctx, nil); did {
+			return err
+		}
 		r.subtask(1, "Request could not be mapped to a concept", false, nil)
 		return r.fail(ctx, "could not map the request to a known concept; known targets: "+strings.Join(r.taskableNames(), ", "))
 	}
@@ -924,8 +1087,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	res.ActOn = actOn
 	// A remembered constraint ("never close the terminal") is kept: a request
-	// that would break it is refused before anything is tried.
-	if blocked := r.s.Memory().ConstraintBlocks(res.ActionID, actOn); blocked != nil {
+	// that would break it is refused before anything is tried. An explicit
+	// undo ("undo that" right after the action) is the user asking for the
+	// inverse, so it is done as asked.
+	if blocked := r.s.Memory().ConstraintBlocks(res.ActionID, actOn); blocked != nil && !r.deps.Undo {
 		why := fmt.Sprintf("not done: it would break what you asked me to keep (%q)", blocked.Text)
 		r.event("judge", res.ConceptID, "", why)
 		return r.fail(ctx, why)
@@ -958,6 +1123,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	// information, not a change: the engine looks for the answer and reports
 	// it — whatever the words would have resolved to as an action.
 	if res.Question != nil {
+		// A question about the shell itself ("how much disk space is free",
+		// "what is the current directory") is asked at the terminal's prompt,
+		// where the answer is shown and read (df, pwd).
+		if did, err := r.terminalCommandStep(ctx, res); did {
+			return err
+		}
 		return r.answer(ctx, res)
 	}
 	// Installing a program ("install firefox", "install a browser"): the
@@ -977,6 +1148,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	// open (or named) at its prompt — cd, ls, mkdir — or in the file manager,
 	// walked to the folder and verified before anything is made in it.
 	if did, err := r.filesystemStep(ctx, res); did {
+		return err
+	}
+	// Working in the text editor ("open /root/a.txt in a text editor", "write
+	// this text: …", "save the file as /root/a.md", "go to the end"): the file
+	// is opened by path, the text typed into the editor's window, and saving
+	// goes through the editor's own Save / Save As dialog and is checked on
+	// disk. Running a script ("run /root/hello.sh") is typed in the terminal.
+	if did, err := r.editorStep(ctx, res); did {
+		return err
+	}
+	if did, err := r.scriptStep(ctx, res); did {
 		return err
 	}
 	// A language's interactive prompt ("open python repl", "open a python
@@ -1058,6 +1240,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		if r.closingBrowserTab(res, actOn) {
 			return r.closeBrowserTab(ctx, res)
 		}
+	case "act.switch-window":
+		return r.switchToWindow(ctx, res, actOn)
 	case "act.switch-workspace":
 		return r.switchWorkspace(ctx, res)
 	case "act.minimize":
@@ -1068,7 +1252,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.closeWindows(ctx, res, n, true, false)
 		}
 	case "act.close-all", "act.close-others":
-		return r.closeAll(ctx, res, false, res.ActionID == "act.close-others")
+		// "close all windows except the terminal": the named program stays
+		// open, everything else is closed.
+		except := res.ActionID == "act.close-all" && saysExcept(r.deps.Request)
+		return r.closeAll(ctx, res, false, res.ActionID == "act.close-others" || except)
 	case "act.minimize-all", "act.show-desktop":
 		return r.closeAll(ctx, res, true, false)
 	case "act.reveal":
@@ -1091,6 +1278,16 @@ func (r *Runner) Run(ctx context.Context) error {
 		if axis, _ := res.Params["axis"].(string); axis != "" {
 			return r.maximizeWindowAxis(ctx, res, axis)
 		}
+		// A window the window manager lists: maximizing is its own state
+		// change, done by id — a window already maximized is left alone
+		// (clicking its maximize button would toggle it back).
+		if handled, err := r.maximizeWindowTarget(ctx, res, actOn); handled {
+			return err
+		}
+	case "act.restore":
+		if handled, err := r.restoreWindowTarget(ctx, res, actOn); handled {
+			return err
+		}
 	}
 	// A program that runs with its window minimized is open: "open it" shows
 	// that window again (its panel entry, else Alt+Tab) instead of starting
@@ -1112,7 +1309,27 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		}
 	}
+	// A minimized window that is to be restored ("restore the terminal
+	// window", "maximize the terminal"): it has nothing on screen to click;
+	// the window manager brings it back by its id.
+	if (res.ActionID == "act.restore" || res.ActionID == "act.maximize") && r.s.graph.IsA(res.ConceptID, "program") {
+		if obs := r.observe(ctx, true); obs != nil && ctx.Err() == nil {
+			if min := r.minimizedWindows(obs, res.ConceptID, ""); len(min) > 0 && len(r.visibleProgramWindows(obs, res.ConceptID)) == 0 {
+				if ok, why := r.restoreMinimizedWindow(ctx, min[0], res.ConceptName); ok {
+					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s was minimized; %s", r.ep.Request, res.ConceptName, why))
+				}
+			}
+		}
+	}
 	if already := r.alreadySo(ctx, res, actOn); already && !wantsAnother(r.deps.Context) {
+		// Open but covered: the program's window is behind another one — a
+		// person brings it to the front ("show me the terminal") instead of
+		// leaving it hidden and claiming nothing is to be done.
+		if res.ActionID == "act.open" && r.s.graph.IsA(res.ConceptID, "program") {
+			if shown, why := r.bringToFront(ctx, res.ConceptID, res.ConceptName); shown {
+				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s was already open; %s", r.ep.Request, res.ConceptName, why))
+			}
+		}
 		what := fmt.Sprintf("already so — %s is on screen, nothing to do", res.ConceptName)
 		switch res.ActionID {
 		case "act.close", "act.close-all", "act.minimize", "act.minimize-all", "act.show-desktop":
@@ -1443,15 +1660,18 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				ok, att := r.actAndVerify(ctx, res, plan, inst, attempt)
 				r.rep = nil
+				// The window manager's application windows after the action:
+				// undo compares them with the ones before it to know what was
+				// opened or closed (the attempt is copied into the episode, so
+				// it is filled before it is appended).
+				if f := r.s.LatestFrame(); f != nil {
+					att.WindowsAfter = appWindowIDs(x11WindowsOf(f))
+				}
 				ep.Attempts = append(ep.Attempts, att)
 				// Between actions the pointer waits on a quiet spot: over a button
 				// or a workspace cell its pixels were in what the probers read.
 				if !cursorExpectation(ep.Expectations) && hostPointer(r.raw) {
 					r.parkCursor(ctx)
-				}
-
-				if f := r.s.LatestFrame(); f != nil {
-					att.WindowsAfter = appWindowIDs(x11WindowsOf(f))
 				}
 				r.setPhase(PhaseLearn)
 				r.subtask(5, "Learn from the outcome", true, nil)
@@ -2387,7 +2607,10 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 			if lm == nil || inst == nil {
 				return 1
 			}
-			l := lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+			l := lm.FindWindow(x11WindowIDOf(inst))
+			if l == nil {
+				l = lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+			}
 			if l == nil {
 				return 1
 			}
@@ -2797,7 +3020,10 @@ func (r *Runner) occludedNotGone(obs *Observation, inst *Instance, conceptID str
 	if lm == nil {
 		return false
 	}
-	l := lm.OwnerForConcept(inst.Rect, conceptID)
+	l := lm.FindWindow(x11WindowIDOf(inst))
+	if l == nil {
+		l = lm.OwnerForConcept(inst.Rect, conceptID)
+	}
 	if l == nil || !layerConceptMatches(conceptID, l.Kind) {
 		return false
 	}
@@ -2820,7 +3046,16 @@ func (r *Runner) visibleTargetPoint(obs *Observation, inst, sub, acted *Instance
 	if lm == nil {
 		return image.Pt(cx, cy), "", true
 	}
-	owner := lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+	// The window the instance is (by the window manager's id) owns the
+	// rectangle: several maximized windows share one rectangle, and the
+	// rectangle alone would name the bottom one for all of them.
+	var owner *Layer
+	if wid := x11WindowIDOf(inst); wid != 0 {
+		owner = lm.FindWindow(wid)
+	}
+	if owner == nil {
+		owner = lm.OwnerForConcept(inst.Rect, inst.ConceptID)
+	}
 	if sub != nil && sub == r.rep {
 		owner = lm.OwnerForConcept(sub.Rect, sub.ConceptID)
 	}
@@ -2905,10 +3140,6 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	} else if t, _ := res.Params["text"].(string); t != "" {
 		att.Text = t
 	}
-	att.WindowsBefore = appWindowIDs(r.x11Before)
-	if f := r.s.LatestFrame(); f != nil {
-		att.WindowID = windowActedOn(f, inst.Rect)
-	}
 	cx, cy := inst.Rect.Center()
 	targetRect := inst.Rect
 	sub := (*Instance)(nil)
@@ -2917,7 +3148,12 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	r.x11Before = nil
 	if f := r.s.LatestFrame(); f != nil {
 		r.x11Before = x11WindowsOf(f)
+		att.WindowID = windowActedOn(f, inst.Rect)
 	}
+	// The window manager's application windows just before the action: undo
+	// compares them with the ones after it to know what the action opened or
+	// closed.
+	att.WindowsBefore = appWindowIDs(r.x11Before)
 	if r.rep != nil && plan.Target != "" {
 		// The way acts on the representative (icon/launcher) of the target.
 		// A target found inside what represents it (a menu entry naming the
@@ -2941,7 +3177,24 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			within.Y0 = max(0, within.Y0-60)
 		}
 		sub = r.s.findInside(ctx, r.recogRef, tgt, within)
+		if sub != nil && !within.Pad(80).ContainsPoint(sub.Rect.Center()) {
+			// A part far outside the thing it should be on is another
+			// window's (a maximized window's header buttons sit at the far
+			// right of the screen, over the same band): not this part.
+			r.event("act", tgt, "", fmt.Sprintf("the %s found at %v is outside the %s at %v: not used", shortName(tgt), sub.Rect, res.ConceptName, inst.Rect))
+			sub = nil
+		}
 		if sub == nil {
+			// A window the window manager lists can be maximized by its id
+			// when its maximize button cannot be read from the pixels.
+			if tgt == "desktop.window-button.maximize" && res.ActionID == "act.maximize" {
+				if wid := x11WindowIDOf(inst); wid != 0 && r.maximizeWindowByID(ctx, wid) {
+					att.Outcome = "met"
+					att.Note = fmt.Sprintf("maximized through the window manager (id %d): its maximize button could not be read on screen", wid)
+					r.event("act", inst.ConceptID, "x11.windows", att.Note)
+					return true, att
+				}
+			}
 			att.Outcome = "error"
 			if c, ok := r.s.graph.Get(tgt); ok {
 				att.Note = fmt.Sprintf("no %s found inside the %s", c.Name, res.ConceptName)
@@ -3170,7 +3423,11 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		} else if keys := planKeySequence(params); len(keys) > 0 {
 			// A way that opens the field with keys (Ctrl+T opens a new tab,
 			// Ctrl+L focuses the address bar), then types and presses Enter:
-			// the keys go to the window the target lives in.
+			// the keys go to the window the target lives in. A site asked to
+			// open in a new tab opens one first.
+			if params["target"] == "browser.url-bar" && browserNewTabWanted(r.deps.Request) && !containsString(keys, "ctrl+t") {
+				keys = append([]string{"ctrl+t"}, keys...)
+			}
 			r.ensureFocused(ctx, inst)
 			for _, key := range keys {
 				if k, m, ok := normalizeKey(key); ok {
@@ -3195,7 +3452,7 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 			// A way that opens a field with a key (Ctrl+Shift+N), then types:
 			// ensure the target window has keyboard focus before sending the key!
 			r.ensureFocused(ctx, inst)
-			if k, m, ok := normalizeKey(key); ok {
+			if k, m, ok := normalizeKey(strings.TrimPrefix(key, "+")); ok {
 				actErr = r.deps.Actuator.TapKey(ctx, k, m)
 			} else {
 				actErr = fmt.Errorf("unknown key %q", key)
@@ -3221,9 +3478,12 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	case "act.key":
 		key, _ := params["key"].(string)
 		var mods []string
-		if k, m, ok := normalizeKey(key); ok && len(m) > 0 {
-			// A way may name a combination ("ctrl+q", "alt+f4").
+		if k, m, ok := normalizeKey(key); ok {
+			// A way may name a combination ("ctrl+q", "alt+f4") or a bare key
+			// ("delete"; older data may spell it "+delete").
 			key, mods = k, m
+		} else {
+			key = strings.TrimPrefix(key, "+")
 		}
 		if key == "" {
 			key, _ = res.Params["key"].(string)
@@ -3370,6 +3630,14 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	r.setPhase(PhaseVerify)
 	var names []string
 	for i := range exps {
+		if exps[i].Optional {
+			// A dialog the way opens: expected (never an interruption), but
+			// not awaited on its own — the way fills it in and confirms.
+			exps[i].Status = "optional"
+			names = append(names, exps[i].ConceptName+" expected")
+			r.event("expect", exps[i].ConceptID, "", exps[i].ConceptName+" is expected (a dialog the way opens; not awaited on its own)", 0, 0, 0)
+			continue
+		}
 		exps[i].Status = "waiting"
 		what := exps[i].ConceptName
 		if exps[i].Gone {
@@ -3648,6 +3916,26 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			out = append(out, state)
 		}
 	}
+	// Opening a site in a browser: what confirms it is the site the browser's
+	// address bar shows now — not a change of ink inside the window, where a
+	// sparse page's text is a few pixels in a large (maximised) window.
+	if (res.ActionID == "act.open" || res.ActionID == "act.click") && r.s.graph.IsA(res.ConceptID, "web.site") {
+		dom, _ := res.Params["domain"].(string)
+		if dom == "" {
+			dom, _ = res.Params["url"].(string)
+		}
+		if dom != "" {
+			kept := out[:0]
+			for _, e := range out {
+				if e.ConceptID == "browser.tab" && e.Relation == "content-changed" {
+					continue // the address bar showing the site is the stronger test
+				}
+				kept = append(kept, e)
+			}
+			out = kept
+			out = append(out, &ExpectationState{ConceptID: "web.site", ConceptName: res.ConceptName, Relation: "site-shown", Want: dom, MinMs: 250, MaxMs: 15000})
+		}
+	}
 	if res.ActionID == "act.set" {
 		// Setting a property: the value (a color, a state) must be observed
 		// on the thing that was set, whatever way did it.
@@ -3757,8 +4045,19 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	if res.ActionID == "act.restore" {
 		// Restored: the window is no longer maximized (the window manager's own
 		// state says so) — clicking the maximize button again toggles nothing
-		// when the window was not maximized, and that is not a restore.
-		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " no longer maximized", Relation: "unmaximized", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
+		// when the window was not maximized, and that is not a restore. The
+		// window is followed by its window-manager id: a restored window is
+		// much smaller than the maximized rectangle, so the old rect alone
+		// would not find it.
+		e := &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " no longer maximized", Relation: "unmaximized", MinMs: 150, MaxMs: 3000, Rect: inst.Rect}
+		if inst != nil {
+			if id := x11WindowIDOf(inst); id != 0 {
+				e.WindowID = id
+			} else if r.recogRef != nil {
+				e.WindowID = windowActedOn(r.recogRef, inst.Rect)
+			}
+		}
+		out = append(out, e)
 	}
 	if (plan.Goal == "act.resize" || res.ActionID == "act.resize") && !hasExpectationRel(out, "resized") {
 		// Resizing is confirmed by the window's size actually changing: to the
@@ -3796,7 +4095,59 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 			out = append(out, &ExpectationState{ConceptID: "change", ConceptName: c.Name, MinMs: 50, MaxMs: 1500})
 		}
 	}
+	// A way that opens a dialog says so (meta "expect" on its means edge: the
+	// dialog concept). The dialog is expected — not an interruption to
+	// dismiss (interrupt.go) — and it is not awaited on its own: the way
+	// goes on to fill it in, confirm it, and the outcome is verified.
+	for _, dlg := range planExpectedDialogs(plan) {
+		name := "dialog"
+		if c, ok := r.s.graph.Get(dlg); ok && c.Name != "" {
+			name = c.Name
+		}
+		out = append(out, &ExpectationState{ConceptID: dlg, ConceptName: name, Group: planExpectGroup(plan), Optional: true, Status: "optional"})
+	}
 	return out
+}
+
+// planExpectedDialogs lists the dialog concepts a way declared it opens: the
+// meta "expect" on its means edge (one concept id or a list of them).
+func planExpectedDialogs(plan Plan) []string {
+	v, ok := plan.Params["expect"]
+	if !ok || v == nil {
+		return nil
+	}
+	var out []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	switch x := v.(type) {
+	case string:
+		for _, p := range strings.Split(x, ",") {
+			add(p)
+		}
+	case []string:
+		for _, s := range x {
+			add(s)
+		}
+	case []any:
+		for _, s := range x {
+			if ss, ok := s.(string); ok {
+				add(ss)
+			}
+		}
+	}
+	return out
+}
+
+// planExpectGroup is the group a way's expected dialog belongs to ("dialog"
+// unless the way said otherwise): expectations of one group are alternatives.
+func planExpectGroup(plan Plan) string {
+	if g, _ := plan.Params["expectGroup"].(string); g != "" {
+		return g
+	}
+	return "dialog"
 }
 
 // verify watches the screen until every expectation is met or its time
@@ -3934,6 +4285,17 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							continue
 						}
 						if r.windowExistedBefore(w) {
+							// Opening a file in an editor that is already open
+							// reuses its window (Mousepad opens another tab):
+							// the title now names the file that was opened.
+							if base := openedFileBase(res); base != "" && strings.Contains(strings.ToLower(w.Title), strings.ToLower(base)) {
+								e.Status = "met"
+								e.ActualMs = time.Since(actStart).Milliseconds()
+								e.Posterior = 0.9
+								e.Rect = w.rect()
+								r.event("met", e.ConceptID, "x11.windows", fmt.Sprintf("the editor window %q shows the file opened", w.Title), e.MinMs, e.MaxMs, e.ActualMs)
+								break
+							}
 							continue
 						}
 						e.Status = "met"
@@ -3966,8 +4328,21 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 				}
 				if e.Relation == "unmaximized" {
 					for _, w := range x11WindowsOf(obs) {
+						if !w.app() || w.Minimized {
+							continue
+						}
+						// The window that was maximized is the one whose state
+						// matters: by the window manager's id when known (a
+						// restored window is much smaller than its maximized
+						// rectangle, so the old rect cannot be the test).
+						if e.WindowID != 0 && w.ID != e.WindowID {
+							continue
+						}
 						wr := w.rect()
-						if w.app() && !w.Minimized && wr.Intersection(e.Rect).Area()*10 >= e.Rect.Area()*3 && !w.Maximized && !w.Shaded {
+						if e.WindowID == 0 && wr.Intersection(e.Rect).Area()*10 < e.Rect.Area()*3 {
+							continue
+						}
+						if !w.Maximized && !w.Shaded && !w.Fullscreen {
 							e.Status = "met"
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							e.Posterior = 1
@@ -4057,6 +4432,53 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					}
 					continue
 				}
+				if e.Relation == "browser-changed" {
+					// The browser's tab strip, toolbar or page changed: a new tab
+					// appears in the strip, back and forward show another page.
+					ref := r.actRef
+					if ref == nil {
+						ref = r.recogRef
+					}
+					box := inst.Rect
+					if box.Area() < obs.W*obs.H/8 {
+						for _, w := range x11WindowsOf(obs) {
+							if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(box) {
+								box = w.rect()
+								break
+							}
+						}
+					}
+					if ok, why := browserChanged(obs, ref, box); ok {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 0.9
+						r.event("met", e.ConceptID, "", why, e.MinMs, e.MaxMs, e.ActualMs)
+						r.subtask(4, fmt.Sprintf("The browser changed: %s", why), false, nil)
+					}
+					continue
+				}
+				if e.Relation == "site-shown" {
+					// The site the request named is what the browser's address
+					// bar shows now: its text is the site's address.
+					if e.Want != "" {
+						_ = r.s.ensureEvidence(ctx, obs, "web.site", 0)
+						shown := ""
+						for _, ev2 := range obs.Evidence("web.site") {
+							if v := ev2.DetailString("site"); v != "" && siteShownMatches(v, e.Want) {
+								shown = v
+								break
+							}
+						}
+						if shown != "" {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 0.9
+							r.event("met", e.ConceptID, "", fmt.Sprintf("the address bar shows %q: the site is open", shown), e.MinMs, e.MaxMs, e.ActualMs)
+							r.subtask(4, fmt.Sprintf("The browser shows %s (the address bar reads %q)", e.Want, shown), false, nil)
+						}
+					}
+					continue
+				}
 				if e.Relation == "content-changed" && e.Want == "" && !r.s.graph.IsA(e.ConceptID, "desktop.display-area") {
 					// The thing's inner state shows: the ink inside its box
 					// differs from the frame taken right before the action. A
@@ -4102,6 +4524,30 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							e.Posterior = 1
 							r.event("met", e.ConceptID, "", fmt.Sprintf("the display changed (%d changed samples in its area)", changedPx), e.MinMs, e.MaxMs, e.ActualMs)
+						}
+						continue
+					}
+					if r.s.graph.IsA(e.ConceptID, "editor.state") || e.ConceptID == "editor.document" {
+						// The document's text is small next to the window around
+						// it: a sparse sample of the whole window misses a line
+						// of typed text, so the document band is compared densely.
+						var ww x11Window
+						for _, w := range x11WindowsOf(obs) {
+							if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(inst.Rect) {
+								ww = w
+								break
+							}
+						}
+						if ww.Width == 0 {
+							ww = x11Window{X: box.X0, Y: box.Y0, Width: box.W(), Height: box.H()}
+						}
+						cur, hasCur := r.deps.Cursor()
+						changed := editorInkChanged(ref, obs, editorBodyBand(ww), cur, hasCur)
+						if changed >= 30 {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 1
+							r.event("met", e.ConceptID, "", fmt.Sprintf("the document's text area changed (%d samples)", changed), e.MinMs, e.MaxMs, e.ActualMs)
 						}
 						continue
 					}
@@ -4629,6 +5075,12 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 		fx = inst.Rect.X0 + max(24, inst.Rect.W()/3)
 		fy = inst.Rect.Y0 + min(16, max(6, inst.Rect.H()/12))
 	}
+	// A browser window draws its tabs in that very header row: a click on a
+	// tab would switch to it. The empty strip beside the new-tab "+" only
+	// focuses the window.
+	if bx, by, ok := r.browserFocusSpot(ctx, inst.Rect); ok {
+		fx, fy = bx, by
+	}
 	if err := r.deps.Actuator.Click(ctx, fx, fy); err == nil {
 		r.s.Memory().SetFact("focused.rect", inst.ConceptID, inst.Rect, 0.95, "action", 30*time.Second)
 		r.event("act", inst.ConceptID, "focus", fmt.Sprintf("focused %s at (%d,%d)", inst.ConceptName, fx, fy))
@@ -4748,11 +5200,11 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 // than one possible place — met when any of them is.
 func meetAlternatives(exps []*ExpectationState) {
 	for _, a := range exps {
-		if a.Status != "met" || a.Gone {
+		if a.Status != "met" || a.Gone || a.Optional {
 			continue
 		}
 		for _, b := range exps {
-			if b == a || b.Status != "waiting" || b.Gone {
+			if b == a || b.Status != "waiting" || b.Gone || b.Optional {
 				continue
 			}
 			// Expectations of one group are alternative outcomes of the same
@@ -4953,7 +5405,7 @@ func x11WindowCount(obs *Observation) int {
 func pendingExpectations(exps []*ExpectationState) []*ExpectationState {
 	var out []*ExpectationState
 	for _, e := range exps {
-		if e.Status == "waiting" {
+		if e.Status == "waiting" && !e.Optional {
 			out = append(out, e)
 		}
 	}
@@ -4962,6 +5414,9 @@ func pendingExpectations(exps []*ExpectationState) []*ExpectationState {
 
 func allMet(exps []*ExpectationState) bool {
 	for _, e := range exps {
+		if e.Optional {
+			continue // expected, never awaited on its own
+		}
 		if e.Status != "met" {
 			return false
 		}
@@ -5129,6 +5584,23 @@ func (r *Runner) finish(status, msg string) error {
 	r.recordTaskMemory()
 	r.s.SetVisualHints(nil)
 	r.s.Memory().RecordEvent("task-end", target, targetName, fmt.Sprintf("%s: %s", status, msg), time.Since(r.ep.StartedAt).Milliseconds())
+	// A file-system step remembers what it changed on disk and which windows
+	// were opened, before the episode is written down: undo reads them.
+	if r.fsStepRes != nil && status == executionengine.StatusCompleted {
+		fctx := r.ctx
+		if fctx == nil {
+			fctx = context.Background()
+		}
+		r.recordFSEffect(fctx, r.fsStepRes)
+		switch r.fsStepRes.ActionID {
+		case "act.open", "act.create", "act.rename", "act.delete":
+			att := Attempt{Index: len(r.ep.Attempts) + 1, ActionID: r.fsStepRes.ActionID, Goal: r.fsStepRes.ActionID,
+				ConceptID: r.fsStepRes.ConceptID, Outcome: "met", At: time.Now(),
+				WindowsBefore: r.fsStepWinsBefore, WindowsAfter: r.appWindowsNow(fctx)}
+			r.ep.Attempts = append(r.ep.Attempts, att)
+		}
+		r.fsStepRes = nil
+	}
 	detail, _ := json.Marshal(r.ep)
 	// Everything the engine saw, thought and did during this task is kept
 	// as one file, so the whole execution can be replayed and studied later.
@@ -5671,4 +6143,16 @@ func removingGoal(actionID string) bool {
 		return true
 	}
 	return false
+}
+
+// openedFileBase is the base name of the file an open request names ("open
+// /root/shopping.txt in a text editor" → shopping.txt), "" when none.
+func openedFileBase(res *Resolution) string {
+	if res == nil || res.Params == nil {
+		return ""
+	}
+	if p, _ := res.Params["path"].(string); p != "" {
+		return filepath.Base(filepath.Clean(expandPath(p)))
+	}
+	return ""
 }

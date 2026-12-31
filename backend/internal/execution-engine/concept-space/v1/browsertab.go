@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	executionengine "thunderhead/internal/execution-engine"
@@ -78,9 +79,22 @@ func (r *Runner) browserTabRects(ctx context.Context, obs *Observation, wr Rect)
 		}
 		return false
 	}
-	var out []Rect
+	// The browser chrome prober reads the tab strip itself (one label per
+	// tab); a text label that merely names "tab" (another prober's reading) is
+	// only used when the strip itself was not read.
+	ev := obs.Evidence("browser.tab")
+	own := make([]*Evidence, 0, len(ev))
+	for _, e := range ev {
+		if e.ProberID == "pixel.browser" {
+			own = append(own, e)
+		}
+	}
+	if len(own) > 0 {
+		ev = own
+	}
+	var rects []Rect
 	seen := map[Rect]bool{}
-	for _, e := range obs.Evidence("browser.tab") {
+	for _, e := range ev {
 		if e.Conf < 0.4 || e.Rect.Empty() || seen[e.Rect] {
 			continue
 		}
@@ -88,8 +102,28 @@ func (r *Runner) browserTabRects(ctx context.Context, obs *Observation, wr Rect)
 		if !wr.ContainsPoint(cx, cy) || !wr.ContainsRect(e.Rect) || !inBars(e.Rect) {
 			continue
 		}
+		// A reading wider than half the window or taller than a tab is the
+		// whole tab row merged into one line (or the window's title bar),
+		// not one tab.
+		if e.Rect.W() > wr.W()/2 || e.Rect.H() > 40 {
+			continue
+		}
 		seen[e.Rect] = true
-		out = append(out, e.Rect)
+		rects = append(rects, e.Rect)
+	}
+	// Two readings of the same tab (the browser prober's tab label and a text
+	// label that merely names "tab") overlap: they are one tab. Pieces of one
+	// title a few pixels apart ("Search - Wikipedia" read in two) are one tab
+	// too — a tab is separated from the next by its close mark and the next
+	// tab's favicon.
+	sort.SliceStable(rects, func(i, j int) bool { return rects[i].X0 < rects[j].X0 })
+	var out []Rect
+	for _, r := range rects {
+		if n := len(out); n > 0 && r.Y0 < out[n-1].Y1 && r.Y1 > out[n-1].Y0 && r.X0-out[n-1].X1 <= 24 {
+			out[n-1] = Rect{X0: min(out[n-1].X0, r.X0), Y0: min(out[n-1].Y0, r.Y0), X1: max(out[n-1].X1, r.X1), Y1: max(out[n-1].Y1, r.Y1)}
+			continue
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -103,8 +137,12 @@ func (r *Runner) focusBrowserWindow(ctx context.Context, w x11Window, tabs []Rec
 	}
 	wr := w.rect()
 	cx, cy := wr.X0+wr.W()/3, wr.Y0+min(14, max(6, wr.H()/16))
-	if len(tabs) > 0 {
-		cx, cy = tabs[len(tabs)/2].Center()
+	// The empty strip right of the new-tab "+" focuses the window without
+	// switching to whichever tab lies under the pointer.
+	if bx, by, ok := r.browserFocusSpot(ctx, wr); ok {
+		cx, cy = bx, by
+	} else if len(tabs) > 0 {
+		cx, cy = tabs[len(tabs)-1].Center()
 	}
 	// The cursor goes into the window first; a click lands where the pointer is.
 	_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
@@ -214,9 +252,10 @@ func (r *Runner) closeBrowserTab(ctx context.Context, res *Resolution) error {
 			r.subtask(4, fmt.Sprintf("The browser tab closed (%d → %d tabs)", len(tabsBefore), len(tabsAfter)), false, nil)
 			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", fmt.Sprintf("tab closed: the tab strip shows %d tab(s) instead of %d", len(tabsAfter), len(tabsBefore)), exp.ActualMs)
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("close browser tab: ctrl+w closed the tab; the tab strip shows %d tab(s) instead of %d after %dms", len(tabsAfter), len(tabsBefore), exp.ActualMs))
-		case len(tabsBefore) == 0 && cur.Title != "" && cur.Title != titleBefore:
-			// The tab strip could not be counted, but the window title names
-			// another page now: the active tab changed (the old one closed).
+		case cur.Title != "" && cur.Title != titleBefore:
+			// The window title names another page now: the active tab closed
+			// and the next one is shown (the strip's own count may miss the
+			// active tab's label, which is drawn on the tab's white face).
 			exp.Status = "met"
 			exp.ActualMs = time.Since(actStart).Milliseconds()
 			exp.Posterior = 0.85

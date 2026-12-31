@@ -434,7 +434,11 @@ func seedMoreOfTheWorld(g *Graph) {
 		}
 		add(k.id, k.name, k.note, KindAction, aliases(al...))
 		e(k.id, "action", RelIsA, 1.0, nil)
-		meta := map[string]any{"key": k.mods + "+" + k.key, "note": k.note}
+		keySpec := k.key
+		if k.mods != "" {
+			keySpec = k.mods + "+" + k.key
+		}
+		meta := map[string]any{"key": keySpec, "note": k.note}
 		if k.scope != "" {
 			meta["scope"] = k.scope
 		}
@@ -467,8 +471,12 @@ func seedMoreOfTheWorld(g *Graph) {
 	e("desktop.web-browser", "act.back", RelAffords, 0.8, nil)
 	e("desktop.web-browser", "act.forward", RelAffords, 0.8, nil)
 	e("desktop.text-editor", "act.save", RelAffords, 0.9, nil)
+	e("desktop.text-editor", "act.save-as", RelAffords, 0.9, nil)
 	e("desktop.text-editor", "act.undo", RelAffords, 0.9, nil)
 	e("desktop.text-editor", "act.redo", RelAffords, 0.8, nil)
+	// Saving under another name: the editor's own Save As dialog (Ctrl+Shift+S;
+	// a document with no file yet opens the same dialog from Ctrl+S).
+	e("act.save-as", "act.key", RelMeans, 0.9, map[string]any{"key": "ctrl+shift+s", "note": "save the file under another name"})
 	// Clipboard and selection: what copy and paste move around.
 	add("clipboard", "clipboard", "where copied text and files wait to be pasted", KindSoftware, aliases("clipboard"), taskable())
 	e("clipboard", "information", RelIsA, 0.9, nil)

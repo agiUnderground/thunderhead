@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	executionengine "thunderhead/internal/execution-engine"
 	"time"
 
@@ -34,6 +35,12 @@ func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) b
 		// on to produce it (the button).
 		thing := res.ConceptID
 		if thing == "display" {
+			return false
+		}
+		// Opening a named thing ("open /root/shopping.txt in a text editor")
+		// is not done because the program is already open: the file named
+		// has to be opened in it, so the program is run with the path.
+		if p, _ := res.Params["path"].(string); p != "" {
 			return false
 		}
 		// A program is open when the window manager lists one of its windows
@@ -273,9 +280,22 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	screen := obsRectSize(r)
 	where, _ := res.Params["where"].(string)
 	programID := r.closeProgramScope(res)
+	// "close all windows except the terminal": the named program's windows are
+	// kept and everything else is closed — the scope is every window, and the
+	// kept program is excluded from the targets.
+	keepID := ""
+	if others && programID != "" {
+		keepID = programID
+		programID = ""
+	}
 	var report []string
 	var unclosed []x11Window
+	blockedNotes := map[string]bool{} // constraint notes already reported
 	closed := 0
+	closeAction := "act.close"
+	if minimize {
+		closeAction = "act.minimize"
+	}
 	verb, verbFail := "closed", "be closed"
 	if minimize {
 		verb, verbFail = "minimized", "be minimized"
@@ -398,6 +418,16 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		// windows are the only ones considered: another program's window is
 		// never added.
 		targets = r.reconcileWithX11(targets, obs, res, programID)
+		if keepID != "" {
+			kept := targets[:0]
+			for _, t := range targets {
+				if w := r.x11WindowFor(obs, t); w != nil && r.windowNamesProgram(*w, keepID) {
+					continue
+				}
+				kept = append(kept, t)
+			}
+			targets = kept
+		}
 		sortTargets()
 		if where != "" {
 			// Only what lies in the named region: for "everything on the left"
@@ -420,6 +450,35 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 				break
 			}
 		}
+		// A remembered constraint ("never close the terminal window") keeps
+		// that window open: it is not acted on, the others still are, and the
+		// report says what was kept and why. It is taken out before the
+		// targets are folded together: a protected window that covers another
+		// (a maximized terminal with a calculator behind it) must not swallow
+		// the window behind it.
+		{
+			kept := targets[:0]
+			for _, t := range targets {
+				c, cname := r.constraintBlockingWindow(closeAction, obs, t)
+				if c == nil {
+					kept = append(kept, t)
+					continue
+				}
+				key := c.Key // one note per constraint, however many of its windows are on screen
+				if blockedNotes[key] {
+					continue
+				}
+				blockedNotes[key] = true
+				what := "the " + t.ConceptName
+				if cname != "" {
+					what = "the " + cname
+				}
+				note := fmt.Sprintf("kept %s open — you asked me not to %s it (%q)", what, strings.TrimPrefix(closeAction, "act."), c.Text)
+				r.event("judge", t.ConceptID, "", note)
+				report = append(report, note)
+			}
+			targets = kept
+		}
 		if count == 1 && where != "" && len(targets) > 1 {
 			// "the right one" names one window: if that one cannot be closed
 			// the task fails — another window is never closed in its place.
@@ -432,6 +491,30 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			// a new instance of the very program being closed.
 			if r.deps.Actuator != nil && !minimize && !(count > 0 && closed >= count) {
 				if mins := r.minimizedWindows(obs, programID, where); len(mins) > 0 {
+					// A constrained window stays open whether it is on screen or
+					// minimized.
+					open := mins[:0]
+					for _, w := range mins {
+						if c, cname := r.constraintBlockingX11Window(closeAction, w); c != nil {
+							key := c.Key
+							if !blockedNotes[key] {
+								blockedNotes[key] = true
+								what := "the " + res.ConceptName
+								if cname != "" {
+									what = "the " + cname
+								}
+								note := fmt.Sprintf("kept %s open — you asked me not to close it (%q)", what, c.Text)
+								r.event("judge", res.ConceptID, "", note)
+								report = append(report, note)
+							}
+							continue
+						}
+						open = append(open, w)
+					}
+					mins = open
+					if len(mins) == 0 {
+						break
+					}
 					if count > 0 && count-closed < len(mins) {
 						mins = mins[:count-closed]
 					}
@@ -516,14 +599,14 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		r.recogRef = obs // each thing's controls are looked for on the frame it was found on
 		{
 			var named []string
-			for _, t := range uniq {
+			for _, t := range targets {
 				src := "pixels"
 				if t.Anchor != nil {
 					src = t.Anchor.ProberID
 				}
 				named = append(named, fmt.Sprintf("%s %s via %s", t.ConceptID, fmtRect(t.Rect), src))
 			}
-			r.event("recognize", CWindow, "", fmt.Sprintf("round %d: %d thing(s) to act on (%s)", round, len(uniq), strings.Join(named, "; ")))
+			r.event("recognize", CWindow, "", fmt.Sprintf("round %d: %d thing(s) to act on (%s)", round, len(targets), strings.Join(named, "; ")))
 		}
 		for _, t := range targets {
 			if ctx.Err() != nil {
@@ -605,15 +688,16 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						done = true
 					}
 				} else if !uncovered && onScreen.Area()*10 >= t.Rect.Area()*6 {
-					if count == 1 && where != "" {
-						// The named window is wholly under another: nothing else is
-						// closed in its place (its own buttons are under there too).
+					if count == 1 && where != "" && selfID == 0 {
+						// The named window is wholly under another and only the
+						// pixels know it (no window id): nothing else is closed
+						// in its place (its own buttons are under there too).
 						report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
 						break
 					}
-					// "close all": a covered window is still open — it is closed
-					// through the window manager by its id below, without a
-					// click that would land on the window covering it.
+					// A covered window is still open — it is closed through the
+					// window manager by its id below (exactly that window, never
+					// the one covering it), without a click.
 					coveredByOther = true
 				}
 				// Otherwise (a window not named by its place, or one mostly off
@@ -640,6 +724,24 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 					break
 				}
 				_ = att
+			}
+			// A window whose minimize button was not found: the window
+			// manager minimizes by id, as it closes by id.
+			if !done && !dialogOpen && minimize && r.deps.Actuator != nil {
+				var wid uint32
+				if t.Anchor != nil && t.Anchor.ProberID == "x11.windows" {
+					wid, _ = t.Anchor.Details["id"].(uint32)
+				}
+				if wid == 0 && obs != nil {
+					if w := r.x11WindowFor(obs, t); w != nil {
+						wid = w.ID
+					}
+				}
+				if wid != 0 && r.minimizeWindowByID(ctx, wid) {
+					closed++
+					report = append(report, fmt.Sprintf("%s at (%d,%d) minimized through the window manager (id %d)", t.ConceptName, t.Rect.X0, t.Rect.Y0, wid))
+					done = true
+				}
 			}
 			// Fallback for a window whose close button was not found (an
 			// unfocused window whose controls are not drawn, a window mostly
@@ -720,7 +822,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		}
 		// Check if any windows still remain; if none remain, we closed every open window.
 		if obs := r.observe(ctx, true); obs != nil {
-			left := r.remainingWindows(ctx, obs, res, programID, where)
+			left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction, keepID)
 			if left == 0 {
 				if closed == 0 {
 					if programID != "" {
@@ -736,7 +838,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	// Look once more: nothing the request targets (in the requested region) should remain.
 	// For one program only its own windows count: another program's windows are left open.
 	if obs := r.observe(ctx, true); obs != nil {
-		left := r.remainingWindows(ctx, obs, res, programID, where)
+		left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction, keepID)
 		if left > 0 {
 			notes := strings.Join(report, "; ")
 			if notes == "" {
@@ -869,6 +971,105 @@ func panelEntry(obs *Observation, conceptID string) *Evidence {
 		}
 	}
 	return nil
+}
+
+// bringToFront raises a window that is on screen but covered by another one:
+// "open a terminal" with the terminal behind a full-screen editor means the
+// terminal is to be seen, not that nothing is to be done. It reports whether
+// it raised the window (a window already on top or active is left alone).
+func (r *Runner) bringToFront(ctx context.Context, conceptID, name string) (bool, string) {
+	if r.deps.Actuator == nil {
+		return false, ""
+	}
+	obs := r.recogRef
+	if obs == nil {
+		obs = r.observe(ctx, false)
+	}
+	if obs == nil {
+		return false, ""
+	}
+	ws := r.visibleProgramWindows(obs, conceptID)
+	if len(ws) == 0 {
+		return false, ""
+	}
+	// The application window that is on top now (the window manager's
+	// stacking order, higher is above).
+	top := x11Window{}
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if w.StackRank >= top.StackRank && w.StackRank > 0 {
+			top = w
+		}
+	}
+	// Without the window manager's stacking order (a synthetic screen, a
+	// bare X server) there is nothing to say the window is covered.
+	if top.StackRank == 0 {
+		return false, ""
+	}
+	for _, w := range ws {
+		if w.ID == top.ID || w.Active {
+			return false, "" // its window is the one seen (or focused) already
+		}
+	}
+	best := ws[0]
+	for _, w := range ws[1:] {
+		if w.StackRank > best.StackRank {
+			best = w
+		}
+	}
+	if best.ID == 0 {
+		return false, ""
+	}
+	_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", best.ID, best.ID))
+	sleepCtx(ctx, 400*time.Millisecond)
+	// Confirm it: the window is the active one now.
+	if after := r.observe(ctx, false); after != nil {
+		for _, w := range x11WindowsOf(after) {
+			if w.ID == best.ID && w.Active {
+				cover := top.Title
+				if cover == "" {
+					cover = top.Class
+				}
+				if cover == "" {
+					cover = "another window"
+				}
+				r.event("act", conceptID, "x11.windows", fmt.Sprintf("%s was open but covered by %q: its window is brought to the front", name, cover))
+				return true, fmt.Sprintf("its window is brought to the front (it was covered by %q)", cover)
+			}
+		}
+	}
+	return false, ""
+}
+
+// restoreMinimizedWindow shows a minimized window again through the window
+// manager by its id (wmctrl -a de-iconifies and activates it): "restore the
+// terminal window" when the terminal is minimized has nothing to click on.
+func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name string) (bool, string) {
+	if r.deps.Actuator == nil || w.ID == 0 {
+		return false, ""
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("restore the minimized %s window (id %d) through the window manager", name, w.ID))
+	cmd := fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowmap %d 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID, w.ID)
+	_ = r.deps.Actuator.RunSync(ctx, cmd)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false, ""
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		for _, xw := range x11WindowsOf(obs) {
+			if xw.ID == w.ID && !xw.Minimized {
+				return true, "its window is shown again (restored from minimized)"
+			}
+		}
+	}
+	return false, ""
 }
 
 // showMinimized brings a minimized window back on screen: through its panel
@@ -1026,13 +1227,84 @@ func instanceMinimized(inst *Instance) bool {
 // window manager when it lists them, else from the pixels), otherwise every
 // window. Used to confirm a close: another program's window is not counted
 // when one program was asked for.
+// constraintBlockingWindow returns the remembered constraint that forbids an
+// action (act.close, act.minimize) on a window target, with the name of the
+// thing it protects ("terminal"), or nil. A constraint that names a program
+// blocks its windows (the window manager's class, instance or title names
+// the program); one that names no concept blocks every window.
+func (r *Runner) constraintBlockingWindow(actionID string, obs *Observation, t *Instance) (*SemanticElement, string) {
+	if r.deps.Undo || t == nil || r.s == nil || r.s.Memory() == nil {
+		return nil, ""
+	}
+	cons := r.s.Memory().ConstraintsForAction(actionID)
+	if len(cons) == 0 {
+		return nil, ""
+	}
+	var w x11Window
+	hasWin := false
+	if xw := r.x11WindowFor(obs, t); xw != nil {
+		w, hasWin = *xw, true
+	}
+	for i := range cons {
+		c := cons[i]
+		v, _ := c.Value.(map[string]any)
+		cid, _ := v["conceptId"].(string)
+		switch strings.ToLower(strings.TrimSpace(cid)) {
+		case "", "window", "desktop.window":
+			return &cons[i], ""
+		}
+		if strings.EqualFold(cid, t.ConceptID) {
+			return &cons[i], r.conceptName(cid)
+		}
+		if hasWin && r.windowNamesProgram(w, cid) {
+			return &cons[i], r.conceptName(cid)
+		}
+	}
+	return nil, ""
+}
+
+// constraintBlockingX11Window is constraintBlockingWindow for a window the
+// window manager listed (a minimized window has no pixel instance).
+func (r *Runner) constraintBlockingX11Window(actionID string, w x11Window) (*SemanticElement, string) {
+	if r.deps.Undo || r.s == nil || r.s.Memory() == nil {
+		return nil, ""
+	}
+	cons := r.s.Memory().ConstraintsForAction(actionID)
+	for i := range cons {
+		c := cons[i]
+		v, _ := c.Value.(map[string]any)
+		cid, _ := v["conceptId"].(string)
+		switch strings.ToLower(strings.TrimSpace(cid)) {
+		case "", "window", "desktop.window":
+			return &cons[i], ""
+		}
+		if r.windowNamesProgram(w, cid) {
+			return &cons[i], r.conceptName(cid)
+		}
+	}
+	return nil, ""
+}
+
 func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Resolution, programID, where string) int {
+	return r.remainingWindowsFor(ctx, obs, res, programID, where, "act.close")
+}
+
+func (r *Runner) remainingWindowsFor(ctx context.Context, obs *Observation, res *Resolution, programID, where, actionID string, keep ...string) int {
 	screen := obsRectSize(r)
 	ev := r.s.NewEvaluator(obs)
+	keepID := ""
+	if len(keep) > 0 {
+		keepID = keep[0]
+	}
 	if programID != "" {
 		if wins := r.x11ProgramWindows(obs, programID); len(wins) > 0 {
 			var rem []x11Window
 			for _, w := range wins {
+				// A window a remembered constraint protects is not one left
+				// to close: it stays open by the user's own wish.
+				if c, _ := r.constraintBlockingX11Window(actionID, w); c != nil {
+					continue
+				}
 				if !w.Minimized && inScreenRegion(w.rect(), where, screen) {
 					rem = append(rem, w)
 				}
@@ -1060,6 +1332,14 @@ func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Re
 	if ws := x11WindowsOf(obs); len(ws) > 0 {
 		var rem []x11Window
 		for _, w := range ws {
+			if c, _ := r.constraintBlockingX11Window(actionID, w); c != nil {
+				continue
+			}
+			// A window the request keeps open ("close all except the terminal")
+			// is not one left to close.
+			if keepID != "" && r.windowNamesProgram(w, keepID) {
+				continue
+			}
 			if w.app() && !w.Minimized && inScreenRegion(w.rect(), where, screen) {
 				rem = append(rem, w)
 			}
@@ -1707,6 +1987,72 @@ func (r *Runner) findInFilesystem(ctx context.Context, res *Resolution) error {
 // showTime handles requests to show the current time or open the panel clock:
 // clicks the recognized panel clock applet if present on screen (opening the
 // desktop's clock/calendar popup) and always reports the current local time.
+// switchToWindow brings the window of the program a request names ("switch
+// to the terminal window") to the front: the window manager is asked to
+// activate it (wmctrl/xdotool), and the window manager's own list is read to
+// confirm the window is the active one.
+func (r *Runner) switchToWindow(ctx context.Context, res *Resolution, actOn string) error {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return r.cancel(ctx)
+	}
+	var cands []x11Window
+	for _, w := range r.x11ProgramWindows(obs, actOn) {
+		if w.Width > 60 && w.Height > 40 {
+			cands = append(cands, w)
+		}
+	}
+	if len(cands) == 0 && (actOn == CWindow || actOn == "desktop" || actOn == "display" || actOn == "") {
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && w.Width > 60 && w.Height > 40 {
+				cands = append(cands, w)
+			}
+		}
+	}
+	if len(cands) == 0 {
+		return r.fail(ctx, fmt.Sprintf("no window of the %s is on screen to switch to", res.ConceptName))
+	}
+	// The frontmost window of the program (highest stacking rank).
+	sort.SliceStable(cands, func(i, j int) bool { return tagRank(cands[i].StackRank) > tagRank(cands[j].StackRank) })
+	w := cands[0]
+	r.event("act", actOn, "", fmt.Sprintf("switch to the %s window (%q): the window manager activates it", res.ConceptName, w.Title))
+	r.subtask(3, fmt.Sprintf("Switch to the %s window", res.ConceptName), true, nil)
+	if r.deps.Actuator == nil {
+		return r.fail(ctx, "no way to switch windows here")
+	}
+	_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID))
+	deadline := time.Now().Add(4 * time.Second)
+	active := false
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		sleepCtx(ctx, 200*time.Millisecond)
+		o := r.observe(ctx, false)
+		if o == nil {
+			continue
+		}
+		for _, cw := range x11WindowsOf(o) {
+			if cw.ID == w.ID && cw.Active {
+				active = true
+				break
+			}
+		}
+		if !active {
+			for _, cw := range r.x11ProgramWindows(o, actOn) {
+				if cw.Active {
+					active = true
+					break
+				}
+			}
+		}
+		if active {
+			break
+		}
+	}
+	if !active {
+		return r.fail(ctx, fmt.Sprintf("the %s window could not be made the active window", res.ConceptName))
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to the %s window (%s)", res.ConceptName, w.Title))
+}
+
 // switchWorkspace goes to another virtual desktop: "another"/"next" is the
 // one after the current (round the end), "previous" the one before, a
 // number names it (1-based). The window manager is told which desktop to
@@ -2202,8 +2548,11 @@ func uncoveredPoint(r Rect, all []x11Window, self uint32) (int, int, bool) {
 			}
 			wr := w.rect()
 			// The target's own window (found by the pixels, so without the
-			// window manager's id here) does not cover itself.
-			if wr.IoU(r) >= 0.5 || r.ContainsRect(wr) || wr.ContainsRect(r) {
+			// window manager's id here) does not cover itself. When the
+			// window manager's id is known the target is exactly `self`
+			// (skipped above), so any other window over it does cover it —
+			// even a maximized one that contains the whole rectangle.
+			if self == 0 && (wr.IoU(r) >= 0.5 || r.ContainsRect(wr) || wr.ContainsRect(r)) {
 				continue
 			}
 			if wr.ContainsPoint(x, y) {
@@ -2228,7 +2577,21 @@ func (r *Runner) windowFocused(ctx context.Context, rct Rect) bool {
 		return false
 	}
 	for _, w := range x11WindowsOf(obs) {
-		if w.Active && w.rect().Overlaps(rct) {
+		if !w.Active {
+			continue
+		}
+		wr := w.rect()
+		if wr.IoU(rct) >= 0.5 {
+			return true
+		}
+		// A bigger window that contains the target is the window on top of
+		// it (a maximized terminal over a calculator), not the target: a
+		// click meant to focus the target focused the window covering it, and
+		// Alt+F4 would close that one instead.
+		if wr.ContainsRect(rct) && wr.Area() > rct.Area()*3/2 {
+			continue
+		}
+		if wr.Overlaps(rct) {
 			return true
 		}
 	}
@@ -2286,6 +2649,37 @@ func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
 		}
 		if x11WindowInObs(obs, id) == nil {
 			return true
+		}
+	}
+	return false
+}
+
+// minimizeWindowByID minimizes a window through the window manager by its
+// id: the way a person does when the window's own minimize button cannot be
+// seen (covered, unfocused, a headerless window).
+func (r *Runner) minimizeWindowByID(ctx context.Context, id uint32) bool {
+	if r.deps.Actuator == nil || id == 0 {
+		return false
+	}
+	r.event("act", CWindow, "x11.windows", fmt.Sprintf("minimize the window (id %d) through the window manager", id))
+	cmd := fmt.Sprintf("xdotool windowminimize %d 2>/dev/null || wmctrl -i -r 0x%x -b add,hidden", id, id)
+	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			continue
+		}
+		for _, w := range x11WindowsOf(obs) {
+			if w.ID == id && (w.Minimized || w.Width == 0 || w.Height == 0) {
+				return true
+			}
 		}
 	}
 	return false
@@ -2704,11 +3098,22 @@ func (r *Runner) widenTerminal(ctx context.Context) *x11Window {
 // truly stuck.
 const visibleCommandTimeout = 20 * time.Minute
 
+// tempSeq numbers the small files a typed command line names (its exit
+// marker, its output), so two commands never share one.
+var tempSeq atomic.Uint64
+
+// tempPath is a short path under /tmp for a file a typed command line names:
+// the whole line is typed into the terminal, and every character is a key
+// that can land twice — shorter names are fewer keys to get wrong.
+func tempPath(prefix string) string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("%s%d-%d", prefix, os.Getpid(), tempSeq.Add(1)))
+}
+
 // exitMarkerPath is where the visible terminal's shell writes the exit code
 // of the command it just ran: the screen alone cannot tell "still working"
 // from "waiting silently", and a quiet terminal is no proof a command ended.
 func exitMarkerPath() string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf(".thunderhead-exit-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	return tempPath(".te-")
 }
 
 // readExitMarker reads the exit code the shell wrote when the command ended.
@@ -2823,9 +3228,12 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 	_ = os.Remove(marker)
 	defer os.Remove(marker)
 	// The person sees the command typed at the prompt; the small echo of its
-	// exit status on the same line is what the wait reads.
+	// exit status on the same line is what the wait reads. A space goes
+	// first: the first key after the click can be lost while the window is
+	// still taking the focus, and a lost space does no harm.
 	line := fmt.Sprintf("%s; echo $? > %s", cmd, marker)
-	if err := r.deps.Actuator.TypeText(ctx, line); err != nil {
+	sleepCtx(ctx, 150*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, " "+line); err != nil {
 		return true, err
 	}
 	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
@@ -3223,4 +3631,17 @@ func (r *Runner) maximizeOpenedWindow(ctx context.Context, res *Resolution) {
 		}
 	}
 	r.event("missed", res.ActOn, "", "human-observer stage: the window is not reported maximized after its maximize button was clicked")
+}
+
+// saysExcept reports whether a closing request names something to leave open
+// ("close all windows except the terminal", "close everything but the file
+// manager", "close the other windows, keeping the terminal").
+func saysExcept(request string) bool {
+	low := strings.ToLower(request)
+	for _, w := range []string{"except", "other than", "apart from", "but not", "but the ", "excluding", "leave the ", "leaving the ", "keeping the "} {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	return false
 }

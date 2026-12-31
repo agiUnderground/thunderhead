@@ -1,0 +1,139 @@
+{
+  "scenarios": [
+    {
+      "id": "browser-open-site-live",
+      "title": "open a browser and go to example.com",
+      "setup": [],
+      "steps": [
+        "open a browser and go to example.com"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "example"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "example.com"
+        }
+      ]
+    },
+    {
+      "id": "browser-go-to-site",
+      "title": "go to example.com in the browser",
+      "setup": [],
+      "steps": [
+        "open a browser",
+        "go to example.com"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "example"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "example.com"
+        }
+      ]
+    },
+    {
+      "id": "browser-new-tab",
+      "title": "open a new tab in the browser",
+      "setup": [],
+      "steps": [
+        "open a browser",
+        "go to example.com",
+        "open a new tab"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window",
+          "contains": "New Tab"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "new tab"
+        }
+      ]
+    },
+    {
+      "id": "browser-close-tab",
+      "title": "close a browser tab",
+      "setup": [],
+      "steps": [
+        "open a browser",
+        "go to example.com",
+        "open a new tab",
+        "close the tab"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "window",
+          "contains": "example"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "closed the tab"
+        }
+      ]
+    },
+    {
+      "id": "browser-go-back",
+      "title": "go back to the previous page",
+      "setup": [],
+      "steps": [
+        "open a browser",
+        "go to example.com",
+        "go to wikipedia.org",
+        "go back"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "wikipedia.org"
+        },
+        {
+          "after": 4,
+          "kind": "window",
+          "contains": "Example"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "go back"
+        }
+      ]
+    },
+    {
+      "id": "browser-open-in-browser",
+      "title": "open a site named in the request",
+      "setup": [],
+      "steps": [
+        "open a browser",
+        "open example.com in the browser"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "example"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "example.com"
+        }
+      ]
+    }
+  ]
+}

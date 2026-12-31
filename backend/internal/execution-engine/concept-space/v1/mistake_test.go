@@ -19,7 +19,10 @@ func TestMistakeClosedWindowIsNamedAndReopened(t *testing.T) {
 	f1 := newSynthScreen(1920, 1080).withPanel().img // the click closed it
 	f2 := newSynthScreen(1920, 1080).withPanel().withWindow(w).img
 	src := &frameSource{frames: []image.Image{f0, f1, f2, f2, f2, f2, f2, f2}}
-	act := &fakeActuator{advance: src.advance}
+	// Only a pointer action changes the fake screen (the click that closes the
+	// window); the window-manager commands the engine runs by id leave it as
+	// it is (a real WM would maximize the window — and this one does not).
+	act := &clickAdvanceActuator{fakeActuator: &fakeActuator{advance: src.advance}}
 	rep := &fakeReporter{}
 	windows := func(ctx context.Context) (string, error) {
 		open := src.acted != 1
@@ -49,4 +52,20 @@ func TestMistakeClosedWindowIsNamedAndReopened(t *testing.T) {
 	} else if !strings.Contains(joined, "reopened") {
 		t.Fatalf("reopened but not reported: %s", joined)
 	}
+}
+
+
+// clickAdvanceActuator is a fakeActuator whose host commands (wmctrl, xdotool)
+// do not advance the fake screen: only the pointer does.
+type clickAdvanceActuator struct {
+	*fakeActuator
+}
+
+func (a *clickAdvanceActuator) Run(ctx context.Context, command string) error {
+	a.commands = append(a.commands, command)
+	return a.err
+}
+
+func (a *clickAdvanceActuator) RunSync(ctx context.Context, command string) error {
+	return a.Run(ctx, command)
 }

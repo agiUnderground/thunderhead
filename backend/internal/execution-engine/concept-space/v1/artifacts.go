@@ -75,9 +75,22 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 	if res == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
+	// A command line the user named ("run the command echo hi > /root/x",
+	// "run /root/hello.sh") or a file-system job done at a shell prompt
+	// (count the .txt files in … — a folder with "files" in its words used
+	// to be opened in the file manager instead of counted; find, read a
+	// file, rename/move/copy/delete): done in the visible terminal.
+	if did, err := r.terminalCommandStep(ctx, res); did {
+		return true, err
+	}
 	low := strings.ToLower(r.deps.Request)
 	file, _ := res.Params["file"].(string)
 	path, _ := res.Params["path"].(string)
+	if path != "" {
+		// The path a request names may be written from home ("~/Downloads"):
+		// it is expanded here, before anything stats or opens it.
+		path = filepath.Clean(expandPath(path))
+	}
 	// Unpack the downloaded archive: the verb is unpacking ("unpack",
 	// "extract", "untar"), not the adjective of the folder unpacked before it
 	// ("go to the unpacked folder").
@@ -100,6 +113,13 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 	// (the file manager shows it), not a file search that happens to name a
 	// directory ("find notes.txt in /tmp").
 	if path == "" || res.ActionID != "act.open" {
+		return false, nil
+	}
+	// Only a folder an earlier step made ("the unpacked folder", "there") is
+	// an artifact: opening a folder the request names ("open the Downloads
+	// folder in the file manager") is the file manager's own step, which
+	// expands the path and verifies the window.
+	if !r.isArtifactFolder(path) {
 		return false, nil
 	}
 	if strings.Contains(low, "folder") || strings.Contains(low, "directory") || strings.Contains(low, "files") || strings.Contains(low, "there") {
@@ -152,11 +172,20 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("unpacked %s into %s", base, folder))
 }
 
+// isArtifactFolder reports whether a folder path is one an earlier step made
+// ("the unpacked folder"): only that is shown as an artifact, never a folder
+// the request names itself ("open the Downloads folder in the file manager").
+func (r *Runner) isArtifactFolder(path string) bool {
+	artifact := r.artifactPath("last.extracted")
+	return artifact != "" && filepath.Clean(expandPath(path)) == filepath.Clean(expandPath(artifact))
+}
+
 // showFolder shows a folder in the file manager (opened at it, or the path
 // typed into its location bar), the way a person opens a folder, verifies
 // from its title and location bar that it really shows it, and reports the
 // files it shows.
 func (r *Runner) showFolder(ctx context.Context, path string) error {
+	path = expandPath(path)
 	fm, _, err := r.ensureFileManagerAt(ctx, path)
 	if err != nil {
 		return r.fail(ctx, err.Error())
@@ -169,19 +198,44 @@ func (r *Runner) showFolder(ctx context.Context, path string) error {
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is open in the file manager (%s); files there: %s", path, fm.Title, strings.Join(names, ", ")))
 }
 
-// fileManagerWindow is the file manager window on screen now (nil when none).
+// fileManagerWindow is the file manager's main window on screen now (nil
+// when none). A dialog of the file manager (the rename dialog, a delete
+// confirmation, the new-folder name field) is a window of its own and is
+// never taken for the main window: its title is not a folder and its pixels
+// are not the folder's file list.
 func (r *Runner) fileManagerWindow(ctx context.Context) *x11Window {
 	obs := r.observe(ctx, false)
 	if obs == nil {
 		return nil
 	}
+	var best *x11Window
 	for _, w := range r.x11ProgramWindows(obs, "desktop.file-manager") {
-		if !w.Minimized && w.Width > 100 && w.Height > 80 {
+		if w.Minimized || w.Width <= 100 || w.Height <= 80 {
+			continue
+		}
+		if fmIsDialog(w) {
+			continue
+		}
+		if best == nil || betterFMWindow(w, *best) {
 			ww := w
-			return &ww
+			best = &ww
 		}
 	}
-	return nil
+	return best
+}
+
+// betterFMWindow ranks two file manager windows: the active one first (the
+// window just opened or clicked), then the one on top of the stack, then the
+// larger one. A second Thunar window left open by an earlier task must not
+// hide the one being worked in.
+func betterFMWindow(a, b x11Window) bool {
+	if a.Active != b.Active {
+		return a.Active
+	}
+	if a.StackRank != b.StackRank {
+		return tagRank(a.StackRank) > tagRank(b.StackRank)
+	}
+	return a.Width*a.Height > b.Width*b.Height
 }
 
 // focusWindow brings a window forward by clicking its header away from the

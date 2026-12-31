@@ -258,11 +258,18 @@ func (r *Runner) recordTaskMemory() {
 	if r.ep.Target != nil {
 		target, action = r.ep.Target.ConceptID, r.ep.Target.ActionID
 	}
-	m.RememberElement(SemanticElement{
-		Kind: ElemTask, Key: "last.task", Text: r.ep.Request,
-		Value:      map[string]any{"outcome": r.ep.Outcome, "summary": r.ep.Summary, "conceptId": target, "actionId": action},
-		Importance: 0.5, Confidence: 0.9, Source: "engine", Tier: TierShort, TaskIDs: []string{r.deps.TaskID},
-	})
+	// A question is not a task the user gave: "what was I doing?" / "what
+	// did you do?" still have the last thing that was asked of the engine.
+	// The last task is durable (one element, always under the same key), so
+	// the question is answered after a restart too.
+	isQuestion := (r.ep.Semantics != nil && r.ep.Semantics.Kind == SemQuestion) || (r.ep.Target != nil && r.ep.Target.ActionID == "act.ask")
+	if !isQuestion {
+		m.RememberElement(SemanticElement{
+			Kind: ElemTask, Key: "last.task", Text: r.ep.Request,
+			Value:      map[string]any{"outcome": r.ep.Outcome, "summary": r.ep.Summary, "conceptId": target, "actionId": action},
+			Importance: 0.5, Confidence: 0.9, Source: "engine", Tier: TierLong, TaskIDs: []string{r.deps.TaskID},
+		})
+	}
 	if res := r.ep.Target; res != nil {
 		for _, k := range []string{"name", "path", "query", "text", "value"} {
 			v, ok := res.Params[k].(string)

@@ -177,3 +177,94 @@ func TestUnexpectedDialogInterruptedAndRetried(t *testing.T) {
 		t.Fatalf("interruption fact not remembered: %+v %v", f, ok)
 	}
 }
+
+// A dialog the way expects is not an interruption: an expectation of a
+// dialog concept (the meta "expect" on a way's means edge, Optional — F2
+// opens the rename dialog, Delete asks to confirm, Ctrl+Shift+N asks for the
+// folder's name) accepts the dialog window the way opened. Without it the
+// same dialog is an unexpected interruption.
+func TestExpectedDialogIsNotInterruption(t *testing.T) {
+	s := newTestSpace(t)
+	const dialogJSON = `{"windows":[{"id":7,"title":"Rename \"drafts\"","class":"Thunar","instance":"thunar","type":"dialog","x":805,"y":448,"width":310,"height":159,"modal":true}]}`
+	obs := s.NewObservation(newSynthScreen(1920, 1080).img, dialogJSON, image.Point{}, false, 0)
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "intr-dlg", Request: "rename the folder drafts to finals", NoSentinel: true})
+
+	// No expectation allows for a dialog: the rename dialog is unexpected.
+	unexpected := []*ExpectationState{{ConceptID: "change", ConceptName: "change", Status: "waiting"}}
+	if itr := r.detectInterruption(context.Background(), obs, unexpected); itr == nil {
+		t.Fatal("an unexpected rename dialog must be detected as an interruption")
+	}
+
+	// The way's own expectation of the dialog (Optional: not awaited on its
+	// own) makes it what the way was for.
+	expected := append(append([]*ExpectationState{}, unexpected...),
+		&ExpectationState{ConceptID: "fm.rename-dialog", ConceptName: "rename dialog", Group: "dialog", Optional: true, Status: "optional"})
+	if itr := r.detectInterruption(context.Background(), obs, expected); itr != nil {
+		t.Fatalf("the expected rename dialog was taken for an interruption: %+v", itr)
+	}
+
+	// An optional expectation is never waited for and never fails the
+	// verdict; an awaited one still is.
+	if p := pendingExpectations(expected); len(p) != 1 || p[0].ConceptID != "change" {
+		t.Fatalf("pending = %+v, want only the awaited change", p)
+	}
+	if allMet(expected) {
+		t.Fatal("allMet must still require the awaited change")
+	}
+	expected[0].Status = "met"
+	if !allMet(expected) {
+		t.Fatal("an optional dialog expectation must not keep an otherwise met action unmet")
+	}
+}
+
+// A way whose means edge declares a dialog ("expect": "fm.rename-dialog")
+// plans with that expectation, and the expectation covers the dialog.
+func TestRenameWayDeclaresItsDialog(t *testing.T) {
+	s := newTestSpace(t)
+	res := ResolveLocal(s.Graph(), "rename the folder drafts to finals")
+	if res == nil || res.ActionID != "act.rename" {
+		t.Fatalf("resolution = %+v", res)
+	}
+	plans := s.Plans("act.rename", res.ActOn)
+	if len(plans) == 0 {
+		t.Fatal("no way to rename")
+	}
+	got := ""
+	for _, p := range plans {
+		if ds := planExpectedDialogs(p); len(ds) > 0 {
+			got = ds[0]
+			if planExpectGroup(p) != "dialog" {
+				t.Fatalf("expect group = %q, want dialog", planExpectGroup(p))
+			}
+			break
+		}
+	}
+	if got != "fm.rename-dialog" {
+		t.Fatalf("the F2 rename way declares no expected dialog: %+v", plans)
+	}
+	// And the dialog concept is a dialog in the graph.
+	if !s.Graph().IsA("fm.rename-dialog", "desktop.dialog") {
+		t.Fatal("fm.rename-dialog must be a desktop.dialog")
+	}
+	if !s.Graph().IsA("fm.delete-confirmation", "desktop.dialog") {
+		t.Fatal("fm.delete-confirmation must be a desktop.dialog")
+	}
+}
+
+// A program that has a dialog among its kinds is not an expected dialog: the
+// applications button is expected to open a menu (or the Application Finder,
+// a program that is also a kind of run dialog), and an error dialog that
+// appears instead is still an interruption.
+func TestProgramWithDialogKindIsNotExpectedDialog(t *testing.T) {
+	s := newTestSpace(t)
+	const dialogJSON = `{"windows":[{"id":7,"title":"Error","class":"dialog","type":"dialog","x":600,"y":300,"width":420,"height":180}]}`
+	obs := s.NewObservation(newSynthScreen(1920, 1080).img, dialogJSON, image.Point{}, false, 0)
+	r := NewRunner(RunnerDeps{Space: s, TaskID: "intr-apps", Request: "open applications menu", NoSentinel: true})
+	exps := []*ExpectationState{
+		{ConceptID: "desktop.applications-menu", Group: "applications-button-opens", Status: "waiting"},
+		{ConceptID: "de.appfinder", Group: "applications-button-opens", Status: "waiting"},
+	}
+	if itr := r.detectInterruption(context.Background(), obs, exps); itr == nil {
+		t.Fatal("an error dialog must stay an interruption when a menu or the Application Finder is awaited")
+	}
+}

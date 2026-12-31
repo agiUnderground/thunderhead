@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -57,6 +58,14 @@ var (
 	existsWords     = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
 	whereWords      = regexp.MustCompile(`^(where|in which part|on which side)`)
 	whatWords       = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
+	// Reading a file's contents ("show me the contents of /root/a.txt",
+	// "what does the file say?") and asking a thing's property ("what colour
+	// is the desktop background?").
+	reShowContents  = regexp.MustCompile(`(?i)\b(?:show|display|print|dump|cat|read|view)\s+(?:me\s+)?(?:the\s+)?(?:contents?|content|text)\b`)
+	reWhatsIn       = regexp.MustCompile(`(?i)\bwhat(?:'s|\s+is|\s+are)\s+(?:in|inside)\s+`)
+	reFileSays      = regexp.MustCompile(`(?i)\bwhat\s+does\s+(?:the\s+|that\s+|this\s+)?(?:file|text file|document)\b.*\b(?:say|says|contain|contains|hold|holds|have|has|read|show)\b`)
+	reReadFile      = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:read|cat)\s+(?:the\s+)?(?:file\s+)?(?:/|~|\./|\.\./|[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,6}\b)`)
+	reAskColor      = regexp.MustCompile(`(?i)\b(?:what|which)\b[^?]*\bcolou?r\b|\b(?:colou?r|background\s+colou?r)\s+of\s+the\s+(?:desktop|background|wallpaper)\b`)
 	timeValue       = regexp.MustCompile(`\b([01]?\d|2[0-3]):[0-5]\d\b`)
 	clockPattern    = regexp.MustCompile(`\b([01]?\d|2[0-3])\s*[:.lI|;]\s*([0-5]\d)\b`)
 	ambiguousOpener = regexp.MustCompile(`^(show me|tell me|list|name)\b`)
@@ -71,6 +80,12 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 	if q := memoryQuestion(t); q != nil {
 		q.Text = strings.TrimSpace(text)
 		q.About = ""
+		return q
+	}
+	// Reading a file's contents ("show me the contents of /root/greeting.txt",
+	// "what does the file say?", "cat /root/greeting.txt") is answered by
+	// reading that file, whatever the other words resolve to.
+	if q := fileAskQuestion(text); q != nil {
 		return q
 	}
 	// "do the same for firefox" starts with "do" but is a command, not a
@@ -106,6 +121,9 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 		q.Kind = "count"
 	case whereWords.MatchString(t):
 		q.Kind = "where"
+	case reAskColor.MatchString(t) && (strings.Contains(t, "background") || strings.Contains(t, "desktop") || strings.Contains(t, "wallpaper") ||
+		conceptID == "desktop.wallpaper" || conceptID == "background" || conceptID == "desktop"):
+		q.Kind = "color"
 	case whatWords.MatchString(t):
 		q.Kind = "what"
 	case existsWords.MatchString(t):
@@ -221,6 +239,10 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.memoryAnswer(q)
 	case "changes":
 		text = r.changesAnswer(q)
+	case "file":
+		text = r.fileContentsAnswer(ctx, q)
+	case "color":
+		text = r.colorAnswer(ctx, q)
 	default:
 		text = r.whatAnswer(ctx, res)
 	}
@@ -533,6 +555,14 @@ func (r *Runner) whereAnswer(ctx context.Context, res *Resolution, q *Question) 
 // whatAnswer lists what is on screen: the concepts recognized, with counts
 // (and the window manager's windows when the question is about them).
 func (r *Runner) whatAnswer(ctx context.Context, res *Resolution) string {
+	// A question about a named thing ("what does the calculator show?",
+	// "what does the file say?") is answered about that thing, not with an
+	// inventory of everything on the screen.
+	if res != nil && res.Question != nil && res.Question.About != "" {
+		if text := r.thingValueAnswer(ctx, res.Question.About); text != "" {
+			return text
+		}
+	}
 	obs := r.observe(ctx, true)
 	if obs == nil {
 		return ""
@@ -567,6 +597,250 @@ func (r *Runner) whatAnswer(ctx context.Context, res *Resolution) string {
 		parts = append(parts, fmt.Sprintf("%s ×%d", n, counts[n]))
 	}
 	return "On screen: " + strings.Join(parts, ", ") + "."
+}
+
+// fileAskQuestion recognises a request to read a file's contents: "show me the
+// contents of /root/greeting.txt", "what's in /root/a.txt", "read the file
+// notes.txt", "cat /root/a.txt", "what does the file say?". The path (or name)
+// the request names is the question's query; a question that names no file
+// ("what does the file say?") is about the file named or opened last.
+func fileAskQuestion(text string) *Question {
+	t := strings.ToLower(strings.TrimSpace(text))
+	if t == "" {
+		return nil
+	}
+	// A command about a folder ("show me the contents of the Downloads
+	// folder") is not a file read: the folder's contents are listed, the file
+	// listing's own way.
+	if strings.Contains(t, "folder") || strings.Contains(t, "directory") {
+		return nil
+	}
+	if !(reShowContents.MatchString(t) || reWhatsIn.MatchString(t) || reFileSays.MatchString(t) || reReadFile.MatchString(t)) {
+		return nil
+	}
+	q := &Question{Kind: "file", About: "file", Text: strings.TrimSpace(text)}
+	if p := literalPath(text); p != "" {
+		q.Query = p
+	} else if p := extractPath(text); p != "" {
+		q.Query = p
+	} else if name := fileNameIn(text); name != "" {
+		q.Query = name
+	}
+	return q
+}
+
+// fileContentsAnswer reads a file and reports what it holds.
+func (r *Runner) fileContentsAnswer(ctx context.Context, q *Question) string {
+	path := strings.TrimSpace(q.Query)
+	if path != "" {
+		path = r.resolveFileQueryPath(path)
+	}
+	if path == "" {
+		// "what does the file say?": the file opened or named last.
+		path = r.recentFilePath()
+	}
+	if path == "" {
+		return "No file is known to read: name the file (its path) and ask again."
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return fmt.Sprintf("The file %s is not there.", path)
+	}
+	if st.IsDir() {
+		names := dirNames(path)
+		if len(names) == 0 {
+			return fmt.Sprintf("The folder %s is empty.", path)
+		}
+		return fmt.Sprintf("The folder %s holds: %s.", path, strings.Join(names, ", "))
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("The file %s could not be read: %v", path, err)
+	}
+	body := strings.Join(strings.Fields(string(data)), " ")
+	if body == "" {
+		return fmt.Sprintf("The file %s is empty.", path)
+	}
+	const maxFileAnswer = 400
+	if runes := []rune(body); len(runes) > maxFileAnswer {
+		body = string(runes[:maxFileAnswer]) + "…"
+	}
+	return fmt.Sprintf("The file %s contains: %s", path, body)
+}
+
+// resolveFileQueryPath turns the file a question names into a path: an
+// absolute or ~ path as written, else a bare name looked for in the folder
+// shown, the terminal's folder and home.
+func (r *Runner) resolveFileQueryPath(p string) string {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") {
+		return expandPath(p)
+	}
+	if strings.Contains(p, "/") {
+		return expandPath(p)
+	}
+	for _, dir := range r.foldersForFile(p) {
+		cand := dir + "/" + p
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	for _, dir := range r.foldersForFile(p) {
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return dir + "/" + p
+		}
+	}
+	return expandPath(p)
+}
+
+// foldersForFile are the folders a bare file name is looked for in: the
+// folder the file manager shows, the terminal's folder, and home.
+func (r *Runner) foldersForFile(name string) []string {
+	var out []string
+	for _, key := range []string{"fm.folder", "terminal.cwd"} {
+		if f, ok := r.s.Memory().GetFact(key); ok {
+			if p, ok := f.Value.(string); ok && p != "" {
+				out = append(out, filepath.Clean(expandPath(p)))
+			}
+		}
+	}
+	if h := homeDir(); h != "" {
+		out = append(out, h)
+	}
+	return uniq(out)
+}
+
+// recentFilePath is the file most recently named in the session (an opened
+// file, a path the user gave), "" when none exists.
+func (r *Runner) recentFilePath() string {
+	if f, ok := r.s.Memory().GetFact("last.file"); ok {
+		if p, ok := f.Value.(string); ok && p != "" {
+			return expandPath(p)
+		}
+	}
+	els := r.s.Memory().ElementsOfKind(ElemValue)
+	sort.SliceStable(els, func(i, j int) bool { return els[i].LastSeen.After(els[j].LastSeen) })
+	for _, el := range els {
+		t := strings.TrimSpace(el.Text)
+		if !strings.HasPrefix(t, "/") && !strings.HasPrefix(t, "~/") && !strings.HasPrefix(t, "./") {
+			continue
+		}
+		p := expandPath(t)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// thingValueAnswer answers what a named thing shows: the calculator's display
+// value, the terminal's last lines, a file's contents. "" when the thing is
+// not one whose value the engine can read.
+func (r *Runner) thingValueAnswer(ctx context.Context, about string) string {
+	g := r.s.graph
+	switch {
+	case about == "file" || about == "file.text" || g.IsA(about, "file"):
+		return r.fileContentsAnswer(ctx, &Question{Kind: "file"})
+	case about == "app.calculator" || about == "desktop.calculator" || about == "calc.display" || g.IsA(about, "desktop.calculator"):
+		obs := r.observe(ctx, true)
+		if obs == nil {
+			return ""
+		}
+		on := false
+		for _, w := range x11WindowsOf(obs) {
+			if w.app() && r.windowNamesProgram(w, "desktop.calculator") {
+				on = true
+				break
+			}
+		}
+		if !on {
+			return "No calculator window is on screen."
+		}
+		r.ensureCalcDisplay(ctx, obs)
+		disp := r.calcDisplay(obs)
+		if disp.Empty() {
+			return "The calculator is on screen, but its display could not be found."
+		}
+		val := strings.TrimSpace(readDisplay(obs, disp))
+		if val == "" {
+			return "The calculator's display could not be read."
+		}
+		r.event("met", "calc.display", "", "the calculator's display reads "+val)
+		return fmt.Sprintf("The calculator shows %s.", val)
+	case about == "desktop.terminal" || about == "terminal.output" || about == "terminal.prompt" || g.IsA(about, "desktop.terminal"):
+		lines := r.terminalTailLines(ctx, 8)
+		if len(lines) == 0 {
+			return "No terminal window is on screen."
+		}
+		return "The terminal shows: " + strings.Join(lines, " | ")
+	}
+	return ""
+}
+
+// colorAnswer answers what colour the desktop background is: the colour it was
+// last observed to have, or the one it was given, named by the closest colour
+// the concept space knows.
+func (r *Runner) colorAnswer(ctx context.Context, q *Question) string {
+	about := ""
+	if q != nil {
+		about = q.About
+	}
+	low := strings.ToLower(q.Text)
+	if about != "" && about != "display" && about != "desktop" && about != "desktop.wallpaper" && about != "background" &&
+		!strings.Contains(low, "background") && !strings.Contains(low, "desktop") && !strings.Contains(low, "wallpaper") {
+		return ""
+	}
+	// Look at the screen as it is now: what the background's colour is.
+	if r.deps.Capture != nil {
+		r.observe(ctx, true)
+	}
+	hex := ""
+	if f, ok := r.s.Memory().GetFact("background.color"); ok {
+		if s, ok := f.Value.(string); ok && strings.HasPrefix(s, "#") {
+			hex = s
+		}
+	}
+	if hex == "" {
+		if c, ok := r.s.DesktopColor(); ok {
+			hex = rgbHex(c)
+		}
+	}
+	if hex == "" {
+		return ""
+	}
+	if name := r.colorNameForHex(hex); name != "" {
+		return fmt.Sprintf("The desktop background is %s (%s).", name, hex)
+	}
+	return fmt.Sprintf("The desktop background is %s.", hex)
+}
+
+// colorNameForHex names a colour by the closest colour concept (or its family
+// when no concept is close): "#ffc0cb" is pink.
+func (r *Runner) colorNameForHex(hex string) string {
+	c, ok := parseHexColor(hex)
+	if !ok {
+		return ""
+	}
+	best, bestD := "", 1<<30
+	for _, con := range r.s.graph.Concepts() {
+		if con.Attributes == nil {
+			continue
+		}
+		rgbStr, _ := con.Attributes["rgb"].(string)
+		if rgbStr == "" {
+			continue
+		}
+		cc, ok := parseHexColor(rgbStr)
+		if !ok {
+			continue
+		}
+		if d := dist(c, cc); d < bestD {
+			best, bestD = con.Name, d
+		}
+	}
+	if best != "" && bestD <= 80 {
+		return best
+	}
+	return nearestColorFamily(c)
 }
 
 // Read runs a command to completion and returns its output (how a fact about
