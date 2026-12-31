@@ -1,0 +1,117 @@
+{
+  "scenarios": [
+    {
+      "id": "r3aa-open-gimp-fresh",
+      "title": "open gimp on a fresh container: installed without the recommended packages and opened without timing out, then a new canvas with a rectangle drawn on it",
+      "setup": [
+        "pkill -x gimp; pkill -x gimp-3.0; sleep 1"
+      ],
+      "steps": [
+        "open gimp",
+        "create a new canvas and draw a rectangle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "GIMP"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "GIMP"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Untitled"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "rectangle"
+        }
+      ]
+    },
+    {
+      "id": "r3aa-open-vlc-fresh",
+      "title": "open vlc on a fresh container: its package installed without recommends, VLC's root refusal fixed, the VLC window opens (never a generic video player)",
+      "setup": [
+        "pkill -x vlc; sleep 1"
+      ],
+      "steps": [
+        "open vlc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "VLC"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "VLC",
+          "not_text": "video player"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "r3aa-search-vlc-download-fresh",
+      "title": "search what is vlc, go to its official website and download it on a fresh container: a browser is installed first if there is none, then the search, videolan.org and a VLC file in Downloads",
+      "setup": [
+        "rm -rf /root/Downloads/*; pkill -x firefox; pkill -x chromium; sleep 1"
+      ],
+      "steps": [
+        "search what is vlc, go to its official website and download it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "searched the web"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "videolan.org"
+        },
+        {
+          "after": 1,
+          "kind": "dir_glob",
+          "dir": "/root/Downloads",
+          "glob": "*vlc*"
+        }
+      ]
+    },
+    {
+      "id": "r3aa-stray-crash-dialog-dismissed",
+      "title": "a crash reporter left by an earlier task (GIMP Crash Debug) is closed by its Close button and the next task opens the calculator without being blocked",
+      "setup": [
+        "pkill -x xmessage; (DISPLAY=:2 xmessage -title 'GIMP Crash Debug' -buttons 'Close:0,Restart GIMP:1' 'GIMP crashed with a fatal error: fatal error: Aborted' &); sleep 1"
+      ],
+      "steps": [
+        "open calculator"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "galculator"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "Xmessage",
+          "count": 0
+        }
+      ]
+    }
+  ]
+}
