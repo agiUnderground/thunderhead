@@ -55,12 +55,15 @@ var factQuestions = []struct {
 }
 
 var (
-	questionStart = regexp.MustCompile(`^(what|which|how many|how much|how long|how big|how old|how fast|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
-	timeWords     = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
-	countWords    = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
-	existsWords   = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
-	whereWords    = regexp.MustCompile(`^(where|in which part|on which side)`)
-	whatWords     = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
+	questionStart  = regexp.MustCompile(`^(what|which|how many|how much|how long|how big|how old|how fast|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
+	timeWords      = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
+	dateWords      = regexp.MustCompile(`\b(date|day is it|day is today|day today|today'?s date|which day|what day)\b`)
+	timeOnlyWords  = regexp.MustCompile(`\b(time|hour|o'?clock|what time|clock)\b`)
+	workspaceWords = regexp.MustCompile(`\b(which|what)\s+(workspace|desktop|virtual desktop)\b|\b(workspace|desktop)\s+(am i|are we|i am|we are|is (this|current|active))\b|\bcurrent (workspace|desktop)\b|\bwhere am i\b`)
+	countWords     = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
+	existsWords    = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
+	whereWords     = regexp.MustCompile(`^(where|in which part|on which side)`)
+	whatWords      = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
 	// Reading a file's contents ("show me the contents of /root/a.txt",
 	// "what does the file say?") and asking a thing's property ("what colour
 	// is the desktop background?").
@@ -175,12 +178,17 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 		}
 	}
 	switch {
+	case dateWords.MatchString(t) && !timeOnlyWords.MatchString(t) && (countWords.MatchString(t) == false || strings.Contains(t, "date")):
+		// "what is the date?", "what day is it today?": the date, not the time.
+		q.Kind = "date"
 	case timeWords.MatchString(t) && (countWords.MatchString(t) == false || strings.Contains(t, "time")):
 		q.Kind = "time"
 	case countWords.MatchString(t):
 		q.Kind = "count"
 	case whereWords.MatchString(t):
 		q.Kind = "where"
+	case workspaceWords.MatchString(t):
+		q.Kind = "workspace"
 	case reAskColor.MatchString(t) && (strings.Contains(t, "background") || strings.Contains(t, "desktop") || strings.Contains(t, "wallpaper") ||
 		conceptID == "desktop.wallpaper" || conceptID == "background" || conceptID == "desktop"):
 		q.Kind = "color"
@@ -310,6 +318,14 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 	switch q.Kind {
 	case "time":
 		text = r.readClock(ctx)
+	case "date":
+		text = r.readDate(ctx)
+	case "workspace":
+		if isWindowConceptID(q.About) {
+			text = r.workspaceAnswer(ctx, res, q)
+		} else {
+			text = r.currentWorkspaceAnswer(ctx)
+		}
 	case "count":
 		text = r.countAnswer(ctx, res, q)
 	case "exists":
@@ -334,8 +350,6 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.windowStateAnswer(ctx, res, q)
 	case "activewindow":
 		text = r.activeWindowAnswer(ctx, res, q)
-	case "workspace":
-		text = r.workspaceAnswer(ctx, res, q)
 	case "tabs":
 		text = r.tabsAnswer(ctx, res, q)
 	case "site":
@@ -511,8 +525,19 @@ func (r *Runner) readClock(ctx context.Context) string {
 			return "The panel clock shows " + v + "."
 		}
 	}
-	// The clock popup shows the time in large digits: open it and read again.
+	// The clock popup shows the time in large digits: open it and read again
+	// — unless it is open already (clicking the clock again would close it,
+	// and a calendar popup shows the date, not the time).
+	popupOpen := false
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() && clockPopupWindow(w) {
+			popupOpen = true
+		}
+	}
 	for _, clk := range obs.Evidence("de.panel-clock") {
+		if popupOpen {
+			break
+		}
 		cx, cy := clk.Rect.Center()
 		r.event("act", "de.panel-clock", "", fmt.Sprintf("open the clock popup at (%d,%d) to read the time", cx, cy))
 		_ = r.deps.Actuator.Click(ctx, cx, cy)
@@ -528,7 +553,140 @@ func (r *Runner) readClock(ctx context.Context) string {
 		}
 		break
 	}
-	return "The clock on the panel could not be read; the system time is " + time.Now().Format("15:04") + "."
+	return "The clock on the panel could not be read; the system time is " + time.Now().Format("15:04:05 MST (Mon, 02 Jan 2006)") + "."
+}
+
+// readDate answers what the date is: the panel clock's date line (Xfce's
+// clock shows the date above the time), else the clock popup's heading
+// ("Thursday 31 December 2026") when it is open, else the system date (said
+// to be so).
+func (r *Runner) readDate(ctx context.Context) string {
+	now := time.Now()
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	px := &Pixels{obs: obs, prober: "qa"}
+	words := r.s.words()
+	isDate := func(t string) bool {
+		low := strings.ToLower(t)
+		return dateLineValue(low) != ""
+	}
+	// The panel clock's labels: the upper line is the date (the time is below).
+	var labels []*Evidence
+	for _, clk := range obs.Evidence("de.panel-clock") {
+		for _, l := range obs.Evidence("desktop.label") {
+			if clk.Rect.Pad(2).ContainsRect(l.Rect) {
+				labels = append(labels, l)
+			}
+		}
+	}
+	sort.SliceStable(labels, func(i, j int) bool { return labels[i].Rect.Y0 < labels[j].Rect.Y0 })
+	for _, l := range labels {
+		if t := l.DetailString("text"); t != "" && isDate(t) {
+			return "The panel clock shows the date " + dateLineValue(strings.ToLower(t)) + "."
+		}
+		if t, _ := readText(px, l.Rect, words); t != "" && isDate(t) {
+			return "The panel clock shows the date " + dateLineValue(strings.ToLower(t)) + "."
+		}
+	}
+	// The clock popup, when open, heads with the date in words.
+	for _, w := range x11WindowsOf(obs) {
+		if w.app() || !clockPopupWindow(w) {
+			continue
+		}
+		for _, l := range obs.Evidence("desktop.label") {
+			if !w.rect().Pad(4).ContainsRect(l.Rect) {
+				continue
+			}
+			t := l.DetailString("text")
+			if t == "" {
+				t, _ = readText(px, l.Rect, words)
+			}
+			if v := dateInWords(t); v != "" {
+				return "The clock shows " + v + " (read from its calendar popup)."
+			}
+		}
+	}
+	return "The date on the panel clock could not be read; the system date is " + now.Format("Monday, 2 January 2006") + "."
+}
+
+// dateLineValue reads a clock's date line ("2026-12-31", "31 Dec 2026",
+// "12/31/2026") as a date in words; "" when it is not a date.
+func dateLineValue(low string) string {
+	low = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(low), "date "))
+	if m := regexp.MustCompile(`\b(\d{4})-(\d{1,2})-(\d{1,2})\b`).FindStringSubmatch(low); m != nil {
+		if t, err := time.Parse("2006-01-02", m[1]+"-"+m[2]+"-"+m[3]); err == nil {
+			return t.Format("Mon, 2 Jan 2006")
+		}
+	}
+	if m := regexp.MustCompile(`(?i)\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{4})\b`).FindStringSubmatch(low); m != nil {
+		if t, err := time.Parse("2 Jan 2006", m[1]+" "+strings.Title(m[2])+" "+m[3]); err == nil {
+			return t.Format("Mon, 2 Jan 2006")
+		}
+	}
+	if m := regexp.MustCompile(`\b(\d{1,2})/(\d{1,2})/(\d{4})\b`).FindStringSubmatch(low); m != nil {
+		if t, err := time.Parse("1/2/2006", m[1]+"/"+m[2]+"/"+m[3]); err == nil {
+			return t.Format("Mon, 2 Jan 2006")
+		}
+	}
+	return ""
+}
+
+// capitalizeFirst upper-cases the first letter of a text.
+func capitalizeFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// dateInWords reads a date written in words ("Thursday 31 December 2026",
+// "Dec 31, 2026"); "" when the text holds no date.
+func dateInWords(text string) string {
+	low := strings.ToLower(text)
+	re := regexp.MustCompile(`(?i)\b((?:mon|tues|wednes|thurs|fri|satur|sun)day)?\s*(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b`)
+	m := re.FindStringSubmatch(low)
+	if m != nil {
+		return capitalizeFirst(strings.TrimSpace(m[1] + " " + m[2] + " " + m[3] + " " + m[4]))
+	}
+	re = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2}),?\s+(\d{4})\b`)
+	if m = re.FindStringSubmatch(low); m != nil {
+		return strings.TrimSpace(m[2] + " " + m[1] + " " + m[3])
+	}
+	return ""
+}
+
+// workspaceAnswer says which workspace (virtual desktop) is shown: the
+// window manager's current desktop, else the switcher's shaded cell.
+func (r *Runner) currentWorkspaceAnswer(ctx context.Context) string {
+	obs := r.observe(ctx, true)
+	if obs == nil {
+		return ""
+	}
+	cur, n := x11Desktops(obs)
+	if cur < 0 || n <= 0 {
+		if cells, cc := PagerCells(obs); len(cells) > 0 {
+			cur, n = cc, len(cells)
+		}
+	}
+	if cur < 0 || n <= 0 {
+		return "There is only one workspace."
+	}
+	// What is on it: the windows the window manager lists on this desktop.
+	var titles []string
+	for _, w := range x11WindowsOf(obs) {
+		if w.app() && !w.Minimized {
+			titles = append(titles, strings.TrimSpace(w.Title))
+		}
+	}
+	msg := fmt.Sprintf("You are on workspace %d of %d", cur+1, n)
+	if len(titles) == 0 {
+		msg += " (no windows on it)."
+	} else {
+		msg += fmt.Sprintf(" (%s).", strings.Join(titles, ", "))
+	}
+	return msg
 }
 
 // clockValue finds a time of day in a reading. The letter reader may take a
@@ -661,6 +819,16 @@ func (r *Runner) existsAnswer(ctx context.Context, res *Resolution, q *Question)
 			return fmt.Sprintf("Yes. The %s is running (%d window(s), %d minimized).", res.ConceptName, len(ws), min)
 		}
 		if n := len(r.commandsFor(&Resolution{ConceptID: about, ActOn: about, ActionID: "act.open", ConceptName: res.ConceptName}, Plan{Command: true})); n > 0 {
+			// Not on this workspace — but running on another one: the window
+			// manager lists every window with its desktop.
+			cur, _ := x11Desktops(obs)
+			if desks := r.windowsOnOtherDesktops(about, cur); len(desks) > 0 {
+				where := "another workspace"
+				if len(desks) == 1 {
+					where = fmt.Sprintf("workspace %d", desks[0]+1)
+				}
+				return fmt.Sprintf("No. The %s is running on %s, not on this one (workspace %d).", res.ConceptName, where, cur+1)
+			}
 			return fmt.Sprintf("No. The %s is installed but not running.", res.ConceptName)
 		}
 		return fmt.Sprintf("No %s is running.", res.ConceptName)
@@ -671,6 +839,60 @@ func (r *Runner) existsAnswer(ctx context.Context, res *Resolution, q *Question)
 		}
 	}
 	return fmt.Sprintf("No %s is on screen.", res.ConceptName)
+}
+
+// windowsOnOtherDesktops lists the desktops (0-based) the program's windows
+// are on, as `wmctrl -lx` lists them — the window manager's client list
+// covers every workspace, the observation's only the current one.
+func (r *Runner) windowsOnOtherDesktops(pid string, current int) []int {
+	if r.deps.Actuator == nil || pid == "" {
+		return nil
+	}
+	act := r.deps.Actuator
+	if sa, ok := act.(*steppingActuator); ok && sa.Actuator != nil {
+		act = sa.Actuator
+	}
+	rd, ok := act.(interface {
+		Read(ctx context.Context, command string) (string, error)
+	})
+	if !ok {
+		return nil
+	}
+	out, err := rd.Read(context.Background(), "wmctrl -lx 2>/dev/null")
+	if err != nil {
+		return nil
+	}
+	var desks []int
+	for _, line := range strings.Split(out, "\n") {
+		fs := strings.Fields(line)
+		if len(fs) < 4 {
+			continue
+		}
+		d, err := strconv.Atoi(fs[1])
+		if err != nil || d < 0 || d == current {
+			continue
+		}
+		cls := fs[2]
+		w := x11Window{Title: strings.Join(fs[4:], " ")}
+		if i := strings.Index(cls, "."); i >= 0 {
+			w.Class, w.Instance = cls[i+1:], cls[:i]
+		} else {
+			w.Class = cls
+		}
+		if !r.windowNamesProgram(w, pid) {
+			continue
+		}
+		found := false
+		for _, x := range desks {
+			if x == d {
+				found = true
+			}
+		}
+		if !found {
+			desks = append(desks, d)
+		}
+	}
+	return desks
 }
 
 // whereAnswer says where the thing is on screen, in pixels and in words.
@@ -1208,13 +1430,21 @@ func (r *Runner) thingValueAnswer(ctx context.Context, about string) string {
 			return ""
 		}
 		on := false
+		minimized := false
 		for _, w := range x11WindowsOf(obs) {
 			if w.app() && r.windowNamesProgram(w, "desktop.calculator") {
+				if w.Minimized {
+					minimized = true
+					continue
+				}
 				on = true
 				break
 			}
 		}
 		if !on {
+			if minimized {
+				return "The calculator is minimized — its window is not on screen."
+			}
 			return "No calculator window is on screen."
 		}
 		r.ensureCalcDisplay(ctx, obs)
@@ -1223,8 +1453,25 @@ func (r *Runner) thingValueAnswer(ctx context.Context, about string) string {
 			return "The calculator is on screen, but its display could not be found."
 		}
 		val := strings.TrimSpace(readDisplay(obs, disp))
+		if val == "" || !isNumericReading(val) {
+			// A reading that is not a number is the display's neighbors (a
+			// menu open over it, the keys' edges): one more look before
+			// saying it cannot be read.
+			if o := r.observe(ctx, true); o != nil {
+				r.ensureCalcDisplay(ctx, o)
+				if d2 := r.calcDisplay(o); !d2.Empty() {
+					if v2 := strings.TrimSpace(readDisplay(o, d2)); v2 != "" && isNumericReading(v2) {
+						val = v2
+					}
+				}
+			}
+		}
 		if val == "" {
 			return "The calculator's display could not be read."
+		}
+		if !isNumericReading(val) {
+			r.event("judge", "calc.display", "", fmt.Sprintf("the display reads %q, not a number (a menu over it?)", val))
+			return fmt.Sprintf("The calculator's display could not be read as a number (it shows %q — a menu may be open over it).", val)
 		}
 		r.event("met", "calc.display", "", "the calculator's display reads "+val)
 		return fmt.Sprintf("The calculator shows %s.", val)
