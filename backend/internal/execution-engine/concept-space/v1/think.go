@@ -840,6 +840,12 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction, keepID)
 			if left == 0 {
 				if closed == 0 {
+					if programID != "" && len(report) > 0 {
+						// A close was attempted on the window and it is gone now:
+						// the close took effect even though its confirmation was
+						// missed (a slow frame under load).
+						return r.finish("completed", fmt.Sprintf("%s: closed the %s (%s)", epRequest(r), res.ConceptName, strings.Join(report, "; ")))
+					}
 					if programID != "" {
 						return r.fail(ctx, fmt.Sprintf("no window of the %s on screen", res.ConceptName))
 					}

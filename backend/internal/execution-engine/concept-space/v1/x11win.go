@@ -431,8 +431,11 @@ func (o *Observation) X11Windows() []X11WindowView {
 // anything else, and Alt+F4 on an empty desktop opens one.
 var sessionDialogClasses = []string{"xfce4-session", "xfce4-session-logout", "ksmserver", "gnome-session-quit", "logout", "shutdown", "shutdown-dialog", "sessreg"}
 
-// sessionDialog is the session's modal dialog on screen, if any.
-func sessionDialog(obs *Observation) (x11Window, bool) {
+// sessionDialog is the session's modal dialog on screen, if any. The
+// fallback reads the X tree directly, which only makes sense when the
+// window list is the host's (it skips windows it cannot describe, the
+// session's dialog among them): a synthetic window list is complete as given.
+func sessionDialog(obs *Observation, hostX11 bool) (x11Window, bool) {
 	if obs == nil {
 		return x11Window{}, false
 	}
@@ -440,8 +443,9 @@ func sessionDialog(obs *Observation) (x11Window, bool) {
 	if w, ok := sessionDialogIn(ws); ok {
 		return w, true
 	}
-	// The host's window list skips windows it cannot describe (the session's
-	// dialog among them): the full tree is read directly.
+	if !hostX11 {
+		return x11Window{}, false
+	}
 	if snap, err := X11Snapshot(*config.Display); err == nil && snap != "" {
 		var o Observation
 		o.Windows = snap
@@ -482,7 +486,7 @@ func (r *Runner) dismissSessionDialog(ctx context.Context) bool {
 	if obs == nil {
 		return false
 	}
-	w, ok := sessionDialog(obs)
+	w, ok := sessionDialog(obs, r.hostX11)
 	if !ok {
 		return false
 	}
@@ -490,7 +494,7 @@ func (r *Runner) dismissSessionDialog(ctx context.Context) bool {
 	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
 	sleepCtx(ctx, 600*time.Millisecond)
 	if again := r.observe(ctx, false); again != nil {
-		if _, still := sessionDialog(again); still {
+		if _, still := sessionDialog(again, r.hostX11); still {
 			r.event("guard", "desktop.dialog", "", "the session's dialog is still open after Escape")
 			return true
 		}

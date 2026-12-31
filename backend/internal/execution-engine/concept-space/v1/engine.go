@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -970,6 +971,7 @@ type Runner struct {
 	fsStepRes              *Resolution     // the file-system step running now (finish records its effect)
 	fsStepWinsBefore       []uint32        // application windows before that step
 	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
+	hostX11                bool            // the window list is the real X display's (tests give a complete fake one)
 	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)
 	s                      *Space
 	ep                     *Episode
@@ -1042,6 +1044,10 @@ func NewRunner(deps RunnerDeps) *Runner {
 	ep := &Episode{ID: fmt.Sprintf("ep-%d", time.Now().UnixNano()), TaskID: deps.TaskID, Request: deps.Request,
 		Phase: PhaseResolve, StartedAt: time.Now(), UpdatedAt: time.Now()}
 	r := &Runner{deps: deps, s: s, ep: ep, produced: map[string]bool{}, reached: map[string]bool{}}
+	// Only the host's window list can miss the session's modal dialog (the
+	// dialog guard reads the X tree directly then); a synthetic desktop's
+	// list is complete as given and must not touch a real X display.
+	r.hostX11 = deps.Windows != nil && reflect.ValueOf(deps.Windows).Pointer() == reflect.ValueOf(HostWindows).Pointer()
 	if deps.Actuator != nil {
 		r.raw = deps.Actuator
 		r.deps.Actuator = &steppingActuator{Actuator: deps.Actuator, r: r} // every action is a step while investigating
@@ -1726,6 +1732,23 @@ func (r *Runner) Run(ctx context.Context) error {
 					// the concept (its name is what the program is called).
 					screen := obsRectSize(r)
 					inst = &Instance{ID: "concept", ConceptID: actOn, ConceptName: res.ConceptName, Rect: screen, Prior: 1, Posterior: 1, Identified: true, EvaluatedAt: time.Now()}
+				}
+				if inst == nil && len(r.failed) > 0 && res.ActionID == "act.close" && r.s.graph.IsA(actOn, "program") {
+					// An earlier attempt in this episode acted on the program's
+					// window and no window of it is left: the close took effect
+					// even though its confirmation was missed (a slow frame under
+					// load). Saying "no window on screen" then would be false.
+					if f := r.observe(ctx, false); f != nil {
+						left := 0
+						for _, w := range x11WindowsOf(f) {
+							if w.app() && r.windowNamesProgram(w, actOn) {
+								left++
+							}
+						}
+						if left == 0 {
+							return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the %s closed (no window of it is on screen any more)", ep.Request, res.ConceptName))
+						}
+					}
 				}
 				if inst == nil {
 					r.subtask(2, fmt.Sprintf("No instance of %s identified", res.ConceptName), false, nil)
@@ -2464,6 +2487,19 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		// last-seen times stay fresh and anything no longer identified is
 		// marked gone, so a later task does not act on a stale "present".
 		r.s.Memory().SyncObservation(obs.At, seen, r.s.graph)
+		// A panel and an open menu (concepts the window manager also lists)
+		// keep their pixel evidence on the frame too: the work area, tiling,
+		// the panel's parts and the menu entries are read from it without
+		// evaluating the concept. Their probers are cheap; what a stable frame
+		// skips is the letter reader, the window probers and the workspace
+		// switcher (reached only through evaluating parts).
+		for _, id := range []string{CPanel, CMenu, "de.lock-screen"} {
+			c, ok := r.s.graph.Get(id)
+			if !ok || c.Hidden || r.envProbed(c) || !r.hasEnvProber(c) {
+				continue
+			}
+			_ = r.s.ensureEvidence(context.Background(), obs, id, 0)
+		}
 		r.event("persist", "", "", fmt.Sprintf("entropy %.3f below spike %.3f: %d active concepts kept", entropy, r.s.config.EntropySpike, len(r.ep.OnScreen)))
 		return
 	}
@@ -2645,6 +2681,20 @@ func (r *Runner) envProbed(c *Concept) bool {
 		}
 	}
 	return true
+}
+
+// hasEnvProber reports whether any of a concept's probers reads the
+// environment (the window manager's list) rather than pixels.
+func (r *Runner) hasEnvProber(c *Concept) bool {
+	if c == nil {
+		return false
+	}
+	for _, pid := range c.Probers {
+		if p := r.s.registry.Get(pid); p != nil && p.Kind() == "env" {
+			return true
+		}
+	}
+	return false
 }
 
 // evaluateTarget evaluates the target concept of the episode.
