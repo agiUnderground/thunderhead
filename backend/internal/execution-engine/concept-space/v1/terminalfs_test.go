@@ -74,6 +74,7 @@ type fakeTermWindow struct {
 	cwd   string
 	lines []string
 	repl  bool
+	tui   string   // a terminal-hosted program running in it: "vim", "nvim", "nano"
 	typed []string // command lines run in this terminal
 }
 
@@ -102,6 +103,7 @@ type fakeFSDesktop struct {
 	draw     *textDrawer
 	home     string
 	noPython bool
+	noVim    bool
 	term     *fakeTermWindow
 	fm       *fakeFMWindow
 	typed    []string
@@ -109,6 +111,8 @@ type fakeFSDesktop struct {
 	keys     []string
 	commands []string
 	clicks   [][2]int
+	// tuiTyped records the keys typed in a TUI program running in a terminal.
+	tuiTyped []string
 	// runs records the commands the actuator ran on the host (Run/RunSync).
 	lastRunCode int
 	// activeID is the window-manager id of the focused window (0: no focus
@@ -193,6 +197,30 @@ func (d *fakeFSDesktop) screen() image.Image {
 		}
 		r := d.term.rect
 		fill(img, r, color.RGBA{24, 24, 24, 255})
+		if d.term.tui != "" {
+			// A TUI program (vim, neovim, nano) owns the whole screen: its
+			// ~ column down the left edge and its own text on the screen.
+			for i := 0; i < 9; i++ {
+				d.draw.draw(img, r.X0+8, r.Y0+60+i*46, "~", color.RGBA{90, 110, 200, 255})
+			}
+			cx := r.X0 + r.W()/2
+			switch d.term.tui {
+			case "nvim":
+				d.draw.draw(img, cx-60, r.Y0+240, "NVIM v0.11.6", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-230, r.Y0+280, "Nvim is open source and freely distributable", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-190, r.Y0+320, "type :help nvim<Enter> to exit", color.RGBA{232, 232, 232, 255})
+			case "vim":
+				d.draw.draw(img, cx-70, r.Y0+240, "VIM - Vi IMproved", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-100, r.Y0+280, "version 9.1.2141", color.RGBA{232, 232, 232, 255})
+				d.draw.draw(img, cx-220, r.Y0+320, "Vim is open source and freely distributable", color.RGBA{232, 232, 232, 255})
+			case "nano":
+				d.draw.draw(img, cx-60, r.Y0+60, "GNU nano 8.3", color.RGBA{232, 232, 232, 255})
+			}
+			if len(d.tuiTyped) > 0 {
+				d.draw.draw(img, r.X0+40, r.Y1-60, "keys: "+strings.Join(d.tuiTyped, " "), color.RGBA{232, 232, 232, 255})
+			}
+			return
+		}
 		lines := d.term.lines
 		if len(lines) > 10 {
 			lines = lines[len(lines)-10:]
@@ -310,6 +338,21 @@ func (d *fakeFSDesktop) runLine(line string) {
 		return
 	}
 	switch {
+	case core == "vim" || core == "vi" || core == "nvim" || core == "nano" || core == "htop":
+		if d.noVim {
+			term.lines = append(term.lines, "bash: "+core+": command not found")
+			term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ ", term.cwd))
+			exit = 127
+			break
+		}
+		term.tui = core
+		if core == "vi" {
+			term.tui = "vim"
+		}
+		if marker != "" {
+			_ = os.WriteFile(marker, []byte("0\n"), 0o644)
+		}
+		return
 	case core == "python3" || core == "python":
 		if d.noPython {
 			term.lines = append(term.lines, "bash: "+core+": command not found")
@@ -557,6 +600,14 @@ func (a *fakeFSActuator) DragTo(ctx context.Context, x, y, toX, toY int) error {
 
 func (a *fakeFSActuator) TypeText(ctx context.Context, text string) error {
 	a.d.typed = append(a.d.typed, text)
+	// A TUI program reads keys as they are typed: only an ex command (":"…)
+	// or a search ("/"…) waits for Enter.
+	if a.d.term != nil && a.d.term.tui != "" && (a.d.fm == nil) && !strings.HasPrefix(text, ":") && !strings.HasPrefix(text, "/") {
+		if strings.TrimSpace(text) != "" {
+			a.d.tuiTyped = append(a.d.tuiTyped, text)
+		}
+		return nil
+	}
 	a.d.pending += text
 	if a.d.fm != nil {
 		switch {
@@ -620,6 +671,27 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 		}
 		fm.createOpen = false
 		fm.entry = ""
+	case term != nil && term.tui != "" && (key == "enter" || k == "esc"):
+		// A TUI program owns the terminal: keys go to it, not to a shell.
+		text := strings.TrimSpace(a.d.pending)
+		a.d.pending = ""
+		if text == "" && k == "esc" {
+			return nil
+		}
+		quit := text == ":q" || text == ":q!" || text == ":wq"
+		if term.tui == "nano" {
+			quit = false
+		}
+		if term.tui == "htop" || term.tui == "btop" {
+			quit = text == "q"
+		}
+		if quit {
+			term.tui = ""
+			term.lines = []string{a.d.prompt()}
+			return nil
+		}
+		a.d.term.typed = append(a.d.term.typed, text)
+		a.d.tuiTyped = append(a.d.tuiTyped, text)
 	case term != nil && key == "enter" && a.d.pending != "":
 		line := a.d.pending
 		a.d.pending = ""

@@ -1,0 +1,194 @@
+{
+  "scenarios": [
+    {
+      "id": "nvim-open-fresh",
+      "title": "open neovim over an open terminal: nvim runs there and is confirmed by its own screen",
+      "setup": [],
+      "steps": [
+        "open a terminal",
+        "open neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "NVIM|Nvim"
+        },
+        {
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "nvim-open-browser-only",
+      "title": "open neovim with only a browser on screen: no false already-so, nvim opens in a terminal",
+      "setup": [],
+      "steps": [
+        "open a browser",
+        "open neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "NVIM|Nvim"
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "vim-stays-vim",
+      "title": "open vim opens vim (never neovim) and is confirmed by the VIM screen",
+      "setup": [],
+      "steps": [
+        "open a file manager",
+        "open vim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "vim",
+          "not_text": "neovim"
+        },
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "Vi IMproved|Vim is open source"
+        },
+        {
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "nvim-quit",
+      "title": "quit neovim leaves the terminal open at its shell prompt",
+      "setup": [],
+      "steps": [
+        "open a terminal",
+        "open neovim",
+        "quit neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "neovim"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "nvim-edit-file",
+      "title": "open a file in neovim, insert text at the top (ggI), save and quit (:wq)",
+      "setup": [
+        "printf 'line one\\nline two\\n' > /tmp/nvim_edit.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_edit.txt in neovim",
+        "insert hello at the top in neovim",
+        "save and quit in neovim"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "ggI"
+        },
+        {
+          "after": 3,
+          "kind": "detail_regex",
+          "pattern": ":w.*:q|:wq"
+        },
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_edit.txt",
+          "text": "hello"
+        }
+      ]
+    },
+    {
+      "id": "nvim-edit-search",
+      "title": "search in neovim (/foo) and delete the line (dd), confirmed on the terminal screen",
+      "setup": [
+        "printf 'line one\\nfoo line\\nline three\\n' > /tmp/nvim_search.txt"
+      ],
+      "steps": [
+        "open /tmp/nvim_search.txt in neovim",
+        "search for foo in neovim",
+        "delete this line in neovim",
+        "save and quit in neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "/foo"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "dd"
+        },
+        {
+          "after": 4,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_search.txt",
+          "text": "line one"
+        },
+        {
+          "after": 4,
+          "kind": "file_contains",
+          "path": "/tmp/nvim_search.txt",
+          "text": "line three"
+        }
+      ]
+    }
+  ]
+}
