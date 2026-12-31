@@ -41,6 +41,14 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	if request == "" {
 		return request, false
 	}
+	// A request that names its own file or folder ("rename report.txt to
+	// summary.txt", "delete notes.md", "copy notes.md to archive") is about
+	// that file: its object is not a missing subject to take from the
+	// previous request ("create a new folder called invoices" must not turn
+	// the rename into "... to summary.txt folder").
+	if requestNamesOwnFile(request) {
+		return request, false
+	}
 	subject, where := previousSubject(g, previous)
 	if subject == "" {
 		return request, false
@@ -111,6 +119,30 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 		return request, false
 	}
 	return effective, true
+}
+
+// reOwnFileName matches a word that is a file name with an extension
+// ("report.txt", "notes.md", "script.sh", "hello-2.12.1.tar.gz").
+var reOwnFileName = regexp.MustCompile(`^[A-Za-z0-9_~-][A-Za-z0-9_.~-]*\.[A-Za-z][A-Za-z0-9]{0,5}$`)
+
+// requestNamesOwnFile reports whether a request names a file or a folder of
+// its own: a written path, or a file name with an extension. Such a request
+// is self-contained — the file is its object, never a missing subject filled
+// in from the previous request.
+func requestNamesOwnFile(request string) bool {
+	for _, w := range strings.Fields(request) {
+		w = strings.Trim(w, "\"'`(),;:!?.")
+		if w == "" {
+			continue
+		}
+		if strings.HasPrefix(w, "/") || strings.HasPrefix(w, "~/") || strings.HasPrefix(w, "./") || strings.HasPrefix(w, "../") {
+			return true
+		}
+		if reOwnFileName.MatchString(w) {
+			return true
+		}
+	}
+	return false
 }
 
 // clickNamesOwnText reports whether a click request names the words to click

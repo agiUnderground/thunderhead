@@ -105,6 +105,12 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 	if q := fileAskQuestion(text); q != nil {
 		return q
 	}
+	// What a folder holds ("what files are in this folder?", "what is in the
+	// Downloads folder?", "which files are in /root/docs?"): answered by
+	// listing the folder on disk.
+	if q := folderListQuestion(text); q != nil {
+		return q
+	}
 	// "do the same for firefox" starts with "do" but is a command, not a
 	// question: only "do you/i/we/they ..." asks.
 	if strings.HasPrefix(t, "do ") && !strings.HasPrefix(t, "do you") && !strings.HasPrefix(t, "do i") && !strings.HasPrefix(t, "do we") && !strings.HasPrefix(t, "do they") && !strings.HasPrefix(t, "do it") {
@@ -274,6 +280,8 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.changesAnswer(q)
 	case "file":
 		text = r.fileContentsAnswer(ctx, q)
+	case "files":
+		text = r.filesInFolderAnswer(ctx, q)
 	case "color":
 		text = r.colorAnswer(ctx, q)
 	case "show":
@@ -687,6 +695,83 @@ func (r *Runner) whatAnswer(ctx context.Context, res *Resolution) string {
 	return "On screen: " + strings.Join(parts, ", ") + "."
 }
 
+var (
+	reFolderWhatIn = regexp.MustCompile(`(?i)\bwhat(?:'s|\s+is|\s+are)?\s+(?:the\s+|all\s+)?(?:files?|folders?|directories|contents?|items?|entries)?\s*(?:are\s+)?(?:in|inside)\s+`)
+	reFolderWhich  = regexp.MustCompile(`(?i)^\s*(?:what|which)\b.*\b(?:files?|folders?|directories|contents?|items?|entries)\b`)
+)
+
+// folderListQuestion recognises a question about what a folder holds ("what
+// files are in this folder?", "what is in the Downloads folder?", "which
+// files are in /root/docs?"): the answer is the folder's listing, read off
+// disk. A command to list ("list the files in /root/docs") is not a question
+// and keeps the listing's own way.
+func folderListQuestion(text string) *Question {
+	t := strings.ToLower(strings.TrimSpace(text))
+	if t == "" {
+		return nil
+	}
+	if !strings.HasPrefix(t, "what") && !strings.HasPrefix(t, "which") {
+		return nil
+	}
+	if !reFolderWhatIn.MatchString(t) && !reFolderWhich.MatchString(t) {
+		return nil
+	}
+	p := literalPath(text)
+	if p == "" {
+		p = extractPath(text)
+	}
+	aboutFolder := strings.Contains(t, "folder") || strings.Contains(t, "directory") ||
+		strings.Contains(t, "subfolder") || strings.Contains(t, "downloads") ||
+		strings.Contains(t, "documents") || strings.Contains(t, "desktop") ||
+		strings.Contains(t, "home") || p != "" ||
+		strings.Contains(t, "what's in") || strings.Contains(t, "what is in") || strings.Contains(t, "what are in")
+	if !aboutFolder {
+		return nil
+	}
+	return &Question{Kind: "files", About: "folder", Text: strings.TrimSpace(text), Query: p}
+}
+
+// filesInFolderAnswer lists what a folder holds: the folder the question
+// names (a path), else the folder the file manager shows ("this folder"),
+// the terminal's folder, or home.
+func (r *Runner) filesInFolderAnswer(ctx context.Context, q *Question) string {
+	dir := strings.TrimSpace(q.Query)
+	if dir != "" {
+		dir = expandPath(dir)
+	} else {
+		if fm := r.fileManagerWindow(ctx); fm != nil {
+			dir = r.fmCurrentFolder(ctx, fm)
+		}
+		if dir == "" {
+			if f, ok := r.s.Memory().GetFact("fm.folder"); ok {
+				if p, ok := f.Value.(string); ok {
+					dir = p
+				}
+			}
+		}
+		if dir == "" {
+			if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
+				if p, ok := f.Value.(string); ok {
+					dir = p
+				}
+			}
+		}
+		if dir == "" {
+			dir = homeDir()
+		}
+	}
+	dir = filepath.Clean(dir)
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return fmt.Sprintf("The folder %s is not there.", dir)
+	}
+	names := dirNames(dir)
+	if len(names) == 0 {
+		return fmt.Sprintf("The folder %s is empty.", dir)
+	}
+	r.event("met", "folder", "", fmt.Sprintf("listed %s: %s", dir, strings.Join(names, ", ")))
+	return fmt.Sprintf("The folder %s holds %d entries: %s.", dir, len(names), strings.Join(names, ", "))
+}
+
 // fileAskQuestion recognises a request to read a file's contents: "show me the
 // contents of /root/greeting.txt", "what's in /root/a.txt", "read the file
 // notes.txt", "cat /root/a.txt", "what does the file say?". The path (or name)
@@ -699,9 +784,18 @@ func fileAskQuestion(text string) *Question {
 	}
 	// A command about a folder ("show me the contents of the Downloads
 	// folder") is not a file read: the folder's contents are listed, the file
-	// listing's own way.
+	// listing's own way. A path that is a folder on disk ("what is in
+	// /root/docs?") is the same.
 	if strings.Contains(t, "folder") || strings.Contains(t, "directory") {
 		return nil
+	}
+	if p := literalPath(text); p != "" {
+		if pathLooksLikeDir(p) {
+			return nil
+		}
+		if st, err := os.Stat(expandPath(p)); err == nil && st.IsDir() {
+			return nil
+		}
 	}
 	if !(reShowContents.MatchString(t) || reWhatsIn.MatchString(t) || reFileSays.MatchString(t) || reReadFile.MatchString(t)) {
 		return nil
