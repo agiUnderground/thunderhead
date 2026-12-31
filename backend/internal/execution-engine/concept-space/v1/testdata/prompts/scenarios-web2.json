@@ -1,0 +1,70 @@
+{
+  "scenarios": [
+    {
+      "id": "web2-nav-bar-white-text-about",
+      "title": "open freebsd.org (maximized browser, dark red navigation bar with white items) and click on About: the white item is read against the bar's fill, the link is found on the bar and clicked, the page reacts",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 3; cd /root/.config/chromium/Default/ 2>/dev/null && rm -rf History History-wal Sessions Sessions_Encrypted Shortcuts Shortcuts-journal \"Top Sites\" \"Top Sites\"-journal; true"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "click on About"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "FreeBSD"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "About",
+          "not_text": "no instance"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Chromium"
+        }
+      ]
+    },
+    {
+      "id": "web2-nav-bar-donate-button",
+      "title": "the white Donate button on the dark navigation bar of freebsd.org is a page button: click on the Donate button opens the donation page",
+      "setup": [],
+      "steps": [
+        "click on the Donate button"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "Donate",
+          "not_text": "no instance"
+        }
+      ]
+    },
+    {
+      "id": "web2-show-nav-bar-text",
+      "title": "show me where you see the Documentation text on the screen: the word read on the coloured navigation bar is boxed",
+      "setup": [],
+      "steps": [
+        "show me where you see the Documentation text on the screen"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "I see it here",
+          "not_text": "cannot see"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "Documentation"
+        }
+      ]
+    }
+  ]
+}

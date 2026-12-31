@@ -217,3 +217,23 @@ func TestSeedKnowsPageElements(t *testing.T) {
 		t.Error("a page button is not a button")
 	}
 }
+
+// An address bar read with one letter wrong in its TLD ("fmebsd.ofg") still
+// names the site when what was read is no TLD anyone uses; another site is
+// not matched.
+func TestSiteShownForgivesAGarbledTLD(t *testing.T) {
+	for _, c := range []struct {
+		shown, want string
+		ok          bool
+	}{
+		{"fmebsd.ofg", "freebsd.org", true},
+		{"exampie.orh", "example.org", true},
+		{"example.com", "example.org", false},
+		{"exampie.ofg", "example.com", false},
+		{"gmail.ofg", "freebsd.org", false},
+	} {
+		if got := siteShownMatches(c.shown, c.want); got != c.ok {
+			t.Errorf("siteShownMatches(%q, %q) = %v, want %v", c.shown, c.want, got, c.ok)
+		}
+	}
+}

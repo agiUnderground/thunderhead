@@ -902,7 +902,7 @@ type pageTextProber struct{}
 func (pageTextProber) ID() string   { return "pixel.page-text" }
 func (pageTextProber) Kind() string { return "pixel" }
 func (pageTextProber) Desc() string {
-	return "Reads the text of the page a browser shows and finds its links: the coloured words that open or download something."
+	return "Reads the text of the page a browser shows — on the page's paper and on its coloured bars — and finds its links and buttons: the words that open or download something."
 }
 func (pageTextProber) Needs() []string { return []string{"web.page"} }
 
@@ -919,21 +919,52 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	// own background, not the window's — a maximised browser window is mostly
 	// page, and the tab bar's colour would hide the lines).
 	bg := regionColor(px, page)
+	// The page's coloured bars (a navigation bar, a header, a footer) are
+	// backgrounds of their own: their text is read against the bar's fill
+	// below, never as part of the page's bands (to the paper the whole bar
+	// is ink, and its gaps read as letters).
+	bars := colorBars(px, page, bg)
+	inBar := func(b Rect) bool {
+		for _, bar := range bars {
+			if is := b.Intersection(bar); is.Area()*2 >= b.Area() {
+				return true
+			}
+		}
+		return false
+	}
 	bands := textBands(px, page, bg)
 	if len(bands) == 0 {
-		return nil, nil
+		bands = nil
 	}
 	vocab := s.words()
 	tp := textProber{}
 	var out []*Evidence
+	// The bars first: a navigation bar's items are what a request about the
+	// page names, and the page's own rows are many and slow to read.
+	for i, bar := range bars {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		if i >= 3 {
+			break // the top bars are what is looked at; a page can have many coloured sections
+		}
+		p.probeBar(ctx, obs, px, page, bar, bg, vocab, &out)
+	}
+	// The page's rows are read from the top down within a budget: a long
+	// text page has hundreds of labels, and a request about the page names
+	// what is near the top far more often than what is far down it.
+	deadline := time.Now().Add(pageTextBudget)
 	read := 0
 	textBlocks := 0
 	for _, band := range bands {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		if band.H() < 6 {
+		if band.H() < 6 || inBar(band) {
 			continue
+		}
+		if time.Now().After(deadline) {
+			break
 		}
 		if read >= 24 {
 			break // the page is long: the top rows are what is looked at
@@ -1016,6 +1047,10 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	return out, nil
 }
 
+// pageTextBudget is how long the page's own rows are read for on one frame;
+// the coloured bars are read before it starts.
+const pageTextBudget = 20 * time.Second
+
 // rowTextRect is the box of a page's text row: the union of its labels.
 func rowTextRect(band Rect, labels []*Evidence) Rect {
 	r := Rect{}
@@ -1093,12 +1128,23 @@ func buttonAround(px *Pixels, word Rect, bg rgb, page Rect) (Rect, rgb, bool) {
 // (clear of its border) is taken, the label's ink found against the fill, and
 // that box read as a line.
 func readButtonLabel(px *Pixels, box Rect, fill rgb, vocab map[string]bool) string {
+	tbox := buttonInkBox(px, box, fill)
+	if tbox.Empty() {
+		return ""
+	}
+	rd := readLine(px, tbox.Pad(3), vocab)
+	return strings.TrimSpace(rd.Text)
+}
+
+// buttonInkBox is the box of a button's label: the extent of the pixels
+// inside the button (clear of its border) that differ from its fill.
+func buttonInkBox(px *Pixels, box Rect, fill rgb) Rect {
 	inner := box.Pad(-5)
 	if inner.W() < 8 || inner.H() < 5 {
 		inner = box.Pad(-2)
 	}
 	if inner.W() < 4 || inner.H() < 4 {
-		return ""
+		return Rect{}
 	}
 	x0, y0, x1, y1 := inner.X1, inner.Y1, inner.X0, inner.Y0
 	n := 0
@@ -1122,11 +1168,9 @@ func readButtonLabel(px *Pixels, box Rect, fill rgb, vocab map[string]bool) stri
 		}
 	}
 	if n < 4 {
-		return ""
+		return Rect{}
 	}
-	tbox := Rect{X0: x0, Y0: y0, X1: x1 + 1, Y1: y1 + 1}.Pad(3)
-	rd := readLine(px, tbox, vocab)
-	return strings.TrimSpace(rd.Text)
+	return Rect{X0: x0, Y0: y0, X1: x1 + 1, Y1: y1 + 1}
 }
 
 // growFilledBox grows the filled box of one colour around a point inside it:
@@ -1327,7 +1371,8 @@ func (r *Runner) selectorWords() []string {
 
 // instanceTextMatch counts the selector words the instance's own text — the
 // word it reads and the line of the page it lies on — contains; a link that
-// names a file is a download link.
+// names a file is a download link. The words are compared as the letter
+// reader may have read them ("DocumentatI-on" is "documentation").
 func (r *Runner) instanceTextMatch(inst *Instance) int {
 	if inst == nil || inst.Anchor == nil {
 		return 0
@@ -1336,14 +1381,14 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 	if len(sel) == 0 {
 		return 0
 	}
-	hay := strings.ToLower(inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
+	hay := readerNorm(inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
 	if hay == "" {
 		return 0
 	}
 	n := 0
 	for _, w := range sel {
-		w = strings.ToLower(w)
-		if len(w) >= 3 && strings.Contains(hay, w) {
+		w = readerNorm(w)
+		if len(w) >= 3 && wordReadAs(w, hay) {
 			n++
 		}
 	}
@@ -1351,6 +1396,45 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 		n++
 	}
 	return n
+}
+
+// readerNorm reads a word the way the letter reader may have written it:
+// lower case, its marks turned to spaces ("DocumentatI-on" is two words to
+// compare), and its classic misreads folded (l / I / 1 read as i, rn as m),
+// so a request's word and a page's reading can be compared.
+func readerNorm(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if isASCIILetter(r) || isASCIIDigit(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune(' ')
+		}
+	}
+	s = strings.ReplaceAll(b.String(), "rn", "m")
+	return strings.Join(strings.Fields(strings.NewReplacer("l", "i", "1", "i").Replace(s)), " ")
+}
+
+// wordReadAs reports whether a request's word (normalized) is among a page
+// reading's words: the same word, or one the letter reader got a letter or
+// two wrong ("abbut" for "about", "kemel" for "kernel"), or a prefix of a
+// longer one.
+func wordReadAs(w, hay string) bool {
+	if w == "" || hay == "" {
+		return false
+	}
+	if strings.Contains(hay, w) {
+		return true
+	}
+	for _, h := range strings.Fields(hay) {
+		if len(w) >= 5 && abs64(len(h)-len(w)) <= 2 && editDistance(h, w) <= min(2, len(w)/4) {
+			return true
+		}
+		if len(w) >= 4 && h != "" && (strings.HasPrefix(h, w) || strings.HasPrefix(w, h)) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- A downloaded file -----------------------------------------------------------
@@ -1464,11 +1548,32 @@ func siteShownMatches(shown, want string) bool {
 	if len(a) >= 6 && len(b) >= 6 {
 		maxD = 2
 	}
-	if abs64(len(a)-len(b)) > maxD {
-		return false
+	if abs64(len(a)-len(b)) <= maxD && editDistance(a, b) <= maxD {
+		return true
 	}
-	return editDistance(a, b) <= maxD
+	// The last label of an address is its shortest and least legible part
+	// ("org" read "ofg" in a small address bar): one wrong letter there is
+	// forgiven when what the reader made of it is no TLD anyone uses and the
+	// rest of the host is the wanted one.
+	ai, bi := strings.LastIndexByte(a, '.'), strings.LastIndexByte(b, '.')
+	if ai > 0 && bi > 0 && knownTLD(b[bi+1:]) && !knownTLD(a[ai+1:]) &&
+		abs64(ai-bi) <= maxD && editDistance(a[:ai], b[:bi]) <= maxD && editDistance(a[ai+1:], b[bi+1:]) == 1 {
+		return true
+	}
+	return false
 }
+
+// knownTLDs are the top-level domains a person names a site by; a host whose
+// last label is none of them was misread by the letter reader.
+var knownTLDs = map[string]bool{}
+
+func init() {
+	for _, t := range strings.Fields("com org net edu gov int mil io dev app co info biz me tv cc ws ai cloud xyz pro eu uk de fr jp au ca nl es it se no fi ch at be dk pl cz hu ru br in cn kr tw hk sg nz mx ar cl za us") {
+		knownTLDs[t] = true
+	}
+}
+
+func knownTLD(label string) bool { return knownTLDs[label] }
 
 // editDistance is the Levenshtein distance between two short strings.
 func editDistance(a, b string) int {

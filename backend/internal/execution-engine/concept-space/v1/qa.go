@@ -1249,6 +1249,26 @@ func (r *Runner) findTextOnScreen(ctx context.Context, obs *Observation, query s
 			page = unionRect(page, e.Rect)
 		}
 	}
+	// The page's own elements were read where they are (a navigation item on
+	// a coloured bar, a button): a word among them is shown without reading
+	// the screen again — the page pass reads rows the labels here cannot see.
+	if !page.Empty() {
+		if err := r.s.ensureEvidence(ctx, obs, "web.page.link", 0); err != nil && ctx.Err() != nil {
+			return Rect{}, ""
+		}
+		for _, cid := range []string{"web.page.link", "web.page.button", "web.page.text-block"} {
+			for _, e := range obs.Evidence(cid) {
+				if e.Rect.Empty() || !page.ContainsRect(e.Rect.Pad(-1)) {
+					continue
+				}
+				for _, w := range splitWords(e.DetailString("text") + " " + e.DetailString("word")) {
+					if textWordMatches(w, q) {
+						return e.Rect.Pad(4).Clamp(obs.W, obs.H), fmt.Sprintf("%q", e.DetailString("text"))
+					}
+				}
+			}
+		}
+	}
 	labels := append([]*Evidence(nil), obs.Evidence("desktop.label")...)
 	inPage := func(l *Evidence) bool {
 		if page.Empty() {
