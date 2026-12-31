@@ -312,6 +312,16 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				clause = eff
 				cFrame = ParseSemantics(s.graph, clause)
 			}
+			// "search for linux kernel, open the official website": a bare
+			// "the official website" after a search is the website of the
+			// search's subject.
+			if subj := resolutionSubject(s.graph, last); subj != "" && bareOfficialSite(clause) {
+				if eff := withOfficialSiteOf(clause, subj); eff != clause {
+					logf("clause %q read as %q (official website of the step before)", clause, eff)
+					clause = eff
+					cFrame = ParseSemantics(s.graph, clause)
+				}
+			}
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
@@ -2343,6 +2353,12 @@ func (r *Runner) resolve(ctx context.Context) *Resolution {
 			if obs == nil {
 				return false
 			}
+			// A program is on screen when its window is: its name read in the
+			// text of a web page ("click on VLC media player" over a search
+			// results page) is page content, not the program.
+			if r.s.graph.IsA(id, "program") && !programWindowOnScreen(r.s.graph, obs, id) {
+				return false
+			}
 			return len(obs.Evidence(id)) > 0
 		},
 		History: func(id string) float64 {
@@ -2952,8 +2968,20 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 				}
 			}
 		}
+		// "open the first result" / "click the second result": the page's
+		// links in reading order, the heading-sized ones (result titles) when
+		// the page has them.
+		nth := 0
+		if r.ep != nil && r.ep.Target != nil {
+			nth = intParam(r.ep.Target.Params, "nth")
+		}
+		var nthCands []*Instance
 		for _, inst := range instances {
 			if !inst.Identified || r.wasFailed(inst.Rect) || instanceMinimized(inst) {
+				continue
+			}
+			if nth != 0 && r.s.graph.IsA(inst.ConceptID, "web.page.link") {
+				nthCands = append(nthCands, inst)
 				continue
 			}
 			// An icon on the desktop is never inside a panel: what the
@@ -2980,6 +3008,9 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 				best = inst
 			}
 		}
+		if nth != 0 && len(nthCands) > 0 {
+			best = pickNthInstance(nthCands, nth)
+		}
 		if best != nil {
 			r.ep.Instances = []*Instance{best}
 			r.recogRef = obs
@@ -2994,6 +3025,70 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		}
 	}
 	return nil
+}
+
+// pickNthInstance picks the nth (1-based; -1 the last) link row of a page in
+// reading order: top to bottom, left to right within a row. The words of one
+// row (a link's title is read word by word) are one row; the heading-sized
+// rows (a search engine's result titles) are the pool when the page has any
+// — the navigation links above the results are not results.
+func pickNthInstance(cands []*Instance, nth int) *Instance {
+	if len(cands) == 0 {
+		return nil
+	}
+	var headings []*Instance
+	for _, c := range cands {
+		if c.Anchor != nil && c.Anchor.DetailBool("heading") {
+			headings = append(headings, c)
+		}
+	}
+	pool := headings
+	if len(pool) == 0 {
+		pool = cands
+	}
+	// One row per line of text: the leftmost word of each.
+	type row struct {
+		inst *Instance
+		key  string
+		y    int
+	}
+	var rows []row
+	band := func(y int) int { return y / 12 }
+	for _, c := range pool {
+		key := ""
+		if c.Anchor != nil {
+			key = c.Anchor.DetailString("line")
+		}
+		if key == "" {
+			key = fmt.Sprintf("y%d", band(c.Rect.Y0))
+		}
+		placed := false
+		for i := range rows {
+			if rows[i].key == key {
+				if c.Rect.X0 < rows[i].inst.Rect.X0 {
+					rows[i].inst = c
+				}
+				placed = true
+				break
+			}
+		}
+		if !placed {
+			rows = append(rows, row{inst: c, key: key, y: band(c.Rect.Y0)})
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].y != rows[j].y {
+			return rows[i].y < rows[j].y
+		}
+		return rows[i].inst.Rect.X0 < rows[j].inst.Rect.X0
+	})
+	if nth < 0 {
+		return rows[len(rows)-1].inst
+	}
+	if nth > len(rows) {
+		return nil
+	}
+	return rows[nth-1].inst
 }
 
 // webSearch looks a question or a name up on the web: the browser is opened

@@ -45,6 +45,14 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	if subject == "" {
 		return request, false
 	}
+	// A compound that names its own subject ("search what is gimp, open its
+	// official website") is self-contained: its "its" is what the same
+	// message just named, not what the previous request was about.
+	if clauses := Clauses(request); len(clauses) > 1 {
+		if first := ResolveLocal(g, clauses[0]); first != nil && first.ConceptID != "display" && first.ConceptID != "desktop" {
+			return request, false
+		}
+	}
 	lower := strings.ToLower(request)
 	// A complete request names its action and needs no subject: a key
 	// ("press escape", "ctrl+c"), a pause, a scroll direction.

@@ -445,8 +445,11 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 			continue
 		}
 		// The address bar's text is in the toolbar row, right under the tab
-		// strip — not a heading further down the page.
-		if r.Y0 < tabBottom-6 || r.Y0 > tabBottom+55 || r.W() < 20 {
+		// strip — not a heading further down the page. A label a few pixels
+		// tall is not a line of text (the icon prober takes pieces of the
+		// small address text for names under icons, and reading a sliver
+		// yields a host-like garble "r.ql").
+		if r.Y0 < tabBottom-6 || r.Y0 > tabBottom+55 || r.W() < 20 || r.H() < 8 {
 			continue
 		}
 		if txt := readAddressBarText(obs, px, r, vocab); txt != "" {
@@ -467,6 +470,21 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 			if urlLabel == nil || len([]rune(c.text)) > len([]rune(address)) {
 				rr := c.rect
 				urlLabel, address = &rr, c.text
+			}
+		}
+	}
+	// No label in the toolbar gave an address (a focused address bar is a
+	// filled pill of its own colour, and the text probers read the pill as
+	// one band): the field is read directly from its own interior.
+	if site == "" {
+		if field := browserAddressField(px, wr, tabBottom); field.Area() > 0 {
+			if txt := readAddressBarText(obs, px, field, vocab); txt != "" {
+				rr := field
+				if host := hostInReading(txt); host != "" {
+					urlLabel, site, address = &rr, host, txt
+				} else if urlLabel == nil || len([]rune(txt)) > len([]rune(address)) {
+					urlLabel, address = &rr, txt
+				}
 			}
 		}
 	}
@@ -584,7 +602,15 @@ func browserAddressField(px *Pixels, wr Rect, top int) Rect {
 		placed := false
 		for i := range groups {
 			g := &groups[i]
-			if abs64(r.x0-g.x0) <= tol && abs64(r.x1-g.x1) <= tol {
+			// The top and bottom edges of one field span the same columns;
+			// when a bubble or a popup covers an end of one edge, the rows
+			// still start at the same place and overlap most of the shorter
+			// one.
+			sameStart := abs64(r.x0-g.x0) <= tol
+			sameEnd := abs64(r.x1-g.x1) <= tol
+			overlap := min(g.x1, r.x1) - max(g.x0, r.x0)
+			wider := max(g.x1-g.x0, r.x1-r.x0)
+			if sameStart && (sameEnd || overlap > 0 && wider > 0 && overlap*10 >= wider*7) {
 				g.x0, g.x1 = min(g.x0, r.x0), max(g.x1, r.x1)
 				g.y0, g.y1 = min(g.y0, r.y), max(g.y1, r.y)
 				placed = true
@@ -616,26 +642,49 @@ func browserAddressField(px *Pixels, wr Rect, top int) Rect {
 // "" when the text names no address.
 func hostInReading(text string) string {
 	for _, tok := range strings.Fields(strings.ToLower(text)) {
-		tok = strings.Trim(tok, "()[]{}<>\"'.,;:!?|/\\")
-		if i := strings.Index(tok, "://"); i >= 0 {
-			tok = tok[i+3:]
-		}
-		if i := strings.IndexAny(tok, "/?#"); i >= 0 {
-			tok = tok[:i]
-		}
-		// A misread glyph next to the address ("v,ikipedia.org") leaves
-		// punctuation inside the token: the host's own characters are kept.
-		tok = strings.Map(func(r rune) rune {
-			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
-				return r
-			}
-			return -1
-		}, tok)
-		if host, ok := hostLike(tok); ok {
+		if host, ok := hostInToken(tok); ok {
 			return host
 		}
 	}
 	return ""
+}
+
+// hostInToken finds the domain in one word read off the address bar: the
+// word itself (cut at the path, its punctuation dropped when a glyph was
+// misread next to the address: "v,ikipedia.org"), or the part before the
+// first character that cannot be in a host name (a misread "/" of the path:
+// "duckduckgo.com@q=what+is+vlc").
+func hostInToken(tok string) (string, bool) {
+	tok = strings.Trim(tok, "()[]{}<>\"'.,;:!?|/\\")
+	if i := strings.Index(tok, "://"); i >= 0 {
+		tok = tok[i+3:]
+	}
+	if i := strings.IndexAny(tok, "/?#"); i >= 0 {
+		tok = tok[:i]
+	}
+	hostChars := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	if host, ok := hostLike(hostChars(tok)); ok {
+		return host, true
+	}
+	for i, r := range tok {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' || r == ':' {
+			continue
+		}
+		if i >= 3 {
+			if host, ok := hostLike(hostChars(tok[:i])); ok {
+				return host, true
+			}
+		}
+		break
+	}
+	return "", false
 }
 
 // hostLike reports whether a token is a domain name ("kernel.org", "www.example.co.uk").
@@ -669,6 +718,55 @@ func hostLike(tok string) (string, bool) {
 	return tok, true
 }
 
+// fieldFill is the colour an address field is filled with: the commonest
+// tone of the field's own interior (the pills a focused omnibox is drawn
+// as). ok is false when the interior is not one tone (a white field on a
+// white toolbar: the toolbar's paper already is the background).
+func fieldFill(px *Pixels, r Rect) (rgb, bool) {
+	inner := Rect{X0: r.X0 + r.W()/8, Y0: r.Y0 + max(2, r.H()/6), X1: r.X1 - r.W()/8, Y1: r.Y1 - max(2, r.H()/6)}
+	inner = inner.Clamp(px.obs.W, px.obs.H)
+	if inner.W() < 4 || inner.H() < 4 {
+		return rgb{}, false
+	}
+	counts := map[uint32]int{}
+	total := 0
+	for j := 0; j < 6; j++ {
+		y := inner.Y0 + (2*j+1)*inner.H()/12
+		for i := 0; i < 24; i++ {
+			x := inner.X0 + (2*i+1)*inner.W()/48
+			c := px.At(x, y)
+			counts[(uint32(c.R>>3)<<10)|(uint32(c.G>>3)<<5)|uint32(c.B>>3)]++
+			total++
+		}
+	}
+	bestKey, bestN := uint32(0), 0
+	for k, n := range counts {
+		if n > bestN {
+			bestKey, bestN = k, n
+		}
+	}
+	if bestN*100 < total*60 {
+		return rgb{}, false
+	}
+	// The mean of the samples of that tone.
+	var sr, sg, sb, n int
+	for j := 0; j < 6; j++ {
+		y := inner.Y0 + (2*j+1)*inner.H()/12
+		for i := 0; i < 24; i++ {
+			x := inner.X0 + (2*i+1)*inner.W()/48
+			c := px.At(x, y)
+			k := (uint32(c.R>>3) << 10) | (uint32(c.G>>3) << 5) | uint32(c.B>>3)
+			if k == bestKey {
+				sr, sg, sb, n = sr+int(c.R), sg+int(c.G), sb+int(c.B), n+1
+			}
+		}
+	}
+	if n == 0 {
+		return rgb{}, false
+	}
+	return rgb{uint8(sr / n), uint8(sg / n), uint8(sb / n)}, true
+}
+
 // readAddressBarText reads the text of a candidate address-bar label. The
 // label a text prober gives for an address field spans the whole field (the
 // field's own tone is a band), most of it empty: the widest ink run of the
@@ -700,12 +798,26 @@ func readAddressBarText(obs *Observation, px *Pixels, r Rect, vocab map[string]b
 		}
 		return ""
 	}
+	ink := inkRun(px, r, bg)
+	// The label is an address field itself (a focused bar is a filled pill
+	// of its own colour, marked off from the toolbar all around it): the
+	// field's own colour is the paper the address is written on, not the
+	// toolbar's.
+	if ink.W() >= r.W()*9/10 && ink.H() >= r.H()-4 {
+		if fb, ok := fieldFill(px, r); ok {
+			bg = fb
+			ink = inkRun(px, r, bg)
+		}
+	}
 	// The address field carries its own glyphs beside the address (the tune
 	// icon, a lock or "Not secure"): a tight run keeps the address alone. The
 	// address is what has a host in it; a placeholder ("Search with
 	// DuckDuckGo...") is one run of words, read whole by the wider run.
-	if ink := inkRunTight(px, r, bg); hostInReading(readInk(ink)) != "" {
-		return readInk(ink)
+	if inkT := inkRunTight(px, r, bg); hostInReading(readInk(inkT)) != "" {
+		return readInk(inkT)
+	}
+	if t := readInk(ink); t != "" {
+		return t
 	}
 	if t := readInk(inkRun(px, r, bg)); t != "" {
 		return t
@@ -933,18 +1045,55 @@ func (pageTextProber) Desc() string {
 }
 func (pageTextProber) Needs() []string { return []string{"web.page"} }
 
-// pageRowBudget is how many rows of a page one probe reads: the letter reader
-// is costly and the top rows of the page are what is looked at.
+// pageRowBudget is how many plain text rows of a page one probe reads: the
+// letter reader is costly and the top rows of the page are what is looked at.
 const pageRowBudget = 20
 
-// pageTextCharBudget bounds how much text one observation reads from a
-// page: the letter reader costs tens of milliseconds per character, and a
+// pageTextCharBudget bounds how much plain page text one observation reads:
+// the letter reader costs tens of milliseconds per character, and a
 // text-heavy page (a search engine's results: 24 rows of ~60 characters)
 // took over a minute per look — every later look at a browser showing that
 // page paid it again. The top rows are what is looked at; the reading stops
 // once this many characters are read (a row that crosses the line is read
 // whole, so a row's text is never cut).
 const pageTextCharBudget = 450
+
+// pageLinkRowBudget is how many rows of link-coloured ink one probe reads
+// beyond the plain text budget: the rows a person acts on are the links, and
+// on a search engine's results page they start well below the search box,
+// the tabs and the banners — plain rows of text that would otherwise use up
+// the whole budget before the first result is reached.
+const pageLinkRowBudget = 28
+
+// rowHasLinkInk reports whether a page row is written in the link colour
+// (blue or violet), read from its pixels alone — no letter reading: a row
+// without a link on it is only read while the top text budget lasts. The
+// same colour rule as linkColoured, over the row's ink as a whole (a word of
+// blue among dark text is a link inside a paragraph, not a link row).
+func rowHasLinkInk(px *Pixels, r Rect, bg rgb) bool {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	if r.Area() <= 0 || r.Area() > 900*48 {
+		return false
+	}
+	rs, gs, bs, n := 0, 0, 0, 0
+	for y := r.Y0; y < r.Y1; y++ {
+		for x := r.X0; x < r.X1; x++ {
+			c := px.At(x, y)
+			if dist(c, bg) <= 60 {
+				continue
+			}
+			rs, gs, bs, n = rs+int(c.R), gs+int(c.G), bs+int(c.B), n+1
+		}
+	}
+	if n < 12 {
+		return false
+	}
+	rAvg, gAvg, bAvg := rs/n, gs/n, bs/n
+	if bAvg < gAvg+10 {
+		return false
+	}
+	return bAvg >= rAvg+14 || (rAvg >= gAvg+12 && bAvg >= rAvg-12)
+}
 
 func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	s := scope.Space
@@ -995,6 +1144,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	deadline := time.Now().Add(pageTextBudget)
 	read := 0
 	readChars := 0
+	linkRows := 0
 	textBlocks := 0
 	for _, band := range bands {
 		if ctx.Err() != nil {
@@ -1003,8 +1153,8 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		if band.H() < 6 || inBar(band) {
 			continue
 		}
-		if read >= pageRowBudget || readChars >= pageTextCharBudget || time.Now().After(deadline) {
-			break // the page is long: the top rows are what is looked at
+		if (read >= pageRowBudget && linkRows >= pageLinkRowBudget) || readChars >= pageTextCharBudget || time.Now().After(deadline) {
+			break // the page is long: the top rows and the links are what is looked at
 		}
 		rows := pageBandRows(px, band, bg, vocab)
 		var rowTexts []string
@@ -1018,10 +1168,6 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			if ctx.Err() != nil {
 				return out, ctx.Err()
 			}
-			if read >= pageRowBudget || readChars >= pageTextCharBudget {
-				break // the page is long: the top rows are what is looked at
-			}
-			read++
 			if row.Box {
 				// A filled box of the page (a button): its label is written on
 				// the box's own fill colour, not on the page's paper, so it is
@@ -1029,6 +1175,10 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 				if row.Label == "" {
 					continue
 				}
+				if read >= pageRowBudget || readChars >= pageTextCharBudget {
+					continue
+				}
+				read++
 				readChars += len([]rune(row.Label))
 				cc := nearestColorFamily(row.BG)
 				out = append(out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: row.Rect, At: time.Now(),
@@ -1039,8 +1189,26 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 				blockRect = unionRect(blockRect, row.Rect)
 				continue
 			}
+			// A row without link-coloured ink is read while the top text
+			// budget lasts; a row that carries link-coloured ink is read
+			// wherever it lies on the page (a search engine's results start
+			// below its search box, tabs and banners).
+			hasLink := rowHasLinkInk(px, row.Rect, bg)
+			if hasLink {
+				if linkRows >= pageLinkRowBudget {
+					continue
+				}
+				linkRows++
+			} else {
+				if read >= pageRowBudget || readChars >= pageTextCharBudget {
+					continue
+				}
+				read++
+			}
 			rd := readLine(px, row.Rect, vocab)
-			readChars += len([]rune(rd.Text))
+			if !hasLink {
+				readChars += len([]rune(rd.Text))
+			}
 			txt := strings.TrimSpace(rd.Text)
 			if txt == "" {
 				continue
@@ -1101,9 +1269,15 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			if isfile {
 				conf = 0.87
 			}
+			// A heading-sized link is a result title (a search engine's
+			// results, a page's headings): the tall ink tells it from the
+			// navigation and the small links beside a paragraph (a 12-13 px
+			// UI font with its descenders is 13 px of ink at most; a result
+			// title's ink is 15 px or more).
+			heading := wb.rect.H() >= 14
 			out = append(out, &Evidence{ConceptID: "web.page.link", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
 				Details: map[string]any{"text": wb.text, "word": word, "line": rowText, "row": rowText,
-					"file": isfile, "contentRect": rectDetails(wb.rect),
+					"file": isfile, "heading": heading, "contentRect": rectDetails(wb.rect),
 					"note": "a link on the page (a word coloured like a link)"}})
 		}
 	}

@@ -71,22 +71,30 @@ func officialWebsiteRequest(g *Graph, text string) *Resolution {
 		if len(tokens) == 0 {
 			continue
 		}
+		officialOf, name := "", ""
 		progs := programsInText(g, tokens, vocab)
-		if len(progs) != 1 || progs[0].at != 0 || progs[0].end != len(tokens) || notAProgramWord(tokens, progs[0]) {
+		if len(progs) == 1 && progs[0].at == 0 && progs[0].end == len(tokens) && !notAProgramWord(tokens, progs[0]) {
+			// The whole name is a program the space knows ("vlc's",
+			// "the gimp").
+			c, _ := g.Get(progs[0].id)
+			if c == nil {
+				continue
+			}
+			officialOf, name = progs[0].id, c.Name
+			if name == "" {
+				name = n
+			}
+		} else if strings.Contains(strings.ToLower(rest), "official") && len(tokens) >= 1 && len(tokens) <= 6 {
+			// "the official website of the linux kernel": a topic that is
+			// not a program — the name is looked up on Wikipedia as written.
+			officialOf, name = "web.site", strings.TrimSpace(n)
+		} else {
 			continue // the whole name must be the program's
-		}
-		c, _ := g.Get(progs[0].id)
-		if c == nil {
-			continue
-		}
-		name := c.Name
-		if name == "" {
-			name = n
 		}
 		return withSemantics(g, text, &Resolution{
 			ConceptID: "web.site", ConceptName: "the official website of " + name, ActionID: "act.open", ActionName: "open",
 			ActOn: "web.site", Confidence: 0.9, Tokens: Tokenize(text),
-			Params: map[string]any{"officialOf": progs[0].id, "name": name},
+			Params: map[string]any{"officialOf": officialOf, "name": name},
 			Reason: fmt.Sprintf("the official website of %s (the site Wikipedia names for it)", name),
 		})
 	}
@@ -158,6 +166,42 @@ func possessiveRequest(request, subject string) (string, bool) {
 		return request, false
 	}
 	return strings.TrimSpace(request[:loc[0]] + subject + "'s " + request[loc[2]:]), true
+}
+
+// bareOfficialSite reports whether a request asks for an official website
+// without naming whose ("open the official website"): after a web search the
+// search's subject is whose website is meant.
+func bareOfficialSite(request string) bool {
+	m := reSiteGoVerb.FindStringSubmatch(strings.TrimSpace(request))
+	if m == nil {
+		return false
+	}
+	rest := strings.ToLower(strings.TrimSpace(request[len(m[0]):]))
+	rest = strings.TrimSpace(strings.TrimPrefix(rest, "the "))
+	rest = strings.TrimSuffix(rest, ".")
+	switch rest {
+	case "official website", "official web site", "official site", "official homepage", "official home page":
+		return true
+	}
+	return false
+}
+
+// withOfficialSiteOf puts the subject into a bare official-website request:
+// "open the official website" → "open linux kernel's official website".
+func withOfficialSiteOf(request, subject string) string {
+	if subject == "" || !bareOfficialSite(request) {
+		return request
+	}
+	m := reSiteGoVerb.FindStringSubmatch(strings.TrimSpace(request))
+	if m == nil {
+		return request
+	}
+	rest := strings.TrimSpace(request[len(m[0]):])
+	i := strings.Index(strings.ToLower(rest), "the ")
+	if i < 0 {
+		return request
+	}
+	return strings.TrimSpace(request[:len(m[0])] + rest[:i] + subject + "'s " + rest[i+len("the "):])
 }
 
 // ---- Opening the official website -------------------------------------------
