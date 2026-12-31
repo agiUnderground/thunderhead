@@ -1030,6 +1030,148 @@ func addressField(px *Pixels, label, wr Rect) Rect {
 	return field
 }
 
+// pageContentRect returns the page area a browser window shows under its
+// chrome. The browser chrome prober measures the page's true top; before it
+// has run, the chrome is taken as the window's top strip (a tab strip and a
+// toolbar, about 90 px on Chromium at 1920).
+func pageContentRect(obs *Observation, w x11Window) Rect {
+	wr := w.rect().Clamp(obs.W, obs.H)
+	if wr.Area() == 0 {
+		return Rect{}
+	}
+	best := Rect{}
+	for _, e := range obs.Evidence("web.page") {
+		if e.Rect.Empty() || e.Rect.Intersection(wr).Area()*10 < e.Rect.Area()*6 {
+			continue
+		}
+		if best.Empty() || e.Rect.Y0 > best.Y0 {
+			best = e.Rect
+		}
+	}
+	if !best.Empty() {
+		return best
+	}
+	top := wr.Y0 + min(90, wr.H()/3)
+	if top >= wr.Y1-40 {
+		return Rect{}
+	}
+	return Rect{X0: wr.X0, Y0: top, X1: wr.X1, Y1: wr.Y1}
+}
+
+// pageAreas returns the browser page areas on screen: the page the browser
+// chrome prober measured, and the body under the chrome of every browser
+// window the window manager lists.
+func pageAreas(obs *Observation, g *Graph) []Rect {
+	if obs == nil {
+		return nil
+	}
+	var out []Rect
+	for _, e := range obs.Evidence("web.page") {
+		if !e.Rect.Empty() {
+			out = append(out, e.Rect)
+		}
+	}
+	// The browser windows' bodies are found once per observation: naming a
+	// window's program walks the graph, and this is asked on every label.
+	obs.pageAreasMu.Lock()
+	bodies := obs.pageAreasCache
+	done := obs.pageAreasDone
+	obs.pageAreasMu.Unlock()
+	if !done {
+		bodies = nil
+		if g != nil {
+			for _, w := range x11WindowsOf(obs) {
+				if !w.app() || w.Minimized {
+					continue
+				}
+				name := programNamedBy(g, w)
+				if name == "" || !g.IsA(name, "desktop.web-browser") {
+					continue
+				}
+				if page := pageContentRect(obs, w); !page.Empty() {
+					bodies = append(bodies, page)
+				}
+			}
+		}
+		obs.pageAreasMu.Lock()
+		obs.pageAreasCache = bodies
+		obs.pageAreasDone = true
+		obs.pageAreasMu.Unlock()
+	}
+	return append(out, bodies...)
+}
+
+// rectInAreas reports whether at least six tenths of the box lies in one of
+// the areas.
+func rectInAreas(r Rect, areas []Rect) bool {
+	if r.Empty() {
+		return false
+	}
+	for _, a := range areas {
+		if !a.Empty() && a.Intersection(r).Area()*10 >= r.Area()*6 {
+			return true
+		}
+	}
+	return false
+}
+
+// pageContentCovering returns the browser page area a box lies on (at least
+// six tenths of the box), or the zero Rect when it is not on a browser page.
+// A page's own text and pictures are the page text prober's read; the letter
+// reader and the window probers must leave them to it.
+func pageContentCovering(obs *Observation, g *Graph, r Rect) Rect {
+	if obs == nil || r.Empty() {
+		return Rect{}
+	}
+	for _, a := range pageAreas(obs, g) {
+		if a.Intersection(r).Area()*10 >= r.Area()*6 {
+			return a
+		}
+	}
+	return Rect{}
+}
+
+// pageBodyBox reports whether a pixel-proposed box lies in the body of a
+// browser page on screen: the picture or the paragraph of a site is not a
+// window, however much it looks like a covered patch. A box that is a window
+// the window manager lists stays a window (a dialog shown over the page).
+func pageBodyBox(obs *Observation, g *Graph, r Rect) bool {
+	if obs == nil || r.Empty() {
+		return false
+	}
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized {
+			continue
+		}
+		wr := w.rect()
+		if wr.Empty() {
+			continue
+		}
+		if abs64(wr.X0-r.X0) <= 8 && abs64(wr.Y0-r.Y0) <= 8 && abs64(wr.X1-r.X1) <= 8 && abs64(wr.Y1-r.Y1) <= 8 {
+			return false // the box is a window the manager lists
+		}
+	}
+	return rectInAreas(r, pageAreas(obs, g))
+}
+
+// listedWindow reports whether a box is one of the application windows the
+// window manager lists (within a few pixels of its bounds).
+func listedWindow(obs *Observation, r Rect) bool {
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized {
+			continue
+		}
+		wr := w.rect()
+		if wr.Empty() {
+			continue
+		}
+		if abs64(wr.X0-r.X0) <= 8 && abs64(wr.Y0-r.Y0) <= 8 && abs64(wr.X1-r.X1) <= 8 && abs64(wr.Y1-r.Y1) <= 8 {
+			return true
+		}
+	}
+	return false
+}
+
 // pageTextProber reads the text lines of the page a browser shows and finds
 // the links on them: words whose ink is coloured like a link (a saturated
 // blue), or that name a file to download. The page's rows are read together so

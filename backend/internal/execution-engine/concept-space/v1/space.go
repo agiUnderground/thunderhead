@@ -667,9 +667,13 @@ func (s *Space) ensureEvidence(ctx context.Context, obs *Observation, conceptID 
 						}
 						return cands[i].Conf > cands[j].Conf
 					})
+					// A label of the web page a browser shows is read by the
+					// page text prober (see pageContentCovering): the letter
+					// reader leaves the page's paragraphs to it.
+					areas := pageAreas(obs, s.graph)
 					var kept []*Evidence
 					for _, e := range cands {
-						if e.Conf >= 0.15 {
+						if e.Conf >= 0.15 && !rectInAreas(e.Rect, areas) {
 							kept = append(kept, e)
 						}
 					}
@@ -758,7 +762,14 @@ func (s *Space) ensureProber(ctx context.Context, obs *Observation, proberID, co
 	if err := s.ensureEvidence(ctx, obs, of, 0); err != nil {
 		return err
 	}
+	var areas []Rect
+	if proberID == "pixel.letters" {
+		areas = pageAreas(obs, s.graph)
+	}
 	for _, anchor := range obs.Evidence(of) {
+		if rectInAreas(anchor.Rect, areas) {
+			continue // the page text prober reads a browser page's text
+		}
 		key := p.ID() + "|" + anchor.ID
 		if obs.Ran(key) {
 			continue

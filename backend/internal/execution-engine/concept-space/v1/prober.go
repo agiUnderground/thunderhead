@@ -205,6 +205,12 @@ type Observation struct {
 	readTotal     int
 	thumb         []byte
 
+	// Body areas of the browser windows on screen (cached: the page probes
+	// ask for them on every label of the frame).
+	pageAreasMu    sync.Mutex
+	pageAreasCache []Rect
+	pageAreasDone  bool
+
 	// Layer/occlusion model (built lazily from X11 metadata + evidence).
 	layersMu        sync.Mutex
 	layers          *LayerModel
