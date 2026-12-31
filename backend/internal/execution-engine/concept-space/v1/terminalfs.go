@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -185,6 +186,11 @@ func (r *Runner) filesystemStepRun(ctx context.Context, res *Resolution) (bool, 
 	if did, err := r.terminalCommandStep(ctx, res); did {
 		return true, err
 	}
+	// The file manager's deeper jobs: hidden files (Ctrl+H), a terminal in the
+	// folder shown (Open Terminal Here), permissions (chmod +x), the trash.
+	if did, err := r.fmDepthStep(ctx, res); did {
+		return true, err
+	}
 	// Sorting the file list ("sort the files by name"): the file manager's
 	// View -> Arrange Items menu.
 	if res.ActionID == "act.sort" {
@@ -236,12 +242,12 @@ func (r *Runner) filesystemStepRun(ctx context.Context, res *Resolution) (bool, 
 			return false, nil // renamed at the terminal: the shell's way
 		}
 		return true, r.fileManagerRename(ctx, r.fsPath(res), oldName, newName)
-	case "act.delete":
+	case "act.delete", "act.move-to-trash":
 		name := r.deleteName(res)
 		if name == "" {
 			return false, nil
 		}
-		if term {
+		if term && res.ActionID == "act.delete" {
 			return false, nil // deleted at the terminal: the shell's way
 		}
 		return true, r.fileManagerDelete(ctx, r.fsPath(res), name)
@@ -404,17 +410,30 @@ func (r *Runner) renameNames(res *Resolution) (oldName, newName string) {
 }
 
 // deleteName reads the entry a delete request names ("delete the file
-// junk.txt", "remove /root/junk.txt").
+// junk.txt", "remove /root/junk.txt", "delete notes.md to trash", "delete it
+// to trash").
 func (r *Runner) deleteName(res *Resolution) string {
+	name := ""
 	if res != nil && res.Params != nil {
 		if n, _ := res.Params["name"].(string); n != "" {
-			return cleanEntryName(n)
+			name = cleanEntryName(n)
 		}
 	}
-	if m := reDeleteName.FindStringSubmatch(strings.TrimSpace(r.deps.Request)); m != nil {
-		return cleanEntryName(m[1])
+	if name == "" {
+		if m := reDeleteName.FindStringSubmatch(strings.TrimSpace(r.deps.Request)); m != nil {
+			name = cleanEntryName(m[1])
+		} else if m := reMoveToTrashReq.FindStringSubmatch(strings.TrimSpace(r.deps.Request)); m != nil {
+			name = cleanEntryName(m[1])
+		}
 	}
-	return ""
+	// "delete notes.md to trash", "move budget.csv into the trash": the trash
+	// is where the entry goes, not part of its name.
+	name = strings.TrimSpace(reTrashTailReq.ReplaceAllString(name, ""))
+	// "delete it to trash": "it" is the entry the session named or made last.
+	if isPronounName(name) {
+		name = r.lastNamedEntry()
+	}
+	return name
 }
 
 // terminalFS reports whether the file system work is done in a terminal: the
@@ -2016,6 +2035,14 @@ func (r *Runner) fileManagerGoTo(ctx context.Context, path string) error {
 }
 
 func (r *Runner) rememberFolder(path string) {
+	if path == "" {
+		return
+	}
+	if f, ok := r.s.Memory().GetFact("fm.folder"); ok {
+		if prev, ok := f.Value.(string); ok && prev != "" && filepath.Clean(prev) != filepath.Clean(path) {
+			r.s.Memory().SetFact("fm.prev-folder", "folder", prev, 0.9, "action", 30*time.Minute)
+		}
+	}
 	r.s.Memory().SetFact("fm.folder", "folder", path, 0.95, "action", 30*time.Minute)
 	r.s.Memory().SetFact("last.folder", "folder", path, 0.95, "action", 30*time.Minute)
 }
@@ -2310,6 +2337,21 @@ func (r *Runner) fileManagerRename(ctx context.Context, path, oldName, newName s
 		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is already called %s in %s", oldBase, newBase, dir))
 	}
 	st, err := os.Lstat(oldPath)
+	if err != nil && path == "" && !absOld && !absNew {
+		// The window may show another folder: the entry is looked for in the
+		// folder it showed before, beside it, and home.
+		for _, cand := range r.fmNearbyFolders(dir) {
+			if cst, cerr := os.Lstat(filepath.Join(cand, oldBase)); cerr == nil {
+				st, err = cst, nil
+				dir = cand
+				oldPath, newPath = filepath.Join(dir, oldBase), filepath.Join(dir, newBase)
+				if cur, _, eerr := r.ensureFileManagerAt(ctx, dir); eerr == nil && cur != nil {
+					fm = cur
+				}
+				break
+			}
+		}
+	}
 	if err != nil {
 		return r.fail(ctx, fmt.Sprintf("%s is not in %s: nothing was renamed", oldBase, dir))
 	}
@@ -2455,7 +2497,28 @@ func (r *Runner) fileManagerDelete(ctx context.Context, path, name string) error
 	}
 	target := filepath.Join(dir, base)
 	st, err := os.Lstat(target)
+	if err != nil && path == "" && !absName {
+		// The window may show another folder: the entry is looked for in the
+		// folder it showed before, beside it, and home.
+		for _, cand := range r.fmNearbyFolders(dir) {
+			if cst, cerr := os.Lstat(filepath.Join(cand, base)); cerr == nil {
+				st, err = cst, nil
+				dir = cand
+				target = filepath.Join(dir, base)
+				if cur, _, eerr := r.ensureFileManagerAt(ctx, dir); eerr == nil && cur != nil {
+					fm = cur
+				}
+				break
+			}
+		}
+	}
 	if err != nil {
+		if trashHasEntry(base) {
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is not in %s any more: it is already in the trash (~/.local/share/Trash/files/%s)", base, dir, base))
+		}
+		if r.deleteObjectWasPronoun() {
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s is not in %s any more: it was already deleted (there is nothing left to move to the trash)", base, dir))
+		}
 		return r.fail(ctx, fmt.Sprintf("%s is not in %s: nothing was deleted", base, dir))
 	}
 	kind := "file"
@@ -2463,6 +2526,32 @@ func (r *Runner) fileManagerDelete(ctx context.Context, path, name string) error
 		kind = "folder"
 	}
 	r.rememberFolder(dir)
+	// "delete notes.md to trash", "move budget.csv to trash": where the
+	// desktop has no trash backend (no gvfs: Thunar's Delete is permanent
+	// and it has no Trash place), the entry is put into the freedesktop
+	// trash folder itself instead of being deleted for good.
+	if reTrashTailReq.MatchString(strings.ToLower(r.deps.Request)) && !trashBackendInstalled() {
+		label, found := r.fmSelectItemIn(ctx, *fm, dir, base)
+		if !found {
+			return r.fail(ctx, fmt.Sprintf("the %s %s is not shown in the file manager window (%s): nothing was moved to the trash", kind, base, fm.Title))
+		}
+		_ = label
+		r.subtask(3, fmt.Sprintf("move the %s %s to the trash (%s)", kind, base, dir), true, nil)
+		dest, terr := trashMove(target)
+		if terr != nil {
+			return r.fail(ctx, fmt.Sprintf("could not move the %s %s to the trash: %v", kind, base, terr))
+		}
+		r.event("act", "desktop.file-manager", "", fmt.Sprintf("move %s to the trash folder %s (this file manager has no Move to Trash: no trash backend): %s -> %s", base, filepath.Dir(dest), target, dest))
+		// The file manager no longer lists it: the view is refreshed and the
+		// caption read to be gone.
+		_ = r.deps.Actuator.TapKey(ctx, "f5", nil)
+		sleepCtx(ctx, 500*time.Millisecond)
+		if ok, note := r.fmWaitGone(ctx, fm, base, 3*time.Second); !ok {
+			return r.fail(ctx, fmt.Sprintf("%s was moved to the trash (%s) but is still read in the file manager window (%s)", base, dest, note))
+		}
+		r.s.Memory().SetFact("last.deleted", "file", base, 0.95, "action", 0)
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("moved the %s %s from %s to the trash (%s): this desktop's file manager has no Move to Trash (no trash backend), so the trash folder was used and its window no longer lists it", kind, base, dir, dest))
+	}
 	label, found := r.fmSelectItemIn(ctx, *fm, dir, base)
 	if !found {
 		return r.fail(ctx, fmt.Sprintf("the %s %s is not shown in the file manager window (%s): nothing was deleted", kind, base, fm.Title))
@@ -2509,7 +2598,11 @@ func (r *Runner) fileManagerDelete(ctx context.Context, path, name string) error
 		return r.fail(ctx, fmt.Sprintf("%s was deleted from %s on disk but is still read in the file manager window (%s)", base, dir, note))
 	}
 	r.s.Memory().SetFact("last.deleted", "file", base, 0.95, "action", 0)
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("deleted the %s %s from %s: it is gone from disk and no longer shown in the file manager window (%s)", kind, base, dir, fm.Title))
+	where := ""
+	if trashHasEntry(base) {
+		where = fmt.Sprintf(" (moved to the trash: ~/.local/share/Trash/files/%s)", base)
+	}
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("deleted the %s %s from %s: it is gone from disk and no longer shown in the file manager window (%s)%s", kind, base, dir, fm.Title, where))
 }
 
 // deleteOnHost deletes an entry on disk when no file manager is on screen,
@@ -2852,6 +2945,37 @@ func (r *Runner) fmScrollFindIn(ctx context.Context, fm x11Window, dir, item str
 	}
 	cx, cy := area.Center()
 	_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
+	// The view may still be scrolled down from an earlier look at a crowded
+	// folder: go back to the top first, so the entries above the fold are
+	// seen (a person scrolls up to look for a file they cannot see).
+	for page := 0; page < 4; page++ {
+		if ctx.Err() != nil {
+			return fmLabel{}, false
+		}
+		if err := r.deps.Actuator.Scroll(ctx, cx, cy, 8); err != nil {
+			break
+		}
+		sleepCtx(ctx, 200*time.Millisecond)
+	}
+	r.fmClearSelection(ctx, fm)
+	if labels := r.fmFileAreaLabels(ctx, fm); len(labels) > 0 {
+		if l, ok := fmPickLabelFor(labels, dir, item); ok {
+			return l, true
+		}
+	}
+	// The set of captions read (not their exact reading): a view that does
+	// not move any more has reached the end of the folder, even when the
+	// letter reader slips on a letter from one frame to the next.
+	captionSet := func(labels []fmLabel) string {
+		var ns []string
+		for _, l := range labels {
+			if n := normalizeName(l.Text); n != "" {
+				ns = append(ns, n)
+			}
+		}
+		sort.Strings(ns)
+		return strings.Join(ns, ",")
+	}
 	prev := ""
 	stalled := 0
 	for page := 0; page < 12; page++ {
@@ -2869,7 +2993,8 @@ func (r *Runner) fmScrollFindIn(ctx context.Context, fm x11Window, dir, item str
 		if l, ok := fmPickLabelFor(labels, dir, item); ok {
 			return l, true
 		}
-		if cur == prev {
+		set := captionSet(labels)
+		if set == prev {
 			stalled++
 			if stalled >= 2 {
 				break // the view does not move any more: the end of the folder
@@ -2877,7 +3002,7 @@ func (r *Runner) fmScrollFindIn(ctx context.Context, fm x11Window, dir, item str
 		} else {
 			stalled = 0
 		}
-		prev = cur
+		prev = set
 	}
 	// Back to the top of the folder: the next look starts where a person
 	// expects it.

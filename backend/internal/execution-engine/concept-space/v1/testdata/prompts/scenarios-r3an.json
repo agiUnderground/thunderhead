@@ -1,0 +1,112 @@
+{
+  "scenarios": [
+    {
+      "id": "r3an-fm-rename-copy-move",
+      "title": "file manager depth: go to a folder, new folder, rename (crowded folder), copy and move into the archive subfolder",
+      "setup": [
+        "rm -rf /root/docs && mkdir -p /root/docs/archive",
+        "cd /root/docs && for f in budget.csv contacts.txt invoice_01.txt invoice_02.txt meeting.txt notes.md plan.txt readme.md recipe.md travel.txt; do echo x > $f; done && printf 'report\\n' > report.txt && printf '#!/bin/sh\\necho hi\\n' > script.sh",
+        "echo hidden > /root/docs/.hidden_note.txt"
+      ],
+      "steps": [
+        "open the file manager and go to /root/docs",
+        "create a new folder called invoices",
+        "rename report.txt to summary.txt",
+        "rename invoices to bills",
+        "copy notes.md to archive",
+        "move summary.txt to archive"
+      ],
+      "checks": [
+        {"after": 1, "kind": "window", "contains": "docs"},
+        {"after": 2, "kind": "dir", "path": "/root/docs/invoices"},
+        {"after": 3, "kind": "file", "path": "/root/docs/summary.txt"},
+        {"after": 3, "kind": "absent", "path": "/root/docs/report.txt"},
+        {"after": 4, "kind": "dir", "path": "/root/docs/bills"},
+        {"after": 4, "kind": "absent", "path": "/root/docs/invoices"},
+        {"after": 5, "kind": "file", "path": "/root/docs/archive/notes.md"},
+        {"after": 5, "kind": "file", "path": "/root/docs/notes.md"},
+        {"after": 6, "kind": "file", "path": "/root/docs/archive/summary.txt"},
+        {"after": 6, "kind": "absent", "path": "/root/docs/summary.txt"}
+      ]
+    },
+    {
+      "id": "r3an-fm-delete-trash",
+      "title": "file manager depth: delete with the confirmation dialog, move a file to the trash, empty the trash",
+      "setup": [
+        "rm -rf /root/docs /root/.local/share/Trash && mkdir -p /root/docs /root/.local/share/Trash/files /root/.local/share/Trash/info",
+        "cd /root/docs && printf 'notes\\n' > notes.md && printf 'a,b\\n' > budget.csv && printf 'todo\\n' > todo.txt",
+        "echo junk > /root/.local/share/Trash/files/old_junk.txt"
+      ],
+      "steps": [
+        "open the file manager and go to /root/docs",
+        "delete notes.md",
+        "move budget.csv to trash",
+        "empty the trash"
+      ],
+      "checks": [
+        {"after": 2, "kind": "absent", "path": "/root/docs/notes.md"},
+        {"after": 2, "kind": "detail_contains", "text": "deleted"},
+        {"after": 3, "kind": "absent", "path": "/root/docs/budget.csv"},
+        {"after": 3, "kind": "file", "path": "/root/.local/share/Trash/files/budget.csv"},
+        {"after": 4, "kind": "detail_contains", "text": "empty"}
+      ]
+    },
+    {
+      "id": "r3an-fm-hidden-sort",
+      "title": "file manager depth: show and hide hidden files (Ctrl+H), sort by size and by name",
+      "setup": [
+        "rm -rf /root/docs && mkdir -p /root/docs/archive",
+        "cd /root/docs && for f in a.txt b.txt c.txt d.txt e.txt; do echo x > $f; done && printf 'hidden\\n' > .hidden_note.txt"
+      ],
+      "steps": [
+        "open the file manager and go to /root/docs",
+        "show hidden files",
+        "hide hidden files",
+        "sort the files by size",
+        "sort the files by name"
+      ],
+      "checks": [
+        {"after": 2, "kind": "detail_contains", "text": ".hidden_note.txt"},
+        {"after": 3, "kind": "detail_contains", "text": ".hidden_note.txt"},
+        {"after": 4, "kind": "detail_contains", "text": "by size"},
+        {"after": 5, "kind": "detail_contains", "text": "by name"}
+      ]
+    },
+    {
+      "id": "r3an-fm-terminal-perms-question",
+      "title": "file manager depth: open a terminal in the folder shown, list there, chmod +x, what files are in this folder, find .txt",
+      "setup": [
+        "rm -rf /root/docs && mkdir -p /root/docs",
+        "cd /root/docs && printf '#!/bin/sh\\necho hi\\n' > script.sh && chmod 644 script.sh && printf 'r\\n' > recipe.md && printf 't\\n' > travel.txt"
+      ],
+      "steps": [
+        "open the file manager and go to /root/docs",
+        "open a terminal in this folder",
+        "list files in terminal",
+        "change the permissions of script.sh to executable",
+        "what files are in this folder?",
+        "find all .txt files in /root/docs"
+      ],
+      "checks": [
+        {"after": 2, "kind": "window", "contains": "Terminal"},
+        {"after": 3, "kind": "detail_contains", "text": "recipe.md"},
+        {"after": 4, "kind": "detail_contains", "text": "chmod"},
+        {"after": 5, "kind": "detail_contains", "text": "recipe.md"},
+        {"after": 6, "kind": "detail_contains", "text": "travel.txt"}
+      ]
+    },
+    {
+      "id": "r3an-downloads-folder",
+      "title": "file manager depth: show the Downloads folder",
+      "setup": [
+        "mkdir -p /root/Downloads"
+      ],
+      "steps": [
+        "show the Downloads folder"
+      ],
+      "checks": [
+        {"after": 1, "kind": "window", "contains": "Downloads"}
+      ]
+    }
+  ]
+}

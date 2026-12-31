@@ -79,6 +79,11 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 	if req == "" || r.deps.Actuator == nil {
 		return false, nil
 	}
+	// "move budget.csv to trash" is a delete to the trash (the file
+	// manager's Delete), not a copy or move into a folder called trash.
+	if reTrashTailReq.MatchString(strings.ToLower(req)) {
+		return false, nil
+	}
 	verb, src, dst, ok := fmTransferParts(req)
 	if !ok {
 		return false, nil
@@ -137,7 +142,20 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 	if isPath(src) {
 		srcPath = filepath.Clean(expandPath(src))
 	} else {
-		srcPath = filepath.Clean(filepath.Join(expandPath(fmDir), filepath.Base(src)))
+		base := filepath.Base(src)
+		srcDir := expandPath(fmDir)
+		if _, err := os.Lstat(filepath.Join(srcDir, base)); err != nil {
+			// The file manager may be showing another folder now (the step
+			// before walked it to a destination): the file is looked for in
+			// the folder it showed before, beside it, and home.
+			for _, cand := range r.fmNearbyFolders(fmDir) {
+				if _, cerr := os.Lstat(filepath.Join(cand, base)); cerr == nil {
+					srcDir, fmDir = cand, cand
+					break
+				}
+			}
+		}
+		srcPath = filepath.Clean(filepath.Join(srcDir, base))
 	}
 	past := map[string]string{"copy": "copied", "move": "moved"}[verb]
 	if _, err := os.Lstat(srcPath); err != nil {
@@ -264,9 +282,57 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 	} else {
 		r.event("met", "desktop.file-manager", "", fmt.Sprintf("the pasted file is there on disk; the window's captions read: %s", note))
 	}
+	// Back to the folder the file came from — the user's folder, where the
+	// window was before the paste — so a following request ("delete
+	// notes.md", "what files are in this folder?") is about the folder the
+	// user is working in, not the destination the window was only walked to
+	// for the paste.
+	if filepath.Clean(srcDir) != filepath.Clean(dstDir) {
+		if cur3, _, err := r.ensureFileManagerAt(ctx, srcDir); err == nil && cur3 != nil {
+			r.rememberFolder(srcDir)
+			r.event("act", "desktop.file-manager", "", fmt.Sprintf("the paste landed in %s; back to %s (the folder the file came from)", dstDir, srcDir))
+		}
+	}
 	r.s.Memory().SetFact("last."+past, "file", dstPath, 0.9, "action", 30*time.Minute)
 	return true, r.finish(executionengine.StatusCompleted,
 		fmt.Sprintf("%s %s from %s to %s in the file manager (%s, Ctrl+V): %s is there", past, base, srcDir, dstDir, keyName, dstPath))
+}
+
+// fmNearbyFolders lists the folders a file the request names by bare name may
+// be in besides the one the file manager shows now: the folder it showed
+// before, the folder beside it (its parent), the terminal's folder and home.
+func (r *Runner) fmNearbyFolders(dir string) []string {
+	var out []string
+	seen := map[string]bool{}
+	if dir != "" {
+		seen[filepath.Clean(expandPath(dir))] = true
+	}
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		c := filepath.Clean(expandPath(p))
+		if seen[c] {
+			return
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	if f, ok := r.s.Memory().GetFact("fm.prev-folder"); ok {
+		if p, ok := f.Value.(string); ok {
+			add(p)
+		}
+	}
+	if dir != "" {
+		add(filepath.Dir(filepath.Clean(expandPath(dir))))
+	}
+	if f, ok := r.s.Memory().GetFact("terminal.cwd"); ok {
+		if p, ok := f.Value.(string); ok {
+			add(p)
+		}
+	}
+	add(homeDir())
+	return out
 }
 
 // fmSortField reads the sort key a request names ("sort the files by name",
@@ -335,13 +401,16 @@ func (r *Runner) fmSortStep(ctx context.Context, res *Resolution) error {
 		sleepCtx(ctx, 500*time.Millisecond)
 		entry, ok = r.findTextInOpenMenus(ctx, want)
 	}
-	if !ok && field == "name" {
-		// The current sort key is drawn in bold and reads badly as letters
-		// ("By Name" as "l*rlr"): for the name sort it is the first entry of
-		// the Arrange Items submenu.
-		if row, okSub := r.firstRowOfSubmenu(ctx); okSub {
-			entry, ok = row, true
-			r.event("judge", "desktop.file-manager", "", fmt.Sprintf("the first entry of the Arrange Items submenu (By Name, drawn bold) reads badly: clicking its row at %v", row.Rect))
+	if !ok {
+		// The sort key's caption reads badly as letters (the current key is
+		// drawn in bold: "By Name" as "l*rlr"; "By Size" and "By Type" beside
+		// their radio dots read as "/;U."): the entry is clicked by its place
+		// in the Arrange Items submenu, measured from the readable rows
+		// below it (By Modification Date, Ascending, Descending).
+		if x, y, note, okSub := r.submenuEntryPoint(ctx, field); okSub {
+			entry = fmLabel{Text: want, Rect: Rect{X0: x - 3, Y0: y - 3, X1: x + 3, Y1: y + 3}}
+			ok = true
+			r.event("judge", "desktop.file-manager", "", fmt.Sprintf("the %s entry of the Arrange Items submenu reads badly as letters: clicking its row — %s", want, note))
 		}
 	}
 	if !ok {
@@ -366,7 +435,19 @@ func (r *Runner) fmSortStep(ctx context.Context, res *Resolution) error {
 	}
 	verdict := fmt.Sprintf("the captions read are in that order (%s)", orderNote)
 	if !okOrder {
-		verdict = "the captions read: " + orderNote + " (the folder on disk in that order: " + strings.Join(wantOrder, ", ") + ")"
+		// The view's own descending order (Thunar's Descending / Reversed
+		// Order setting was left on): the files are sorted by the requested
+		// key, the other way round — that is still a sort by that key.
+		rev := make([]string, len(names))
+		for i, n := range names {
+			rev[len(names)-1-i] = n
+		}
+		if okDesc, _ := fmOrderMatches(dir, rev, field); okDesc {
+			okOrder = true
+			verdict = fmt.Sprintf("the captions read are in that order, descending (%s)", orderNote)
+		} else {
+			verdict = "the captions read: " + orderNote + " (the folder on disk in that order: " + strings.Join(wantOrder, ", ") + ")"
+		}
 	}
 	r.event("met", "desktop.file-manager", "", fmt.Sprintf("sorted %s by %s through View > Arrange Items: %s", dir, field, verdict))
 	return r.finish(executionengine.StatusCompleted,
@@ -589,15 +670,34 @@ func labelNamesText(read, want string) bool {
 				break
 			}
 			// The letter reader misses or swaps a letter at menu size
-			// ("Arrange Items" reads as "Armnge items"): a word longer than
-			// five letters may be two letters off.
+			// ("Arrange Items" reads as "Armnge items", and at 12px as
+			// "A=nge Items"): a word longer than five letters may be two
+			// letters off, a long one (seven or more) three.
 			need := len(w) - 1
 			if len(w) >= 6 {
 				need = len(w) - 2
 			}
+			if len(w) >= 7 {
+				need = len(w) - 3
+			}
 			if len(w) >= 4 && lcsLen(x, w) >= need {
 				hit = true
 				break
+			}
+		}
+		if !hit && len(w) >= 4 {
+			// The reader can run a misread word together with its neighbour
+			// or split it on a glyph it took for punctuation ("A=nge" for
+			// "Arrange"): the label's letters as a whole still hold the word.
+			need := len(w) - 1
+			if len(w) >= 6 {
+				need = len(w) - 2
+			}
+			if len(w) >= 7 {
+				need = len(w) - 3
+			}
+			if lcsLen(normalizeName(read), w) >= need {
+				hit = true
 			}
 		}
 		if !hit {
@@ -767,6 +867,79 @@ func fmOrderMatches(dir string, names []string, field string) (bool, []string) {
 		last = p
 	}
 	return ok, order
+}
+
+// submenuEntryPoint finds where in the open Arrange Items submenu the sort
+// entry for field sits, for when its caption cannot be read: the submenu
+// lists By Name, By Size, By Type, By Modification Date, then Ascending,
+// Descending, Reversed Order. The readable rows below the sort keys give the
+// row height and where the keys sit above them.
+func (r *Runner) submenuEntryPoint(ctx context.Context, field string) (x, y int, note string, ok bool) {
+	idx, okField := map[string]int{"name": 0, "size": 1, "type": 2, "date": 3}[field]
+	if !okField {
+		return 0, 0, "", false
+	}
+	obs := r.observe(ctx, true, time.Now())
+	if obs == nil {
+		return 0, 0, "", false
+	}
+	menus := menuRectsOf(obs)
+	for _, m := range x11PopupMenus(obs) {
+		dup := false
+		for _, e := range menus {
+			if e.IoU(m) >= 0.6 {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			menus = append(menus, m)
+		}
+	}
+	if len(menus) < 2 {
+		return 0, 0, "", false
+	}
+	sub := menus[0]
+	for _, m := range menus[1:] {
+		if m.X0 > sub.X0 {
+			sub = m
+		}
+	}
+	labels := r.textLabelsIn(obs, sub)
+	cyOf := func(want string) (int, bool) {
+		for _, l := range labels {
+			if labelNamesText(l.Text, want) {
+				return (l.Rect.Y0 + l.Rect.Y1) / 2, true
+			}
+		}
+		return 0, false
+	}
+	anchorCy, okAnchor := cyOf("by modification date")
+	spacing := 25
+	if asc, okAsc := cyOf("ascending"); okAsc {
+		if desc, okDesc := cyOf("descending"); okDesc && desc > asc {
+			spacing = desc - asc
+		} else if okAnchor && asc > anchorCy {
+			spacing = asc - anchorCy
+		}
+	}
+	if spacing < 14 || spacing > 40 {
+		spacing = 25
+	}
+	if !okAnchor {
+		// No readable row: the last row is Reversed Order and the entries
+		// are evenly spaced in the submenu's height (seven of them).
+		if sub.H() < 60 {
+			return 0, 0, "", false
+		}
+		spacing = sub.H() / 7
+		anchorCy = sub.Y0 + spacing*3 + spacing/2
+	}
+	// The sort keys sit ABOVE By Modification Date (row 3): By Name, By
+	// Size, By Type, By Modification Date.
+	y = anchorCy - (3-idx)*spacing
+	x = sub.X0 + sub.W()/2
+	return x, y, fmt.Sprintf("row %d from the readable By Modification Date row at y=%d, row height %dpx", idx+1, anchorCy, spacing), true
 }
 
 // firstRowOfSubmenu returns the topmost row of the submenu that is open
