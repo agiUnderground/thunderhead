@@ -264,7 +264,7 @@ func TestLiveScenarios(t *testing.T) {
 		// sequential mode (TH_LIVE_SEQ=1) nothing is cleaned and one session
 		// runs everything, the way a real user's desktop accumulates state.
 		if !seqMode && container != "" && os.Getenv("TH_LIVE_RESET") != "0" {
-			_, _ = dexec("pkill -x mousepad; pkill -x thunar; pkill -x xfce4-terminal; pkill -x galculator; pkill -x xfce4-settings-manager; sleep 1")
+			_, _ = dexec("pkill -x mousepad; pkill -x Thunar; pkill -x thunar; pkill -x xfce4-terminal; pkill -x galculator; pkill -x xfce4-settings-manager; sleep 1")
 		}
 		if !seqMode {
 			for _, cmd := range sc.Setup {
