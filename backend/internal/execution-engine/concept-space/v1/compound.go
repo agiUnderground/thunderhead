@@ -315,7 +315,10 @@ func pronounTarget(clause string, last *Resolution, made *createdThing) string {
 		return made.path
 	}
 	if last != nil {
-		return last.ConceptName
+		// A web search is about its topic ("what is vlc" → "VLC"), a
+		// program's website about the program: "download it" after either is
+		// the program's download, never the browser's or the website's.
+		return resolutionSubject(nil, last)
 	}
 	return ""
 }

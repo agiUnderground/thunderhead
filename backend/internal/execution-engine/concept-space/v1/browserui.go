@@ -906,6 +906,15 @@ func (pageTextProber) Desc() string {
 }
 func (pageTextProber) Needs() []string { return []string{"web.page"} }
 
+// pageTextCharBudget bounds how much text one observation reads from a
+// page: the letter reader costs tens of milliseconds per character, and a
+// text-heavy page (a search engine's results: 24 rows of ~60 characters)
+// took over a minute per look — every later look at a browser showing that
+// page paid it again. The top rows are what is looked at; the reading stops
+// once this many characters are read (a row that crosses the line is read
+// whole, so a row's text is never cut).
+const pageTextCharBudget = 450
+
 func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	s := scope.Space
 	if s == nil || ctx.Err() != nil {
@@ -927,6 +936,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	tp := textProber{}
 	var out []*Evidence
 	read := 0
+	readChars := 0
 	textBlocks := 0
 	for _, band := range bands {
 		if ctx.Err() != nil {
@@ -935,7 +945,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		if band.H() < 6 {
 			continue
 		}
-		if read >= 24 {
+		if read >= 24 || readChars >= pageTextCharBudget {
 			break // the page is long: the top rows are what is looked at
 		}
 		read++
@@ -948,6 +958,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		var wordBoxes []wordBox
 		for _, l := range labels {
 			rd := readLine(px, l.Rect, vocab)
+			readChars += len([]rune(rd.Text))
 			txt := strings.TrimSpace(rd.Text)
 			if txt == "" {
 				continue

@@ -3022,7 +3022,10 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		sleepCtx(ctx, 500*time.Millisecond)
 		if r.anyCommandInstalled(actOn) {
 			// A freshly installed program that sends data home is hardened
-			// before it is ever opened.
+			// before it is ever opened — here, while the install's terminal
+			// is still open at its prompt, so the policy command is typed
+			// in the same terminal: one install path, one terminal (the open
+			// path's protectPrivacy then finds it done and opens no other).
 			r.protectPrivacy(ctx, actOn)
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s installed (%s)", res.ConceptName, cmd))
 		}

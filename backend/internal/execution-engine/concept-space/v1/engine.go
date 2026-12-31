@@ -299,6 +299,14 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 				clause = replaceItsWindow(clause, last.ConceptName)
 				cFrame = ParseSemantics(s.graph, clause)
 			}
+			// "search what is vlc, go to its official website": a possessive
+			// ("its website") is the thing the step before was about — the
+			// topic of a web search, the program of a program step.
+			if eff, ok := possessiveRequest(clause, resolutionSubject(s.graph, last)); ok {
+				logf("clause %q read as %q (possessive from the step before)", clause, eff)
+				clause = eff
+				cFrame = ParseSemantics(s.graph, clause)
+			}
 			// "open the menu and close it": a bare pronoun is the thing the
 			// task before was about. A clause that names no target of its own
 			// ("type ls" after "open a terminal") is done on the same thing.
@@ -1191,6 +1199,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	// A language's interactive prompt ("open python repl", "open a python
 	// shell"): a terminal running python3, its >>> prompt on screen.
 	if did, err := r.interpreterStep(ctx, res); did {
+		return err
+	}
+	// The official website of a program ("go to VLC's official website"):
+	// the site Wikipedia names, opened from the search results or by its
+	// address.
+	if did, err := r.officialWebsiteStep(ctx, res); did {
 		return err
 	}
 	// Downloading a program ("download gimp installer"): its package fetched
@@ -2768,6 +2782,12 @@ func (r *Runner) webSearch(ctx context.Context, res *Resolution) error {
 	}
 	u := "https://duckduckgo.com/?q=" + url.QueryEscape(query)
 	r.event("plan", "web.search-engine", "browser", fmt.Sprintf("web search for %q: %s", query, u))
+	// The browser already shows this search's results: the search is done
+	// (loading the same page again would never "change" the page shown).
+	if shown := r.browserAddress(ctx); strings.Contains(strings.ToLower(shown), "duckduckgo.com") && addressHasQuery(shown, query) {
+		r.event("judge", "web.search-engine", "browser", fmt.Sprintf("the browser already shows the search results for %q", query))
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("searched the web for %q: the browser shows the search engine's results", query))
+	}
 	if err := r.runSubRequest(ctx, "go to "+u, "searching the web for "+query); err != nil {
 		return r.fail(ctx, fmt.Sprintf("the web search for %q did not open: %v", query, err))
 	}

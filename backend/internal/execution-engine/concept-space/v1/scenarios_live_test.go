@@ -46,17 +46,18 @@ import (
 
 type scenarioCheck struct {
 	After    int    `json:"after"`
-	Kind     string `json:"kind"` // dir|file|absent|file_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop
+	Kind     string `json:"kind"` // dir|file|absent|file_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop|dir_glob
 	Path     string `json:"path,omitempty"`
+	Glob     string `json:"glob,omitempty"` // dir_glob: a file matching it is in Path
 	Text     string `json:"text,omitempty"`
 	Pattern  string `json:"pattern,omitempty"`
 	Class    string `json:"class,omitempty"`
 	Contains string `json:"contains,omitempty"`
-	Side    string `json:"side,omitempty"` // window_side / window_side_by_side: left|right
-	Count   int    `json:"count"`
-	State   string `json:"state,omitempty"`
-	NotText string `json:"not_text,omitempty"`
-	Desktop int    `json:"desktop"`
+	Side     string `json:"side,omitempty"` // window_side / window_side_by_side: left|right
+	Count    int    `json:"count"`
+	State    string `json:"state,omitempty"`
+	NotText  string `json:"not_text,omitempty"`
+	Desktop  int    `json:"desktop"`
 }
 
 type scenario struct {
@@ -358,6 +359,17 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 			return true, chk.Kind + " " + chk.Path + " (skipped: no container)"
 		}
 		return err == nil, fmt.Sprintf("%s %s", chk.Kind, chk.Path)
+	case "dir_glob":
+		// A file matching the pattern is in the folder (a download that landed in ~/Downloads).
+		out, err := dexec(fmt.Sprintf("ls -d %q/%s 2>/dev/null", chk.Path, chk.Glob))
+		if err != nil && strings.Contains(out+err.Error(), "no TH_LIVE_CONTAINER") {
+			return true, "skipped: no container"
+		}
+		got := strings.TrimSpace(out)
+		if len(got) > 120 {
+			got = got[:120]
+		}
+		return err == nil && got != "", fmt.Sprintf("dir_glob %s/%s (got %q)", chk.Path, chk.Glob, got)
 	case "file_contains":
 		out, _ := dexec(fmt.Sprintf("cat %q 2>/dev/null", chk.Path))
 		ok := strings.Contains(strings.ToLower(out), strings.ToLower(chk.Text))
