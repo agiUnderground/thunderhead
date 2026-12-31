@@ -1634,6 +1634,9 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			res.Params["path"] = p
 		}
 	}
+	if fixed := activeWindowAction(g, res, text); fixed != nil {
+		return withSemantics(g, text, fixed)
+	}
 	if fixed := resizeAdjective(g, res, text); fixed != nil {
 		return withSemantics(g, text, fixed)
 	}
@@ -3444,4 +3447,45 @@ func geometryAction(g *Graph, res *Resolution, text string) *Resolution {
 		return res
 	}
 	return nil
+}
+
+// activeWindowAction routes "maximize the active window", "close the current
+// window", "minimize the focused window" to the window on screen
+// (desktop.window): the qualifier names the window in use, which the window
+// manager knows — not the input-focus state (ui.focus, whose alias is also
+// "active window") and not the desktop's background settings, which share the
+// word "background" with "in the background".
+func activeWindowAction(g *Graph, res *Resolution, text string) *Resolution {
+	if res == nil || res.Question != nil || res.ActionID == "" {
+		return nil
+	}
+	low := " " + strings.ToLower(strings.Join(strings.Fields(text), " ")) + " "
+	qualified := false
+	for _, phrase := range []string{"active window", "current window", "focused window", "foreground window", "front window", "window in focus", "window in use", "the window in front"} {
+		if strings.Contains(low, phrase) {
+			qualified = true
+			break
+		}
+	}
+	if !qualified {
+		return nil
+	}
+	switch res.ActionID {
+	case "act.maximize", "act.restore", "act.minimize", "act.close", "act.move", "act.resize", "act.tile",
+		"act.cover", "act.drag", "act.shade", "act.switch-window", "act.focus":
+	default:
+		return nil
+	}
+	w, ok := g.Get(CWindow)
+	if !ok {
+		return nil
+	}
+	res.ConceptID, res.ConceptName = w.ID, w.Name
+	res.ActOn = CWindow
+	if res.Params == nil {
+		res.Params = map[string]any{}
+	}
+	res.Params["window"] = "active"
+	res.Reason = fmt.Sprintf("the window on screen (active window) is what the %s acts on", res.ActionName)
+	return res
 }

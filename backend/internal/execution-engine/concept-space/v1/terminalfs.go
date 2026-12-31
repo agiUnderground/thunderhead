@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"thunderhead/internal/config"
 	executionengine "thunderhead/internal/execution-engine"
 )
 
@@ -460,7 +461,7 @@ func (r *Runner) terminalTail(ctx context.Context, n int) (string, *x11Window, *
 	if term == nil {
 		return "", nil, obs
 	}
-	return strings.Join(terminalLastLines(obs, term.rect(), n), " "), term, obs
+	return strings.Join(terminalLastLines(obs, term, n), " "), term, obs
 }
 
 // terminalTailLines reads the last n lines the terminal shows.
@@ -473,21 +474,29 @@ func (r *Runner) terminalTailLines(ctx context.Context, n int) []string {
 	if term == nil {
 		return nil
 	}
-	return terminalLastLines(obs, term.rect(), n)
+	return terminalLastLines(obs, term, n)
 }
 
 // terminalLastLines reads the last n lines the terminal shows (the prompt is
-// the last of them).
-func terminalLastLines(obs *Observation, r Rect, n int) []string {
-	if obs == nil {
+// the last of them). A window lying over the terminal (the engine's own
+// message box shown over it) is read as the terminal's own background: its
+// pixels are not the terminal's, and its text merged into the terminal's
+// lines made a prompt read as jumbled text — the next command then opened a
+// fresh terminal instead of using this one.
+func terminalLastLines(obs *Observation, term *x11Window, n int) []string {
+	if obs == nil || term == nil {
 		return nil
 	}
-	r = r.Clamp(obs.W, obs.H)
+	r := term.rect().Clamp(obs.W, obs.H)
 	if r.W() < 40 || r.H() < 20 {
 		return nil
 	}
 	px := &Pixels{obs: obs, prober: "desktop.output"}
 	bg := lineBackground(px, r)
+	if occ := windowOccluders(obs, term); len(occ) > 0 {
+		px.hide = occ
+		px.hideRGB = bg
+	}
 	bands := terminalTextLines(px, r, bg)
 	if len(bands) > n {
 		bands = bands[len(bands)-n:]
@@ -804,7 +813,29 @@ func shellPromptLine(line string) bool {
 		// a bare "100%" is output, not a prompt.
 		return strings.Contains(core, "@") || strings.Contains(core, "[") || strings.Contains(core, ":")
 	}
+	// The block cursor on the line after the prompt is read as a letter or
+	// two ("Lj", "N", "I"): a shell prompt shape followed by that much noise
+	// is still a shell waiting for a command. A command typed at the prompt
+	// ("ls", "pwd") is several lowercase letters; noise right after the
+	// prompt carries a capital (or is one letter) and nothing else.
+	if i := strings.LastIndexAny(core, "$#"); i > 0 {
+		head, tail := strings.TrimSpace(core[:i]), strings.TrimSpace(core[i+1:])
+		if head != "" && (strings.Contains(head, "@") || strings.Contains(head, ":") || strings.Contains(head, "[")) &&
+			tail != "" && len(tail) <= 3 && isLettersOnly(tail) && (len(tail) == 1 || strings.ToLower(tail) != tail) {
+			return true
+		}
+	}
 	return false
+}
+
+// isLettersOnly reports whether s is made of letters alone.
+func isLettersOnly(s string) bool {
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 // isProgramPromptLine reports whether a line is a running program's input
@@ -823,7 +854,7 @@ func terminalAtShellPrompt(obs *Observation, term *x11Window) (atPrompt, ok bool
 	}
 	// The last few lines are read: a scrollbar edge or the cursor block can
 	// make a small band below the prompt (Konsole draws one).
-	lines := terminalLastLines(obs, term.rect(), 3)
+	lines := terminalLastLines(obs, term, 3)
 	if len(lines) == 0 {
 		return false, false
 	}
@@ -915,6 +946,7 @@ func (r *Runner) shellTerminalIn(obs *Observation) *x11Window {
 	}
 	curDesktop, _ := x11Desktops(obs)
 	all := x11WindowsOf(obs)
+	var fallback *x11Window
 	for _, w := range r.x11ProgramWindows(obs, "desktop.terminal") {
 		if w.Minimized || w.Width <= 80 || w.Height <= 60 {
 			continue
@@ -929,8 +961,77 @@ func (r *Runner) shellTerminalIn(obs *Observation) *x11Window {
 		if atPrompt, ok := terminalAtShellPrompt(obs, &ww); ok && atPrompt {
 			return &ww
 		}
+		// The prompt line could not be read (a text cursor over it, the
+		// engine's own message box across it): a terminal that is not
+		// showing a program's prompt is still the terminal open on the
+		// desktop — the command goes into it rather than into a second
+		// terminal opened beside it.
+		if fallback == nil && !terminalShowsProgramPrompt(obs, &ww) {
+			f := ww
+			fallback = &f
+		}
 	}
-	return nil
+	return fallback
+}
+
+// terminalShowsProgramPrompt reports whether the terminal's last lines show
+// a running program's prompt (a Python REPL's ">>>", IPython's "In [1]:"):
+// such a terminal is not a shell waiting for a command.
+func terminalShowsProgramPrompt(obs *Observation, term *x11Window) bool {
+	for _, l := range terminalLastLines(obs, term, 3) {
+		if isProgramPromptLine(l) {
+			return true
+		}
+	}
+	return false
+}
+
+// windowOccluders are the rectangles of the windows lying over w, in front
+// of it in the stacking order. Besides the window manager's managed clients
+// (the host's window list) the full X tree is read: an override-redirect
+// window (the engine's own message box, a popup) is listed only there.
+func windowOccluders(obs *Observation, w *x11Window) []Rect {
+	if obs == nil || w == nil {
+		return nil
+	}
+	wr := w.rect()
+	seen := map[Rect]bool{}
+	var out []Rect
+	add := func(r Rect) {
+		if r.Empty() || seen[r] || !r.Overlaps(wr) {
+			return
+		}
+		seen[r] = true
+		out = append(out, r)
+	}
+	for _, o := range x11WindowsOf(obs) {
+		if o.ID == w.ID || o.Minimized || o.Width <= 0 || o.Height <= 0 {
+			continue
+		}
+		if w.StackRank > 0 && o.StackRank > w.StackRank {
+			add(o.rect())
+		}
+	}
+	if snap, err := X11Snapshot(*config.Display); err == nil && snap != "" {
+		var so Observation
+		so.Windows = snap
+		ws := x11WindowsOf(&so)
+		selfRank := 0
+		for _, x := range ws {
+			if x.ID == w.ID {
+				selfRank = x.StackRank
+			}
+		}
+		for _, o := range ws {
+			if o.ID == w.ID || o.Minimized || o.Width <= 0 || o.Height <= 0 || o.StackRank == 0 {
+				continue
+			}
+			if selfRank > 0 && o.StackRank > selfRank {
+				add(o.rect())
+			}
+		}
+	}
+	return out
 }
 
 // terminalWindows lists the visible terminal windows of an observation.
@@ -1085,7 +1186,7 @@ func (r *Runner) terminalShowsFolder(ctx context.Context, path string) bool {
 	}
 	// The prompt is the line that says where the shell is (the typed command
 	// line names the folder too, so only prompt lines count).
-	lines := terminalLastLines(obs, term.rect(), 4)
+	lines := terminalLastLines(obs, term, 4)
 	if len(lines) == 0 {
 		return true // the prompt cannot be read: the pwd check is the proof
 	}

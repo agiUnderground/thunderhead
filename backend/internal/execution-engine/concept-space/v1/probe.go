@@ -15,12 +15,26 @@ type Pixels struct {
 	reads      int
 	digits     bool // the read happens where digits are expected (a number pad, a calculator): small glyphs are read by their masks
 	digitsOnly bool // a numeric display: every glyph is one of the digit/operator symbols
+	// hide lists areas covered by another window lying over the thing being
+	// read (typically a message box over a terminal): their pixels read as
+	// hideRGB (the surface's own background) so another window's text is
+	// never read as the thing's.
+	hide    []Rect
+	hideRGB rgb
 }
 
 // At returns the color at (x,y); reads outside the frame are black.
 func (p *Pixels) At(x, y int) rgb {
 	if x < 0 || y < 0 || x >= p.obs.W || y >= p.obs.H {
 		return rgb{}
+	}
+	if len(p.hide) > 0 {
+		for _, h := range p.hide {
+			if x >= h.X0 && x < h.X1 && y >= h.Y0 && y < h.Y1 {
+				p.reads++
+				return p.hideRGB
+			}
+		}
 	}
 	p.reads++
 	if p.obs.space != nil && p.obs.space.recordPixels.Load() {

@@ -1004,11 +1004,11 @@ func TestTerminalTextLinesAClosePullOfLines(t *testing.T) {
 	if len(bands) != 3 {
 		t.Fatalf("terminalTextLines = %d bands, want 3 (one per line): %v", len(bands), bands)
 	}
-	lines := terminalLastLines(obs, r, 3)
+	term := &x11Window{Width: w, Height: h}
+	lines := terminalLastLines(obs, term, 3)
 	if len(lines) == 0 || !strings.Contains(strings.ToLower(lines[len(lines)-1]), "samples") {
 		t.Fatalf("last line = %q (all %q), want the prompt naming the folder", lastOf(lines), lines)
 	}
-	term := &x11Window{Width: w, Height: h}
 	if at, ok := terminalAtShellPrompt(obs, term); !at || !ok {
 		t.Fatalf("terminalAtShellPrompt = (%v, %v), want the prompt recognized (lines %q)", at, ok, lines)
 	}

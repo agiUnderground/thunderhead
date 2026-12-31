@@ -4845,6 +4845,16 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						e.ActualMs = time.Since(actStart).Milliseconds()
 						e.Posterior = 1
 						r.event("met", e.ConceptID, "", why, e.MinMs, e.MaxMs, e.ActualMs)
+					} else if e.Polls >= 2 && e.WantColor != "" && (isBackgroundThing(r.s.graph, res.ConceptID) || isBackgroundThing(r.s.graph, res.ActOn)) &&
+						screenCoveredShare(obs) >= 0.8 && r.backgroundSettingShows(ctx, e.WantColor) {
+						// The desktop is covered by windows: its own pixels
+						// cannot show the color — the desktop's own settings
+						// holding it is the proof.
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.rememberBackgroundColor(e.WantColor)
+						r.event("met", e.ConceptID, "setting", fmt.Sprintf("the desktop background is %s: the desktop is covered by windows, its own settings hold the color", e.WantColor), e.MinMs, e.MaxMs, e.ActualMs)
 					} else if e.Polls%4 == 3 && why != "" {
 						r.event("explore", e.ConceptID, "", why)
 					}

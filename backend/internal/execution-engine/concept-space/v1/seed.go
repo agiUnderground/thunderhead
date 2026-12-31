@@ -1,6 +1,7 @@
 package conceptspace
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -1044,19 +1045,22 @@ func seedReachingWhatIsNotOnScreen(g *Graph) {
 	// A program's own name is its command more often than not.
 	cmd("program", "{name}", 0.3, "")
 	// The background's color: the desktop's own settings, by environment,
-	// with a flat image of the color as the way that works anywhere.
+	// with a flat image of the color as the way that works anywhere. On Xfce
+	// the backdrop is kept per RandR output and per workspace (several paths
+	// can exist at once: monitor0, the connected output's name); a color set
+	// only in color1 does not repaint over an image wallpaper, so every
+	// backdrop holds the flat image of the color (image-style 5: zoomed to
+	// fill), with color1 set too as the fallback behind it.
+	xfceSet := "for d in %s; do xfconf-query -c xfce4-desktop -p $d/last-image -s {image} --create -t string; xfconf-query -c xfce4-desktop -p $d/image-style -s 5 --create -t int; xfconf-query -c xfce4-desktop -p $d/color-style -s 0 --create -t int; xfconf-query -c xfce4-desktop -p $d/color1 -s '{color}' --create -t string; done"
+	xfceExisting := "$(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E '^/backdrop/[^/]+/[^/]+/workspace[0-9]+/(last-image|image-style|color1|color2|color-style)$' | sed -E 's#/(last-image|image-style|color1|color2|color-style)$##' | sort -u)"
 	for _, c := range []struct {
 		cmd string
 		p   float64
 		req string
 	}{
-		// Xfce names the backdrop per RandR output: the output's name is read
-		// from the screen itself; a flat image of the color, spanning, is the
-		// setting that works on every Xfce release.
-		{"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/last-image -s {image} --create -t string; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/image-style -s 5 --create -t int", 0.85, "xfce"},
-		{"for d in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E '/backdrop/.*last-image$' | sed -E 's#/last-image$##' | sort -u); do xfconf-query -c xfce4-desktop -p $d/last-image -s {image} --create -t string; xfconf-query -c xfce4-desktop -p $d/image-style -s 5 --create -t int; done", 0.6, "xfce"},
-		{"xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s {image} --create -t string; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/image-style -s 5 --create -t int", 0.4, "xfce"},
-		{"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color-style -s 1 --create -t int; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color1 -s '{color}' --create -t string", 0.3, "xfce"},
+		{"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); " + fmt.Sprintf(xfceSet, xfceExisting+" /backdrop/screen0/monitor$mon/workspace0"), 0.85, "xfce"},
+		{fmt.Sprintf(xfceSet, xfceExisting), 0.6, "xfce"},
+		{"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); " + fmt.Sprintf(xfceSet, "/backdrop/screen0/monitor0/workspace0 /backdrop/screen0/monitor$mon/workspace0 /backdrop/screen0/monitorscreen/workspace0"), 0.4, "xfce"},
 		{"gsettings set org.gnome.desktop.background picture-options 'none' && gsettings set org.gnome.desktop.background primary-color '{color}'", 0.8, "gnome"},
 		{"gsettings set org.cinnamon.desktop.background picture-options 'none' && gsettings set org.cinnamon.desktop.background primary-color '{color}'", 0.7, "cinnamon"},
 		{"gsettings set org.mate.background picture-options 'none' && gsettings set org.mate.background primary-color '{color}'", 0.6, "mate"},
