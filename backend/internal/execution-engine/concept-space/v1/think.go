@@ -1021,6 +1021,37 @@ func panelEntry(obs *Observation, conceptID string) *Evidence {
 	return nil
 }
 
+// topWindowOver reports the application window at the top of the stack and the
+// window at rect when those differ: a window behind another one gets no click
+// (the click lands on whatever covers it) until it is raised.
+func topWindowOver(obs *Observation, inst *Instance) (top x11Window, self x11Window, covered bool) {
+	if obs == nil || inst == nil || inst.Rect.Empty() {
+		return
+	}
+	id := x11WindowIDOf(inst)
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 || w.StackRank == 0 {
+			continue
+		}
+		if w.StackRank >= top.StackRank {
+			top = w
+		}
+		if id != 0 {
+			if w.ID == id {
+				self = w
+			}
+			continue
+		}
+		if w.rect().IoU(inst.Rect) >= 0.5 && w.StackRank > self.StackRank {
+			self = w
+		}
+	}
+	if top.ID == 0 || self.ID == 0 || top.ID == self.ID || self.Active {
+		return top, self, false
+	}
+	return top, self, true
+}
+
 // bringToFront raises a window that is on screen but covered by another one:
 // "open a terminal" with the terminal behind a full-screen editor means the
 // terminal is to be seen, not that nothing is to be done. It reports whether

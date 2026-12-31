@@ -344,7 +344,18 @@ func commandBinary(cmd string) string {
 		stripped.WriteByte(cmd[i])
 	}
 	for _, stmt := range strings.FieldsFunc(stripped.String(), func(r rune) bool { return r == ';' || r == '&' || r == '|' }) {
-		for _, f := range strings.Fields(stmt) {
+		fields := strings.Fields(stmt)
+		for i := 0; i < len(fields); i++ {
+			f := fields[i]
+			if f == "for" || f == "while" || f == "until" {
+				// A loop header names no command: its word list ("for d in
+				// $list") is values, not the executable — the body after
+				// "do" is.
+				for i < len(fields) && fields[i] != "do" {
+					i++
+				}
+				continue
+			}
 			if strings.HasPrefix(f, "{") {
 				return f
 			}
@@ -517,18 +528,41 @@ func (r *Runner) commandsFor(res *Resolution, plan Plan) []string {
 // Chromium-based browser refuses to start as root without --no-sandbox.
 var runningAsRoot = func() bool { return os.Geteuid() == 0 }
 
+// chromiumFamily reports whether a command launches a Chromium/Chrome
+// browser (by the binary it runs, whatever its arguments).
+func chromiumFamily(cmd string) bool {
+	switch filepath.Base(commandBinary(cmd)) {
+	case "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser":
+		return true
+	}
+	return false
+}
+
+// browserLaunchFlags adds what a Chromium-family browser needs to open
+// straight into a usable window on a fresh profile: without --no-first-run a
+// new profile shows the full-screen "Start Chromium" welcome screen — no tab
+// strip, no address bar, the page's own button the only way on — so no site
+// can be opened and no tab counted until someone clicks it. Any user, root
+// or not.
+func browserLaunchFlags(cmd string) string {
+	if strings.Contains(cmd, "--no-first-run") || !chromiumFamily(cmd) {
+		return cmd
+	}
+	return cmd + " --no-first-run"
+}
+
 // rootBrowserFlags adds --no-sandbox to a Chromium/Chrome launch command when
 // running as root: without it the browser exits at once ("Running as root
 // without --no-sandbox is not supported") and no window can open. --test-type
 // keeps the browser from showing its "unsupported command-line flag" warning
-// bar for it. A normal (non-root) session launches the browser unchanged.
+// bar for it. A normal (non-root) session launches the browser with only the
+// fresh-profile flags (browserLaunchFlags).
 func rootBrowserFlags(cmd string) string {
+	cmd = browserLaunchFlags(cmd)
 	if !runningAsRoot() || strings.Contains(cmd, "--no-sandbox") {
 		return cmd
 	}
-	bin := filepath.Base(commandBinary(cmd))
-	switch bin {
-	case "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser":
+	if chromiumFamily(cmd) {
 		if strings.Contains(cmd, "--test-type") {
 			return cmd + " --no-sandbox"
 		}

@@ -303,7 +303,10 @@ func (p x11WindowsProber) Probe(ctx context.Context, obs *Observation, _ *Pixels
 		if !w.app() {
 			continue
 		}
-		det := map[string]any{"static": true, "title": w.Title, "class": w.Class, "instance": w.Instance, "minimized": w.Minimized, "active": w.Active}
+		// The window's id is what tells two windows lying exactly on top of
+		// one another apart (a maximized terminal over the browser): every
+		// piece of evidence for the window carries it.
+		det := map[string]any{"static": true, "id": w.ID, "title": w.Title, "class": w.Class, "instance": w.Instance, "minimized": w.Minimized, "active": w.Active}
 		conf := 0.95
 		if w.Minimized {
 			conf = 0.9
