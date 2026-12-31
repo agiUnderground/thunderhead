@@ -1,0 +1,90 @@
+{
+  "scenarios": [
+    {
+      "id": "r3n-open-two-programs",
+      "title": "open two programs named in one request",
+      "steps": [
+        "open a terminal and a text editor"
+      ],
+      "checks": [
+        {"after": 1, "kind": "window_count", "class": "xfce4-terminal", "count": 1},
+        {"after": 1, "kind": "window", "contains": "Mousepad"}
+      ]
+    },
+    {
+      "id": "r3n-open-two-then-switch",
+      "title": "open a terminal and a text editor, then switch to the terminal",
+      "steps": [
+        "open a terminal and a text editor",
+        "switch to the terminal window"
+      ],
+      "checks": [
+        {"after": 2, "kind": "active_window", "class": "xfce4-terminal"},
+        {"after": 2, "kind": "window_count", "class": "xfce4-terminal", "count": 1},
+        {"after": 2, "kind": "window", "contains": "Mousepad"}
+      ]
+    },
+    {
+      "id": "r3n-close-file-manager-not-open",
+      "title": "close a program that is not open",
+      "steps": [
+        "close the file manager"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "nothing to close"},
+        {"after": 1, "kind": "window_count", "class": "Thunar", "count": 0}
+      ]
+    },
+    {
+      "id": "r3n-close-terminal-not-open",
+      "title": "close the terminal when none is open",
+      "steps": [
+        "close the terminal"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "nothing to close"},
+        {"after": 1, "kind": "window_count", "class": "xfce4-terminal", "count": 0}
+      ]
+    },
+    {
+      "id": "r3n-menu-open-then-terminal",
+      "title": "open a terminal while the applications menu is open",
+      "steps": [
+        "open the applications menu",
+        "open a terminal",
+        "how many windows are open?"
+      ],
+      "checks": [
+        {"after": 2, "kind": "window_count", "class": "xfce4-terminal", "count": 1},
+        {"after": 3, "kind": "detail_contains", "text": "1"}
+      ]
+    },
+    {
+      "id": "r3n-terminal-reuse-write-then-list",
+      "title": "write a file in the terminal and list its folder in the same terminal",
+      "setup": ["rm -f /root/r3n_note.txt"],
+      "steps": [
+        "open a terminal",
+        "run the command echo r3n > /root/r3n_note.txt",
+        "go to /root and list the files there"
+      ],
+      "checks": [
+        {"after": 2, "kind": "file_contains", "path": "/root/r3n_note.txt", "text": "r3n"},
+        {"after": 3, "kind": "detail_contains", "text": "r3n_note.txt"},
+        {"after": 3, "kind": "window_count", "class": "xfce4-terminal", "count": 1}
+      ]
+    },
+    {
+      "id": "r3n-cd-and-list-one-request",
+      "title": "change into a folder and list it",
+      "setup": ["mkdir -p /root/samples && rm -f /root/samples/* && echo x > /root/samples/note.txt"],
+      "steps": [
+        "open a terminal, go to /root/samples and list the files there"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "note.txt"},
+        {"after": 1, "kind": "window_count", "class": "xfce4-terminal", "count": 1}
+      ]
+    }
+  ]
+}

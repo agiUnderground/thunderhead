@@ -1827,6 +1827,21 @@ func clauseSegments(text string) []ClauseSegment {
 		}
 		out = merged
 	}
+	// "open a terminal and a text editor": an action that can be asked of
+	// several things in turn carries onto each thing the later clauses name
+	// — one step per thing ("open a terminal", "open a text editor"), never
+	// one step with the first thing dropped. A later clause that names a
+	// task of its own ("... and type ls"), states something to keep or
+	// places the things ("... side by side") is left as it is.
+	if len(out) > 1 {
+		if verb := sharedActionVerb(out[0].Text); verb != "" {
+			for i := 1; i < len(out); i++ {
+				if bareThingClause(out[i].Text) {
+					out[i] = ClauseSegment{Text: verb + " " + out[i].Text, Connector: out[i].Connector}
+				}
+			}
+		}
+	}
 	// A trailing clause without any action word is not a task of its own
 	// ("open terminal and type ls" is; "open terminal and firefox" is one
 	// task naming two things — the last clause then belongs to the first).
@@ -1876,6 +1891,75 @@ func clauseSegments(text string) []ClauseSegment {
 		expanded = append(expanded, c)
 	}
 	return expanded
+}
+
+// sharedActionVerb returns the first clause's action word when it is an
+// action that can be asked of each of several things in turn ("open a
+// terminal and a text editor" opens both; "close the terminal and the file
+// manager" closes both).
+func sharedActionVerb(text string) string {
+	switch v := leadingActionWord(text); v {
+	case "open", "launch", "start", "close", "minimize":
+		return v
+	}
+	return ""
+}
+
+// clauseVerbs are the words a task clause opens with: an action concept's
+// own first word ("open", "close", "type") or a one-word action alias
+// ("press", "tap"). A noun inside a longer alias ("new file") is not a verb.
+var clauseVerbs = map[string]bool{}
+
+var clauseFillers = map[string]bool{
+	"please": true, "can": true, "could": true, "would": true, "you": true, "i": true, "we": true,
+	"me": true, "us": true, "it": true, "just": true, "now": true, "then": true, "also": true,
+	"and": true, "to": true, "the": true, "a": true, "an": true, "this": true, "that": true,
+	"my": true, "our": true, "your": true, "some": true, "any": true,
+}
+
+func init() {
+	for _, c := range SeedGraph().Concepts() {
+		if c.Kind != KindAction {
+			continue
+		}
+		if ws := Tokenize(c.Name); len(ws) > 0 {
+			clauseVerbs[ws[0]] = true
+		}
+		for _, a := range c.Aliases {
+			if ws := Tokenize(a); len(ws) == 1 {
+				clauseVerbs[ws[0]] = true
+			}
+		}
+	}
+}
+
+// bareThingClause reports whether a clause names only a thing: no action of
+// its own, no statement to keep, no calculation, and no placement phrase
+// ("side by side", "left half").
+func bareThingClause(text string) bool {
+	if explicitClauseKind(text) != "" || len(parseGoalMentions(text)) > 0 {
+		return false
+	}
+	if _, isCalc := calcExpr(text); isCalc {
+		return false
+	}
+	toks := Tokenize(text)
+	if len(toks) == 0 {
+		return false
+	}
+	if len(trimPlacementTail(toks)) != len(toks) {
+		return false
+	}
+	for _, w := range wordSplit.FindAllString(strings.ToLower(text), -1) {
+		if clauseFillers[w] {
+			continue
+		}
+		if clauseVerbs[w] || clauseVerbs[lemmatize(w, clauseVerbs)] {
+			return false // a step of its own ("type ls", "click save")
+		}
+		return true // a thing named on its own ("a text editor", "firefox")
+	}
+	return false
 }
 
 // literalPathIn returns a path written out in the text ("/tmp", "~/notes").

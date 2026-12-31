@@ -1274,7 +1274,8 @@ func TestCloseProgramThroughItsWindowNotItsIcon(t *testing.T) {
 	}
 
 	// The program is not running: nothing may be sent to the desktop (Alt+F4
-	// with no window focused would log the session out).
+	// with no window focused would log the session out), and there is nothing
+	// to close — said plainly, not reported as a failure.
 	act2 := &fakeActuator{}
 	rep2 := &fakeReporter{}
 	src2 := &frameSource{frames: []image.Image{withoutWindow}}
@@ -1284,14 +1285,14 @@ func TestCloseProgramThroughItsWindowNotItsIcon(t *testing.T) {
 	if err := r2.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if rep2.status != executionengine.StatusBroken {
+	if rep2.status != executionengine.StatusCompleted {
 		t.Fatalf("status = %s (%s)", rep2.status, rep2.detail)
 	}
 	if len(act2.clicks)+len(act2.keys)+len(act2.doubleClick)+len(act2.rightClicks) != 0 {
 		t.Fatalf("acted without a window: %+v", act2)
 	}
-	if !strings.Contains(rep2.detail, "no window of the file manager on screen") {
-		t.Fatalf("detail = %q", rep2.detail)
+	if !strings.Contains(rep2.detail, "nothing to close") || !strings.Contains(rep2.detail, "no file manager is on screen") {
+		t.Fatalf("detail = %q, want it to say plainly there is nothing to close", rep2.detail)
 	}
 }
 

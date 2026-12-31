@@ -43,12 +43,11 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	if res.ActionID == "act.click" && (res.ConceptID == "desktop.desktop" || res.ConceptID == "display") {
 		return false, nil
 	}
-	// Only when a menu is part of what is on screen (the frame the request
-	// was resolved on), or the request explicitly asks for an entry/submenu
-	// or a hover: everything else stays on its normal ways.
-	if f := r.s.LatestFrame(); (f == nil || len(menuRectsOf(f)) == 0) && res.Params["menuEntry"] != true && !hover {
-		return false, nil
-	}
+	// Only when a menu is part of what is on screen, or the request
+	// explicitly asks for an entry/submenu or a hover: everything else stays
+	// on its normal ways. The screen is looked at fresh: the last frame of
+	// the task before (or a cheap verification poll) may be from before the
+	// menu was opened — a menu left open on the desktop is still there.
 	r.setPhase(PhaseObserve)
 	obs := r.observe(ctx, true)
 	if obs == nil {
@@ -67,7 +66,15 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	if inst == nil {
 		// No printed label was read inside the menu yet (a shell popup whose
 		// text no prober ran over): read the menu's lines from the pixels.
-		inst = r.menuEntryByReading(ctx, obs, res, actOn, menus)
+		var lines []string
+		inst, lines = r.menuEntryByReading(ctx, obs, res, actOn, menus)
+		if inst == nil && res.Params["menuEntry"] != true {
+			// What the reader saw of the open menu is kept on the episode: a
+			// silent fall-back to the other ways hid a menu that was open
+			// and whose entry was only misread.
+			r.event("explore", res.ConceptID, "pixel.menu",
+				fmt.Sprintf("the open menu reads %q: no %s entry in it", strings.Join(lines, " | "), res.ConceptName))
+		}
 	}
 	if inst == nil {
 		if res.Params["menuEntry"] == true {
@@ -92,7 +99,18 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	if hover {
 		return true, r.hoverMenuEntry(ctx, res, inst, entry, pt)
 	}
-	return true, r.clickMenuEntry(ctx, res, actOn, inst, entry, pt)
+	if err := r.clickMenuEntry(ctx, res, actOn, inst, entry, pt); err != nil {
+		// The request was not about an entry of the menu (it only happened
+		// to be open when a program was asked for): a click that did not
+		// open it is not the end of the task — the menu is put away and the
+		// normal ways run.
+		if res.Params["menuEntry"] != true {
+			r.closeOpenMenu(ctx)
+			return false, nil
+		}
+		return true, err
+	}
+	return true, nil
 }
 
 // menuRectsOf lists the open menu surfaces of a frame: what the menu prober
@@ -165,9 +183,9 @@ func menuEntryRect(obs *Observation, label Rect, menus []Rect) Rect {
 // pixels and finds the line naming the target ("Falkon", "Settings"): a shell
 // popup window (KDE's launcher) is not a window prober's scope, so its labels
 // are read here directly.
-func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *Resolution, actOn string, menus []Rect) *Instance {
+func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *Resolution, actOn string, menus []Rect) (*Instance, []string) {
 	if obs == nil || len(menus) == 0 || ctx.Err() != nil {
-		return nil
+		return nil, nil
 	}
 	ids := []string{}
 	for _, id := range []string{res.ConceptID, actOn, res.ActOn} {
@@ -180,7 +198,7 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	// The names the target is called by (name and aliases, lower case).
 	names := map[string][]string{}
@@ -200,6 +218,7 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 	}
 	px := &Pixels{obs: obs, prober: "pixel.menu-entry"}
 	vocab := r.s.words()
+	var seen []string
 	for _, menu := range menus {
 		_, lines := px.TextLines(menu, 3)
 		for _, ln := range lines {
@@ -211,6 +230,7 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 			if txt == "" {
 				continue
 			}
+			seen = append(seen, txt)
 			words := wordSplit.FindAllString(txt, -1)
 			for _, id := range ids {
 				for _, name := range names[id] {
@@ -218,24 +238,73 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 					match := false
 					if len(nw) == 1 {
 						for _, w := range words {
-							if w == nw[0] {
+							if wordSimilar(w, nw[0]) {
 								match = true
 								break
 							}
 						}
 					} else if len(nw) > 1 {
-						_, match = containsPhrase(words, nw)
+						match = containsSimilarPhrase(words, nw)
 					}
 					if match {
 						c, _ := r.s.graph.Get(id)
 						return &Instance{ID: "menu-read:" + id, ConceptID: id, ConceptName: c.Name, Rect: ln.Rect,
-							Anchor: &Evidence{ConceptID: id, ProberID: "pixel.letters", Conf: 0.8, Rect: ln.Rect}, Posterior: 0.8, Identified: true, EvaluatedAt: time.Now()}
+							Anchor: &Evidence{ConceptID: id, ProberID: "pixel.letters", Conf: 0.8, Rect: ln.Rect}, Posterior: 0.8, Identified: true, EvaluatedAt: time.Now()}, seen
 					}
 				}
 			}
 		}
 	}
-	return nil
+	return nil, seen
+}
+
+// wordSimilar reports whether a word read off the screen is the word wanted:
+// the same letters, or one or two letters off as the letter reader misreads
+// them ("Terrninal" for "Terminal": the rn/m lookalike, a doubled letter).
+func wordSimilar(read, want string) bool {
+	a, b := compactForMatch(read), compactForMatch(want)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	n := min(len(a), len(b))
+	if n < 4 {
+		return false
+	}
+	maxDist := 1
+	switch {
+	case n >= 8:
+		maxDist = 3 // the reader drops and swaps letters in a long word ("tbrrninal")
+	case n >= 6:
+		maxDist = 2
+	}
+	if abs64(len(a)-len(b)) > maxDist {
+		return false
+	}
+	return editDistance(a, b) <= maxDist
+}
+
+// containsSimilarPhrase reports whether a phrase's words appear in order in
+// the words read, each the same word or one the reader misread a letter in.
+func containsSimilarPhrase(words, phrase []string) bool {
+	if len(phrase) == 0 || len(phrase) > len(words) {
+		return false
+	}
+	for i := 0; i+len(phrase) <= len(words); i++ {
+		ok := true
+		for j := range phrase {
+			if !wordSimilar(words[i+j], phrase[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 // menuEntryInstance finds the named thing as an entry of an open menu: its
@@ -385,7 +454,7 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 			}
 			if !sub {
 				textsNow := menuTexts(obs, menusNow)
-				if textsChanged(textsBefore, textsNow) {
+				if submenuTextsChanged(textsBefore, textsNow) {
 					sub = true
 				}
 			}
@@ -459,6 +528,45 @@ func textsChanged(before, after map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// submenuTextsChanged reports whether a menu's contents were replaced by
+// another list (a category opened its submenu): most of what was listed is
+// gone and other entries are there. A single line read differently between
+// two frames is the letter reader's noise — the menu did not change.
+func submenuTextsChanged(before, after map[string]bool) bool {
+	union := map[string]bool{}
+	for t := range before {
+		union[t] = true
+	}
+	for t := range after {
+		union[t] = true
+	}
+	if len(union) < 2 {
+		return false
+	}
+	changed := 0
+	for t := range union {
+		if before[t] != after[t] {
+			changed++
+		}
+	}
+	return changed >= 2 && changed*2 >= len(union)
+}
+
+// closeOpenMenu puts away a menu that is open on screen (the graph's own way
+// of closing a menu, Escape) so the ways after it start from a clean screen.
+func (r *Runner) closeOpenMenu(ctx context.Context) {
+	if r == nil || r.deps.Actuator == nil || ctx.Err() != nil {
+		return
+	}
+	if obs := r.s.LatestFrame(); obs == nil || len(menuRectsOf(obs)) == 0 {
+		return
+	}
+	r.event("act", CMenu, "", "close the open menu (Escape) before the normal ways")
+	_ = r.deps.Actuator.TapKey(ctx, "escape", nil)
+	sleepCtx(ctx, 200*time.Millisecond)
+	r.observe(ctx, false)
 }
 
 // hoverMenuEntry moves the pointer into a menu entry and rests it there (a

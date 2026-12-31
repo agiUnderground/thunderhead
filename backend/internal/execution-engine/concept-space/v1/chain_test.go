@@ -32,7 +32,9 @@ func TestClauses(t *testing.T) {
 		"open the applications menu and close it":             {"open the applications menu", "close it"},
 		"open a terminal, type ls then press enter":           {"open a terminal", "type ls", "press enter"},
 		"drag and drop the file":                              {"drag and drop the file"},
-		"open terminal and firefox":                           {"open terminal and firefox"},
+		"open terminal and firefox":                           {"open terminal", "open firefox"},
+		"open a terminal and a text editor":                   {"open a terminal", "open a text editor"},
+		"close the terminal and the file manager":             {"close the terminal", "close the file manager"},
 		"maximize the window; move it to the top-left corner": {"maximize the window", "move it to the top-left corner"},
 	}
 	for text, want := range cases {
