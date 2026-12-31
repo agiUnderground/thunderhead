@@ -6485,7 +6485,11 @@ func (s *Space) Snapshot(ep *Episode) *Snapshot {
 		// Light polls carry no evaluation: the labels stay what the last
 		// full look saw, until the next full look replaces them.
 		if len(snap.OnScreen) == 0 {
-			snap.OnScreen = s.SeenOnScreen()
+			// Read under the read lock already held: SeenOnScreen would take
+			// the same read lock a second time, and a recursive read lock
+			// deadlocks as soon as a writer (recordRun, SetCurrentEpisode) is
+			// waiting for the lock.
+			snap.OnScreen = s.seenOnScreen
 		}
 		if snap.Frame == nil && len(s.frames) > 0 {
 			f := s.frames[len(s.frames)-1].Info()

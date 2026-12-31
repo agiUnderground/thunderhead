@@ -48,6 +48,7 @@ type scenarioCheck struct {
 	After    int    `json:"after"`
 	Kind     string `json:"kind"` // dir|file|absent|file_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop|dir_glob
 	Path     string `json:"path,omitempty"`
+	Dir      string `json:"dir,omitempty"` // dir_glob: the folder (alias of path)
 	Glob     string `json:"glob,omitempty"` // dir_glob: a file matching it is in Path
 	Text     string `json:"text,omitempty"`
 	Pattern  string `json:"pattern,omitempty"`
@@ -373,7 +374,11 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 		return err == nil, fmt.Sprintf("%s %s", chk.Kind, chk.Path)
 	case "dir_glob":
 		// A file matching the pattern is in the folder (a download that landed in ~/Downloads).
-		out, err := dexec(fmt.Sprintf("ls -d %q/%s 2>/dev/null", chk.Path, chk.Glob))
+		dir := chk.Path
+		if dir == "" {
+			dir = chk.Dir
+		}
+		out, err := dexec(fmt.Sprintf("ls -d %q/%s 2>/dev/null", dir, chk.Glob))
 		if err != nil && strings.Contains(out+err.Error(), "no TH_LIVE_CONTAINER") {
 			return true, "skipped: no container"
 		}
@@ -381,7 +386,7 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 		if len(got) > 120 {
 			got = got[:120]
 		}
-		return err == nil && got != "", fmt.Sprintf("dir_glob %s/%s (got %q)", chk.Path, chk.Glob, got)
+		return err == nil && got != "", fmt.Sprintf("dir_glob %s/%s (got %q)", dir, chk.Glob, got)
 	case "file_contains":
 		out, _ := dexec(fmt.Sprintf("cat %q 2>/dev/null", chk.Path))
 		ok := strings.Contains(strings.ToLower(out), strings.ToLower(chk.Text))
