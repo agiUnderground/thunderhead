@@ -2027,7 +2027,14 @@ func (m *LayerModel) layerForEvidence(e *Evidence) *Layer {
 		if l.Rect.ContainsRect(e.Rect) {
 			score = math.Max(score, 0.5+0.5*float64(e.Rect.Area())/float64(max(1, l.Rect.Area())))
 		}
-		if score >= 0.35 && score > bestScore {
+		if score < 0.35 {
+			continue
+		}
+		// Stacked windows share one rectangle (a maximised browser over the
+		// terminals it covers): their scores tie, and the pixels read there
+		// are the topmost window's — what the evidence was read from. The
+		// layer with the higher z wins a tie, never the first layer listed.
+		if best == nil || score > bestScore+1e-9 || (score >= bestScore-1e-9 && l.Z > best.Z) {
 			bestScore, best = score, l
 		}
 	}

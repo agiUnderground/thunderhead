@@ -45,16 +45,26 @@ func (p lookProber) Probe(ctx context.Context, obs *Observation, px *Pixels, sco
 	}
 	var out []*Evidence
 	seen := map[Rect]bool{}
+	vocab := s.words()
 	for _, h := range hints.Colors {
 		for _, box := range colourStaircase(ctx, px, area, h, hints) {
 			if seen[box] {
 				continue
 			}
 			seen[box] = true
-			out = append(out, &Evidence{ConceptID: scope.ConceptID, ProberID: p.ID(), Conf: 0.8, Rect: box, At: time.Now(),
-				Details: map[string]any{"look": "colour", "color": h.Family, "colorWord": h.Word, "shape": "rectangle",
-					"fill": boxFillColor(px, box), "contentRect": rectDetails(box),
-					"note": "a thing of the described look (" + h.Family + ")"}})
+			details := map[string]any{"look": "colour", "color": h.Family, "colorWord": h.Word, "shape": "rectangle",
+				"fill": boxFillColor(px, box), "contentRect": rectDetails(box),
+				"note": "a thing of the described look (" + h.Family + ")"}
+			// The label written on the box names it ("the orange button
+			// amd64"): read against the box's own fill colour, so the box
+			// the request names is the one picked.
+			if fill := boxFillRGB(px, box); fill != (rgb{}) {
+				if label := readButtonLabel(px, box, fill, vocab); label != "" {
+					details["text"] = label
+					details["word"] = label
+				}
+			}
+			out = append(out, &Evidence{ConceptID: scope.ConceptID, ProberID: p.ID(), Conf: 0.8, Rect: box, At: time.Now(), Details: details})
 		}
 	}
 	return out, nil
@@ -247,6 +257,15 @@ func colourBoxAt(px *Pixels, area Rect, x, y int, same func(rgb) bool, minW, max
 		return Rect{}, false
 	}
 	return box, true
+}
+
+// boxFillRGB is the mean colour of a box's samples (its fill) as an rgb.
+func boxFillRGB(px *Pixels, r Rect) rgb {
+	cc := boxFillColor(px, r)
+	if len(cc) < 3 {
+		return rgb{}
+	}
+	return rgb{uint8(cc[0]), uint8(cc[1]), uint8(cc[2])}
 }
 
 // boxFillColor is the mean colour of a box's samples (its fill, for the
