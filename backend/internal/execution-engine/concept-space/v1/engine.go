@@ -5717,6 +5717,30 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 	if inst.ID == "concept" || inst.ID == "display" {
 		return
 	}
+	// A window behind another one gets no focus click: the click would land on
+	// the window that covers it (a terminal in front of the browser takes
+	// Ctrl+T). It is raised through the window manager, which also gives it
+	// the keyboard focus.
+	obs := r.recogRef
+	if obs == nil {
+		obs = r.observe(ctx, false)
+	}
+	if cover, self, covered := topWindowOver(obs, inst); covered {
+		if self.ID != 0 {
+			_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", self.ID, self.ID))
+			r.s.Memory().SetFact("focused.rect", inst.ConceptID, inst.Rect, 0.95, "action", 30*time.Second)
+			name := cover.Title
+			if name == "" {
+				name = cover.Class
+			}
+			if name == "" {
+				name = "another window"
+			}
+			r.event("act", inst.ConceptID, "x11.windows", fmt.Sprintf("the %s was covered by %q: its window is brought to the front", inst.ConceptName, name))
+			sleepCtx(ctx, 300*time.Millisecond)
+			return
+		}
+	}
 	if f, ok := r.s.Memory().GetFact("focused.rect"); ok {
 		if prev, ok := f.Value.(Rect); ok && prev.IoU(inst.Rect) >= 0.7 {
 			return

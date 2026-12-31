@@ -245,7 +245,7 @@ func (m *ConceptMemory) recentWorkAnswer(doing bool) string {
 	if m == nil {
 		return ""
 	}
-	type item struct{ req, summary string }
+	type item struct{ req, summary, status string }
 	m.mu.RLock()
 	var items []item
 	pending := ""
@@ -260,16 +260,23 @@ func (m *ConceptMemory) recentWorkAnswer(doing bool) string {
 			req := pending
 			pending = ""
 			if parseQuestion(req, "", "") != nil {
-				continue // a question is not something the engine did
+				// A question is not something the engine did; an answered
+				// "what did you do?" starts a new account: what is reported
+				// is everything since it was last asked (a workday's session
+				// is long). The question being answered now has no end yet.
+				if reAskWhatDidYouDo.MatchString(strings.ToLower(req)) {
+					items = nil
+				}
+				continue
 			}
-			sum := ev.Summary
+			sum, status := ev.Summary, ""
 			for _, st := range []string{"completed: ", "broken: ", "canceled: "} {
 				if strings.HasPrefix(sum, st) {
-					sum = strings.TrimPrefix(sum, st)
+					sum, status = strings.TrimPrefix(sum, st), strings.TrimSuffix(st, ": ")
 					break
 				}
 			}
-			items = append(items, item{req: req, summary: sum})
+			items = append(items, item{req: req, summary: sum, status: status})
 		}
 	}
 	var lastEl *SemanticElement
@@ -299,25 +306,93 @@ func (m *ConceptMemory) recentWorkAnswer(doing bool) string {
 		}
 		return fmt.Sprintf("You asked me to %s — %s.", it.req, it.summary)
 	}
-	if len(items) > 3 {
-		items = items[len(items)-3:]
-	}
-	if len(items) == 1 {
-		it := items[0]
-		if it.summary == "" {
-			return fmt.Sprintf("I did what you asked: %s.", it.req)
+	// A short session (three tasks or fewer) is told in full. A long one —
+	// a workday with the browser, a terminal and a text editor — is told as
+	// a whole: every task since the question was last asked, one compact
+	// line each (what was asked, what came of it), the failed ones named as
+	// such, the oldest ones dropped first when the account gets too long.
+	if len(items) <= 3 {
+		if len(items) == 1 {
+			it := items[0]
+			if it.summary == "" {
+				return fmt.Sprintf("I did what you asked: %s.", it.req)
+			}
+			return fmt.Sprintf("I did what you asked: %s — %s.", it.req, it.summary)
 		}
-		return fmt.Sprintf("I did what you asked: %s — %s.", it.req, it.summary)
+		var parts []string
+		for i, it := range items {
+			if it.summary == "" {
+				parts = append(parts, fmt.Sprintf("%d) %s", i+1, it.req))
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("%d) %s — %s", i+1, it.req, it.summary))
+		}
+		return "So far: " + strings.Join(parts, "; ") + "."
+	}
+	const maxItems = 14
+	older := 0
+	if len(items) > maxItems {
+		older, items = len(items)-maxItems, items[len(items)-maxItems:]
 	}
 	var parts []string
 	for i, it := range items {
-		if it.summary == "" {
+		outcome := shortOutcome(it.summary, it.status)
+		if outcome == "" {
 			parts = append(parts, fmt.Sprintf("%d) %s", i+1, it.req))
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%d) %s — %s", i+1, it.req, it.summary))
+		parts = append(parts, fmt.Sprintf("%d) %s — %s", i+1, it.req, outcome))
 	}
-	return "So far: " + strings.Join(parts, "; ") + "."
+	head := "Since you last asked, I did "
+	if older > 0 {
+		head = fmt.Sprintf("%d earlier task(s) and, since you last asked, ", older)
+	}
+	return head + strings.Join(parts, "; ") + "."
+}
+
+// shortOutcome condenses what came of a task to one clause for a long
+// account: the first clause of its summary, cut at a sentence or a detail
+// marker; a task that did not work says so with its reason.
+func shortOutcome(summary, status string) string {
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return ""
+	}
+	if status != "" && status != "completed" {
+		reason := firstClause(summary)
+		if reason == "" {
+			return "did not work"
+		}
+		return "did not work (" + reason + ")"
+	}
+	return firstClause(summary)
+}
+
+// firstClause is the beginning of a summary up to its first detail marker
+// (" — ", "; ", ": " after a few words) or sentence end, at most ~110
+// characters.
+func firstClause(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.Index(s, ". "); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, " — "); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, "; "); i >= 0 {
+		s = s[:i]
+	}
+	if s[len(s)-1] == '.' {
+		s = s[:len(s)-1]
+	}
+	if len(s) > 110 {
+		cut := s[:110]
+		if i := strings.LastIndex(cut, " "); i > 60 {
+			cut = cut[:i]
+		}
+		s = cut + "…"
+	}
+	return s
 }
 
 // answerFromMemory reports an answer read from memory as the task's result:
