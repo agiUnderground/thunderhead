@@ -1218,10 +1218,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	// Explicit unlock / log in request ("unlock", "unlock the lock screen").
 	if res.ConceptID == "de.lock-screen" || res.ActionID == "act.unlock" {
-		if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
+		obs := r.observe(ctx, true)
+		if obs == nil && ctx.Err() != nil {
 			return r.cancel(ctx)
 		}
-		if !r.onScreen("de.lock-screen") {
+		if !r.onScreen("de.lock-screen") || !lockScreenCovers(obs) {
 			return r.finish(executionengine.StatusCompleted, "screen is already unlocked")
 		}
 		if r.unlockScreen(ctx) {
@@ -5336,8 +5337,10 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					// The change that was meant is inside the thing acted on;
 					// a change elsewhere only counts when it is a large one
 					// (a window, a menu, a dialog opening) — not the clock
-					// ticking or a cursor blinking.
-					met := rectChanged(obs, inst.Rect)
+					// ticking or a cursor blinking. A small change inside a
+					// window (a few words in a text editor reverted by undo)
+					// is found by the finer sampling.
+					met := rectChanged(obs, inst.Rect) || rectChangedFinely(obs, inst.Rect)
 					why := "the thing acted on changed"
 					if !met {
 						if box, changed, total := sentinelChange(obs); total > 0 && changed >= 18 {
@@ -5868,14 +5871,14 @@ func (r *Runner) unlockIfLocked(ctx context.Context) bool {
 	if obs == nil {
 		return ctx.Err() == nil
 	}
-	if !r.onScreen("de.lock-screen") && !lockerWindowCovers(obs) {
+	if !lockScreenCovers(obs) {
 		return true
 	}
 	r.event("judge", "de.lock-screen", "", "the screen is locked: unlocking it before anything else")
 	if r.unlockScreen(ctx) {
 		return true
 	}
-	if f := r.s.LatestFrame(); f != nil && !r.onScreen("de.lock-screen") && !lockerWindowCovers(f) {
+	if f := r.s.LatestFrame(); f != nil && !lockScreenCovers(f) {
 		return true
 	}
 	return false
@@ -5916,11 +5919,11 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
 		}
 		sleepCtx(ctx, 900*time.Millisecond)
-		r.observe(ctx, true)
+		f := r.observe(ctx, true)
 		if ctx.Err() != nil {
 			return false
 		}
-		if !r.onScreen("de.lock-screen") {
+		if f == nil || !lockScreenCovers(f) {
 			r.event("met", "de.lock-screen", "", "the lock screen is gone")
 			return true
 		}
@@ -5946,18 +5949,20 @@ func (r *Runner) unlockScreen(ctx context.Context) bool {
 			}
 			_ = r.deps.Actuator.Run(ctx, cmd)
 			sleepCtx(ctx, 600*time.Millisecond)
-			r.observe(ctx, true)
-			if !r.onScreen("de.lock-screen") {
+			f := r.observe(ctx, true)
+			if f == nil || !lockScreenCovers(f) {
 				r.event("met", "de.lock-screen", "", "unlocked via "+bin)
 				return true
 			}
 		}
 	}
 	if r.onScreen("de.lock-screen") {
-		return false
+		if f := r.s.LatestFrame(); f != nil && lockScreenCovers(f) {
+			return false
+		}
 	}
 	f := r.s.LatestFrame()
-	return f == nil || !lockerWindowCovers(f)
+	return f == nil || !lockScreenCovers(f)
 }
 
 // meetAlternatives: expectations of one concept in alternative relations (a
@@ -6089,6 +6094,43 @@ func colorChangedIn(obs, ref *Observation, r Rect, wantHex string) (bool, string
 		return true, fmt.Sprintf("%d of %d samples changed color", changed, total)
 	}
 	return false, fmt.Sprintf("%d of %d samples changed color", changed, total)
+}
+
+// rectChangedFinely samples the frame against the frame before the action
+// every 3 pixels inside a rectangle: a few words changed in a text editor's
+// document are a couple of dozen pixels there, too little for the coarse
+// 5×5 grid of rectChanged over the whole window. The cursor's own box is
+// skipped (its blink is not a change).
+func rectChangedFinely(obs *Observation, r Rect) bool {
+	if obs == nil || r.Empty() {
+		return false
+	}
+	ref := obs.DiffRef
+	if ref == nil {
+		ref = obs.Prev()
+	}
+	if ref == nil || ref.W != obs.W || ref.H != obs.H {
+		return false
+	}
+	box := r.Clamp(obs.W, obs.H)
+	if box.W() < 4 || box.H() < 4 {
+		return false
+	}
+	changed := 0
+	for y := box.Y0; y < box.Y1; y += 3 {
+		for x := box.X0; x < box.X1; x += 3 {
+			if obs.HasCursor && abs64(x-obs.CursorX) <= 14 && abs64(y-obs.CursorY) <= 14 {
+				continue
+			}
+			if dist(obs.Pix[y*obs.W+x], ref.Pix[y*ref.W+x]) > 28 {
+				changed++
+				if changed >= 24 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func rectChanged(obs *Observation, r Rect) bool {
