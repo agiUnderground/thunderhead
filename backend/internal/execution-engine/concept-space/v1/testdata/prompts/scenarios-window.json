@@ -1,0 +1,359 @@
+{
+  "scenarios": [
+    {
+      "id": "win-maximize-terminal",
+      "title": "maximize and restore a terminal window",
+      "steps": [
+        "open a terminal",
+        "maximize the window",
+        "unmaximize the window"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "no longer maximized"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-maximize-minimize-restore-cycle",
+      "title": "minimize, restore, maximize and unmaximize one window",
+      "steps": [
+        "open a terminal",
+        "minimize the terminal window",
+        "restore the terminal window",
+        "maximize the window",
+        "unmaximize the window"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window",
+          "contains": "Terminal"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "no longer maximized"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-tile-terminal-left",
+      "title": "tile a terminal window to the left half",
+      "steps": [
+        "open a terminal",
+        "tile the terminal window to the left"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "left half"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-center-window",
+      "title": "center a window on the screen",
+      "steps": [
+        "open a file manager",
+        "center the window"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Thunar"
+        },
+        {
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-resize-window",
+      "title": "resize a window",
+      "steps": [
+        "open a file manager",
+        "resize the window"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Thunar"
+        },
+        {
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-corners-two-windows",
+      "title": "move two windows to opposite corners",
+      "steps": [
+        "open a file manager",
+        "open a terminal",
+        "move the terminal window to the top-left corner",
+        "move the file manager to the bottom-right corner"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window",
+          "contains": "Terminal"
+        },
+        {
+          "after": 4,
+          "kind": "window",
+          "contains": "Thunar"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-split-two-kinds",
+      "title": "put the terminal on the left half and the file manager on the right half",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "tile the two windows side by side"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "half"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-minimize-file-manager",
+      "title": "minimize the file manager in a two-window workflow",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "minimize the file manager"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-maximize-file-manager-two-kinds",
+      "title": "maximize the file manager window with a terminal open beside it",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "maximize the file manager window"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_state",
+          "class": "Thunar",
+          "state": "MAXIMIZED"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-two-terminals-close-right",
+      "title": "tile two terminals and close the right one",
+      "steps": [
+        "open a terminal",
+        "open another terminal",
+        "tile the two terminal windows side by side",
+        "close the right terminal window"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-workspace-round-trip",
+      "title": "switch to workspace 2 and back to workspace 1",
+      "steps": [
+        "switch to workspace 2",
+        "switch to workspace 1"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "desktop",
+          "desktop": 0
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "workspace 2"
+        }
+      ]
+    },
+    {
+      "id": "win-close-all-except-terminal",
+      "title": "close every window except the terminal (three windows)",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "open a calculator",
+        "close all windows except the terminal"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        },
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "XCalc",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "win-maximize-then-tile-left",
+      "title": "maximize a window then tile it to the left half",
+      "steps": [
+        "open a terminal",
+        "maximize the window",
+        "tile the terminal window to the left"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "maximized"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "left half"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "win-cover-calculator",
+      "title": "cover half of the calculator with another window",
+      "steps": [
+        "open a calculator",
+        "open a file manager",
+        "cover the calculator"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "alculator",
+          "count": 1
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "cover"
+        }
+      ]
+    },
+    {
+      "id": "win-minimize-all-two-kinds",
+      "title": "minimize all windows with two windows open",
+      "steps": [
+        "open a terminal",
+        "open a file manager",
+        "minimize all windows"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    }
+  ]
+}

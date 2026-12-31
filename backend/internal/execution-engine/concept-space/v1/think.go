@@ -280,6 +280,14 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	screen := obsRectSize(r)
 	where, _ := res.Params["where"].(string)
 	programID := r.closeProgramScope(res)
+	// "close all windows except the terminal": the named program's windows are
+	// kept and everything else is closed — the scope is every window, and the
+	// kept program is excluded from the targets.
+	keepID := ""
+	if others && programID != "" {
+		keepID = programID
+		programID = ""
+	}
 	var report []string
 	var unclosed []x11Window
 	blockedNotes := map[string]bool{} // constraint notes already reported
@@ -410,6 +418,16 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		// windows are the only ones considered: another program's window is
 		// never added.
 		targets = r.reconcileWithX11(targets, obs, res, programID)
+		if keepID != "" {
+			kept := targets[:0]
+			for _, t := range targets {
+				if w := r.x11WindowFor(obs, t); w != nil && r.windowNamesProgram(*w, keepID) {
+					continue
+				}
+				kept = append(kept, t)
+			}
+			targets = kept
+		}
 		sortTargets()
 		if where != "" {
 			// Only what lies in the named region: for "everything on the left"
@@ -670,15 +688,16 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						done = true
 					}
 				} else if !uncovered && onScreen.Area()*10 >= t.Rect.Area()*6 {
-					if count == 1 && where != "" {
-						// The named window is wholly under another: nothing else is
-						// closed in its place (its own buttons are under there too).
+					if count == 1 && where != "" && selfID == 0 {
+						// The named window is wholly under another and only the
+						// pixels know it (no window id): nothing else is closed
+						// in its place (its own buttons are under there too).
 						report = append(report, fmt.Sprintf("%s at (%d,%d) is covered by another window; not closed", t.ConceptName, t.Rect.X0, t.Rect.Y0))
 						break
 					}
-					// "close all": a covered window is still open — it is closed
-					// through the window manager by its id below, without a
-					// click that would land on the window covering it.
+					// A covered window is still open — it is closed through the
+					// window manager by its id below (exactly that window, never
+					// the one covering it), without a click.
 					coveredByOther = true
 				}
 				// Otherwise (a window not named by its place, or one mostly off
@@ -803,7 +822,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		}
 		// Check if any windows still remain; if none remain, we closed every open window.
 		if obs := r.observe(ctx, true); obs != nil {
-			left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction)
+			left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction, keepID)
 			if left == 0 {
 				if closed == 0 {
 					if programID != "" {
@@ -819,7 +838,7 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	// Look once more: nothing the request targets (in the requested region) should remain.
 	// For one program only its own windows count: another program's windows are left open.
 	if obs := r.observe(ctx, true); obs != nil {
-		left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction)
+		left := r.remainingWindowsFor(ctx, obs, res, programID, where, closeAction, keepID)
 		if left > 0 {
 			notes := strings.Join(report, "; ")
 			if notes == "" {
@@ -1270,9 +1289,13 @@ func (r *Runner) remainingWindows(ctx context.Context, obs *Observation, res *Re
 	return r.remainingWindowsFor(ctx, obs, res, programID, where, "act.close")
 }
 
-func (r *Runner) remainingWindowsFor(ctx context.Context, obs *Observation, res *Resolution, programID, where, actionID string) int {
+func (r *Runner) remainingWindowsFor(ctx context.Context, obs *Observation, res *Resolution, programID, where, actionID string, keep ...string) int {
 	screen := obsRectSize(r)
 	ev := r.s.NewEvaluator(obs)
+	keepID := ""
+	if len(keep) > 0 {
+		keepID = keep[0]
+	}
 	if programID != "" {
 		if wins := r.x11ProgramWindows(obs, programID); len(wins) > 0 {
 			var rem []x11Window
@@ -1310,6 +1333,11 @@ func (r *Runner) remainingWindowsFor(ctx context.Context, obs *Observation, res 
 		var rem []x11Window
 		for _, w := range ws {
 			if c, _ := r.constraintBlockingX11Window(actionID, w); c != nil {
+				continue
+			}
+			// A window the request keeps open ("close all except the terminal")
+			// is not one left to close.
+			if keepID != "" && r.windowNamesProgram(w, keepID) {
 				continue
 			}
 			if w.app() && !w.Minimized && inScreenRegion(w.rect(), where, screen) {
@@ -3603,4 +3631,17 @@ func (r *Runner) maximizeOpenedWindow(ctx context.Context, res *Resolution) {
 		}
 	}
 	r.event("missed", res.ActOn, "", "human-observer stage: the window is not reported maximized after its maximize button was clicked")
+}
+
+// saysExcept reports whether a closing request names something to leave open
+// ("close all windows except the terminal", "close everything but the file
+// manager", "close the other windows, keeping the terminal").
+func saysExcept(request string) bool {
+	low := strings.ToLower(request)
+	for _, w := range []string{"except", "other than", "apart from", "but not", "but the ", "excluding", "leave the ", "leaving the ", "keeping the "} {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	return false
 }

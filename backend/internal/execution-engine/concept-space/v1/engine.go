@@ -1252,7 +1252,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.closeWindows(ctx, res, n, true, false)
 		}
 	case "act.close-all", "act.close-others":
-		return r.closeAll(ctx, res, false, res.ActionID == "act.close-others")
+		// "close all windows except the terminal": the named program stays
+		// open, everything else is closed.
+		except := res.ActionID == "act.close-all" && saysExcept(r.deps.Request)
+		return r.closeAll(ctx, res, false, res.ActionID == "act.close-others" || except)
 	case "act.minimize-all", "act.show-desktop":
 		return r.closeAll(ctx, res, true, false)
 	case "act.reveal":
@@ -1274,6 +1277,16 @@ func (r *Runner) Run(ctx context.Context) error {
 	case "act.maximize":
 		if axis, _ := res.Params["axis"].(string); axis != "" {
 			return r.maximizeWindowAxis(ctx, res, axis)
+		}
+		// A window the window manager lists: maximizing is its own state
+		// change, done by id — a window already maximized is left alone
+		// (clicking its maximize button would toggle it back).
+		if handled, err := r.maximizeWindowTarget(ctx, res, actOn); handled {
+			return err
+		}
+	case "act.restore":
+		if handled, err := r.restoreWindowTarget(ctx, res, actOn); handled {
+			return err
 		}
 	}
 	// A program that runs with its window minimized is open: "open it" shows
@@ -4008,8 +4021,19 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	if res.ActionID == "act.restore" {
 		// Restored: the window is no longer maximized (the window manager's own
 		// state says so) — clicking the maximize button again toggles nothing
-		// when the window was not maximized, and that is not a restore.
-		out = append(out, &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " no longer maximized", Relation: "unmaximized", MinMs: 150, MaxMs: 3000, Rect: inst.Rect})
+		// when the window was not maximized, and that is not a restore. The
+		// window is followed by its window-manager id: a restored window is
+		// much smaller than the maximized rectangle, so the old rect alone
+		// would not find it.
+		e := &ExpectationState{ConceptID: CWindow, ConceptName: res.ConceptName + " no longer maximized", Relation: "unmaximized", MinMs: 150, MaxMs: 3000, Rect: inst.Rect}
+		if inst != nil {
+			if id := x11WindowIDOf(inst); id != 0 {
+				e.WindowID = id
+			} else if r.recogRef != nil {
+				e.WindowID = windowActedOn(r.recogRef, inst.Rect)
+			}
+		}
+		out = append(out, e)
 	}
 	if (plan.Goal == "act.resize" || res.ActionID == "act.resize") && !hasExpectationRel(out, "resized") {
 		// Resizing is confirmed by the window's size actually changing: to the

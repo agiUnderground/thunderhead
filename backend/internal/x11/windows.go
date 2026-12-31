@@ -15,6 +15,8 @@ import (
 // X11WindowInfo represents comprehensive window information from X11
 type X11WindowInfo struct {
 	WorkArea *WorkArea   `json:"workArea,omitempty"`
+	Desktop  int         `json:"desktop"`  // the current virtual desktop (0-based)
+	Desktops int         `json:"desktops"` // how many virtual desktops there are
 	Windows  []X11Window `json:"windows"`
 }
 
@@ -42,6 +44,10 @@ type X11Window struct {
 	State      []string       `json:"state"`
 	WindowType string         `json:"windowType"`
 	PID        int            `json:"pid,omitempty"`
+	// StackRank is the window's place in the window manager's stacking order
+	// (1-based, bottom to top): the order of _NET_CLIENT_LIST_STACKING, the
+	// same order the list is in.
+	StackRank int `json:"stackRank,omitempty"`
 }
 
 // WindowPosition represents the window position
@@ -114,25 +120,39 @@ func GetX11WindowsWithDisplay(display string) (string, error) {
 
 	var windows []X11Window
 
-	// Iterate through all windows
-	for _, windowID := range windowIDs {
+	// Iterate through all windows (the client list is in stacking order,
+	// bottom to top: its index is the window's stacking rank)
+	for i, windowID := range windowIDs {
 		window, err := getWindowInfo(conn, root, windowID, activeWindowID)
 		if err != nil {
 			log.Printf("Error getting window info for %d: %v", windowID, err)
 			continue
 		}
+		window.StackRank = i + 1
 
-		// Windows with titles: the visible ones, and the minimized ones (a
+		// Windows with titles: the visible ones, the minimized ones (a
 		// minimized program still runs and still has its panel entry; the
-		// engine must not report it as not open). Visible stays false for them.
-		if window.Title != "" && (window.Visible || x11HiddenState(window.State)) {
+		// engine must not report it as not open — Visible stays false for
+		// them) and the shaded (rolled up) ones, which are on screen as their
+		// title bar.
+		if window.Title != "" && (window.Visible || x11HiddenState(window.State) || x11ShadedState(window.State)) {
 			windows = append(windows, window)
 		}
 	}
 
-	// Create the final result
+	// Create the final result: the current virtual desktop and how many there
+	// are (switching workspaces goes by them).
+	desktop, desktops := -1, 0
+	if v := getRootCardinal(conn, root, "_NET_CURRENT_DESKTOP"); v >= 0 {
+		desktop = int(v)
+	}
+	if v := getRootCardinal(conn, root, "_NET_NUMBER_OF_DESKTOPS"); v > 0 {
+		desktops = int(v)
+	}
 	result := X11WindowInfo{
 		WorkArea: getWorkArea(conn, root),
+		Desktop:  desktop,
+		Desktops: desktops,
 		Windows:  windows,
 	}
 
@@ -545,4 +565,28 @@ func detectWindowButtons(pos WindowPosition, size WindowSize, frameTop int) []Wi
 	}
 
 	return buttons
+}
+
+// x11ShadedState reports whether a window state list marks the window as
+// shaded (rolled up into its title bar).
+func x11ShadedState(states []string) bool {
+	for _, st := range states {
+		if strings.Contains(st, "SHADED") {
+			return true
+		}
+	}
+	return false
+}
+
+// getRootCardinal reads a single 32-bit root-window property (-1 absent).
+func getRootCardinal(conn *xgb.Conn, root xproto.Window, name string) uint32 {
+	atom, err := xproto.InternAtom(conn, true, uint16(len(name)), name).Reply()
+	if err != nil || atom.Atom == 0 {
+		return 0
+	}
+	prop, err := xproto.GetProperty(conn, false, root, atom.Atom, xproto.AtomCardinal, 0, 1).Reply()
+	if err != nil || prop.ValueLen < 1 || len(prop.Value) < 4 {
+		return ^uint32(0)
+	}
+	return xgb.Get32(prop.Value)
 }

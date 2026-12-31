@@ -95,11 +95,14 @@ func x11WindowsOf(obs *Observation) []x11Window {
 				xw.Fullscreen = true
 			}
 		}
-		if (w.Visible != nil && !*w.Visible) || x11HiddenState(w.State) {
+		xw.Shaded = w.Shaded || x11ShadedState(w.State)
+		// A shaded (rolled up) window is unmapped too (the host list reports
+		// it visible=false) but it is on screen as its title bar: not a
+		// minimized window.
+		if ((w.Visible != nil && !*w.Visible) || x11HiddenState(w.State)) && !xw.Shaded {
 			xw.Minimized = true
 		}
 		xw.Maximized = xw.Maximized || x11MaximizedState(w.State)
-		xw.Shaded = w.Shaded || x11ShadedState(w.State)
 		out = append(out, xw)
 	}
 	return out
