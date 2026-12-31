@@ -954,6 +954,7 @@ func (r *Runner) rightClickBrowserTab(ctx context.Context, res *Resolution) erro
 	_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
 	sleepCtx(ctx, 60*time.Millisecond)
 	menuBefore := len(popupMenus(x11WindowsOf(obs)))
+	menuRectBefore := len(x11PopupMenus(obs))
 	if err := r.deps.Actuator.RightClick(ctx, cx, cy); err != nil {
 		return r.fail(ctx, fmt.Sprintf("right click on the tab did not succeed: the tab at (%d,%d) could not be right-clicked: %v", cx, cy, err))
 	}
@@ -974,6 +975,16 @@ func (r *Runner) rightClickBrowserTab(ctx context.Context, res *Resolution) erro
 		}
 		if menus := popupMenus(x11WindowsOf(o2)); len(menus) > menuBefore {
 			r.event("met", "browser.tab-menu", "x11.windows", fmt.Sprintf("the tab's menu is open (%s)", menus[len(menus)-1]), 80, 4000, time.Since(actStart).Milliseconds())
+			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", "the tab's context menu opened", time.Since(actStart).Milliseconds())
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: opened the menu of the tab %q (right click on its label); its entries (Close, Close other tabs, Reopen closed tab) can be clicked now", epRequest(r), st.labels[idx]))
+		}
+		// The host's window list names managed clients only: the menu
+		// Chromium opens for a tab is an override-redirect popup the X
+		// server's own window tree carries (the same list the menu-entry
+		// step falls back to).
+		if rects := x11PopupMenus(o2); len(rects) > menuRectBefore {
+			rect := rects[len(rects)-1]
+			r.event("met", "browser.tab-menu", "x11.windows", fmt.Sprintf("the tab's menu is open (an override-redirect popup %dx%d at (%d,%d))", rect.W(), rect.H(), rect.X0, rect.Y0), 80, 4000, time.Since(actStart).Milliseconds())
 			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", "the tab's context menu opened", time.Since(actStart).Milliseconds())
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: opened the menu of the tab %q (right click on its label); its entries (Close, Close other tabs, Reopen closed tab) can be clicked now", epRequest(r), st.labels[idx]))
 		}
@@ -1038,4 +1049,230 @@ func (r *Runner) closeConfirm(ctx context.Context, w x11Window, tabsBefore int, 
 		now = len(last.tabs)
 	}
 	return last, false, fmt.Sprintf("the strip still shows %d tab(s)", now)
+}
+
+// ---- Clicking an entry of the tab's own menu -----------------------------------
+//
+// "right click on the tab with wikipedia" opens Chromium's tab menu; "click on
+// Close other tabs" (or "Close", "Reopen closed tab") then names an entry of
+// that menu. The entry's line is read inside the open menu, clicked where it
+// lies, and what it did is confirmed on the tab strip: one tab fewer, only the
+// active tab left, or a tab back.
+
+// tabMenuEntryKind is the entry of the tab's menu a request names: "reopen",
+// "close-others", "close-right" or "close" ("" when the request does not name
+// one — only a click on one of these entries, with the menu open).
+func tabMenuEntryKind(tokens []string) string {
+	click := false
+	for _, t := range tokens {
+		switch t {
+		case "click", "press", "tap", "hit":
+			click = true
+		}
+	}
+	if !click {
+		return ""
+	}
+	has := func(want ...string) bool {
+		for _, t := range tokens {
+			for _, w := range want {
+				if t == w || strings.HasPrefix(t, w) && len(t) <= len(w)+2 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch {
+	case has("reopen", "restore"):
+		return "reopen"
+	case has("close") && has("other", "others"):
+		return "close-others"
+	case has("close") && has("right", "rightmost"):
+		return "close-right"
+	case has("close"):
+		return "close"
+	}
+	return ""
+}
+
+// tabMenuLineMatch reports whether a line read inside the menu is the entry
+// named by kind.
+func tabMenuLineMatch(txt, kind string) bool {
+	words := wordSplit.FindAllString(strings.ToLower(txt), -1)
+	has := func(want string) bool {
+		for _, w := range words {
+			if wordSimilar(w, want) {
+				return true
+			}
+		}
+		return false
+	}
+	// The letter reader sometimes drops the spaces between words ("close
+	// other tabs" read "closeothertabs"): the line compacted is checked too.
+	compact := compactForMatch(txt)
+	saw := func(want string) bool { return has(want) || strings.Contains(compact, want) }
+	switch kind {
+	case "close-others":
+		return saw("close") && saw("other")
+	case "close-right":
+		return saw("close") && saw("right")
+	case "reopen":
+		return saw("reopen")
+	case "close":
+		return saw("close") && !saw("other") && !saw("right")
+	}
+	return false
+}
+
+// menuTextLines finds the rows of text inside a menu: a finer scan than
+// TextLines (every row, a low ink share, narrow bands kept) so that a short
+// entry such as "Close other tabs" — whose ink covers only a few samples of
+// a row — is not skipped.
+func menuTextLines(px *Pixels, r Rect) []Rect {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	if r.W() < 40 || r.H() < 20 {
+		return nil
+	}
+	bg := px.RectEstimate(r, 32, 24).Color
+	const n = 24
+	ink := make([]float64, r.H())
+	for y := r.Y0; y < r.Y1; y++ {
+		hits := 0
+		for i := 0; i < n; i++ {
+			x := r.X0 + (2*i+1)*r.W()/(2*n)
+			if dist(px.At(x, y), bg) > 48 {
+				hits++
+			}
+		}
+		ink[y-r.Y0] = float64(hits) / float64(n)
+	}
+	var out []Rect
+	start, last := -1, -1
+	flush := func() {
+		if start < 0 {
+			return
+		}
+		if last-start+1 >= 4 && last-start+1 <= 30 {
+			out = append(out, Rect{X0: r.X0 + 4, Y0: start, X1: r.X1 - 4, Y1: last + 1})
+		}
+		start, last = -1, -1
+	}
+	for i, v := range ink {
+		if v >= 0.04 {
+			if start < 0 {
+				start = r.Y0 + i
+			}
+			last = r.Y0 + i
+		} else if start >= 0 && i+1 < len(ink) && ink[i+1] >= 0.04 {
+			// one blank row inside a line does not end it
+		} else if start >= 0 {
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+// tabMenuEntryStep clicks the entry of the tab's own menu a request names,
+// and confirms the effect on the strip. handled=false when the request does
+// not name such an entry or the menu shows no such line.
+func (r *Runner) tabMenuEntryStep(ctx context.Context, res *Resolution, obs *Observation, menus []Rect) (bool, error) {
+	if res == nil || obs == nil || r.deps.Actuator == nil || ctx.Err() != nil {
+		return false, nil
+	}
+	kind := tabMenuEntryKind(res.Tokens)
+	if kind == "" {
+		return false, nil
+	}
+	st0 := r.activeBrowserStrip(ctx, obs)
+	if st0 == nil {
+		return false, nil
+	}
+	px := &Pixels{obs: obs, prober: "pixel.menu-entry"}
+	vocab := r.s.words()
+	var line Rect
+	found := false
+	var read []string
+	for _, menu := range menus {
+		for _, ln := range menuTextLines(px, menu) {
+			rd := readLine(px, ln.Pad(2), vocab)
+			txt := strings.ToLower(strings.TrimSpace(rd.Text))
+			if txt == "" {
+				continue
+			}
+			read = append(read, txt)
+			if tabMenuLineMatch(txt, kind) {
+				line, found = ln, true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	if !found {
+		r.event("explore", res.ConceptID, "pixel.menu", fmt.Sprintf("the open menu reads %q: no %s entry in it", strings.Join(read, " | "), kind))
+		return false, nil
+	}
+	cx, cy := line.Center()
+	if err := r.deps.Actuator.MoveTo(ctx, cx, cy); err != nil {
+		return true, r.fail(ctx, fmt.Sprintf("click on the %s entry of the tab's menu did not succeed: %v", kind, err))
+	}
+	sleepCtx(ctx, 80*time.Millisecond)
+	if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+		return true, r.fail(ctx, fmt.Sprintf("click on the %s entry of the tab's menu did not succeed: %v", kind, err))
+	}
+	r.event("act", "browser.tab", "browser.tab-menu", fmt.Sprintf("clicked the %s entry of the tab's menu at (%d,%d)", kind, cx, cy))
+	before := len(st0.tabs)
+	deadline := time.Now().Add(scaledWait(4000))
+	last := st0
+	for time.Now().Before(deadline) {
+		sleepCtx(ctx, 200*time.Millisecond)
+		o2 := r.observe(ctx, true)
+		if o2 == nil {
+			break
+		}
+		w2 := x11WindowInObs(o2, st0.w.ID)
+		if w2 == nil || w2.Minimized {
+			if kind == "close" || kind == "close-right" || kind == "close-others" {
+				msg := fmt.Sprintf("clicked the %s entry of the tab's menu: the browser window closed with its last tab", kind)
+				r.event("met", "browser.tab", "browser.tab-menu", msg, 150, 4000, time.Since(deadline).Milliseconds()+4000)
+				r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", msg, 0)
+				return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s", epRequest(r), msg))
+			}
+			break
+		}
+		s2 := r.browserStripOf(ctx, o2, *w2)
+		if s2 == nil {
+			continue
+		}
+		last = s2
+		n := len(s2.tabs)
+		done := false
+		switch kind {
+		case "close-others":
+			done = n <= 1 || n < before
+		case "close", "close-right":
+			done = n == before-1 || n < before
+		case "reopen":
+			done = n == before+1 || n > before
+		}
+		if done {
+			msg := fmt.Sprintf("clicked the %s entry of the tab's menu: %s", kind, stripNow(s2, before))
+			r.event("met", "browser.tab", "browser.tab-menu", msg, 150, 4000, 0)
+			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", msg, 0)
+			return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s", epRequest(r), msg))
+		}
+	}
+	now := before
+	if last != nil {
+		now = len(last.tabs)
+	}
+	why := fmt.Sprintf("the %s entry of the tab's menu did not change the strip (%d tab(s) before, %d now)", kind, before, now)
+	r.event("missed", "browser.tab-menu", "browser.tab-menu", why)
+	if res.Params["menuEntry"] == true {
+		return true, r.fail(ctx, why)
+	}
+	return false, nil
 }

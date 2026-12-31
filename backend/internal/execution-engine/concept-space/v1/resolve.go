@@ -721,6 +721,15 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// A file name written out ("notes.txt", "hello.sh") is a file on disk,
 	// not the concepts its words spell ("notes" is not the Notes app).
 	matchText = maskFileNames(g, matchText)
+	// A website address in a request about a tab ("switch to the tab with
+	// python.org", "close the tab with kernel.org", "right click on the tab
+	// with example.com") names that tab, not the site: the address is hidden
+	// from alias matching ("python" in python.org is not the Python app,
+	// "kernel" not the kernel) and read as the tab's selector from the
+	// request's own text (browserTabRequest).
+	if _, _, ok := siteDomainIn(text); ok && tabDomainRequest(text) {
+		matchText = reSiteDomain.ReplaceAllString(matchText, " ")
+	}
 	tokens := Tokenize(matchText)
 	if len(tokens) == 0 {
 		tokens = Tokenize(text)
@@ -757,7 +766,7 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// "open example.com", "download from kernel.org"): the words its address
 	// is made of are not other concepts ("kernel" in "kernel.org" is not the
 	// Linux kernel), so the domain is read before any alias is matched.
-	if domain, url, ok := siteDomainIn(text); ok {
+	if domain, url, ok := siteDomainIn(text); ok && !tabDomainRequest(text) {
 		if res := siteResolution(g, text, domain, url, tokens, rc); res != nil {
 			// "show the python.org tab" names a tab of the strip, not a page
 			// to open (browserTabRequest); other site requests stay as they
@@ -3150,6 +3159,12 @@ func siteDomainIn(text string) (domain, url string, ok bool) {
 // about a link on that page, not about the word elsewhere in the world.
 func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolution {
 	if len(tokens) == 0 {
+		return nil
+	}
+	// A request about a tab of the browser's strip ("right click on the tab
+	// with wikipedia", "close the tab with kernel") names the strip, not an
+	// element inside the page, even when the page has a link with that word.
+	if containsAnyToken(tokens, "tab", "tabs") {
 		return nil
 	}
 	actionID := ""

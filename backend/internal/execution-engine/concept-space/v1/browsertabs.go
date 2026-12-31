@@ -92,6 +92,32 @@ func isActionWord(w string) bool {
 // and switching to a tab become the browser's own ways, and a question about
 // tabs ("which tab is active?", "what tabs are open?") is answered from the
 // strip. nil when the request is not about the browser's tabs.
+// tabDomainRequest reports whether a request that names a website address is
+// about a tab of the browser's strip ("switch to the tab with python.org",
+// "close the tab with example.com", "right click on the tab with example.com")
+// rather than a page to open: the address names the tab, it is not navigated
+// to. "open a new tab and go to example.com" is still a navigation.
+func tabDomainRequest(text string) bool {
+	low := strings.ToLower(text)
+	hasTab := false
+	for _, w := range strings.Fields(low) {
+		w = strings.Trim(w, ",;:!?\"'()[]")
+		if w == "tab" || w == "tabs" {
+			hasTab = true
+			break
+		}
+	}
+	if !hasTab {
+		return false
+	}
+	for _, nav := range []string{"new tab", "another tab", "fresh tab", "go to", "navigate", "visit ", "browse ", "load "} {
+		if strings.Contains(low, nav) {
+			return false
+		}
+	}
+	return true
+}
+
 func browserTabRequest(g *Graph, res *Resolution, text string, rc ResolveContext) *Resolution {
 	if res == nil || res.Question != nil || !browserContextOnScreen(g, rc) {
 		return nil

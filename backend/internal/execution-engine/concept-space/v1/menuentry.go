@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	executionengine "thunderhead/internal/execution-engine"
 	"thunderhead/internal/config"
+	executionengine "thunderhead/internal/execution-engine"
 )
 
 // ---- Acting on an entry of an open menu ---------------------------------------
@@ -32,6 +32,13 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	switch {
 	case hover:
 	case res.ActionID == "act.click" || res.ActionID == "act.open":
+	case res.ActionID == "act.close-tab" || res.ActionID == "act.close" || res.ActionID == "act.close-others" || res.ActionID == "act.reopen-closed-tab":
+		// "click on Close other tabs", "click on Reopen closed tab": with the
+		// tab's own menu open these act on an entry of that menu (the strip
+		// wording otherwise names the tabs themselves).
+		if tabMenuEntryKind(res.Tokens) == "" {
+			return false, nil
+		}
 	default:
 		return false, nil
 	}
@@ -101,6 +108,11 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 		// A hover with no menu open: the pointer still rests on the thing
 		// itself (never a window drag of it).
 		return true, r.hoverTarget(ctx, res, actOn)
+	}
+	// "click on Close other tabs" (the tab's own menu open): the words name
+	// an entry of that menu, and what it does is seen on the tab strip.
+	if handled, err := r.tabMenuEntryStep(ctx, res, obs, menus); handled {
+		return true, err
 	}
 	inst := r.menuEntryInstance(ctx, obs, res, actOn, menus)
 	if inst == nil {
