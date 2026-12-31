@@ -3636,6 +3636,37 @@ func lockerWindowCovers(obs *Observation) bool {
 	return false
 }
 
+// lockScreenCovers reports whether the screen is really locked: a locker
+// program's window covers it, or the lock screen's own surface was seen over
+// the desktop (its prober, or an evidence covering a good part of the
+// screen). A word of an application window that happens to read like one of
+// the lock screen's aliases ("greeter", "lock screen") is that window's own
+// text, not a lock screen over the desktop: a line of a browser page or a
+// terminal was once taken for a "greeter" label, and the whole desktop could
+// not be used until the lock screen went away.
+func lockScreenCovers(obs *Observation) bool {
+	if obs == nil {
+		return false
+	}
+	if lockerWindowCovers(obs) {
+		return true
+	}
+	area := obs.W * obs.H
+	for _, e := range obs.Evidence("de.lock-screen") {
+		if e == nil || e.Conf < 0.6 {
+			continue
+		}
+		switch e.ProberID {
+		case "pixel.lock-screen", "x11.env":
+			return true
+		}
+		if area > 0 && e.Rect.Area() >= area/4 {
+			return true // the lock surface covers the screen, not one line of text
+		}
+	}
+	return false
+}
+
 func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	screen := Rect{X0: 0, Y0: 0, X1: obs.W, Y1: obs.H}
 	if scope.Space != nil {

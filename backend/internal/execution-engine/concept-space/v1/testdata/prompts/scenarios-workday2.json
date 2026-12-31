@@ -1,0 +1,366 @@
+{
+ "scenarios": [
+  {
+   "id": "wd2-fm-office-files",
+   "title": "workday2 1 (no cleanup): file manager \u2014 new folder, rename a file in a crowded folder, copy to another folder, delete with confirmation, sort, move",
+   "setup": [
+    "rm -rf /root/office && mkdir -p /root/office/inbox /root/office/archive /root/office/drafts && cd /root/office/inbox && for n in invoices contracts budgets memos receipts agendas minutes letters taxes rent insurance utilities payroll suppliers travel expenses clients vendors orders payments; do echo \"office document $n\" > \"$n.txt\"; done && printf 'quarterly report\\nrevenue is up\\n' > report.txt && printf 'old report from last quarter\\n' > /root/office/archive/old-report.txt"
+   ],
+   "steps": [
+    "open the file manager",
+    "go to /root/office/inbox",
+    "create a new folder called sorted",
+    "rename the file report.txt to summary.txt",
+    "copy summary.txt to /root/office/archive/",
+    "go to /root/office/archive",
+    "list the files in /root/office/archive",
+    "delete the file old-report.txt",
+    "go to /root/office/inbox",
+    "sort the files by name",
+    "move taxes.txt to /root/office/drafts/",
+    "go to /root/office/drafts",
+    "list the files in /root/office/drafts"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "Thunar",
+     "count": 1
+    },
+    {
+     "after": 3,
+     "kind": "dir",
+     "path": "/root/office/inbox/sorted"
+    },
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "sorted"
+    },
+    {
+     "after": 4,
+     "kind": "file",
+     "path": "/root/office/inbox/summary.txt"
+    },
+    {
+     "after": 4,
+     "kind": "absent",
+     "path": "/root/office/inbox/report.txt"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "renamed"
+    },
+    {
+     "after": 5,
+     "kind": "file",
+     "path": "/root/office/archive/summary.txt"
+    },
+    {
+     "after": 5,
+     "kind": "file",
+     "path": "/root/office/inbox/summary.txt"
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "summary.txt"
+    },
+    {
+     "after": 8,
+     "kind": "absent",
+     "path": "/root/office/archive/old-report.txt"
+    },
+    {
+     "after": 8,
+     "kind": "detail_contains",
+     "text": "deleted"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "sorted the files"
+    },
+    {
+     "after": 11,
+     "kind": "file",
+     "path": "/root/office/drafts/taxes.txt"
+    },
+    {
+     "after": 11,
+     "kind": "absent",
+     "path": "/root/office/inbox/taxes.txt"
+    },
+    {
+     "after": 13,
+     "kind": "detail_contains",
+     "text": "taxes.txt"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "by name"
+    }
+   ]
+  },
+  {
+   "id": "wd2-terminal-pipelines",
+   "title": "workday2 2 (accumulated): terminal GNU tools \u2014 wc -l on the renamed file, grep, sort | uniq -c, extract and list an archive, find by name, du/df, compress",
+   "setup": [
+    "mkdir -p /root/office/logs /root/office/archive /root/office/drafts && printf '2026-12-31 09:01:12 INFO start\\n2026-12-31 09:02:40 ERROR disk full\\n2026-12-31 09:03:05 INFO retry\\n2026-12-31 09:04:22 ERROR disk full\\n2026-12-31 09:05:33 WARN slow io\\n2026-12-31 09:06:11 ERROR disk full\\n2026-12-31 09:07:45 INFO done\\n' > /root/office/logs/app.log && printf 'server1\\nserver2\\nserver1\\nserver3\\nserver2\\nserver1\\n' > /root/office/logs/hosts.txt && printf 'hello notes\\nsecond line\\nthird line\\n' > /root/office/logs/notes.txt && tar -czf /root/office/archive/logs.tar.gz -C /root/office/logs app.log notes.txt"
+   ],
+   "steps": [
+    "open a terminal",
+    "count the lines in /root/office/inbox/summary.txt",
+    "grep ERROR in /root/office/logs/app.log",
+    "how many times does each host appear in /root/office/logs/hosts.txt",
+    "extract the archive /root/office/archive/logs.tar.gz into /root/office/drafts",
+    "list the contents of the archive /root/office/archive/logs.tar.gz",
+    "list the files in /root/office/drafts",
+    "find all .txt files in /root/office/inbox",
+    "how much disk space does /root/office use?",
+    "how much disk space is free?",
+    "read /root/office/logs/notes.txt",
+    "compress the folder /root/office/logs into /root/office/archive/logs-copy.tar.gz",
+    "count the .txt files in /root/office/inbox",
+    "what did you do?"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "detail_regex",
+     "pattern": "\\b2\\b"
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "lines"
+    },
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "ERROR"
+    },
+    {
+     "after": 3,
+     "kind": "detail_regex",
+     "pattern": "ERROR disk full"
+    },
+    {
+     "after": 4,
+     "kind": "detail_regex",
+     "pattern": "server1\\W+3"
+    },
+    {
+     "after": 4,
+     "kind": "detail_regex",
+     "pattern": "server2\\W+2"
+    },
+    {
+     "after": 5,
+     "kind": "file",
+     "path": "/root/office/drafts/app.log"
+    },
+    {
+     "after": 5,
+     "kind": "file",
+     "path": "/root/office/drafts/notes.txt"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "app.log"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "notes.txt"
+    },
+    {
+     "after": 7,
+     "kind": "detail_contains",
+     "text": "app.log"
+    },
+    {
+     "after": 8,
+     "kind": "detail_contains",
+     "text": "summary.txt"
+    },
+    {
+     "after": 9,
+     "kind": "detail_regex",
+     "pattern": "\\d+(\\.\\d+)?\\s*[KMG]"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "disk space"
+    },
+    {
+     "after": 11,
+     "kind": "detail_contains",
+     "text": "hello notes"
+    },
+    {
+     "after": 12,
+     "kind": "file",
+     "path": "/root/office/archive/logs-copy.tar.gz"
+    },
+    {
+     "after": 13,
+     "kind": "detail_regex",
+     "pattern": "\\d+\\s+\\.txt"
+    },
+    {
+     "after": 14,
+     "kind": "detail_contains",
+     "text": "archive"
+    }
+   ]
+  },
+  {
+   "id": "wd2-editor-agenda",
+   "title": "workday2 3 (accumulated): text editor \u2014 open a file, find & replace (Ctrl+H), save, undo, save, save-as a new name, go to end",
+   "setup": [
+    "rm -f /root/office/archive/agenda-final.txt /root/office/archive/agenda-final.txt.txt && mkdir -p /root/office/inbox /root/office/archive && printf 'meeting agenda\\ndraft the schedule\\ndraft the notes\\ndraft the follow ups\\n' > /root/office/inbox/agenda.txt"
+   ],
+   "steps": [
+    "open /root/office/inbox/agenda.txt in a text editor",
+    "find and replace draft with final",
+    "save the file",
+    "undo the change in the text editor",
+    "save the file",
+    "find and replace draft with final",
+    "save the file",
+    "save the file as /root/office/archive/agenda-final.txt",
+    "go to the end of the document",
+    "open the file manager at /root/office/archive",
+    "list the files in /root/office/archive",
+    "what did you do?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window",
+     "contains": "Mousepad"
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "final"
+    },
+    {
+     "after": 3,
+     "kind": "file_contains",
+     "path": "/root/office/inbox/agenda.txt",
+     "text": "final the schedule"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "undo"
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "saved the file as /root/office/inbox/agenda.txt"
+    },
+    {
+     "after": 7,
+     "kind": "file_contains",
+     "path": "/root/office/inbox/agenda.txt",
+     "text": "final the schedule"
+    },
+    {
+     "after": 8,
+     "kind": "file",
+     "path": "/root/office/archive/agenda-final.txt"
+    },
+    {
+     "after": 8,
+     "kind": "file_contains",
+     "path": "/root/office/archive/agenda-final.txt",
+     "text": "final the schedule"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "end"
+    },
+    {
+     "after": 10,
+     "kind": "window",
+     "contains": "archive"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "1 occurrence"
+    }
+   ]
+  },
+  {
+   "id": "wd2-browser-download",
+   "title": "workday2 4 (accumulated): browser \u2014 example.com, a second page, back, new tab, download a file, close the tab, open Downloads in the file manager, summary",
+   "setup": [
+    "rm -rf /root/Downloads && mkdir -p /root/Downloads"
+   ],
+   "steps": [
+    "open a browser and go to example.com",
+    "go to wikipedia.org",
+    "go to example.org",
+    "go back",
+    "open a new tab and go to ftp.gnu.org/gnu/hello/",
+    "download the link hello-2.12.1.tar.gz",
+    "close the tab",
+    "open the Downloads folder in the file manager",
+    "list the files in the Downloads folder",
+    "what did you do?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "detail_contains",
+     "text": "example.com"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "back"
+    },
+    {
+     "after": 6,
+     "kind": "file",
+     "path": "/root/Downloads/hello-2.12.1.tar.gz"
+    },
+    {
+     "after": 8,
+     "kind": "window",
+     "contains": "Downloads"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "hello-2.12.1"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "downloaded"
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "wikipedia.org"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "back"
+    }
+   ]
+  }
+ ]
+}

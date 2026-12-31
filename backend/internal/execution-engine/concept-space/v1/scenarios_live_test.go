@@ -46,7 +46,7 @@ import (
 
 type scenarioCheck struct {
 	After    int    `json:"after"`
-	Kind     string `json:"kind"` // dir|file|absent|file_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop|dir_glob
+	Kind     string `json:"kind"` // dir|file|absent|file_contains|file_not_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop|dir_glob
 	Path     string `json:"path,omitempty"`
 	Glob     string `json:"glob,omitempty"` // dir_glob: a file matching it is in Path
 	Text     string `json:"text,omitempty"`
@@ -393,6 +393,17 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 			got = got[:120]
 		}
 		return ok, fmt.Sprintf("file %s contains %q (got %q)", chk.Path, chk.Text, got)
+	case "file_not_contains":
+		out, _ := dexec(fmt.Sprintf("cat %q 2>/dev/null", chk.Path))
+		if strings.Contains(out, "no TH_LIVE_CONTAINER") {
+			return true, "skipped: no container"
+		}
+		ok := !strings.Contains(strings.ToLower(out), strings.ToLower(chk.Text))
+		got := out
+		if len(got) > 120 {
+			got = got[:120]
+		}
+		return ok, fmt.Sprintf("file %s does not contain %q (got %q)", chk.Path, chk.Text, got)
 	case "detail_contains":
 		ok := strings.Contains(strings.ToLower(detail), strings.ToLower(chk.Text))
 		if ok && chk.NotText != "" && strings.Contains(strings.ToLower(detail), strings.ToLower(chk.NotText)) {

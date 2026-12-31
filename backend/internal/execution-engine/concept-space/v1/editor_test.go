@@ -532,9 +532,11 @@ func TestEditorSaveAsThroughDialog(t *testing.T) {
 	if r.Episode().Outcome != "completed" {
 		t.Fatalf("outcome = %s: %s", r.Episode().Outcome, r.Episode().Summary)
 	}
-	// Ctrl+Shift+S opened the Save As dialog, the path was typed, Enter saved.
+	// Ctrl+Shift+S opened the Save As dialog, the Name field was cleared key
+	// by key (Backspace — Ctrl+A does not always select the existing name in
+	// the chooser), the path was typed, Enter saved.
 	joined := strings.Join(d.keys, " ")
-	for _, want := range []string{"ctrl+shift+s", "ctrl+a", "enter"} {
+	for _, want := range []string{"ctrl+shift+s", "backspace", "enter"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("keys = %v, want %s", d.keys, want)
 		}
