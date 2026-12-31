@@ -54,6 +54,15 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 		return false, ctx.Err()
 	}
 	menus := menuRectsOf(obs)
+	if len(menus) == 0 && obs.SamePixels {
+		// The screen did not change since the frame before: a menu the frame
+		// before recognized is still there (an unchanged frame is not probed
+		// again, so the new frame carries its evidence only from the window
+		// manager, not the pixels).
+		if prev := r.s.Frame(obs.ID - 1); prev != nil && prev.HasSamePixels(obs) {
+			menus = menuRectsOf(prev)
+		}
+	}
 	if len(menus) == 0 {
 		if !hover {
 			return false, nil
