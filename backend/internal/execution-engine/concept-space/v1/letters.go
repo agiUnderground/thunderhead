@@ -68,6 +68,34 @@ func newLineInk(px *Pixels, r Rect, bg rgb) *lineInk {
 		return li
 	}
 	li.tone = make([]int, li.W*li.H)
+	if len(px.hide) == 0 && !(px.obs.space != nil && px.obs.space.recordPixels.Load()) {
+		// No overlay and no pixel recording: read the frame buffer directly
+		// (the same tones Pixels.At would give, without a call per pixel).
+		sw := px.obs.W
+		br, bgc, bb := int(bg.R), int(bg.G), int(bg.B)
+		for y := 0; y < li.H; y++ {
+			src := px.obs.Pix[(r.Y0+y)*sw+r.X0 : (r.Y0+y)*sw+r.X1]
+			dst := li.tone[y*li.W : (y+1)*li.W]
+			for x := 0; x < li.W; x++ {
+				c := src[x]
+				d1 := int(c.R) - br
+				if d1 < 0 {
+					d1 = -d1
+				}
+				d2 := int(c.G) - bgc
+				if d2 < 0 {
+					d2 = -d2
+				}
+				d3 := int(c.B) - bb
+				if d3 < 0 {
+					d3 = -d3
+				}
+				dst[x] = max(d1, max(d2, d3))
+			}
+		}
+		px.reads += li.W * li.H
+		return li
+	}
 	for y := 0; y < li.H; y++ {
 		row := y * li.W
 		for x := 0; x < li.W; x++ {
@@ -1483,6 +1511,106 @@ func (lr *lineReader) refineGlyphBox(b Rect, depth int) []Rect {
 	if depth <= 0 || !lr.maySplit(b) {
 		return []Rect{b}
 	}
+	if key, ok := lr.refineKeyFor(b, depth); ok {
+		refineMemo.Lock()
+		cached, hit := refineMemo.m[key]
+		refineMemo.Unlock()
+		if hit {
+			out := make([]Rect, len(cached.boxes))
+			for i, rb := range cached.boxes {
+				r := Rect{X0: b.X0 + rb.X0, Y0: b.Y0 + rb.Y0, X1: b.X0 + rb.X1, Y1: b.Y0 + rb.Y1}
+				out[i] = r
+				if cached.masks[i] != nil {
+					lr.setMask(r, cached.masks[i])
+				}
+			}
+			return out
+		}
+		var out []Rect
+		out = lr.refineGlyphBoxUncached(b, depth)
+		lr.rememberRefine(key, b, out)
+		return out
+	}
+	return lr.refineGlyphBoxUncached(b, depth)
+}
+
+// refineMemoCtl bounds the refine memo: a glyph box is split the same way
+// when its ink, the line's scale and the reader's settings are the same, no
+// matter where on the screen (or in which frame) it was read.
+type refineKey struct {
+	m        lineMetrics
+	w, h     int32
+	depth    int8
+	digits   bool
+	content  uint64
+	content2 uint64
+	mask     uint64
+}
+
+type refineVal struct {
+	boxes []Rect   // relative to the box origin
+	masks [][]bool // pixel-ownership mask per box (nil when none)
+}
+
+var refineMemo = struct {
+	sync.Mutex
+	m map[refineKey]refineVal
+}{}
+
+const refineMemoLimit = 4096
+
+// refineKeyFor hashes everything the split of box b reads: the tone values
+// inside the box (as lineInk holds them, 0 outside the line box), the line
+// metrics, the box's ownership mask and the reader's digit setting.
+func (lr *lineReader) refineKeyFor(b Rect, depth int) (refineKey, bool) {
+	if lr.li == nil || lr.li.W <= 0 || lr.li.H <= 0 || b.W() <= 0 || b.H() <= 0 || b.W()*b.H() > 4096 {
+		return refineKey{}, false
+	}
+	const fnvOff, fnvPrime = uint64(1469598103934665603), uint64(1099511628211)
+	a, c := fnvOff, uint64(0x9e3779b97f4a7c15)
+	liW, liH, liX0, liY0 := lr.li.W, lr.li.H, lr.li.X0, lr.li.Y0
+	for y := b.Y0; y < b.Y1; y++ {
+		ly := y - liY0
+		for x := b.X0; x < b.X1; x++ {
+			lx := x - liX0
+			v := 0
+			if lx >= 0 && lx < liW && ly >= 0 && ly < liH {
+				v = lr.li.tone[ly*liW+lx]
+			}
+			a = (a ^ uint64(v)) * fnvPrime
+			c += (uint64(v) + 1) * 0x9e3779b97f4a7c15
+			c = (c << 13) | (c >> 51)
+		}
+	}
+	mh := uint64(fnvOff)
+	if mask := lr.maskFor(b); mask != nil && len(mask) == b.W()*b.H() {
+		for _, t := range mask {
+			if t {
+				mh = (mh ^ 1) * fnvPrime
+			} else {
+				mh = mh * fnvPrime
+			}
+		}
+	}
+	return refineKey{m: lr.m, w: int32(b.W()), h: int32(b.H()), depth: int8(depth), digits: lr.digits,
+		content: a, content2: c, mask: mh}, true
+}
+
+func (lr *lineReader) rememberRefine(key refineKey, b Rect, out []Rect) {
+	val := refineVal{boxes: make([]Rect, len(out)), masks: make([][]bool, len(out))}
+	for i, r := range out {
+		val.boxes[i] = Rect{X0: r.X0 - b.X0, Y0: r.Y0 - b.Y0, X1: r.X1 - b.X0, Y1: r.Y1 - b.Y0}
+		val.masks[i] = lr.maskFor(r)
+	}
+	refineMemo.Lock()
+	if refineMemo.m == nil || len(refineMemo.m) >= refineMemoLimit {
+		refineMemo.m = make(map[refineKey]refineVal, 256)
+	}
+	refineMemo.m[key] = val
+	refineMemo.Unlock()
+}
+
+func (lr *lineReader) refineGlyphBoxUncached(b Rect, depth int) []Rect {
 	bounds := lr.boundaries(b)
 	n := len(bounds)
 	if n < 3 {
@@ -2324,8 +2452,61 @@ func readLine(px *Pixels, line Rect, vocab map[string]bool) reading {
 type readLineKey struct {
 	rect               Rect
 	digits, digitsOnly bool
-	vocab              uintptr
+	vocab              uint64 // content hash of the vocabulary map
 	pixels             uint64
+}
+
+// vocabHashCache remembers the content hash of each vocabulary map by its
+// pointer while pinning the map, so a new map at a recycled address can never
+// read another vocabulary's hash. The vocabularies are built once and never
+// mutated afterwards, so hashing a map once is enough.
+var vocabHashCache struct {
+	sync.Mutex
+	entries []vocabHashEntry
+}
+
+type vocabHashEntry struct {
+	vocab map[string]bool
+	hash  uint64
+}
+
+// vocabHash is an order-independent hash of the words of a vocabulary: two
+// spaces with the same words (the usual case across tests and observations)
+// share every readLine memo entry.
+func vocabHash(vocab map[string]bool) uint64 {
+	if len(vocab) == 0 {
+		return 0
+	}
+	ptr := reflect.ValueOf(vocab).Pointer()
+	vocabHashCache.Lock()
+	for i := range vocabHashCache.entries {
+		if reflect.ValueOf(vocabHashCache.entries[i].vocab).Pointer() == ptr {
+			h := vocabHashCache.entries[i].hash
+			vocabHashCache.Unlock()
+			return h
+		}
+	}
+	vocabHashCache.Unlock()
+	var a, b uint64 = 1469598103934665603, 1099511628211
+	for w := range vocab {
+		h := uint64(1469598103934665603)
+		for i := 0; i < len(w); i++ {
+			h = (h ^ uint64(w[i])) * 1099511628211
+		}
+		a += h
+		b ^= (h * 0x9e3779b97f4a7c15) ^ (h >> 29)
+	}
+	hash := a*1099511628211 ^ b
+	if hash == 0 {
+		hash = 1
+	}
+	vocabHashCache.Lock()
+	if len(vocabHashCache.entries) >= 64 {
+		vocabHashCache.entries = vocabHashCache.entries[1:]
+	}
+	vocabHashCache.entries = append(vocabHashCache.entries, vocabHashEntry{vocab: vocab, hash: hash})
+	vocabHashCache.Unlock()
+	return hash
 }
 
 var readLineMemo struct {
@@ -2339,7 +2520,7 @@ func readLineKeyFor(px *Pixels, line Rect, vocab map[string]bool) (readLineKey, 
 		return readLineKey{}, false
 	}
 	cl := line.Clamp(w, h)
-	k := readLineKey{rect: cl, digits: px.digits, digitsOnly: px.digitsOnly, vocab: reflect.ValueOf(vocab).Pointer()}
+	k := readLineKey{rect: cl, digits: px.digits, digitsOnly: px.digitsOnly, vocab: vocabHash(vocab)}
 	const off = uint64(1469598103934665603)
 	const prime = uint64(1099511628211)
 	hsh := off

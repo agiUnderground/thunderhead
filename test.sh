@@ -13,7 +13,10 @@
 # kept up to date after every run.
 #
 # Environment:
-#   SHARDS        number of parallel worker processes (default: min(nproc, 8))
+#   SHARDS        number of parallel worker processes (default: min(nproc, 8),
+#                 capped by the free memory: a test process peaks around
+#                 ~1 GB, so workers are cut when other work fills the box —
+#                 the kernel's OOM killer otherwise takes a batch mid-run)
 #   BATCHES_PER_WORKER target batches per worker: larger = fewer process
 #                 startups (each pays the one-time glyph reference bank) at the
 #                 cost of a coarser tail; default 4
@@ -39,6 +42,22 @@ WORKERS="${SHARDS:-$(nproc 2>/dev/null || echo 8)}"
 # the wall time gets worse, not better — cap the default at 8.
 [ -z "${SHARDS:-}" ] && [ "$WORKERS" -gt 8 ] && WORKERS=8
 [ "$WORKERS" -gt 12 ] && WORKERS=12
+if [ -z "${SHARDS:-}" ] && [ -r /proc/meminfo ]; then
+  # Memory-aware default: keep ~1.5 GB for the desktop and the rest of the
+  # machine (live containers, agents), ~1 GB per worker (a worker peaks near
+  # 1 GB when it runs the pixel-heavy tests). A quiet box still gets the full
+  # 8; a busy one runs fewer workers instead of being OOM-killed.
+  AVAIL_MB="$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+  if [ "$AVAIL_MB" -gt 0 ]; then
+    MEM_WORKERS="$(( (AVAIL_MB - 1536) / 1000 ))"
+    [ "$MEM_WORKERS" -lt 1 ] && MEM_WORKERS=1
+    if [ "$MEM_WORKERS" -lt "$WORKERS" ]; then
+      echo "test.sh: ${AVAIL_MB} MB available — capping workers ${WORKERS} -> ${MEM_WORKERS} (SHARDS=N overrides)"
+      WORKERS="$MEM_WORKERS"
+    fi
+  fi
+fi
+echo "test.sh: ${WORKERS} worker(s) (SHARDS=${SHARDS:-default}, $(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0) MB available)"
 BATCHES_PER_WORKER="${BATCHES_PER_WORKER:-4}"
 TMP="$(mktemp -d /tmp/th-test-XXXXXX)"
 TEST_BIN="$TMP/pkg.test"
