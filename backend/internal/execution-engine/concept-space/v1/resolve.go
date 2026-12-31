@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"thunderhead/internal/llm"
 )
@@ -295,8 +296,45 @@ func init() {
 	}
 }
 
-// Tokenize splits a request into lower-case words without stop words.
+// Tokenize splits a request into lower-case words without stop words. It is
+// a pure function of its text, and the same aliases and requests are
+// tokenized again for every label a screen shows (matchNames walks every
+// concept's aliases for every line it reads), so the result is memoized.
 func Tokenize(text string) []string {
+	tokenizeMemo.mu.Lock()
+	out, ok := tokenizeMemo.m[text]
+	tokenizeMemo.mu.Unlock()
+	if !ok {
+		out = tokenizeUncached(text)
+		if out == nil {
+			out = []string{}
+		}
+		tokenizeMemo.mu.Lock()
+		if tokenizeMemo.m == nil || len(tokenizeMemo.m) >= tokenizeMemoLimit {
+			tokenizeMemo.m = make(map[string][]string, 256)
+		}
+		tokenizeMemo.m[text] = out
+		tokenizeMemo.mu.Unlock()
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	// A fresh slice every call: the resolver lemmatizes the words in place
+	// (tokens[i] = lemmatize(...)), so the memoized words must never be
+	// handed out mutably.
+	cp := make([]string, len(out))
+	copy(cp, out)
+	return cp
+}
+
+const tokenizeMemoLimit = 8192
+
+var tokenizeMemo struct {
+	mu sync.Mutex
+	m  map[string][]string
+}
+
+func tokenizeUncached(text string) []string {
 	var words []string
 	for _, w := range wordSplit.FindAllString(normalizeMeasures(strings.ToLower(text)), -1) {
 		words = append(words, w)
@@ -1813,6 +1851,9 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if fixed := browserTabAction(g, res, text, rc); fixed != nil {
 		res = fixed
 	}
+	if fixed := workspaceDestinationAction(g, res, text); fixed != nil {
+		return withSemantics(g, text, fixed)
+	}
 	if fixed := geometryAction(g, res, text); fixed != nil {
 		return withSemantics(g, text, fixed)
 	}
@@ -2093,6 +2134,58 @@ func randomColorRequested(tokens []string, g *Graph, target *Concept) bool {
 		}
 	}
 	return false
+}
+
+// reWorkspaceDest names a virtual desktop as a destination: "to workspace
+// 2", "to the next workspace", "to another desktop".
+var reWorkspaceDest = regexp.MustCompile(`(?i)\b(?:to|onto|into|on|towards)\s+(?:the\s+|a\s+|an\s+|another\s+|next\s+|previous\s+|other\s+|second\s+|third\s+|fourth\s+)?(?:virtual\s+)?(?:workspace|desktop)\b`)
+
+// workspaceDestinationAction routes "move the file manager to workspace 2",
+// "send the calculator to the next workspace" to switching workspaces with
+// the named window moving along: the destination is a virtual desktop, not
+// a spot on screen (nor a folder for the file manager's move). The window
+// manager moves the window and shows that workspace (switchWorkspace).
+func workspaceDestinationAction(g *Graph, res *Resolution, text string) *Resolution {
+	if res == nil || res.Question != nil {
+		return nil
+	}
+	t := strings.ToLower(strings.TrimSpace(text))
+	if !reWorkspaceDest.MatchString(t) || (!strings.Contains(t, "workspace") && !strings.Contains(t, "desktop")) {
+		return nil
+	}
+	moving := false
+	for _, w := range []string{"move", "send", "put", "take", "bring", "shift"} {
+		if strings.Contains(" "+t+" ", " "+w+" ") {
+			moving = true
+			break
+		}
+	}
+	if !moving {
+		return nil
+	}
+	switch res.ActionID {
+	case "", "act.move", "act.send", "act.drag", "act.move-to-workspace", "act.switch-workspace":
+	default:
+		return nil
+	}
+	id := res.ActOn
+	if id == "" {
+		id = res.ConceptID
+	}
+	if id == "" || id == "workspace" || id == "desktop" || id == "display" || id == "background" {
+		return nil
+	}
+	// Only a window moves to a workspace: a program (its window) or the
+	// window itself, never a folder or a file.
+	if !(id == CWindow || id == "desktop.window" || g.IsA(id, "program")) {
+		return nil
+	}
+	if a, ok := g.Get("act.switch-workspace"); ok {
+		res.ActionID, res.ActionName = a.ID, a.Name
+	}
+	res.Confidence = max(res.Confidence, 0.85)
+	res.Reason += "; the window is moved to that workspace by the window manager"
+	return res
 }
 
 // workspaceAction reads "switch/go/change/select … workspace" as switching

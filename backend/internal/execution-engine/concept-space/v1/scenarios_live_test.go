@@ -46,7 +46,7 @@ import (
 
 type scenarioCheck struct {
 	After    int    `json:"after"`
-	Kind     string `json:"kind"` // dir|file|absent|file_contains|file_not_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop|dir_glob
+	Kind     string `json:"kind"` // dir|file|absent|file_contains|file_not_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|window_geom|window_half|window_corner|desktop|dir_glob
 	Path     string `json:"path,omitempty"`
 	Glob     string `json:"glob,omitempty"` // dir_glob: a file matching it is in Path
 	Text     string `json:"text,omitempty"`
@@ -58,6 +58,16 @@ type scenarioCheck struct {
 	State    string `json:"state,omitempty"`
 	NotText  string `json:"not_text,omitempty"`
 	Desktop  int    `json:"desktop"`
+	// window_geom / window_half / window_corner: the frame the window
+	// manager lists (wmctrl -lG / xprop), compared with these.
+	X            *int   `json:"x,omitempty"`
+	Y            *int   `json:"y,omitempty"`
+	Width        *int   `json:"width,omitempty"`
+	Height       *int   `json:"height,omitempty"`
+	MinWidth     *int   `json:"min_width,omitempty"`
+	Corner       string `json:"corner,omitempty"` // top-left|top-right|bottom-left|bottom-right
+	Tol          int    `json:"tol,omitempty"`
+	NotMaximized bool   `json:"not_maximized,omitempty"`
 }
 
 type scenario struct {
@@ -112,9 +122,69 @@ type x11WindowInfo struct {
 	Desktop   int      `json:"desktop"`
 }
 
+type scenarioRect struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
 type x11List struct {
-	Desktop int             `json:"desktop"`
-	Windows []x11WindowInfo `json:"windows"`
+	Desktop  int             `json:"desktop"`
+	WorkArea *scenarioRect   `json:"workArea"`
+	Windows  []x11WindowInfo `json:"windows"`
+}
+
+func scenarioAbsInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// scenarioWorkArea is the part of the screen windows are kept in: the window
+// manager's own work area (_NET_WORKAREA) when published, else the screen.
+func scenarioWorkArea(lst x11List) scenarioRect {
+	if lst.WorkArea != nil && lst.WorkArea.Width > 0 && lst.WorkArea.Height > 0 {
+		return *lst.WorkArea
+	}
+	return scenarioRect{Width: 1920, Height: 1080}
+}
+
+// scenarioVisibleWindow picks the visible window of a class (the active one
+// when there are several): what a geometry check judges.
+func scenarioVisibleWindow(ws []x11WindowInfo, class string, notMaximized bool) *x11WindowInfo {
+	var hit *x11WindowInfo
+	for i := range ws {
+		w := &ws[i]
+		if skipWindowForCount(*w) || !strings.Contains(strings.ToLower(w.Class+" "+w.Instance), strings.ToLower(class)) {
+			continue
+		}
+		if notMaximized {
+			max := false
+			for _, st := range w.State {
+				if strings.Contains(strings.ToUpper(st), "MAXIMIZED") {
+					max = true
+				}
+			}
+			if max {
+				continue
+			}
+		}
+		if hit == nil || (w.Active && !hit.Active) {
+			hit = w
+		}
+	}
+	return hit
+}
+
+func scenarioWindowMaximized(w x11WindowInfo) bool {
+	for _, st := range w.State {
+		if strings.Contains(strings.ToUpper(st), "MAXIMIZED") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestLiveScenarios(t *testing.T) {
@@ -470,6 +540,119 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 		return false, fmt.Sprintf("no %s window with state %s", chk.Class, chk.State)
 	case "desktop":
 		return windows().Desktop == chk.Desktop, fmt.Sprintf("desktop == %d (got %d)", chk.Desktop, windows().Desktop)
+	case "window_geom":
+		// A window's frame as the window manager lists it (wmctrl -lG /
+		// xprop), compared with the place/size asked for.
+		hit := scenarioVisibleWindow(windows().Windows, chk.Class, chk.NotMaximized)
+		if hit == nil {
+			extra := ""
+			if chk.NotMaximized {
+				extra = " (not maximized)"
+			}
+			return false, fmt.Sprintf("no %s window%s on screen", chk.Class, extra)
+		}
+		tol := chk.Tol
+		if tol == 0 {
+			tol = 40
+		}
+		ok := true
+		var diffs []string
+		cmp := func(name string, got int, want *int) {
+			if want == nil {
+				return
+			}
+			if scenarioAbsInt(got-*want) > tol {
+				ok = false
+			}
+			diffs = append(diffs, fmt.Sprintf("%s=%d want %d", name, got, *want))
+		}
+		cmp("x", hit.X, chk.X)
+		cmp("y", hit.Y, chk.Y)
+		cmp("width", hit.Width, chk.Width)
+		cmp("height", hit.Height, chk.Height)
+		if chk.MinWidth != nil {
+			if hit.Width < *chk.MinWidth {
+				ok = false
+			}
+			diffs = append(diffs, fmt.Sprintf("width=%d want >= %d", hit.Width, *chk.MinWidth))
+		}
+		state := "OK"
+		if !ok {
+			state = "MISMATCH"
+		}
+		return ok, fmt.Sprintf("%s %s at (%d,%d) %dx%d: %s", chk.Class, state, hit.X, hit.Y, hit.Width, hit.Height, strings.Join(diffs, ", "))
+	case "window_half":
+		// The user's half-screen rule: "takes exactly half of the screen" =
+		// the half on the side the window already is (the work area's left
+		// or right half) — not maximized and not merely resting on that side.
+		lst := windows()
+		hit := scenarioVisibleWindow(lst.Windows, chk.Class, false)
+		if hit == nil {
+			return false, fmt.Sprintf("no %s window on screen", chk.Class)
+		}
+		if scenarioWindowMaximized(*hit) {
+			return false, fmt.Sprintf("%s at (%d,%d) %dx%d is maximized", chk.Class, hit.X, hit.Y, hit.Width, hit.Height)
+		}
+		wa := scenarioWorkArea(lst)
+		mid := wa.X + wa.Width/2
+		tol := chk.Tol
+		if tol == 0 {
+			tol = 40
+		}
+		side := strings.ToLower(chk.Side)
+		ok := false
+		switch side {
+		case "left":
+			ok = scenarioAbsInt(hit.X-wa.X) <= tol && scenarioAbsInt(hit.X+hit.Width-mid) <= tol
+		case "right":
+			ok = scenarioAbsInt(hit.X-mid) <= tol && scenarioAbsInt(hit.X+hit.Width-(wa.X+wa.Width)) <= tol
+		}
+		return ok, fmt.Sprintf("%s on the %s half (work area %dx%d at %d,%d): (%d,%d) %dx%d", chk.Class, side, wa.Width, wa.Height, wa.X, wa.Y, hit.X, hit.Y, hit.Width, hit.Height)
+	case "window_corner":
+		lst := windows()
+		hit := scenarioVisibleWindow(lst.Windows, chk.Class, chk.NotMaximized)
+		if hit == nil {
+			return false, fmt.Sprintf("no %s window on screen", chk.Class)
+		}
+		wa := scenarioWorkArea(lst)
+		tol := chk.Tol
+		if tol == 0 {
+			tol = 40
+		}
+		corner := strings.ToLower(chk.Corner)
+		okx, oky := true, true
+		if strings.Contains(corner, "left") {
+			okx = scenarioAbsInt(hit.X-wa.X) <= tol
+		}
+		if strings.Contains(corner, "right") {
+			okx = scenarioAbsInt(hit.X+hit.Width-(wa.X+wa.Width)) <= tol
+		}
+		if strings.Contains(corner, "top") {
+			oky = scenarioAbsInt(hit.Y-wa.Y) <= tol
+		}
+		if strings.Contains(corner, "bottom") {
+			oky = scenarioAbsInt(hit.Y+hit.Height-(wa.Y+wa.Height)) <= tol
+		}
+		return okx && oky, fmt.Sprintf("%s in the %s corner (work area %dx%d at %d,%d): (%d,%d) %dx%d", chk.Class, corner, wa.Width, wa.Height, wa.X, wa.Y, hit.X, hit.Y, hit.Width, hit.Height)
+	case "window_gone":
+		// No window the window manager lists (on any workspace, minimized
+		// included) matches: wmctrl -lx is the window manager's own list.
+		out, err := dexec("DISPLAY=${DISPLAY:-:2} wmctrl -lx 2>/dev/null")
+		if err != nil && strings.Contains(out+err.Error(), "no TH_LIVE_CONTAINER") {
+			return true, "skipped: no container"
+		}
+		var left []string
+		for _, line := range strings.Split(out, "\n") {
+			fs := strings.Fields(line)
+			if len(fs) < 4 {
+				continue
+			}
+			all := strings.ToLower(strings.Join(fs[2:], " "))
+			if strings.Contains(all, strings.ToLower(chk.Contains)) {
+				left = append(left, strings.Join(fs[2:], " "))
+			}
+		}
+		return len(left) == 0, fmt.Sprintf("no window matches %q (still listed: %v)", chk.Contains, left)
 	case "window_side", "window_side_by_side":
 		return evalWindowSideCheck(chk, windows().Windows)
 	case "window_desktop":

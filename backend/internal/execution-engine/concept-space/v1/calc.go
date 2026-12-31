@@ -55,6 +55,16 @@ var (
 // "what is 12 / 3", "calc how much 5 * 5", "how much is 5 times 5") into its
 // symbols ("5+5"); ok is false for anything else ("open 3 calculators" has
 // numbers but no operation).
+var reCalcSpaces = regexp.MustCompile(`(?i)\s+`)
+
+var (
+	reCalcDividedBy   = regexp.MustCompile(`\bdivided\s+by\b`)
+	reCalcMultipliedBy = regexp.MustCompile(`\bmultiplied\s+by\b`)
+	reCalcSmaller     = regexp.MustCompile(`(?i)smaller|less|lowest|smallest`)
+)
+
+
+
 func calcExpr(clause string) (string, bool) {
 	t := strings.TrimSpace(clause)
 	bareNumber := false
@@ -99,11 +109,11 @@ func calcExpr(clause string) (string, bool) {
 		}
 	}
 	t = strings.TrimRight(strings.TrimSpace(t), "=?")
-	t = regexp.MustCompile(`(?i)\s+`).ReplaceAllString(t, " ")
+	t = reCalcSpaces.ReplaceAllString(t, " ")
 	// Two-word operators are one symbol ("divided by", "multiplied by").
 	low := strings.ToLower(t)
-	low = regexp.MustCompile(`\bdivided\s+by\b`).ReplaceAllString(low, "/")
-	low = regexp.MustCompile(`\bmultiplied\s+by\b`).ReplaceAllString(low, "*")
+	low = reCalcDividedBy.ReplaceAllString(low, "/")
+	low = reCalcMultipliedBy.ReplaceAllString(low, "*")
 	words := strings.Fields(low)
 	var out []string
 	for _, w := range words {
@@ -413,7 +423,7 @@ func (r *Runner) findCalculator(ctx context.Context) (x11Window, error) {
 		if err := r.raw.Run(ctx, cmd); err != nil {
 			return w, fmt.Errorf("opening the calculator: %w", err)
 		}
-		deadline := time.Now().Add(6 * time.Second)
+		deadline := scaledDeadline(6 * time.Second)
 		for time.Now().Before(deadline) {
 			if w, ok = find(); ok {
 				break
@@ -539,7 +549,7 @@ func compareResults(results []calcResult, clause string) string {
 	if len(results) == 0 {
 		return ""
 	}
-	smaller := regexp.MustCompile(`(?i)smaller|less|lowest|smallest`).MatchString(clause)
+	smaller := reCalcSmaller.MatchString(clause)
 	best := results[0]
 	for _, r := range results[1:] {
 		if (smaller && r.Value < best.Value) || (!smaller && r.Value > best.Value) {

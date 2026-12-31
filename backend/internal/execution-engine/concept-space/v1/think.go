@@ -30,6 +30,8 @@ import (
 
 // alreadySo reports whether the goal holds already: the thing to open is
 // on screen, the thing to close is not. Nothing is done then.
+var reOrdinal = regexp.MustCompile(`\b(\d+)(?:st|nd|rd|th)?\b`)
+
 func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) bool {
 	switch res.ActionID {
 	case "act.open":
@@ -968,6 +970,47 @@ func (r *Runner) minimizedWindows(obs *Observation, conceptID, where string) []x
 		}
 		out = append(out, w)
 	}
+	// The window a side names ranks first, as it does among the windows on
+	// screen: "the window on the right" is the rightmost one even when every
+	// window is minimized (closing the first listed window closed the
+	// terminal beside the calculator that sat further right).
+	if where != "" || len(out) > 1 {
+		sideScore := func(r Rect) int {
+			cx, cy := r.Center()
+			switch where {
+			case "right":
+				return cx
+			case "left":
+				return -cx
+			case "bottom":
+				return cy
+			case "top":
+				return -cy
+			case "top-right":
+				return cx - cy
+			case "top-left":
+				return -cx - cy
+			case "bottom-right":
+				return cx + cy
+			case "bottom-left":
+				return -cx + cy
+			}
+			return 0
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i].rect(), out[j].rect()
+			if inScreenRegion(a, where, screen) != inScreenRegion(b, where, screen) {
+				return inScreenRegion(a, where, screen)
+			}
+			if sa, sb := sideScore(a), sideScore(b); sa != sb {
+				return sa > sb
+			}
+			if abs64(a.Y0-b.Y0) > 24 {
+				return a.Y0 < b.Y0
+			}
+			return a.X0 < b.X0
+		})
+	}
 	return out
 }
 
@@ -1229,8 +1272,10 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 	r.event("act", CWindow, "x11.windows", fmt.Sprintf("restore the minimized %s window (id %d) through the window manager", name, w.ID))
 	cmd := fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowmap %d 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID, w.ID)
 	_ = r.deps.Actuator.RunSync(ctx, cmd)
-	deadline := time.Now().Add(3 * time.Second)
-	shown, nudged := false, false
+	deadline := scaledDeadline(3 * time.Second)
+	restored := false
+	activated := false
+
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false, ""
@@ -1240,25 +1285,22 @@ func (r *Runner) restoreMinimizedWindow(ctx context.Context, w x11Window, name s
 		if obs == nil {
 			continue
 		}
-		active := false
 		for _, xw := range x11WindowsOf(obs) {
 			if xw.ID == w.ID && !xw.Minimized {
-				shown, active = true, xw.Active
+				if !activated && !xw.Active {
+					// wmctrl -a de-iconified the window but the window manager
+					// did not focus it (the focus was elsewhere): a restored
+					// window is the one in front, xdotool activates it.
+					_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d 2>/dev/null", w.ID))
+					activated = true
+					break
+				}
+				restored = true
 			}
 		}
-		if shown && active {
+		if restored {
 			return true, "its window is shown again (restored from minimized)"
 		}
-		if shown && !nudged {
-			// The window is mapped but not focused (the window manager may
-			// only have de-iconified it): the restored window is the one in
-			// front, as it is when its own button is clicked.
-			nudged = true
-			_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d 2>/dev/null || wmctrl -i -a 0x%x 2>/dev/null", w.ID, w.ID))
-		}
-	}
-	if shown {
-		return true, "its window is shown again (restored from minimized)"
 	}
 	return false, ""
 }
@@ -1286,7 +1328,7 @@ func (r *Runner) showMinimized(ctx context.Context, conceptID, name string) (boo
 		r.event("act", conceptID, "", "no panel entry names the minimized "+name+": switch windows with Alt+Tab")
 		_ = r.deps.Actuator.TapKey(ctx, "tab", []string{"alt"})
 	}
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := scaledDeadline(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false, via
@@ -1569,7 +1611,7 @@ func (r *Runner) closeMinimized(ctx context.Context, ws []x11Window) (int, []x11
 	if len(ids) == 0 {
 		return 0, ws
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			break
@@ -2217,7 +2259,7 @@ func (r *Runner) switchToWindow(ctx context.Context, res *Resolution, actOn stri
 		return r.fail(ctx, "no way to switch windows here")
 	}
 	_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null", w.ID, w.ID))
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := scaledDeadline(4 * time.Second)
 	active := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 200*time.Millisecond)
@@ -2271,7 +2313,7 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 	if prev {
 		target = cur - 1
 	}
-	if m := regexp.MustCompile(`\b(\d+)(?:st|nd|rd|th)?\b`).FindStringSubmatch(text); m != nil {
+	if m := reOrdinal.FindStringSubmatch(text); m != nil {
 		if v, err := strconv.Atoi(m[1]); err == nil && v >= 1 {
 			target = v - 1
 		}
@@ -2371,7 +2413,7 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 		}
 		_ = r.deps.Actuator.TapKey(ctx, key, []string{"ctrl", "alt"})
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if o := r.observe(ctx, false); o != nil {
 			if ref != nil && sentinelDiff(o, ref) >= 12 {
@@ -2459,6 +2501,20 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 			win = &ww
 			break
 		}
+		// A window on another workspace is unmapped and absent from the
+		// on-screen snapshot: the window manager's client list still knows
+		// it ("move it back to workspace 1" while the file manager is on
+		// workspace 2).
+		if win == nil {
+			for _, c := range x11WindowDesktopsFn(*config.Display) {
+				cw := x11Window{ID: c.ID, Class: c.Class, Instance: c.Instance, Title: c.Title, Desktop: c.Desktop, Width: 1, Height: 1}
+				if !r.windowNamesProgram(cw, prog) {
+					continue
+				}
+				win = &cw
+				break
+			}
+		}
 	}
 	if win == nil {
 		r.event("judge", "workspace", "x11.windows", fmt.Sprintf("no window of %s on the desktop to move to workspace %d", prog, target+1))
@@ -2475,7 +2531,7 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 	if err := run(ctx, cmd); err != nil {
 		r.event("judge", "workspace", "", "the window manager could not move the window: "+err.Error())
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return "", false
@@ -2507,7 +2563,7 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 // workspaceNow waits for the workspace to be the given one: the window
 // manager's current desktop, else the switcher's shaded cell.
 func (r *Runner) workspaceNow(ctx context.Context, target, n int) bool {
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if o := r.observe(ctx, false); o != nil {
 			if now, _ := x11Desktops(o); now >= 0 {
@@ -3137,7 +3193,7 @@ func (r *Runner) closeWindowByID(ctx context.Context, id uint32) bool {
 	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
 		return false
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false
@@ -3201,7 +3257,7 @@ func (r *Runner) minimizeWindowByID(ctx context.Context, id uint32) bool {
 	if err := r.deps.Actuator.RunSync(ctx, cmd); err != nil {
 		return false
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false
@@ -3536,7 +3592,7 @@ func (r *Runner) openTerminal(ctx context.Context) bool {
 		// to the front once: its pixels would otherwise be the covering
 		// window's, and a prompt read there would be the wrong window's.
 		raised := map[uint32]bool{}
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := scaledDeadline(10 * time.Second)
 		for time.Now().Before(deadline) {
 			if t := r.shellTerminal(ctx); t != nil {
 				return true
@@ -3730,7 +3786,7 @@ func (r *Runner) terminalTookTyping(ctx context.Context, term *x11Window, before
 	if term == nil || before == nil {
 		return true
 	}
-	deadline := time.Now().Add(grace)
+	deadline := scaledDeadline(grace)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return true
@@ -4434,7 +4490,7 @@ func (r *Runner) openMany(ctx context.Context, res *Resolution, actOn string, n 
 		if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
 			return r.fail(ctx, fmt.Sprintf("could not start %s (%s): %v", res.ConceptName, cmd, err))
 		}
-		deadline := time.Now().Add(8 * time.Second)
+		deadline := scaledDeadline(8 * time.Second)
 		for time.Now().Before(deadline) && len(r.x11ProgramWindows(r.observe(ctx, false), actOn)) <= have {
 			sleepCtx(ctx, 250*time.Millisecond)
 		}

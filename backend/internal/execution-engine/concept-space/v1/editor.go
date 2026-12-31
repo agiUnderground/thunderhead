@@ -638,7 +638,7 @@ func (r *Runner) editorDialogIDs(ctx context.Context) map[uint32]bool {
 
 // editorWaitDialog waits for a dialog of the editor that was not there before.
 func (r *Runner) editorWaitDialog(ctx context.Context, before map[uint32]bool, timeout time.Duration) *x11Window {
-	deadline := time.Now().Add(timeout)
+	deadline := scaledDeadline(timeout)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 150*time.Millisecond)
 		obs := r.observe(ctx, false, time.Now())
@@ -664,7 +664,7 @@ func (r *Runner) waitDialogLabels(ctx context.Context, dlg *x11Window, timeout t
 	if dlg == nil {
 		return nil
 	}
-	deadline := time.Now().Add(timeout)
+	deadline := scaledDeadline(timeout)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if obs := r.observe(ctx, true, time.Now()); obs != nil {
 			if ls := r.textLabelsIn(obs, dlg.rect()); len(ls) > 0 {
@@ -721,7 +721,7 @@ func (r *Runner) editorOpenFile(ctx context.Context, res *Resolution, path strin
 	if err := r.deps.Actuator.Run(ctx, cmd); err != nil {
 		return r.fail(ctx, fmt.Sprintf("could not start the text editor for %s: %v", abs, err))
 	}
-	deadline := time.Now().Add(12 * time.Second)
+	deadline := scaledDeadline(12 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 250*time.Millisecond)
 		w := r.editorWindowShowing(ctx, abs)
@@ -971,7 +971,7 @@ func (r *Runner) editorSave(ctx context.Context, res *Resolution) error {
 			sleepCtx(ctx, 250*time.Millisecond)
 			_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
 			// The dialog closes and the file appears on disk.
-			deadline := time.Now().Add(6 * time.Second)
+			deadline := scaledDeadline(6 * time.Second)
 			entered := time.Now()
 			for time.Now().Before(deadline) && ctx.Err() == nil {
 				closed = !r.editorDialogOpen(ctx, dlg.ID)
@@ -997,7 +997,7 @@ func (r *Runner) editorSave(ctx context.Context, res *Resolution) error {
 		}
 	} else {
 		// Saved in place (Ctrl+S): wait for the file to be written.
-		deadline := time.Now().Add(6 * time.Second)
+		deadline := scaledDeadline(6 * time.Second)
 		ok := false
 		for time.Now().Before(deadline) && ctx.Err() == nil {
 			if editorFileSaved(want, beforeBytes, hadBefore, beforeMod) {

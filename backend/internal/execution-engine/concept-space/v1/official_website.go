@@ -345,7 +345,7 @@ func addressHasQuery(address, query string) bool {
 
 // waitSiteShown waits until the browser's address bar shows the domain.
 func (r *Runner) waitSiteShown(ctx context.Context, want string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	deadline := scaledDeadline(timeout)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if _, site := r.browserShowsSite(ctx); site != "" && siteShownMatches(site, want) {
 			return true

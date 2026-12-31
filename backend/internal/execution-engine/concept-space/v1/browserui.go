@@ -2594,20 +2594,38 @@ func siteShownMatches(shown, want string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	if a == b {
+	if sameSiteHost(a, b) {
 		return true
 	}
 	// A subdomain is still the site: the browser shows www.freebsd.org for
-	// freebsd.org (and the reader misreads the leading "www." as "warw."), and
-	// a site's download.* host is the same site. The extra part must be the
-	// first label only: "notexample.com" is not a subdomain of example.com.
-	if i := strings.IndexByte(a, '.'); i > 0 && i <= 10 && strings.HasSuffix(a, "."+b) {
+	// freebsd.org (and the reader misreads the leading "www." as "warw." and
+	// the host as "warw.vikipedia.org"), and a site's download.* host is the
+	// same site. The extra part must be the first label only: "notexample.com"
+	// is not a subdomain of example.com. The rest of the host is read with the
+	// same misread tolerance as a whole host — the reader's misreads do not
+	// stop at the first dot.
+	if i := strings.IndexByte(a, '.'); i > 0 && i <= 10 {
+		if rest := a[i+1:]; rest != "" && sameSiteHost(rest, b) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameSiteHost reports whether two host names (already lower-cased by
+// siteShownMatches) name the same site, allowing for the letter reader's
+// misreads: one wrong or missing letter on a short name ("vikipedia.org",
+// "exampIe.com"), two on a long one where the reader drops a letter too
+// ("fmebsd.org" for "freebsd.org"), and one wrong letter in a TLD nobody uses
+// ("fmebsd.ofg"). Another site is never matched: "example.org" is 3 letters
+// from "example.com".
+func sameSiteHost(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
 		return true
 	}
-	// A misread host is still the same site: one wrong or missing letter on
-	// a short name ("vikipedia.org", "exampIe.com"), two on a long one where
-	// the reader drops a letter too ("fmebsd.org" for "freebsd.org"). Another
-	// site is never matched: "example.org" is 3 letters from "example.com".
 	maxD := 1
 	if len(a) >= 6 && len(b) >= 6 {
 		maxD = 2

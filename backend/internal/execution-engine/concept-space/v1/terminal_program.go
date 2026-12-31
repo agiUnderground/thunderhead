@@ -156,7 +156,7 @@ func (r *Runner) openTerminalProgram(ctx context.Context, res *Resolution, prog 
 		return true, r.fail(ctx, fmt.Sprintf("could not start %s in the terminal: %v", cmd, err))
 	}
 	// The program's own screen is the proof: read it from the terminal.
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := scaledDeadline(15 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 400*time.Millisecond)
 		obs := r.observe(ctx, false)
@@ -234,7 +234,7 @@ func (r *Runner) quitTerminalProgram(ctx context.Context, res *Resolution, prog 
 			return true, r.fail(ctx, fmt.Sprintf("could not press Enter to quit %s: %v", res.ConceptName, err))
 		}
 	}
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := scaledDeadline(6 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		sleepCtx(ctx, 300*time.Millisecond)
 		cur := r.observe(ctx, false)

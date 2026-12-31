@@ -340,7 +340,15 @@ func placeTarget(res *Resolution, plan Plan, cur, work Rect) (Rect, error) {
 				H = work.H()
 			}
 		}
-		return Rect{X0: cur.X0, Y0: cur.Y0, X1: cur.X0 + W, Y1: cur.Y0 + H}, nil
+		out := Rect{X0: cur.X0, Y0: cur.Y0, X1: cur.X0 + W, Y1: cur.Y0 + H}
+		if !explicitlyOffscreen(res) {
+			// Growing a window at the right (or bottom) edge of the work
+			// area shifts it in so the new frame stays whole on screen: a
+			// calculator at the top right corner made wider must not run off
+			// the screen.
+			out = clampInto(out, work, false)
+		}
+		return out, nil
 	}
 	// A half of the work area: tiling one window to a side.
 	if res.ActionID == "act.tile" {
@@ -930,7 +938,7 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 					if err := r.raw.Run(ctx, cmd); err != nil {
 						break
 					}
-					deadline := time.Now().Add(8 * time.Second)
+					deadline := scaledDeadline(8 * time.Second)
 					for time.Now().Before(deadline) {
 						if o := r.observe(ctx, false); o != nil && len(r.tileableProgramWindows(o, programAct)) >= i+1 {
 							break
@@ -1136,6 +1144,7 @@ func columnRect(work Rect, i, n int) Rect {
 	x0 := work.X0 + work.W()*i/n
 	x1 := work.X0 + work.W()*(i+1)/n
 	return Rect{X0: x0, Y0: work.Y0, X1: x1, Y1: work.Y1}
+
 }
 
 // coverSourceWindow picks the window that is put over the covered one: the
@@ -1336,7 +1345,7 @@ func (r *Runner) maximizeWindowByID(ctx context.Context, id uint32) bool {
 	if err := r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -r 0x%x -b add,maximized_vert,maximized_horz", id)); err != nil {
 		return false
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return false
@@ -1560,7 +1569,7 @@ func (r *Runner) restoreWindowTarget(ctx context.Context, res *Resolution, actOn
 		if err := r.deps.Actuator.RunSync(ctx, unmaximizeCommand(w.ID, w.Fullscreen)); err != nil {
 			return false, nil
 		}
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := scaledDeadline(3 * time.Second)
 		for time.Now().Before(deadline) {
 			if ctx.Err() != nil {
 				return true, r.cancel(ctx)

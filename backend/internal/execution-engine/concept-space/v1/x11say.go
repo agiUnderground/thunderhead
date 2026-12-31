@@ -264,7 +264,11 @@ func ShowMessage(ctx context.Context, text string, seconds int, x, y int) error 
 	if err := paint(); err != nil {
 		return err
 	}
-	xproto.SetInputFocus(conn, xproto.InputFocusPointerRoot, screen.Root, xproto.TimeCurrentTime) // the box never takes the focus
+	// The box is override-redirect: the window manager never focuses it, so
+	// the focused window keeps the keyboard. (Setting the input focus to
+	// PointerRoot here took the focus away from the active window: after an
+	// answer the window manager reported no active window and wmctrl -a
+	// did not activate a window while the box was up.)
 	// One box at a time: the previous answer is taken down before this one
 	// goes up.
 	sayMu.Lock()
@@ -353,7 +357,8 @@ func ShowBox(ctx context.Context, r Rect, seconds int) error {
 	if len(wins) == 0 {
 		return nil
 	}
-	xproto.SetInputFocus(conn, xproto.InputFocusPointerRoot, screen.Root, xproto.TimeCurrentTime) // the box never takes the focus
+	// Override-redirect: the box never takes the focus (no SetInputFocus:
+	// the focused window keeps the keyboard).
 	go func() {
 		time.Sleep(time.Duration(seconds) * time.Second)
 		for _, w := range wins {
