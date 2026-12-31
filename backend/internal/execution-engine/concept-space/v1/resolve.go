@@ -1029,8 +1029,18 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			// then the later one is the thing itself, the earlier one its modifier.
 			// "press percent", "click the sign": a key the pixels can find
 			// beats a notion sharing its name ("proportion", "percentage").
+			// A number written right after a thing the request names
+			// ("workspace 1", "tab 2") is that thing's own number, not a key:
+			// "click workspace 1 on the panel" clicks the workspace.
 			if pressLike && isPressKey(g, matches[i].c) != isPressKey(g, matches[j].c) {
-				return isPressKey(g, matches[i].c)
+				keyM, otherM := &matches[i], &matches[j]
+				if !isPressKey(g, keyM.c) {
+					keyM, otherM = otherM, keyM
+				}
+				ownsNumber := len(keyM.phrase) == 1 && allDigits(keyM.phrase[0]) && otherM.at+len(otherM.phrase) == keyM.at
+				if !ownsNumber {
+					return keyM == &matches[i]
+				}
 			}
 			if matches[i].c.Taskable != matches[j].c.Taskable {
 				return matches[i].c.Taskable

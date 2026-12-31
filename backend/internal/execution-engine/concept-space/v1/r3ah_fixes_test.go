@@ -804,3 +804,31 @@ func TestDisplayBoxFoundAsLighterBandWithoutMenuLabels(t *testing.T) {
 		t.Errorf("the display reads %q, want 42", got)
 	}
 }
+
+// "click workspace 1 on the panel" clicks the workspace (its cell in the
+// switcher), not the calculator's 1 key: a number written right after the
+// thing the request names ("workspace 1") is that thing's number, not a
+// key press. A key is still the target when named as one ("click the 4
+// button", "press the 7 key").
+func TestClickWorkspaceOnPanelIsTheWorkspaceNotTheOneKey(t *testing.T) {
+	g := SeedGraph()
+	for _, text := range []string{"click workspace 1 on the panel", "click workspace 2 on the panel", "click workspace 1"} {
+		res := ResolveLocal(g, text)
+		if res == nil {
+			t.Fatalf("%q did not resolve", text)
+		}
+		if res.ActOn != "workspace" && res.ConceptID != "workspace" {
+			t.Errorf("%q resolved to concept=%s actOn=%s (%s); want the workspace", text, res.ConceptID, res.ActOn, res.Reason)
+		}
+	}
+	for text, want := range map[string]string{
+		"click the 4 button":                   "desktop.button-digit-4",
+		"press the 7 key":                      "desktop.button-digit-7",
+		"click the 4 button on the calculator": "desktop.button-digit-4",
+	} {
+		res := ResolveLocal(g, text)
+		if res == nil || (res.ActOn != want && res.ConceptID != want) {
+			t.Errorf("%q resolved to %+v; want %s", text, res, want)
+		}
+	}
+}
