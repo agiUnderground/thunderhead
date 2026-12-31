@@ -141,7 +141,7 @@ func terminalEmptyIn(obs *Observation, term *x11Window) bool {
 	if terminalCovered(*term, x11WindowsOf(obs)) {
 		return false
 	}
-	return len(terminalLastLines(obs, term, 3)) == 0
+	return len(terminalReadableLines(obs, term, 3)) == 0
 }
 
 // terminalDead reports whether a terminal window cannot take a command: a

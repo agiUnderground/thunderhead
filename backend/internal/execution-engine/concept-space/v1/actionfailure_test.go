@@ -236,3 +236,31 @@ func TestCheckKernelVersionAfterDeadTerminalTypesUnameInTheTerminal(t *testing.T
 		}
 	}
 }
+
+// A terminal whose screen shows only the block cursor (the letter reader makes
+// ";" or "I" of it) has no shell behind it: it is not a terminal to type into.
+func TestTerminalWithOnlyCursorNoiseIsDead(t *testing.T) {
+	home := shortTempDir(t)
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	d.term.lines = []string{";"}
+	obs := s.NewObservation(d.screen(), d.windowsJSON(), image.Point{}, false, 0)
+	var term *x11Window
+	for _, w := range x11WindowsOf(obs) {
+		if w.Class == "Xfce4-terminal" && !isDialogWindow(w) {
+			ww := w
+			term = &ww
+		}
+	}
+	if term == nil {
+		t.Fatal("the terminal window was not listed")
+	}
+	if !terminalEmptyIn(obs, term) || !terminalDead(obs, term) {
+		t.Fatalf("a terminal showing only cursor noise must read as dead (lines: %q)", terminalLastLines(obs, term, 3))
+	}
+	r, _ := d.runner(s, "list files in terminal", true)
+	if got := r.shellTerminalIn(obs); got != nil {
+		t.Fatalf("shellTerminalIn returned a cursor-only terminal: %+v", got)
+	}
+}

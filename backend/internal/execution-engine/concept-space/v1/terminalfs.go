@@ -918,20 +918,36 @@ func isProgramPromptLine(line string) bool {
 	return strings.HasPrefix(l, ">>>") || strings.HasPrefix(l, "...") || strings.HasPrefix(l, "In [") || strings.HasPrefix(l, "Out[")
 }
 
+// terminalReadableLines returns the last lines of the terminal that are real
+// text: a line made only of noise (the block cursor read as ";" or "I", a
+// scrollbar edge read as "|") is not a line the terminal shows.
+func terminalReadableLines(obs *Observation, term *x11Window, n int) []string {
+	var out []string
+	for _, l := range terminalLastLines(obs, term, n) {
+		t := strings.TrimSpace(l)
+		if t == "" || junkTextLine(t) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
 // terminalAtShellPrompt reports whether the terminal shows a shell prompt on
-// its last readable line. ok is false when no line can be read at all.
+// its last readable line. ok is false when no line can be read at all (or
+// only cursor noise: a terminal with no shell behind it).
 func terminalAtShellPrompt(obs *Observation, term *x11Window) (atPrompt, ok bool) {
 	if obs == nil || term == nil {
 		return false, false
 	}
 	// The last few lines are read: a scrollbar edge or the cursor block can
 	// make a small band below the prompt (Konsole draws one).
-	lines := terminalLastLines(obs, term, 3)
+	lines := terminalReadableLines(obs, term, 3)
 	if len(lines) == 0 {
 		return false, false
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
+		line := lines[i]
 		if len(line) < 2 {
 			continue
 		}
