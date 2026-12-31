@@ -1188,10 +1188,8 @@ func (pageTextProber) Desc() string {
 func (pageTextProber) Needs() []string { return []string{"web.page"} }
 
 // pageRowBudget is how many plain text rows of a page one probe reads: the
-// letter reader is costly (hundreds of milliseconds a row on a loaded
-// machine) and the top rows of the page are what is looked at — the page's
-// links are read beyond this budget on their own (pageLinkRowBudget).
-const pageRowBudget = 12
+// letter reader is costly and the top rows of the page are what is looked at.
+const pageRowBudget = 20
 
 // pageTextCharBudget bounds how much plain page text one observation reads:
 // the letter reader costs tens of milliseconds per character, and a
@@ -1200,7 +1198,7 @@ const pageRowBudget = 12
 // page paid it again. The top rows are what is looked at; the reading stops
 // once this many characters are read (a row that crosses the line is read
 // whole, so a row's text is never cut).
-const pageTextCharBudget = 300
+const pageTextCharBudget = 450
 
 // pageLinkRowBudget is how many rows of link-coloured ink one probe reads
 // beyond the plain text budget: the rows a person acts on are the links, and

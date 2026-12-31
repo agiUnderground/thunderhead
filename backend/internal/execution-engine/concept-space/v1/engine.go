@@ -2630,6 +2630,11 @@ func (r *Runner) evaluateSalient(obs *Observation) {
 		// paragraphs line by line a second time took tens of seconds a look.
 		if len(r.browserWindows(obs)) > 0 {
 			_ = r.s.ensureEvidence(context.Background(), obs, "web.page", 0)
+			// The page's text — its links, buttons and rows — is read once
+			// the page is known (a nested look while the browser chrome is
+			// being read found no page evidence yet, so it is asked for
+			// again here rather than depending on the order of evaluation).
+			_ = r.s.ensureProber(context.Background(), obs, "pixel.page-text", "web.page.button", "web.page")
 		}
 		_ = r.s.ensureProber(context.Background(), obs, "pixel.letters", "desktop.label", "desktop.label")
 		// The keys around the digits read, before anything is evaluated: a
