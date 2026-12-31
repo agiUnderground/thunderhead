@@ -35,6 +35,7 @@ type wdWin struct {
 	noButtons    bool       // the header is drawn without window buttons (unfocused theme)
 	confirmClose bool       // closing it raises the program's own confirmation dialog first
 	dialogOf     uint32     // for a dialog window: the id of the window it asks about
+	desktop      int        // virtual desktop the window is on (0-based)
 	texts        []wdText   // readable text lines drawn on the window (a dialog's words)
 	buttons      []wdButton // readable buttons drawn on the window (a dialog's answers)
 }
@@ -58,6 +59,8 @@ type wdDesktop struct {
 	w, h         int
 	topPanelH    int
 	dialogClicks []string // captions of the dialog buttons clicked, in order
+	curDesktop   int      // the virtual desktop shown now (0-based)
+	ndesktops    int      // how many virtual desktops exist (0: four)
 }
 
 func newWD() *wdDesktop { return &wdDesktop{w: 1920, h: 1080, topPanelH: 27} }
@@ -77,6 +80,15 @@ func (d *wdDesktop) byID(id uint32) *wdWin {
 		}
 	}
 	return nil
+}
+
+// desktopCount is how many virtual desktops the fake desktop has (four
+// unless a test says otherwise).
+func (d *wdDesktop) desktopCount() int {
+	if d.ndesktops > 0 {
+		return d.ndesktops
+	}
+	return 4
 }
 
 func (d *wdDesktop) remove(id uint32) {
@@ -168,12 +180,15 @@ func (d *wdDesktop) windowsJSON() string {
 		Active     bool     `json:"active"`
 		State      []string `json:"state"`
 		StackRank  int      `json:"stackRank"`
+		Desktop    int      `json:"desktop"`
 		Minimized  bool     `json:"-"`
 		ScreenOnly bool     `json:"-"`
 	}
 	out := struct {
-		Windows []winJSON `json:"windows"`
-	}{}
+		Windows  []winJSON `json:"windows"`
+		Desktop  int       `json:"desktop"`
+		Desktops int       `json:"desktops"`
+	}{Windows: []winJSON{}, Desktop: d.curDesktop, Desktops: d.desktopCount()}
 	for _, w := range d.wins {
 		state := []string{}
 		if w.maximized {
@@ -188,7 +203,7 @@ func (d *wdDesktop) windowsJSON() string {
 		out.Windows = append(out.Windows, winJSON{
 			ID: w.id, Title: w.title, Class: w.class, Instance: w.instance, Type: "normal",
 			X: w.rect.X0, Y: w.rect.Y0, Width: w.rect.W(), Height: w.rect.H(),
-			Visible: !w.minimized, Active: w.active, State: state, StackRank: w.stackRank,
+			Visible: !w.minimized, Active: w.active, State: state, StackRank: w.stackRank, Desktop: w.desktop,
 		})
 	}
 	for i, r := range d.docks {
@@ -202,17 +217,42 @@ func (d *wdDesktop) windowsJSON() string {
 }
 
 var (
-	wdUnmaxRe = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -b remove,([a-z_,]+)`)
-	wdMaxRe   = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -b add,maximized_vert,maximized_horz`)
-	wdEdgeRe  = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -e 0,(-?\d+),(-?\d+),(-?\d+),(-?\d+)`)
-	wdActRe   = regexp.MustCompile(`wmctrl -i -a 0x([0-9a-fA-F]+)`)
-	wdCloseRe = regexp.MustCompile(`wmctrl -i -c 0x([0-9a-fA-F]+)`)
-	wdXdClose = regexp.MustCompile(`xdotool windowclose (\d+)`)
-	wdXdSize  = regexp.MustCompile(`xdotool windowsize (\d+) (\d+) (\d+)`)
-	wdXdMove  = regexp.MustCompile(`xdotool windowmove (\d+) (-?\d+) (-?\d+)`)
+	wdToDesk   = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -t (\d+)`)
+	wdXdToDesk = regexp.MustCompile(`xdotool set_desktop_for_window (\d+) (\d+)`)
+	wdSwitch   = regexp.MustCompile(`wmctrl -s (\d+)`)
+	wdXdSwitch = regexp.MustCompile(`xdotool set_desktop (\d+)`)
+	wdUnmaxRe  = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -b remove,([a-z_,]+)`)
+	wdMaxRe    = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -b add,maximized_vert,maximized_horz`)
+	wdEdgeRe   = regexp.MustCompile(`wmctrl -i -r 0x([0-9a-fA-F]+) -e 0,(-?\d+),(-?\d+),(-?\d+),(-?\d+)`)
+	wdActRe    = regexp.MustCompile(`wmctrl -i -a 0x([0-9a-fA-F]+)`)
+	wdCloseRe  = regexp.MustCompile(`wmctrl -i -c 0x([0-9a-fA-F]+)`)
+	wdXdClose  = regexp.MustCompile(`xdotool windowclose (\d+)`)
+	wdXdSize   = regexp.MustCompile(`xdotool windowsize (\d+) (\d+) (\d+)`)
+	wdXdMove   = regexp.MustCompile(`xdotool windowmove (\d+) (-?\d+) (-?\d+)`)
 )
 
 func (d *wdDesktop) onCommand(cmd string) {
+	// Moving a window to another workspace and switching workspaces.
+	for _, m := range wdToDesk.FindAllStringSubmatch(cmd, -1) {
+		if id, err := strconv.ParseUint(m[1], 16, 32); err == nil {
+			if w := d.byID(uint32(id)); w != nil {
+				w.desktop, _ = strconv.Atoi(m[2])
+			}
+		}
+	}
+	for _, m := range wdXdToDesk.FindAllStringSubmatch(cmd, -1) {
+		if id, err := strconv.ParseUint(m[1], 10, 32); err == nil {
+			if w := d.byID(uint32(id)); w != nil {
+				w.desktop, _ = strconv.Atoi(m[2])
+			}
+		}
+	}
+	if m := wdSwitch.FindStringSubmatch(cmd); m != nil {
+		d.curDesktop, _ = strconv.Atoi(m[1])
+	}
+	for _, m := range wdXdSwitch.FindAllStringSubmatch(cmd, -1) {
+		d.curDesktop, _ = strconv.Atoi(m[1])
+	}
 	for _, m := range wdUnmaxRe.FindAllStringSubmatch(cmd, -1) {
 		id, _ := strconv.ParseUint(m[1], 16, 32)
 		w := d.byID(uint32(id))

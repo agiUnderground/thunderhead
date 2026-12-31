@@ -1,0 +1,182 @@
+{
+  "scenarios": [
+    {
+      "id": "term-list-reuses-terminal",
+      "title": "list files in terminal reuses the open terminal and runs ls -lah",
+      "steps": [
+        "open a terminal",
+        "list files in terminal"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "ls -lah"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "listed"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "term-list-table",
+      "title": "list files in the terminal arranged in a table",
+      "steps": [
+        "open a terminal",
+        "in terminal, list files but arrange them in table"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "column -t|awk"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "arranged in a table"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "term-kernel-version",
+      "title": "check the kernel version with a terminal open",
+      "steps": [
+        "open a terminal",
+        "check kernel version"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "\\d+\\.\\d+"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "kernel"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "uname -r"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "term-type-uname",
+      "title": "type uname -a in the terminal: only the command is shown, the checks are invisible",
+      "steps": [
+        "open a terminal",
+        "type uname -a"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "uname -a"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "Linux",
+          "not_text": "cat $o"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "ran",
+          "not_text": "echo $?"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "term-close-bigger",
+      "title": "close the bigger (maximized) terminal window and keep the small one open",
+      "steps": [
+        "open a terminal",
+        "open another terminal",
+        "maximize the terminal window",
+        "close bigger terminal window"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "closed"
+        }
+      ]
+    },
+    {
+      "id": "term-calc-workspace",
+      "title": "open calc and move it to another workspace",
+      "steps": [
+        "switch to workspace 1",
+        "open calculator",
+        "move the calculator window to workspace 2"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_desktop",
+          "contains": "galculator",
+          "desktop": 1
+        },
+        {
+          "after": 3,
+          "kind": "desktop",
+          "desktop": 1
+        }
+      ]
+    },
+    {
+      "id": "term-calc-workspace-compound",
+      "title": "open calc and move it to another workspace (compound task)",
+      "steps": [
+        "switch to workspace 1",
+        "open calc and move it to another workspace"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_desktop",
+          "contains": "galculator",
+          "desktop": 1
+        },
+        {
+          "after": 2,
+          "kind": "desktop",
+          "desktop": 1
+        }
+      ]
+    }
+  ]
+}

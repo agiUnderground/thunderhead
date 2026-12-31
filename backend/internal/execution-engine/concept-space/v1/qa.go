@@ -26,8 +26,8 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind  string `json:"kind"`  // time | count | exists | where | what | fact | goal | memory
-	About string `json:"about"` // concept the question is about ("" = the desktop)
+	Kind  string `json:"kind"`            // time | count | exists | where | what | fact | goal | memory
+	About string `json:"about"`           // concept the question is about ("" = the desktop)
 	Text  string `json:"text,omitempty"`  // the question as asked
 	Query string `json:"query,omitempty"` // what it asks about, when it names something
 }
@@ -52,12 +52,12 @@ var factQuestions = []struct {
 }
 
 var (
-	questionStart   = regexp.MustCompile(`^(what|which|how many|how much|how long|how big|how old|how fast|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
-	timeWords       = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
-	countWords      = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
-	existsWords     = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
-	whereWords      = regexp.MustCompile(`^(where|in which part|on which side)`)
-	whatWords       = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
+	questionStart = regexp.MustCompile(`^(what|which|how many|how much|how long|how big|how old|how fast|where|when|who|why|is there|are there|is |are |does |do |can you|could you|list|tell me|show me|name )`)
+	timeWords     = regexp.MustCompile(`\b(time|clock|hour|date|day|today)\b`)
+	countWords    = regexp.MustCompile(`\b(how many|how much|number of|count|amount of)\b`)
+	existsWords   = regexp.MustCompile(`\b(is there|are there|is |are |exists?\b|open|opened|running|run|installed|any)\b`)
+	whereWords    = regexp.MustCompile(`^(where|in which part|on which side)`)
+	whatWords     = regexp.MustCompile(`\b(what|which|list|name)\b.*\b(open|on the screen|on screen|visible|running|see|shown)\b`)
 	// Reading a file's contents ("show me the contents of /root/a.txt",
 	// "what does the file say?") and asking a thing's property ("what colour
 	// is the desktop background?").
@@ -69,6 +69,10 @@ var (
 	timeValue       = regexp.MustCompile(`\b([01]?\d|2[0-3]):[0-5]\d\b`)
 	clockPattern    = regexp.MustCompile(`\b([01]?\d|2[0-3])\s*[:.lI|;]\s*([0-5]\d)\b`)
 	ambiguousOpener = regexp.MustCompile(`^(show me|tell me|list|name)\b`)
+	// The verb a request to check a fact of the computer opens with ("check
+	// the kernel version", "verify the hostname", "show me the kernel
+	// version"): the thing asked for is a fact, not an action.
+	reCheckFact = regexp.MustCompile(`^(?:please\s+|can you\s+|could you\s+)?(?:check|verify|show|display|tell me|report|print|find out|look at|what is|what's)\b`)
 )
 
 // parseQuestion tells whether a request is a question and what it asks.
@@ -95,6 +99,16 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 	}
 	if reRefSameFor.MatchString(t) || isResumeRequest(t) {
 		return nil
+	}
+	// "check the kernel version", "show the hostname": a request to check a
+	// fact of the computer is a fact question although no question word
+	// ("what", "which") opens it — the verb is "check"/"verify"/"show".
+	if !strings.Contains(t, "window") && reCheckFact.MatchString(t) {
+		for _, f := range factQuestions {
+			if f.words.MatchString(t) {
+				return &Question{Kind: "fact", About: f.id, Text: strings.TrimSpace(text)}
+			}
+		}
 	}
 	// "show me the terminal" is a command; "tell me the time" is a question:
 	// the ambiguous openers ask only when information words follow.
@@ -259,7 +273,11 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 }
 
 // factAnswer reads a fact about the computer: the concept's own edge says
-// which command prints the value; it is run and its output reported.
+// which command prints the value (`uname -r` for the kernel version); with a
+// terminal open the command is typed at its prompt the way a person would —
+// the command line and Enter, nothing else — and what it printed is read off
+// the terminal; the value itself is confirmed with the same command on this
+// computer, so the answer never depends on reading the pixels alone.
 func (r *Runner) factAnswer(ctx context.Context, q *Question) string {
 	c, ok := r.s.graph.Get(q.About)
 	if !ok {
@@ -291,6 +309,26 @@ func (r *Runner) factAnswer(ctx context.Context, q *Question) string {
 		if value == "" {
 			continue
 		}
+		// A terminal is open: the same command is typed at its prompt, so the
+		// person sees the value being read where they work (`uname -r`).
+		shownIn := ""
+		if !r.deps.BehindTheScenes && r.deps.Actuator != nil && r.visibleTerminal(ctx) != nil {
+			r.event("act", q.About, "desktop.terminal", "read the value in the terminal: "+cmd)
+			r.subtask(3, "Read the "+c.Name+" (typing "+cmd+" in the terminal)", true, nil)
+			ran, tout, terr := r.runVisiblePlain(ctx, cmd, "reading the "+c.Name, nil, true)
+			switch {
+			case ran && terr == nil && terminalShowsValue(tout, value):
+				shownIn = fmt.Sprintf(" (typed %s in the terminal and read it there)", cmd)
+			case ran && terr == nil:
+				// The command ran in the terminal (the shell's prompt came
+				// back after it); the letter reader is noisy on small
+				// terminal text, and the value is the one this computer
+				// reports for the same command.
+				shownIn = fmt.Sprintf(" (typed %s in the terminal)", cmd)
+			case ran && terr != nil:
+				r.event("judge", q.About, "desktop.terminal", "the terminal did not show the value: "+terr.Error())
+			}
+		}
 		// Remember what was read: reading the same thing later with a
 		// different value creates a new revision of the fact (old → new,
 		// when, command), so the engine can answer what changed.
@@ -299,9 +337,38 @@ func (r *Runner) factAnswer(ctx context.Context, q *Question) string {
 			Reason: "read by `" + cmd + "`",
 		})
 		r.event("met", q.About, "", "the "+c.Name+" is "+value)
+		if shownIn != "" {
+			return fmt.Sprintf("The %s is %s%s.", c.Name, value, shownIn)
+		}
 		return fmt.Sprintf("The %s is %s.", c.Name, value)
 	}
 	return ""
+}
+
+// terminalShowsValue reports whether the text read off the terminal is the
+// value: its first word (the version "7.0.0-56-generic", the host name) — or
+// a close reading of it that shares its digits and letters — is on screen.
+func terminalShowsValue(shown, value string) bool {
+	if strings.TrimSpace(shown) == "" || strings.TrimSpace(value) == "" {
+		return false
+	}
+	first := strings.Fields(value)[0]
+	c := compactForMatch(shown)
+	if strings.Contains(c, compactForMatch(first)) {
+		return true
+	}
+	// The letter reader can misread a letter; the digits of a version are
+	// what identify it ("7.0.0" in "7.0.0-56-generic").
+	var digits strings.Builder
+	for _, r2 := range first {
+		if r2 >= '0' && r2 <= '9' {
+			digits.WriteRune(r2)
+		}
+	}
+	if digits.Len() >= 3 && strings.Contains(c, digits.String()) {
+		return true
+	}
+	return false
 }
 
 func aboutSuffix(r *Runner, id string) string {
@@ -860,12 +927,11 @@ func (HostActuator) Read(ctx context.Context, command string) (string, error) {
 	return string(out), nil
 }
 
-
 // ---- questions about goals and memory ------------------------------------------
 
 var (
-	reAskMemory = regexp.MustCompile(`(?i)\b(?:do|did)\s+you\s+(?:remember|recall|know|keep)\b|\bwhat\s+(?:do|did)\s+you\s+(?:remember|recall|know)\b|\bwhat\s+did\s+i\s+(?:ask|tell)\s+you\b|\bwhat\s+(?:is|was)\s+in\s+(?:your\s+|the\s+)?memory\b|\bwhat\s+was\s+i\s+doing\b|\bwhat\s+am\s+i\s+doing\b|\bwhat\s+did\s+i\s+just\s+do\b|\bwhat\s+was\s+(?:my|the)\s+last\s+(?:task|request|command|goal|action|question)\b|\bwhere\s+was\s+i\b|\bwhat\s+(?:have|did)\s+you\s+(?:remembered|stored|kept)\b`)
-	reAskGoals  = regexp.MustCompile(`(?i)\b(?:my|our|the|any|all)\s+(?:long[- ]term\s+|short[- ]term\s+|current\s+|active\s+|pending\s+)?goals?\b|\bwhat\s+(?:are|were)\s+(?:my|our|your)\s+(?:goals?|objectives?|plans?|tasks?)\b|\bwhat(?:'s|\s+is)\s+next\b|\bwhat\s+(?:should|do)\s+i\s+do\s+next\b|\bwhat\s+(?:am|was)\s+i\s+(?:working\s+(?:on|toward)|trying\s+to\s+do)\b|\b(?:show|list|tell)\s+me\s+(?:my|our|the)?\s*(?:goals?|objectives?|plans?)\b|\b(?:am|are)\s+(?:i|we)\s+making\s+progress\b|\bhow(?:'s|\s+is)\s+(?:my|the)\s+progress\b`)
+	reAskMemory     = regexp.MustCompile(`(?i)\b(?:do|did)\s+you\s+(?:remember|recall|know|keep)\b|\bwhat\s+(?:do|did)\s+you\s+(?:remember|recall|know)\b|\bwhat\s+did\s+i\s+(?:ask|tell)\s+you\b|\bwhat\s+(?:is|was)\s+in\s+(?:your\s+|the\s+)?memory\b|\bwhat\s+was\s+i\s+doing\b|\bwhat\s+am\s+i\s+doing\b|\bwhat\s+did\s+i\s+just\s+do\b|\bwhat\s+was\s+(?:my|the)\s+last\s+(?:task|request|command|goal|action|question)\b|\bwhere\s+was\s+i\b|\bwhat\s+(?:have|did)\s+you\s+(?:remembered|stored|kept)\b`)
+	reAskGoals      = regexp.MustCompile(`(?i)\b(?:my|our|the|any|all)\s+(?:long[- ]term\s+|short[- ]term\s+|current\s+|active\s+|pending\s+)?goals?\b|\bwhat\s+(?:are|were)\s+(?:my|our|your)\s+(?:goals?|objectives?|plans?|tasks?)\b|\bwhat(?:'s|\s+is)\s+next\b|\bwhat\s+(?:should|do)\s+i\s+do\s+next\b|\bwhat\s+(?:am|was)\s+i\s+(?:working\s+(?:on|toward)|trying\s+to\s+do)\b|\b(?:show|list|tell)\s+me\s+(?:my|our|the)?\s*(?:goals?|objectives?|plans?)\b|\b(?:am|are)\s+(?:i|we)\s+making\s+progress\b|\bhow(?:'s|\s+is)\s+(?:my|the)\s+progress\b`)
 	reQuestionAbout = regexp.MustCompile(`(?i)\babout\s+(.+?)[?.!]*$`)
 	reRememberAbout = regexp.MustCompile(`(?i)\b(?:remember|remembered|recall)\s+(?:that\s+|about\s+)?(.+?)[?.!]*$`)
 	reAskChanges    = regexp.MustCompile(`(?i)\bwhat\s+(?:has\s+|have\s+|did\s+)?change(?:d|s)?\b|\bwhat(?:'s|\s+is)\s+new\b|\b(?:recent\s+)?changes\b|\bhistory\s+of\b|\bwhat\s+happened\s+to\b|\bprevious\s+(?:version|value|state)\b`)

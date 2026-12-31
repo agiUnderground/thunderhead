@@ -1,7 +1,9 @@
 package conceptspace
 
 import (
+	"bytes"
 	"image"
+	"unsafe"
 )
 
 // rgb is a 24-bit color.
@@ -46,6 +48,35 @@ func toRGB(img image.Image) ([]rgb, int, int) {
 		}
 	}
 	return pix, w, h
+}
+
+// sameImage reports whether two images are the very same object (the same
+// capture handed over again: its pixels need not be converted twice).
+func sameImage(a, b image.Image) bool {
+	switch x := a.(type) {
+	case *image.RGBA:
+		if y, ok := b.(*image.RGBA); ok {
+			return x == y
+		}
+	case *image.NRGBA:
+		if y, ok := b.(*image.NRGBA); ok {
+			return x == y
+		}
+	}
+	return false
+}
+
+// pixEqual reports whether two pixel buffers hold the same colors (a fast
+// byte compare: a frame that did not change costs nothing to recognize).
+func pixEqual(a, b []rgb) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(&a[0])), len(a)*3),
+		unsafe.Slice((*byte)(unsafe.Pointer(&b[0])), len(b)*3))
 }
 
 // similar reports whether two colors are within tol on every channel.

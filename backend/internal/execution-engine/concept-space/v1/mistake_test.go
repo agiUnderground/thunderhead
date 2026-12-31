@@ -54,7 +54,6 @@ func TestMistakeClosedWindowIsNamedAndReopened(t *testing.T) {
 	}
 }
 
-
 // clickAdvanceActuator is a fakeActuator whose host commands (wmctrl, xdotool)
 // do not advance the fake screen: only the pointer does.
 type clickAdvanceActuator struct {

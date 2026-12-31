@@ -420,7 +420,19 @@ func (s *Space) NewObservation(img image.Image, windows string, cursor image.Poi
 	if n := len(s.frames); n > 0 {
 		prev = s.frames[n-1]
 	}
-	obs := NewObservation(s.frameSeq, img, prev)
+	var obs *Observation
+	if prev != nil && img != nil && prev.Img != nil && len(prev.Pix) > 0 {
+		if sameImage(img, prev.Img) {
+			// The very same capture handed over again (the frame did not
+			// change): its pixels are shared, not converted once more.
+			obs = newObservation(s.frameSeq, img, prev, prev.Pix, prev.W, prev.H, true)
+		} else {
+			pix, w, h := toRGB(img)
+			obs = newObservation(s.frameSeq, img, prev, pix, w, h, w == prev.W && h == prev.H && pixEqual(pix, prev.Pix))
+		}
+	} else {
+		obs = NewObservation(s.frameSeq, img, prev)
+	}
 	obs.space = s
 	obs.Windows = windows
 	obs.CursorX, obs.CursorY, obs.HasCursor = cursor.X, cursor.Y, hasCursor

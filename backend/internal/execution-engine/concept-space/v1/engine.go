@@ -923,26 +923,26 @@ type Runner struct {
 	bestChain              []*ChainItem
 	bestPost               float64
 	bestReason             string
-	before                 []*Instance     // windows identified before the action of the current attempt
-	seen                   []*Instance     // everything identified on the last full observation (the on-screen summary is a capped view of it)
-	raw                    Actuator        // the actuator under the stepping guard (the guard itself uses it)
-	produced               map[string]bool // things already brought on screen by reaching for them
-	reached                map[string]bool // ways whose missing piece was already reached for once
+	before                 []*Instance         // windows identified before the action of the current attempt
+	seen                   []*Instance         // everything identified on the last full observation (the on-screen summary is a capped view of it)
+	raw                    Actuator            // the actuator under the stepping guard (the guard itself uses it)
+	produced               map[string]bool     // things already brought on screen by reaching for them
+	reached                map[string]bool     // ways whose missing piece was already reached for once
 	kindNames              map[string][]string // memo of programKindNames (the window manager's names of a concept's programs)
-	plan                   Plan            // the way of the current attempt
-	categoryTried          map[Rect]bool   // menu categories already opened for a representative (one try each)
-	parkedAt               image.Point     // where the pointer waits between actions (a quiet spot)
-	lastActed              Rect            // the thing last acted on: the pointer waits near it
-	typedRef               *Observation    // frame right after a command was typed in a terminal: its output is what changes after it
-	actRef                 *Observation    // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
-	typedRect              Rect            // the terminal the command was typed in
-	openBaseline           int             // windows of the program already on screen when an open began
-	x11Before              []x11Window     // the window manager's windows before the action of the current attempt
-	termOwned              bool            // a terminal window this runner opened for visible commands: closed when done
-	lastSessionDialogCheck time.Time       // the session-dialog check runs at most once a second
-	interrupted            *interruption   // something the plan did not open appeared during the action
-	interruptDismissed     bool            // the unexpected dialog was already dismissed once for this attempt
-	lastGeom               *windowGeom     // geometry the window manager reached for the current action (minimum size accepted etc.)
+	plan                   Plan                // the way of the current attempt
+	categoryTried          map[Rect]bool       // menu categories already opened for a representative (one try each)
+	parkedAt               image.Point         // where the pointer waits between actions (a quiet spot)
+	lastActed              Rect                // the thing last acted on: the pointer waits near it
+	typedRef               *Observation        // frame right after a command was typed in a terminal: its output is what changes after it
+	actRef                 *Observation        // the frame right before the action: what the acted thing looked like (its box's entropy is compared before and after)
+	typedRect              Rect                // the terminal the command was typed in
+	openBaseline           int                 // windows of the program already on screen when an open began
+	x11Before              []x11Window         // the window manager's windows before the action of the current attempt
+	termOwned              bool                // a terminal window this runner opened for visible commands: closed when done
+	lastSessionDialogCheck time.Time           // the session-dialog check runs at most once a second
+	interrupted            *interruption       // something the plan did not open appeared during the action
+	interruptDismissed     bool                // the unexpected dialog was already dismissed once for this attempt
+	lastGeom               *windowGeom         // geometry the window manager reached for the current action (minimum size accepted etc.)
 }
 
 // NewRunner creates a runner for one task.
@@ -958,6 +958,11 @@ func NewRunner(deps RunnerDeps) *Runner {
 	}
 	if deps.MaxAttempts <= 0 {
 		deps.MaxAttempts = 6
+	}
+	if waitScale != 1 && deps.MaxTime > 0 {
+		// The task's time budget bounds the waits the engine makes (an
+		// expectation window, a pause): it scales with them in the tests.
+		deps.MaxTime = time.Duration(float64(deps.MaxTime) * waitScale)
 	}
 	// No artificial wall-clock deadline by default: tasks only stop when
 	// completed, canceled by ctx, or when the engine itself decides it cannot
@@ -4157,6 +4162,13 @@ func planExpectGroup(plan Plan) string {
 // decides how much confirmation is enough.
 func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*ExpectationState, inst *Instance, actStart time.Time) bool {
 	poll := r.deps.PollBase
+	// The last observation whose expectations were evaluated: while the
+	// screen does not change, evaluating it again would only repeat the
+	// same probers (they are the expensive part of a poll) for the same
+	// answer. A time gate (an expectation's MinMs) coming due still counts.
+	var lastEval *Observation
+	var lastEvalHint Rect
+	var lastEvalElapsed time.Duration
 	for {
 		meetAlternatives(exps)
 		pending := pendingExpectations(exps)
@@ -4178,13 +4190,13 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		elapsed := time.Since(actStart)
 		deadline := time.Duration(math.MaxInt64)
 		for _, e := range pending {
-			if d := time.Duration(e.MaxMs) * time.Millisecond; d < deadline {
+			if d := scaledWait(e.MaxMs); d < deadline {
 				deadline = d
 			}
 		}
 		if elapsed >= deadline {
 			for _, e := range pending {
-				if time.Duration(e.MaxMs)*time.Millisecond <= elapsed {
+				if scaledWait(e.MaxMs) <= elapsed {
 					e.Status = "missed"
 					r.event("missed", e.ConceptID, "", fmt.Sprintf("%s not seen within %.1fs", e.ConceptName, float64(e.MaxMs)/1000), e.MinMs, e.MaxMs, elapsed.Milliseconds())
 				}
@@ -4219,6 +4231,9 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 			return false
 		}
 		obs.Hint = hint
+		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) {
+			continue // the frame did not change: the answer cannot either
+		}
 		// Something the plan did not open may have appeared while waiting: an
 		// error dialog, a confirmation prompt, a notification. It is recognized
 		// as such, recorded, dismissed with Escape (never its own buttons), and
@@ -4838,7 +4853,7 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						still = true
 						stackedClosed = false
 					}
-					if (!still || stackedClosed) && elapsed >= time.Duration(e.MinMs)*time.Millisecond {
+					if (!still || stackedClosed) && elapsed >= scaledWait(e.MinMs) {
 						e.Status = "met"
 						e.ActualMs = elapsed.Milliseconds()
 						e.Rect = inst.Rect
@@ -4928,7 +4943,21 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 			r.ep.Frame = infoOf(obs)
 			r.emit(false)
 		}
+		lastEval, lastEvalHint, lastEvalElapsed = obs, hint, elapsed
 	}
+}
+
+// minMsCrossed reports whether any pending expectation's MinMs gate came due
+// between the last evaluation and now (the screen did not change, but an
+// expectation that waits for a minimum time may be met now).
+func minMsCrossed(pending []*ExpectationState, from, to time.Duration) bool {
+	for _, e := range pending {
+		gate := scaledWait(e.MinMs)
+		if gate > from && gate <= to {
+			return true
+		}
+	}
+	return false
 }
 
 // looksLikeMenu reports whether a window candidate is a menu (a submenu
@@ -5424,9 +5453,39 @@ func allMet(exps []*ExpectationState) bool {
 	return true
 }
 
+// waitScale scales every wait the engine makes while verifying an action
+// (an expectation's MinMs/MaxMs window, the pause between polls). It is 1 on
+// a real desktop; the test binary lowers it so a window that never confirms
+// does not hold the suite for seconds (the tests' fake catches change at
+// once, so a shorter window sees the same thing).
+var waitScale = 1.0
+
+// scaledDur scales a fixed pause of the engine ("the screen is still settling
+// after its action"): 1 on a real desktop, lower in the tests.
+func scaledDur(d time.Duration) time.Duration {
+	if waitScale == 1 {
+		return d
+	}
+	return time.Duration(float64(d) * waitScale)
+}
+
+// scaledWait returns an expectation window in real time.
+func scaledWait(ms int64) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(float64(ms) * waitScale * float64(time.Millisecond))
+}
+
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
+	}
+	if waitScale != 1 {
+		d = time.Duration(float64(d) * waitScale)
+		if d <= 0 {
+			d = time.Microsecond
+		}
 	}
 	select {
 	case <-ctx.Done():

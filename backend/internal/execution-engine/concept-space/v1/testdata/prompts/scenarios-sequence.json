@@ -1,0 +1,73 @@
+{
+  "scenarios": [
+    {
+      "id": "seq-user-session",
+      "title": "a user's session run back to back without cleaning the desktop: terminal, files, calculator, workspaces, windows, background",
+      "steps": [
+        "open a terminal",
+        "list files in terminal",
+        "type uname -a",
+        "open the file manager",
+        "open the calculator",
+        "move the calculator to workspace 2",
+        "switch to workspace 1",
+        "open another terminal",
+        "maximize the terminal window",
+        "close bigger terminal window",
+        "check kernel version"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "ls -lah"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "Linux"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "ran",
+          "not_text": "echo $?"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "moved the window"
+        },
+        {
+          "after": 6,
+          "kind": "window_desktop",
+          "contains": "galculator",
+          "desktop": 1
+        },
+        {
+          "after": 10,
+          "kind": "detail_contains",
+          "text": "closed"
+        },
+        {
+          "after": 11,
+          "kind": "detail_regex",
+          "pattern": "\\d+\\.\\d+"
+        },
+        {
+          "after": 11,
+          "kind": "detail_contains",
+          "text": "uname -r"
+        },
+        {
+          "kind": "window",
+          "contains": "thunar"
+        },
+        {
+          "kind": "desktop",
+          "desktop": 0
+        }
+      ]
+    }
+  ]
+}

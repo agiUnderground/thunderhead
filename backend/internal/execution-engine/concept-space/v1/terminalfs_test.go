@@ -372,6 +372,10 @@ func (d *fakeFSDesktop) runLine(line string) {
 			for _, n := range names {
 				term.lines = append(term.lines, n)
 			}
+		case strings.Contains(tail, "ls -lah") || strings.Contains(tail, "ls -la"):
+			lines := fakeLsLong(term.cwd)
+			d.writeTee(tail, lines)
+			term.lines = append(term.lines, lines...)
 		case strings.Contains(tail, "ls"):
 			names := fakeListDir(term.cwd, false, true)
 			d.writeTee(tail, names)
@@ -386,6 +390,17 @@ func (d *fakeFSDesktop) runLine(line string) {
 		for _, n := range names {
 			term.lines = append(term.lines, n)
 		}
+	case strings.HasPrefix(core, "ls -lah") || strings.HasPrefix(core, "ls -la"):
+		lines := fakeLsLong(term.cwd)
+		d.writeTee(core, lines)
+		term.lines = append(term.lines, lines...)
+		if strings.Contains(core, "column -t") || strings.Contains(core, "awk ") {
+			term.lines = append(term.lines, "-- table --")
+		}
+	case core == "uname -a":
+		term.lines = append(term.lines, "Linux testhost 7.0.0-56-generic #56-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux")
+	case core == "uname -r":
+		term.lines = append(term.lines, "7.0.0-56-generic")
 	case strings.HasPrefix(core, "echo "):
 		term.lines = append(term.lines, strings.TrimSpace(strings.TrimPrefix(core, "echo ")))
 	case strings.HasPrefix(core, "touch -- "):
@@ -427,6 +442,27 @@ func (d *fakeFSDesktop) trim() {
 	if len(d.term.lines) > 16 {
 		d.term.lines = d.term.lines[len(d.term.lines)-16:]
 	}
+}
+
+// fakeLsLong is what `ls -lah` prints for a folder: the long format, one
+// entry per line (permissions, links, owner, group, size, date, name).
+func fakeLsLong(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := []string{"total 12K"}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		kind := "-rw-r--r--"
+		if e.IsDir() {
+			kind = "drwxr-xr-x"
+		}
+		out = append(out, kind+" 1 root root 1.0K Dec 31 10:00 "+e.Name())
+	}
+	return out
 }
 
 func fakeListDir(dir string, dirsOnly, trailingSlash bool) []string {
@@ -496,6 +532,21 @@ func (d *fakeFSDesktop) fmEntryAt(x, y int) string {
 	}
 	return ""
 }
+
+// Read answers the read-only commands the fact answers run on this computer
+// (uname -r for the kernel version): the same values the fake terminal shows.
+func (a *fakeFSActuator) Read(ctx context.Context, command string) (string, error) {
+	switch strings.TrimSpace(command) {
+	case "uname -r":
+		return "7.0.0-56-generic\n", nil
+	case "uname -a":
+		return "Linux testhost 7.0.0-56-generic #56-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux\n", nil
+	case "hostname":
+		return "testhost\n", nil
+	}
+	return "", fmt.Errorf("fake read: %q not known", command)
+}
+
 func (a *fakeFSActuator) DoubleClick(ctx context.Context, x, y int) error { return nil }
 func (a *fakeFSActuator) RightClick(ctx context.Context, x, y int) error  { return nil }
 func (a *fakeFSActuator) MoveTo(ctx context.Context, x, y int) error      { return nil }
