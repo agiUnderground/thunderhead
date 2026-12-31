@@ -48,6 +48,10 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	if task == nil {
 		return fmt.Errorf("execution engine task is nil")
 	}
+	// The previous answer's box on the desktop is taken down before anything
+	// is observed: a solid box over the windows would hide what this step
+	// reads.
+	DismissMessage()
 	s, err := Default()
 	if err != nil {
 		return fmt.Errorf("open concept space: %w", err)
@@ -4845,7 +4849,17 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						e.ActualMs = time.Since(actStart).Milliseconds()
 						e.Posterior = 1
 						r.event("met", e.ConceptID, "", why, e.MinMs, e.MaxMs, e.ActualMs)
-					} else if e.Polls%4 == 3 && why != "" {
+					} else if rbOK, rbWhy := r.backgroundSettingReadsBack(ctx, obs, res, e); rbOK {
+						// The desktop is covered by windows: its pixels cannot show
+						// the color, so the setting the command wrote is read back.
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 1
+						r.event("met", e.ConceptID, "env.settings", rbWhy, e.MinMs, e.MaxMs, e.ActualMs)
+					} else if e.Polls%4 == 3 && (why != "" || rbWhy != "") {
+						if rbWhy != "" {
+							why = why + "; " + rbWhy
+						}
 						r.event("explore", e.ConceptID, "", why)
 					}
 					continue

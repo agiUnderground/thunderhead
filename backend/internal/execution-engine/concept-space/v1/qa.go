@@ -237,7 +237,7 @@ func (r *Runner) say(ctx context.Context, text string) string {
 		return ""
 	}
 	words := len(strings.Fields(text))
-	seconds := max(sayMinSec, int(float64(words)*saySecPerWord+0.5))
+	seconds := sayDuration(words)
 	w, h := MeasureMessage(text, sayFontPx)
 	x, y := r.quietSpot(w, h)
 	if err := sp.Say(ctx, text, seconds, x, y); err != nil {

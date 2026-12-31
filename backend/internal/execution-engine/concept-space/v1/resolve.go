@@ -197,6 +197,11 @@ func lemmatize(w string, vocab map[string]bool) string {
 	return w
 }
 
+// placementAndRe matches a placement of two things joined by "and" ("tile
+// the terminal and the file manager side by side", "move the calculator and
+// the terminal to the left half"): one task, not two.
+var placementAndRe = regexp.MustCompile(`(?i)\b(?:tile|snap|split|arrange|place|put|move)\b[^,;]*?\s+\band\b\s+[^,;]*?\b(?:side by side|left half|right half|top half|bottom half)\b`)
+
 // clauseSplit separates a request into the tasks it names, in order:
 // "open a menu and click settings" is two tasks, the second after the first.
 var clauseSplit = regexp.MustCompile(`(?i)\s+(?:and\s+then|and|then|afterwards|after\s+that)\s+|\s*[;,]\s*`)
@@ -3152,17 +3157,24 @@ func programsInText(g *Graph, tokens []string, vocab map[string]bool) []textProg
 			hits = append(hits, hit{id: c.ID, at: bestAt, end: bestEnd})
 		}
 	}
-	// The same word may name a program under two ids (app.calculator and
-	// desktop.calculator): the more specific one (the one that is a kind of
-	// the other) is the program the request names.
+	// The same words may name programs under several ids: the longer phrase
+	// wins ("file manager" is the generic file manager, never GNOME Files via
+	// its one-word alias "files"→"file"), and of two names of the same length
+	// at the same place the more specific one (the one that is a kind of the
+	// other: app.calculator over desktop.calculator) is the program the
+	// request names.
 	var dedup []hit
 	for _, h := range hits {
 		drop := false
 		for _, o := range hits {
-			if o.id == h.id || o.at != h.at {
+			if o.id == h.id {
 				continue
 			}
-			if g.IsA(o.id, h.id) {
+			if o.at <= h.at && o.end >= h.end && (o.end-o.at) > (h.end-h.at) {
+				drop = true // h is only part of the longer name of o
+				break
+			}
+			if o.at == h.at && o.end == h.end && g.IsA(o.id, h.id) {
 				drop = true // o is a kind of h: the more specific one is named
 				break
 			}
