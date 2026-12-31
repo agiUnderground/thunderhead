@@ -1560,10 +1560,88 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if fixed := filesystemResolution(g, text, tokens, res, rc); fixed != nil {
 		res = fixed
 	}
+	if fixed := browserTabAction(g, res, text, rc); fixed != nil {
+		res = fixed
+	}
 	if fixed := geometryAction(g, res, text); fixed != nil {
 		return withSemantics(g, text, fixed)
 	}
 	return withSemantics(g, text, res)
+}
+
+// browserTabAction routes the browser's own tab strip and navigation to the
+// browser open now: "open a new tab" (Ctrl+T), "go back" / "go back a page"
+// (Alt+Left), "go forward" (Alt+Right) and "reload the page" (F5). The bulk
+// vocabulary's "open in new tab" and the word "back" on a menu have no way of
+// their own; what a person means with a browser on screen is that browser's
+// tab and history.
+func browserTabAction(g *Graph, res *Resolution, text string, rc ResolveContext) *Resolution {
+	if res == nil || res.Question != nil {
+		return nil
+	}
+	tokens := Tokenize(strings.ToLower(text))
+	has := func(want ...string) bool {
+		for _, t := range tokens {
+			for _, w := range want {
+				if t == w {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	browser := browserContextOnScreen(g, rc)
+	asBrowser := func(actID, reason string) *Resolution {
+		a, ok := g.Get(actID)
+		b, ok2 := g.Get("desktop.web-browser")
+		if !ok || !ok2 {
+			return nil
+		}
+		if res.Params == nil {
+			res.Params = map[string]any{}
+		}
+		res.ActionID, res.ActionName = a.ID, a.Name
+		res.ConceptID, res.ConceptName = b.ID, b.Name
+		res.ActOn = b.ID
+		res.Reason = reason
+		return res
+	}
+	// A new tab ("open a new tab", "new tab", "open another tab"): a tab of
+	// the browser open now — unless the request names a site to open in it.
+	wantsNewTab := has("new", "another", "fresh") && has("tab", "tabs") &&
+		res.Params["domain"] == nil && res.Params["url"] == nil &&
+		(res.ActionID == "act.open-in-new-tab" || res.ActionID == "act.new-tab" || res.ActionID == "act.open" || res.ActionID == "")
+	if wantsNewTab {
+		if !browser {
+			// No browser on screen: a new tab is a browser's, so the browser is
+			// opened (it starts on a new tab).
+			if a, ok := g.Get("act.open"); ok {
+				res.ActionID, res.ActionName = a.ID, a.Name
+				res.ConceptID, res.ConceptName = "desktop.web-browser", "web browser"
+				res.ActOn = "desktop.web-browser"
+				res.Reason = "a new tab is a browser's: the browser is opened on a new tab"
+				return res
+			}
+			return nil
+		}
+		return asBrowser("act.new-tab", "a new tab of the browser open now (Ctrl+T)")
+	}
+	// Navigation the browser's history knows: back, forward, reload.
+	if browser {
+		navElsewhere := has("folder", "directory", "directorys", "file", "window", "terminal", "desktop", "workspace", "home", "downloads")
+		if !navElsewhere && has("back") &&
+			(res.ActionID == "act.back" || res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "") {
+			return asBrowser("act.back", "back to the previous page in the browser open now (Alt+Left)")
+		}
+		if !navElsewhere && has("forward") &&
+			(res.ActionID == "act.forward" || res.ActionID == "act.open" || res.ActionID == "act.click" || res.ActionID == "") {
+			return asBrowser("act.forward", "forward to the next page in the browser open now (Alt+Right)")
+		}
+		if has("reload", "refresh") && (has("page", "site", "website", "tab", "browser", "web") || res.ActionID == "act.refresh" || res.ActionID == "act.reload") {
+			return asBrowser("act.refresh", "reload the page the browser shows now (F5)")
+		}
+	}
+	return nil
 }
 
 // withSemantics attaches the semantic reading of the request to a resolution:

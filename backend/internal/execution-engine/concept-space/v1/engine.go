@@ -3423,7 +3423,11 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		} else if keys := planKeySequence(params); len(keys) > 0 {
 			// A way that opens the field with keys (Ctrl+T opens a new tab,
 			// Ctrl+L focuses the address bar), then types and presses Enter:
-			// the keys go to the window the target lives in.
+			// the keys go to the window the target lives in. A site asked to
+			// open in a new tab opens one first.
+			if params["target"] == "browser.url-bar" && browserNewTabWanted(r.deps.Request) && !containsString(keys, "ctrl+t") {
+				keys = append([]string{"ctrl+t"}, keys...)
+			}
 			r.ensureFocused(ctx, inst)
 			for _, key := range keys {
 				if k, m, ok := normalizeKey(key); ok {
@@ -3910,6 +3914,26 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 				continue
 			}
 			out = append(out, state)
+		}
+	}
+	// Opening a site in a browser: what confirms it is the site the browser's
+	// address bar shows now — not a change of ink inside the window, where a
+	// sparse page's text is a few pixels in a large (maximised) window.
+	if (res.ActionID == "act.open" || res.ActionID == "act.click") && r.s.graph.IsA(res.ConceptID, "web.site") {
+		dom, _ := res.Params["domain"].(string)
+		if dom == "" {
+			dom, _ = res.Params["url"].(string)
+		}
+		if dom != "" {
+			kept := out[:0]
+			for _, e := range out {
+				if e.ConceptID == "browser.tab" && e.Relation == "content-changed" {
+					continue // the address bar showing the site is the stronger test
+				}
+				kept = append(kept, e)
+			}
+			out = kept
+			out = append(out, &ExpectationState{ConceptID: "web.site", ConceptName: res.ConceptName, Relation: "site-shown", Want: dom, MinMs: 250, MaxMs: 15000})
 		}
 	}
 	if res.ActionID == "act.set" {
@@ -4405,6 +4429,53 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						e.ActualMs = time.Since(actStart).Milliseconds()
 						e.Posterior = 1
 						r.event("met", e.ConceptID, "x11.windows", "the window manager no longer lists the window", e.MinMs, e.MaxMs, e.ActualMs)
+					}
+					continue
+				}
+				if e.Relation == "browser-changed" {
+					// The browser's tab strip, toolbar or page changed: a new tab
+					// appears in the strip, back and forward show another page.
+					ref := r.actRef
+					if ref == nil {
+						ref = r.recogRef
+					}
+					box := inst.Rect
+					if box.Area() < obs.W*obs.H/8 {
+						for _, w := range x11WindowsOf(obs) {
+							if w.app() && !w.OverrideRedirect && w.rect().Pad(2).ContainsRect(box) {
+								box = w.rect()
+								break
+							}
+						}
+					}
+					if ok, why := browserChanged(obs, ref, box); ok {
+						e.Status = "met"
+						e.ActualMs = time.Since(actStart).Milliseconds()
+						e.Posterior = 0.9
+						r.event("met", e.ConceptID, "", why, e.MinMs, e.MaxMs, e.ActualMs)
+						r.subtask(4, fmt.Sprintf("The browser changed: %s", why), false, nil)
+					}
+					continue
+				}
+				if e.Relation == "site-shown" {
+					// The site the request named is what the browser's address
+					// bar shows now: its text is the site's address.
+					if e.Want != "" {
+						_ = r.s.ensureEvidence(ctx, obs, "web.site", 0)
+						shown := ""
+						for _, ev2 := range obs.Evidence("web.site") {
+							if v := ev2.DetailString("site"); v != "" && siteShownMatches(v, e.Want) {
+								shown = v
+								break
+							}
+						}
+						if shown != "" {
+							e.Status = "met"
+							e.ActualMs = time.Since(actStart).Milliseconds()
+							e.Posterior = 0.9
+							r.event("met", e.ConceptID, "", fmt.Sprintf("the address bar shows %q: the site is open", shown), e.MinMs, e.MaxMs, e.ActualMs)
+							r.subtask(4, fmt.Sprintf("The browser shows %s (the address bar reads %q)", e.Want, shown), false, nil)
+						}
 					}
 					continue
 				}
@@ -5003,6 +5074,12 @@ func (r *Runner) ensureFocused(ctx context.Context, inst *Instance) {
 	if inst.Rect.W() >= 140 && inst.Rect.H() >= 80 {
 		fx = inst.Rect.X0 + max(24, inst.Rect.W()/3)
 		fy = inst.Rect.Y0 + min(16, max(6, inst.Rect.H()/12))
+	}
+	// A browser window draws its tabs in that very header row: a click on a
+	// tab would switch to it. The empty strip beside the new-tab "+" only
+	// focuses the window.
+	if bx, by, ok := r.browserFocusSpot(ctx, inst.Rect); ok {
+		fx, fy = bx, by
 	}
 	if err := r.deps.Actuator.Click(ctx, fx, fy); err == nil {
 		r.s.Memory().SetFact("focused.rect", inst.ConceptID, inst.Rect, 0.95, "action", 30*time.Second)

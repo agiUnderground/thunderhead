@@ -1236,13 +1236,25 @@ func seedBrowserAndWeb(g *Graph) {
 	}
 
 	// Opening a site in the browser that is open is done the way a person
-	// does it: a new tab (Ctrl+T), the address bar focused (Ctrl+L), the
-	// address typed and Enter pressed. The way acts on the address bar (the
-	// site is shown there now), which is where the address is written.
+	// does it: the address bar focused (Ctrl+L), the address typed and Enter
+	// pressed. The page loads in the tab shown, so the browser's history
+	// keeps it (going back returns to the page before); a request that asks
+	// for a new tab opens one first (Ctrl+T). The way acts on the address
+	// bar (the site is shown there now), which is where the address is
+	// written.
 	e("act.open", "act.type", RelMeans, 0.9, map[string]any{
 		"scope": "web.site", "target": "browser.url-bar", "text": "{url}", "enter": true,
-		"keys": []string{"ctrl+t", "ctrl+l"},
-		"note": "a new tab, the address bar focused, the address typed and Enter pressed — as a person does",
+		"keys": []string{"ctrl+l"},
+		"note": "the address bar focused, the address typed and Enter pressed — as a person does",
+	})
+	// The browser's own tabs and history: a new tab (Ctrl+T) adds a tab to
+	// the strip and shows the new tab page, and going back / forward (Alt+←
+	// / Alt+→) shows another page in the tab. What the screen shows then is
+	// the change inside the browser window.
+	e("desktop.web-browser", "browser.tab", RelExpect, 0.8, map[string]any{
+		"after": []string{"act.new-tab", "act.back", "act.forward"},
+		"minMs": 150, "maxMs": 6000, "spatial": "browser-changed",
+		"note": "a new tab appears in the tab strip (the new tab page); back and forward show the previous/next page in the tab",
 	})
 	// Downloading from a page: clicking the link that downloads the file.
 	e("act.download", "act.click", RelMeans, 0.9, map[string]any{"scope": "web.page.link", "note": "click the link that downloads the file"})

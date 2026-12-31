@@ -2,6 +2,7 @@ package conceptspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -35,6 +36,9 @@ func (p browserChromeProber) Probe(ctx context.Context, obs *Observation, px *Pi
 		return nil, nil
 	}
 	g := s.graph
+	// The layer model is the true stacking order: what lies under another
+	// window's text is not this window's chrome.
+	lm := obs.Layers()
 	var out []*Evidence
 	for _, w := range x11WindowsOf(obs) {
 		if ctx.Err() != nil {
@@ -51,34 +55,100 @@ func (p browserChromeProber) Probe(ctx context.Context, obs *Observation, px *Pi
 		if wr.Area() == 0 {
 			continue
 		}
-		out = append(out, p.readWindow(ctx, s, obs, px, wr)...)
+		// Only the text this window itself shows is the window's chrome: a
+		// line that runs out of the window (another window's row, merged by
+		// the letter reader across the screen) or that lies under a window
+		// in front of this one is not this browser's.
+		z, hasZ := 0, false
+		if wl := lm.FindWindow(w.ID); wl != nil {
+			z, hasZ = wl.Z, true
+		}
+		own := func(r Rect) bool {
+			if r.Empty() || !wr.ContainsRect(r) {
+				return false
+			}
+			if hasZ && len(lm.Covering(r, z)) > 0 {
+				return false
+			}
+			return true
+		}
+		out = append(out, p.readWindow(ctx, s, obs, px, wr, own)...)
 	}
 	return out, nil
 }
 
 // browserChromeRows splits the text lines in the top of a browser window into
-// the rows a person sees: the window title (a centered line in the title
-// bar), the tab strip (the row of tab labels just under it, one per open
-// page) and the small marks among them (the new-tab "+", a tab's close "x").
-// It returns the bottom of the title bar, the tab labels (left to right) and
-// the small marks.
-func browserChromeRows(labels, headers []*Evidence, wr Rect) (titleBottom int, tabs, marks []*Evidence) {
+// the rows a person sees: the window title (a centered line alone in its
+// title bar), the tab strip (the row of tab labels — at the very top of the
+// window when the browser draws its own decorations, as Chromium does) and
+// the small marks among them (the new-tab "+", a tab's close "x"). It
+// returns the bottom of the title bar, the tab labels (left to right) and the
+// small marks. Only lines that are the window's own (own) are read.
+func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool, readText func(Rect) string) (titleBottom int, tabs, marks []*Evidence, newTab Rect) {
 	if wr.W() < 200 {
-		return wr.Y0 + 30, nil, nil
+		return wr.Y0 + 30, nil, nil, Rect{}
+	}
+	mine := func(r Rect) bool {
+		if r.Empty() || !wr.ContainsRect(r) {
+			return false
+		}
+		if own != nil && !own(r) {
+			return false
+		}
+		return true
 	}
 	// The window title: a line centered in the top of the window (the title
 	// bar is about 28 px high; a tab label is left-aligned, not centered).
+	// A browser that draws its own tab strip at the top of the window has a
+	// row of tab labels there: one of them may sit near the middle of the
+	// window when several tabs are open, but a title is alone in its row (bar
+	// the window's own small button glyphs).
+	// leftMates counts the labels of the same row that lie to the left of r:
+	// a window title is the first thing on its title bar (its icon is a small
+	// mark), while a tab that happens to sit near the middle of a window has
+	// tabs to its left.
+	leftMates := func(r Rect) int {
+		n := 0
+		for _, l := range labels {
+			o := l.Rect
+			if !mine(o) || o.H() < 6 || o.W() < 8 {
+				continue
+			}
+			if o.W() <= 30 && o.H() <= 28 {
+				continue // a mark (a window button's glyph, a tab's close x)
+			}
+			if o.Y1 <= r.Y0 || o.Y0 >= r.Y1 {
+				continue
+			}
+			// The pieces of one line (a label read twice, a box inside it, a
+			// whole row merged into one label) are that line, not labels
+			// beside it.
+			if o.ContainsRect(r) || o.Overlaps(r) {
+				continue
+			}
+			if o.X0 < r.X0 {
+				n++
+			}
+		}
+		return n
+	}
 	titleBottom = 0
 	var title Rect
 	centerX := wr.X0 + wr.W()/2
 	for _, l := range labels {
 		r := l.Rect
+		if !mine(r) {
+			continue
+		}
 		cx, _ := r.Center()
-		if !wr.ContainsPoint(cx, r.Y0+1) || r.Y0 > wr.Y0+24 || r.H() > 36 || r.W() > wr.W()*2/3 {
+		if r.Y0 > wr.Y0+24 || r.H() > 36 || r.W() > wr.W()*2/3 {
 			continue
 		}
 		if abs64(cx-centerX) > wr.W()/5 {
 			continue
+		}
+		if leftMates(r) > 0 {
+			continue // a row of tab labels, not a title
 		}
 		if title.Empty() || r.Y0 < title.Y0 || (r.Y0 == title.Y0 && r.W() > title.W()) {
 			title = r
@@ -102,46 +172,57 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect) (titleBottom int, t
 	if titleBottom == 0 {
 		titleBottom = wr.Y0 + min(30, max(14, wr.H()/12))
 	}
-	// The toolbar under the tabs: a wide line (the address bar's row) below
-	// the tab band.
-	toolbarTop := wr.Y1
+	// The tab strip: the row of labels at the top of the window (under any
+	// title bar) with the most labels on it — a tab's title, its close mark,
+	// the new-tab button. The toolbar row below it holds the address bar's
+	// own text and the navigation buttons, and is not the tab strip.
+	tabTop := wr.Y0
+	if !title.Empty() {
+		tabTop = title.Y1 + 2
+	}
+	type rowCluster struct {
+		cy    int
+		items []*Evidence
+	}
+	var clusters []rowCluster
 	for _, l := range labels {
 		r := l.Rect
-		cx, cy := r.Center()
-		if !wr.ContainsPoint(cx, cy) || cy > wr.Y0+150 {
-			continue
-		}
-		if r.Y0 <= titleBottom+18 {
-			continue // the title or the tab strip row itself
-		}
-		if r.W() >= wr.W()*45/100 && r.H() <= 40 && r.Y0 < toolbarTop {
-			toolbarTop = r.Y0
-		}
-	}
-	maxY := titleBottom + 48
-	if toolbarTop < maxY {
-		maxY = toolbarTop
-	}
-	var cands []*Evidence
-	for _, l := range labels {
-		r := l.Rect
-		cx, cy := r.Center()
-		if !wr.ContainsPoint(cx, cy) || r.Y0 < max(wr.Y0, titleBottom-4) || cy > maxY || r.H() < 6 || r.W() < 8 {
+		if !mine(r) || r.Y0 < tabTop || r.Y0 > wr.Y0+80 || r.H() < 6 || r.W() < 8 {
 			continue
 		}
 		if !title.Empty() && (title.ContainsRect(r) || r.IoU(title) >= 0.4) {
 			continue
 		}
-		if toolbarTop < wr.Y1 && r.Y0 >= toolbarTop-2 {
-			continue
+		_, cy := r.Center()
+		placed := false
+		for i := range clusters {
+			if abs64(cy-clusters[i].cy) <= 10 {
+				clusters[i].items = append(clusters[i].items, l)
+				placed = true
+				break
+			}
 		}
-		cands = append(cands, l)
+		if !placed {
+			clusters = append(clusters, rowCluster{cy: cy, items: []*Evidence{l}})
+		}
 	}
-	// Small marks (a tab's close "x", the new-tab "+") are not tabs.
+	var cands []*Evidence
+	best := -1
+	for i := range clusters {
+		if best < 0 || len(clusters[i].items) > len(clusters[best].items) ||
+			(len(clusters[i].items) == len(clusters[best].items) && clusters[i].cy < clusters[best].cy) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		cands = clusters[best].items
+	}
+	// Small marks (a tab's close "x", the new-tab "+", the tab-search button)
+	// are not tabs.
 	var big []*Evidence
 	for _, l := range cands {
 		r := l.Rect
-		if r.W() <= 26 && r.H() <= 26 {
+		if r.W() <= 30 && r.H() <= 28 {
 			marks = append(marks, l)
 			continue
 		}
@@ -173,7 +254,7 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect) (titleBottom int, t
 			continue
 		}
 		used[i] = true
-		best := a
+		bestTab := a
 		for j := i + 1; j < len(kept); j++ {
 			if used[j] {
 				continue
@@ -181,47 +262,154 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect) (titleBottom int, t
 			b := kept[j]
 			if a.Rect.Overlaps(b.Rect) && (a.Rect.IoU(b.Rect) > 0.05 || a.Rect.ContainsRect(b.Rect) || b.Rect.ContainsRect(a.Rect)) {
 				used[j] = true
-				if b.Rect.W() > best.Rect.W() {
-					best = b
+				if b.Rect.W() > bestTab.Rect.W() {
+					bestTab = b
 				}
 			}
 		}
-		tabs = append(tabs, best)
+		tabs = append(tabs, bestTab)
 	}
 	sort.SliceStable(tabs, func(i, j int) bool { return tabs[i].Rect.X0 < tabs[j].Rect.X0 })
-	return titleBottom, tabs, marks
+	// A tab's title read in two pieces ("Search - Wikipedia" split at its
+	// words) is one tab: the pieces sit a few pixels apart in the same row,
+	// while one tab is separated from the next by its close mark and the next
+	// tab's favicon.
+	tabs = mergeCloseLabels(tabs, 24)
+	// The new-tab "+" ends the strip: what lies to its right in the tab row
+	// is the window's own controls (minimize, maximize, close), not a tab.
+	if readText != nil {
+		for _, l := range marks {
+			if strings.Contains(readText(l.Rect), "+") {
+				if newTab.Empty() || l.Rect.X0 < newTab.X0 {
+					newTab = l.Rect
+				}
+			}
+		}
+	}
+	if !newTab.Empty() {
+		kept := tabs[:0]
+		for _, t := range tabs {
+			if t.Rect.X0 >= newTab.X0 {
+				continue
+			}
+			kept = append(kept, t)
+		}
+		tabs = kept
+	}
+	return titleBottom, tabs, marks, newTab
+}
+
+// mergeCloseLabels joins labels of one row that sit closer together than gap
+// pixels (the reader split one line in two): a tab's title in two pieces.
+func mergeCloseLabels(labels []*Evidence, gap int) []*Evidence {
+	if len(labels) < 2 {
+		return labels
+	}
+	out := []*Evidence{labels[0]}
+	for _, l := range labels[1:] {
+		last := out[len(out)-1]
+		overlapY := l.Rect.Y0 < last.Rect.Y1 && l.Rect.Y1 > last.Rect.Y0
+		if overlapY && l.Rect.X0-last.Rect.X1 <= gap && l.Rect.X0 >= last.Rect.X0 {
+			merged := Rect{X0: last.Rect.X0, Y0: min(last.Rect.Y0, l.Rect.Y0), X1: max(last.Rect.X1, l.Rect.X1), Y1: max(last.Rect.Y1, l.Rect.Y1)}
+			out[len(out)-1] = &Evidence{ConceptID: last.ConceptID, ProberID: last.ProberID, Conf: last.Conf, Rect: merged, At: last.At, Details: last.Details}
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// browserFocusSpot finds a spot in a browser window that gives it the
+// keyboard focus without changing what it shows: the empty piece of the tab
+// strip just right of the new-tab "+". A click on a tab label switches to that
+// tab, and a click on the page may follow a link; the strip itself does
+// nothing but focus (and drag) the window.
+func (r *Runner) browserFocusSpot(ctx context.Context, wr Rect) (int, int, bool) {
+	if r == nil || r.s == nil || wr.Empty() {
+		return 0, 0, false
+	}
+	obs := r.actionObservation()
+	if obs == nil {
+		return 0, 0, false
+	}
+	_ = r.s.ensureEvidence(ctx, obs, "browser.tab-new-button", 0)
+	for _, e := range obs.Evidence("browser.tab-new-button") {
+		cx, cy := e.Rect.Center()
+		if !wr.ContainsPoint(cx, cy) {
+			continue
+		}
+		x := e.Rect.X1 + 20
+		if x > wr.X1-120 {
+			x = e.Rect.X1 + 6
+		}
+		if x < wr.X1-40 {
+			return x, cy, true
+		}
+	}
+	return 0, 0, false
+}
+
+// browserChanged reports whether a browser window differs between two frames:
+// its chrome (the tab strip and the toolbar — a tab added or closed, another
+// page's address) or the page below it (another page shown, the page redrawn).
+// A site loaded is confirmed by the site in the address bar instead.
+func browserChanged(obs, ref *Observation, r Rect) (bool, string) {
+	if obs == nil || ref == nil || ref.W != obs.W || ref.H != obs.H || r.Area() == 0 {
+		return false, ""
+	}
+	r = r.Clamp(obs.W, obs.H)
+	chrome := Rect{X0: r.X0, Y0: r.Y0, X1: r.X1, Y1: r.Y0 + min(100, max(50, r.H()/6))}.Clamp(obs.W, obs.H)
+	if f := changedFraction(obs, ref, chrome, 2); f >= 0.02 {
+		return true, fmt.Sprintf("the browser's tabs and toolbar changed (%.1f%% of the chrome's pixels)", f*100)
+	}
+	page := Rect{X0: r.X0, Y0: chrome.Y1, X1: r.X1, Y1: r.Y1}.Clamp(obs.W, obs.H)
+	if page.H() >= 40 {
+		if f := changedFraction(obs, ref, page, 3); f >= 0.008 {
+			return true, fmt.Sprintf("the page changed (%.1f%% of its pixels)", f*100)
+		}
+		before, after := textInk(ref, r), textInk(obs, r)
+		if abs64(int(before*1000)-int(after*1000)) >= 10 {
+			return true, fmt.Sprintf("the page's text changed (%.2f%% ink before, %.2f%% after)", before*100, after*100)
+		}
+	}
+	return false, ""
 }
 
 // readWindow reads one browser window's chrome: tabs, new-tab button, address
 // bar (and the site it shows) and the page area below them.
-func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Observation, px *Pixels, wr Rect) []*Evidence {
+func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Observation, px *Pixels, wr Rect, own func(Rect) bool) []*Evidence {
 	var out []*Evidence
+	mine := func(r Rect) bool {
+		if r.Empty() || !wr.ContainsRect(r) {
+			return false
+		}
+		if own != nil && !own(r) {
+			return false
+		}
+		return true
+	}
 	// The text lines in the top of the window: the title bar's own title,
 	// the tab strip under it, then the toolbar (the address bar).
 	_ = s.ensureEvidence(ctx, obs, "desktop.window-header", 0)
 	_ = s.ensureEvidence(ctx, obs, "desktop.label", 0)
 	vocab := s.words()
-	titleBottom, tabLabels, marks := browserChromeRows(obs.Evidence("desktop.label"), obs.Evidence("desktop.window-header"), wr)
+	readText := func(r Rect) string {
+		return strings.TrimSpace(readLine(px, r.Pad(2), vocab).Text)
+	}
+	titleBottom, tabLabels, _, newTabMark := browserChromeRows(obs.Evidence("desktop.label"), obs.Evidence("desktop.window-header"), wr, own, readText)
 	var tabRects []Rect
 	var newTab *Evidence
 	var tabs []*Evidence
 	for _, l := range tabLabels {
 		r := l.Rect
 		tabs = append(tabs, &Evidence{ConceptID: "browser.tab", ProberID: p.ID(), Conf: 0.75, Rect: r, At: time.Now(),
-			Details: map[string]any{"contentRect": rectDetails(r), "note": "a tab of the browser's tab strip"}})
+			Details: map[string]any{"contentRect": rectDetails(r), "text": l.DetailString("text"), "note": "a tab of the browser's tab strip"}})
 		tabRects = append(tabRects, r)
 	}
-	for _, l := range marks {
-		r := l.Rect
-		// A small mark among the tabs: the new-tab button (a "+") at the end
-		// of the strip, or a tab's close "x".
-		rd := readLine(px, r.Pad(2), vocab)
-		txt := strings.TrimSpace(rd.Text)
-		if strings.Contains(txt, "+") {
-			nr := r.Pad(4).Clamp(obs.W, obs.H)
-			newTab = &Evidence{ConceptID: "browser.tab-new-button", ProberID: p.ID(), Conf: 0.85, Rect: nr, At: time.Now(),
-				Details: map[string]any{"text": "+", "contentRect": rectDetails(r), "note": "the new-tab button at the right end of the tabs"}}
-		}
+	if !newTabMark.Empty() {
+		nr := newTabMark.Pad(4).Clamp(obs.W, obs.H)
+		newTab = &Evidence{ConceptID: "browser.tab-new-button", ProberID: p.ID(), Conf: 0.85, Rect: nr, At: time.Now(),
+			Details: map[string]any{"text": "+", "contentRect": rectDetails(newTabMark), "note": "the new-tab button at the right end of the tabs"}}
 	}
 	// The toolbar under the tabs: the text lines below the tab strip (the
 	// address bar's text or placeholder). The reading that is a web address
@@ -240,8 +428,12 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 	}
 	for _, l := range obs.Evidence("desktop.label") {
 		r := l.Rect
-		cx, cy := r.Center()
-		if !wr.ContainsPoint(cx, cy) || r.Y0 < tabBottom-6 || cy > tabBottom+110 || r.Y1 > titleBottom+170 || r.W() < 20 {
+		if !mine(r) {
+			continue
+		}
+		// The address bar's text is in the toolbar row, right under the tab
+		// strip — not a heading further down the page.
+		if r.Y0 < tabBottom-6 || r.Y0 > tabBottom+55 || r.W() < 20 {
 			continue
 		}
 		rd := readLine(px, r.Pad(2), vocab)
@@ -271,7 +463,7 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 		for _, r := range tabRects {
 			y0, y1 = min(y0, r.Y0), max(y1, r.Y1)
 		}
-		bar := Rect{X0: wr.X0 + 2, Y0: y0 - 4, X1: wr.X1 - 2, Y1: y1 + 4}.Clamp(obs.W, obs.H)
+		bar := Rect{X0: wr.X0 + 2, Y0: y0 - 4, X1: wr.X1 - 2, Y1: y1 + 4}.Intersection(wr)
 		out = append(out, &Evidence{ConceptID: "browser.tab-bar", ProberID: p.ID(), Conf: 0.75, Rect: bar, At: time.Now(),
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "note": "the row of browser tabs under the title bar"}})
 		out = append(out, tabs...)
@@ -279,22 +471,30 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 			out = append(out, newTab)
 		}
 	}
-	// The address bar: the field around the address text.
+	// The address bar: the field around the address text. A browser whose
+	// address bar shows no text at all (a new tab's empty omnibox) still has
+	// the field: it is read from its outline in the toolbar row.
 	var urlBar Rect
 	if urlLabel != nil {
 		urlBar = addressField(px, *urlLabel, wr)
-		if urlBar.Area() == 0 {
-			urlBar = urlLabel.Pad(6).Clamp(obs.W, obs.H)
-		}
+	}
+	if urlBar.Area() == 0 {
+		urlBar = browserAddressField(px, wr, tabBottom)
+	}
+	if urlBar.Area() == 0 && urlLabel != nil {
+		urlBar = urlLabel.Pad(6).Intersection(wr)
+	}
+	if urlBar.Area() > 0 {
+		urlBar = urlBar.Intersection(wr)
 		out = append(out, &Evidence{ConceptID: "browser.url-bar", ProberID: p.ID(), Conf: 0.85, Rect: urlBar, At: time.Now(),
 			Details: map[string]any{"shape": "rectangle", "shapeConf": 0.8, "text": address, "url": address, "site": site,
-				"contentRect": rectDetails(*urlLabel), "note": "the address bar: the field showing the page's address"}})
+				"contentRect": rectDetails(urlBar), "note": "the address bar: the field showing the page's address"}})
 		// The site shown is on screen: its address is written in the bar (an
 		// empty address bar — a new tab — shows no site yet).
 		if site != "" {
 			out = append(out, &Evidence{ConceptID: "web.site", ProberID: p.ID(), Conf: 0.85, Rect: urlBar, At: time.Now(),
 				Details: map[string]any{"site": site, "domain": site, "url": address, "text": address,
-					"contentRect": rectDetails(*urlLabel), "note": "the site shown in the browser's address bar"}})
+					"contentRect": rectDetails(urlBar), "note": "the site shown in the browser's address bar"}})
 		}
 	}
 	// The page: what lies under the chrome.
@@ -314,6 +514,91 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 	return out
 }
 
+// browserAddressField reads the address bar's field from a browser window's
+// pixels when its text says nothing (a new tab's empty omnibox): the wide
+// rounded field that sits in the toolbar row under the tabs. It is drawn as
+// an outline (Chromium: a border around a field of the toolbar's own colour)
+// or as a filled band of its own colour (Firefox), so the field's top and
+// bottom edges show as long horizontal changes across the toolbar row. The
+// rows of long horizontal changes are grouped by where they span; the widest
+// group as tall as a field, above the page, is the address bar.
+func browserAddressField(px *Pixels, wr Rect, top int) Rect {
+	x0, x1 := wr.X0+2, wr.X1-2
+	if x1-x0 < 200 {
+		return Rect{}
+	}
+	y0 := max(wr.Y0+2, top+2)
+	y1 := min(wr.Y1, y0+96)
+	if y1-y0 < 20 {
+		return Rect{}
+	}
+	minW := (x1 - x0) * 30 / 100
+	type edgeRow struct{ y, x0, x1 int }
+	var rows []edgeRow
+	for y := y0; y < y1; y++ {
+		best0, best1, start := -1, -1, -1
+		for x := x0; x <= x1; x++ {
+			changed := x < x1 && dist(px.At(x, y), px.At(x, y-1)) > 12
+			if changed {
+				if start < 0 {
+					start = x
+				}
+				continue
+			}
+			if start >= 0 {
+				if x-start > best1-best0 {
+					best0, best1 = start, x
+				}
+				start = -1
+			}
+		}
+		if best0 < 0 || best1-best0 < minW {
+			continue
+		}
+		// A change across the whole window is a band boundary (the tab
+		// strip ending, the page starting), not a field.
+		if best0 <= x0 && best1 >= x1-1 {
+			continue
+		}
+		rows = append(rows, edgeRow{y, best0, best1})
+	}
+	if len(rows) == 0 {
+		return Rect{}
+	}
+	tol := max(12, (x1-x0)/40)
+	type group struct{ x0, x1, y0, y1 int }
+	var groups []group
+	for _, r := range rows {
+		placed := false
+		for i := range groups {
+			g := &groups[i]
+			if abs64(r.x0-g.x0) <= tol && abs64(r.x1-g.x1) <= tol {
+				g.x0, g.x1 = min(g.x0, r.x0), max(g.x1, r.x1)
+				g.y0, g.y1 = min(g.y0, r.y), max(g.y1, r.y)
+				placed = true
+				break
+			}
+		}
+		if !placed {
+			groups = append(groups, group{r.x0, r.x1, r.y, r.y})
+		}
+	}
+	var best Rect
+	for _, g := range groups {
+		h := g.y1 - g.y0 + 1
+		if h < 16 || h > 70 {
+			continue
+		}
+		if g.x1-g.x0 < minW {
+			continue
+		}
+		if best.Empty() || g.x1-g.x0 > best.W() {
+			best = Rect{X0: g.x0, Y0: g.y0, X1: g.x1, Y1: g.y1 + 1}.Intersection(wr)
+		}
+	}
+	return best
+}
+
 // hostInReading finds a web address (a domain) in a text read from a window:
 // "kernel.org" in "()) kemeI.org", "https://example.com/a" in its reading.
 // "" when the text names no address.
@@ -326,6 +611,14 @@ func hostInReading(text string) string {
 		if i := strings.IndexAny(tok, "/?#"); i >= 0 {
 			tok = tok[:i]
 		}
+		// A misread glyph next to the address ("v,ikipedia.org") leaves
+		// punctuation inside the token: the host's own characters are kept.
+		tok = strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+				return r
+			}
+			return -1
+		}, tok)
 		if host, ok := hostLike(tok); ok {
 			return host
 		}
@@ -595,6 +888,24 @@ func wordNamesFile(g *Graph, word string) bool {
 
 // ---- Acting on the page: the link the request names ----------------------------
 
+// browserNewTabWanted reports whether the request asks for the page to be
+// opened in a new tab of the browser ("open example.com in a new tab", "in
+// another tab"): the way focuses the address bar with Ctrl+L, and a new tab
+// is opened first with Ctrl+T.
+func browserNewTabWanted(text string) bool {
+	tokens := Tokenize(strings.ToLower(text))
+	newTab, tab := false, false
+	for _, t := range tokens {
+		switch t {
+		case "new", "another", "fresh", "second":
+			newTab = true
+		case "tab", "tabs":
+			tab = true
+		}
+	}
+	return newTab && tab
+}
+
 // planKeySequence reads a way's "keys" parameter: key combinations pressed in
 // order before the text is typed (Ctrl+T opens a new tab, Ctrl+L focuses the
 // address bar).
@@ -733,6 +1044,62 @@ func newDownloadSince(t time.Time) (string, bool) {
 // sameSite reports whether two site names are the same site, allowing for
 // the letter reader's misreads of the address bar ("kernel.org" read as
 // "kerneI.org").
+// siteShownMatches reports whether the site read off the browser's address
+// bar is the site that was asked for: the same host (a leading "www." is
+// ignored), tolerating the letter reader's confusions ("exampIe.com").
+func siteShownMatches(shown, want string) bool {
+	host := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if i := strings.Index(s, "://"); i >= 0 {
+			s = s[i+3:]
+		}
+		if i := strings.IndexAny(s, "/?#"); i >= 0 {
+			s = s[:i]
+		}
+		s = strings.TrimPrefix(s, "www.")
+		s = strings.ReplaceAll(s, "rn", "m")
+		s = strings.NewReplacer("l", "i", "1", "i").Replace(s)
+		return strings.Trim(s, ".")
+	}
+	a, b := host(shown), host(want)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ar, br := []rune(a), []rune(b)
+	if abs64(len(ar)-len(br)) > 1 {
+		return false
+	}
+	// A single misread letter ("exampIe.com" read as "exampie.com" is the
+	// same site; "example.org" is not "example.com").
+	diff, i, j := 0, 0, 0
+	for i < len(ar) && j < len(br) {
+		if ar[i] == br[j] {
+			i++
+			j++
+			continue
+		}
+		diff++
+		if diff > 1 {
+			return false
+		}
+		if len(ar) > len(br) {
+			i++
+		} else if len(br) > len(ar) {
+			j++
+		} else {
+			i++
+			j++
+		}
+	}
+	if i < len(ar) || j < len(br) {
+		diff++
+	}
+	return diff <= 1
+}
+
 func sameSite(a, b string) bool {
 	label := func(s string) string {
 		s = strings.ToLower(strings.TrimSpace(s))
