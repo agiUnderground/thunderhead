@@ -1,0 +1,116 @@
+{
+  "scenarios": [
+    {
+      "id": "inst-open-firefox-one-path",
+      "title": "open firefox when it is not installed: one install path in one terminal, then Firefox running",
+      "setup": [
+        "pkill -x firefox; rm -f /usr/local/bin/firefox; rm -rf /opt/firefox; sleep 1"
+      ],
+      "steps": [
+        "open firefox"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "firefox"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "firefox"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "inst-open-vlc",
+      "title": "open vlc installs VLC's own package (one path), never a generic video player",
+      "setup": [
+        "pkill -x vlc; sleep 1"
+      ],
+      "steps": [
+        "open vlc"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "vlc"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "VLC",
+          "not_text": "video player"
+        }
+      ]
+    },
+    {
+      "id": "inst-search-official-download",
+      "title": "search what is vlc, go to its official website and download it: the browser search, the official site (videolan.org), a file in Downloads",
+      "setup": [
+        "rm -rf /root/Downloads/*; pkill -x firefox; sleep 1"
+      ],
+      "steps": [
+        "search what is vlc, go to its official website and download it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "searched the web"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "videolan.org"
+        },
+        {
+          "after": 1,
+          "kind": "dir_glob",
+          "dir": "/root/Downloads",
+          "glob": "*vlc*"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "firefox"
+        }
+      ]
+    },
+    {
+      "id": "inst-gimp-canvas-rectangle",
+      "title": "open gimp, create a new canvas (Ctrl+N) and draw a rectangle (rectangle select R + drag)",
+      "setup": [
+        "pkill -x gimp; pkill -x gimp-3.0; sleep 1"
+      ],
+      "steps": [
+        "open gimp",
+        "create a new canvas and draw a rectangle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "GIMP"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "GIMP"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "canvas"
+        }
+      ]
+    }
+  ]
+}

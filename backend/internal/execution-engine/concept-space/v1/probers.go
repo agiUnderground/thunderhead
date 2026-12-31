@@ -3555,6 +3555,16 @@ func (p lockScreenProber) Probe(ctx context.Context, obs *Observation, px *Pixel
 	}
 	locked := lockerWindowCovers(obs)
 	if !locked {
+		// An application window the window manager lists covering a good part
+		// of the screen rules the lock screen out before any pixel is read: a
+		// maximised browser's New Tab page (a white page with a search field
+		// in its middle) looked like a password prompt over the desktop.
+		for _, w := range x11WindowsOf(obs) {
+			if !w.app() || w.Minimized || w.rect().Area() < obs.W*obs.H/8 {
+				continue
+			}
+			return nil, nil
+		}
 		// An unlocked desktop has a menu, a real full-width panel or an
 		// application window on screen. A panel-sized patch of wallpaper
 		// texture is not a panel: only a real full-width strip rules the

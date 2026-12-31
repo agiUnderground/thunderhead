@@ -641,6 +641,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if res := scriptRunResolution(g, text); res != nil {
 		return withSemantics(g, text, res)
 	}
+	// The official website of a program ("go to VLC's official website") is
+	// the program's site, never the program: "open the official website of
+	// vlc" must not install VLC.
+	if res := officialWebsiteRequest(g, text); res != nil {
+		return withSemantics(g, text, res)
+	}
 	// Strip quoted literals and explicit name values ("named photos",
 	// "called terminal") before matching objects/actions so user-supplied
 	// names never hijack the target concept or action.
@@ -1405,8 +1411,10 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		// not on this computer's disk: only a file or folder name is a disk
 		// search. The search engine's page is what the browser is shown.
 		q, _ := params["query"].(string)
-		if q == "" && webSearchWanted(text, "", params["path"]) {
-			// "google what is thunar": the words after the verb are the query.
+		if q == "" || carriesWebWords(q) {
+			// "google what is thunar", "search the web for vlc": the words
+			// after the verb are the query — never the "web for" that the
+			// generic query extraction keeps ("web for vlc").
 			rest := strings.TrimSpace(text)
 			for _, lead := range []string{"google", "search the web for", "search the web", "search online for", "search online", "look up", "search for", "search", "look for"} {
 				if len(rest) >= len(lead) && strings.EqualFold(rest[:len(lead)], lead) {
@@ -1414,7 +1422,7 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 					break
 				}
 			}
-			if rest != "" {
+			if rest != "" && (q == "" || webSearchWanted(text, rest, params["path"])) {
 				q = rest
 				params["query"] = q
 			}
@@ -2520,6 +2528,19 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 		score += min(2, rc.History(c.ID))
 	}
 	return round(score, 3)
+}
+
+// carriesWebWords reports whether a search query still carries the words
+// that said WHERE to search ("web for vlc" from "search the web for vlc"):
+// they are not what is searched for.
+func carriesWebWords(query string) bool {
+	for _, w := range strings.Fields(strings.ToLower(query)) {
+		switch w {
+		case "web", "online", "internet":
+			return true
+		}
+	}
+	return false
 }
 
 // webSearchWanted reports whether a search is looked up on the web: the

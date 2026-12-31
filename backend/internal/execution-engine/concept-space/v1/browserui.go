@@ -913,6 +913,15 @@ func (pageTextProber) Needs() []string { return []string{"web.page"} }
 // is costly and the top rows of the page are what is looked at.
 const pageRowBudget = 20
 
+// pageTextCharBudget bounds how much text one observation reads from a
+// page: the letter reader costs tens of milliseconds per character, and a
+// text-heavy page (a search engine's results: 24 rows of ~60 characters)
+// took over a minute per look — every later look at a browser showing that
+// page paid it again. The top rows are what is looked at; the reading stops
+// once this many characters are read (a row that crosses the line is read
+// whole, so a row's text is never cut).
+const pageTextCharBudget = 450
+
 func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels, scope Scope) ([]*Evidence, error) {
 	s := scope.Space
 	if s == nil || ctx.Err() != nil {
@@ -933,6 +942,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	vocab := s.words()
 	var out []*Evidence
 	read := 0
+	readChars := 0
 	textBlocks := 0
 	for _, band := range bands {
 		if ctx.Err() != nil {
@@ -941,7 +951,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		if band.H() < 6 {
 			continue
 		}
-		if read >= pageRowBudget {
+		if read >= pageRowBudget || readChars >= pageTextCharBudget {
 			break // the page is long: the top rows are what is looked at
 		}
 		rows := pageBandRows(px, band, bg, vocab)
@@ -956,7 +966,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			if ctx.Err() != nil {
 				return out, ctx.Err()
 			}
-			if read >= pageRowBudget {
+			if read >= pageRowBudget || readChars >= pageTextCharBudget {
 				break // the page is long: the top rows are what is looked at
 			}
 			read++
@@ -967,6 +977,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 				if row.Label == "" {
 					continue
 				}
+				readChars += len([]rune(row.Label))
 				cc := nearestColorFamily(row.BG)
 				out = append(out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: row.Rect, At: time.Now(),
 					Details: map[string]any{"text": row.Label, "word": row.Label, "line": row.Label, "row": row.Label,
@@ -977,6 +988,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 				continue
 			}
 			rd := readLine(px, row.Rect, vocab)
+			readChars += len([]rune(rd.Text))
 			txt := strings.TrimSpace(rd.Text)
 			if txt == "" {
 				continue

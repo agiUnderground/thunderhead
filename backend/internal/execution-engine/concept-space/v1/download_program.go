@@ -66,6 +66,18 @@ func (r *Runner) downloadProgramStep(ctx context.Context, res *Resolution) (bool
 		name = c.Name
 	}
 	var notes []string
+	// The browser shows the program's official website ("go to its official
+	// website and download it"): "download it" is the download link on the
+	// page the person is looking at — the package manager is the fallback
+	// (the official site gives Linux users the distribution's package).
+	if did, derr := r.downloadFromShownSite(ctx, prog, name, &notes); did {
+		if derr == nil {
+			return true, nil
+		}
+		r.event("explore", prog, "", fmt.Sprintf("the download from the shown site did not land: %v", derr))
+		// The package way that follows is the site's own route for Linux.
+		r.downloadSiteName = name
+	}
 	// 1. The distribution's package (no install).
 	if did, err := r.downloadProgramPackage(ctx, prog, name, &notes); did {
 		return true, err
@@ -78,6 +90,29 @@ func (r *Runner) downloadProgramStep(ctx context.Context, res *Resolution) (bool
 		notes = append(notes, "no package and no official website could be found for it")
 	}
 	return true, r.fail(ctx, fmt.Sprintf("%s was not downloaded: %s", name, strings.Join(notes, "; ")))
+}
+
+// downloadFromShownSite downloads a program from its official website when
+// the browser shows that site now: the site is checked against Wikipedia's
+// official website of the program (the page shown is trusted only when its
+// domain is that one). It reports whether the shown site was the official
+// one (false: no browser on screen, or another site is shown).
+func (r *Runner) downloadFromShownSite(ctx context.Context, prog, name string, notes *[]string) (bool, error) {
+	_, site := r.browserShowsSite(ctx)
+	if site == "" || isSearchEngineDomain(registrableDomain(domainOfURL(site))) {
+		return false, nil
+	}
+	official, err := wikipediaOfficialURL(ctx, name)
+	if err != nil || official == "" {
+		return false, nil
+	}
+	officialDomain := registrableDomain(domainOfURL(official))
+	if officialDomain == "" || !domainIsOfficial(site, officialDomain) {
+		return false, nil
+	}
+	r.event("plan", prog, "wikipedia", fmt.Sprintf("the browser shows %s, the official website of %s (%s): the download link on it is clicked", site, name, officialDomain))
+	r.downloadSiteDomain = officialDomain
+	return r.downloadFromOfficialSite(ctx, prog, name, officialDomain, "https://"+registrableDomain(domainOfURL(site)), notes)
 }
 
 // ---- 1. The package manager way ---------------------------------------------
@@ -190,7 +225,15 @@ func (r *Runner) finishPackageDownload(pkg, tool, dir string, before downloadBas
 		return false, nil
 	}
 	r.s.Memory().SetFact("last.downloaded", "file", file, 0.95, "action", 30*time.Minute)
-	return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("downloaded %s (%s for this system via %s; not installed)", file, pkg, tool))
+	msg := fmt.Sprintf("downloaded %s (%s for this system via %s; not installed)", file, pkg, tool)
+	if r.downloadSiteDomain != "" {
+		// The official website was shown and its download link led to no
+		// file: on Linux a project's download page points to the
+		// distribution's package, which is what the package manager fetches.
+		msg = fmt.Sprintf("downloaded %s: %s's official website %s gives Linux users the distribution's package, fetched with %s (not installed)", file, r.downloadSiteName, r.downloadSiteDomain, tool)
+		r.downloadSiteDomain, r.downloadSiteName = "", ""
+	}
+	return true, r.finish(executionengine.StatusCompleted, msg)
 }
 
 // packageIndexPresentFn is packageIndexPresent; tests replace it to simulate
@@ -560,6 +603,15 @@ func (r *Runner) downloadProgramFromWebsite(ctx context.Context, prog, name stri
 		*notes = append(*notes, fmt.Sprintf("the official site %s did not open: %v", target, err))
 		return false, nil
 	}
+	return r.downloadFromOfficialSite(ctx, prog, name, officialDomain, target, notes)
+}
+
+// downloadFromOfficialSite clicks the download link on the program's official
+// site shown in the browser and confirms the file landed in Downloads. Up to
+// three pages are followed (a "download" button often opens the downloads
+// page first). It reports whether the attempt was made (true) — err is nil
+// when the file landed.
+func (r *Runner) downloadFromOfficialSite(ctx context.Context, prog, name, officialDomain, target string, notes *[]string) (bool, error) {
 	dir := downloadsDirOrMake()
 	if dir == "" {
 		*notes = append(*notes, "the Downloads folder could not be made")
@@ -578,7 +630,10 @@ func (r *Runner) downloadProgramFromWebsite(ctx context.Context, prog, name stri
 		if err := r.s.ensureEvidence(ctx, obs, "web.page.link", 0); err != nil && ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		evs := obs.Evidence("web.page.link")
+		// A site's download link is often a button (videolan.org's orange
+		// "Download VLC"): a filled box with its label, read as a page
+		// button — as much a download link as a coloured word.
+		evs := append(obs.Evidence("web.page.link"), obs.Evidence("web.page.button")...)
 		link := pickArchDownloadLink(evs, arch)
 		if link == nil && hop < 2 {
 			link = pickGenericDownloadLink(evs)
@@ -604,7 +659,11 @@ func (r *Runner) downloadProgramFromWebsite(ctx context.Context, prog, name stri
 		*notes = append(*notes, fmt.Sprintf("clicking %q did not download a file", link.DetailString("word")))
 		sleepCtx(ctx, 1500*time.Millisecond)
 	}
-	return false, nil
+	// Still on the site: a last look for a file that landed after the last click.
+	if file := waitForNewDownload(ctx, dir, before, time.Now().Add(-30*time.Second), 2*time.Second); file != "" {
+		return r.finishProgramDownload(prog, name, file, officialDomain, arch)
+	}
+	return false, fmt.Errorf("no file landed in %s after the download links on %s", dir, target)
 }
 
 // finishProgramDownload records the file and completes the task.
@@ -699,6 +758,32 @@ func wikipediaOfficialURL(ctx context.Context, title string) (string, error) {
 	if title == "" {
 		return "", nil
 	}
+	u, err := wikipediaArticleOfficialURL(ctx, title)
+	if err != nil || u != "" {
+		return u, err
+	}
+	// "VLC" is a disambiguation page (VLC media player, a village, a
+	// stock ticker…): the article the name usually means is the one the
+	// encyclopedia's own search puts first for the name as a program.
+	titles, serr := wikipediaSearchTitles(ctx, title+" software")
+	if serr != nil {
+		return "", serr
+	}
+	for _, alt := range titles {
+		if strings.EqualFold(alt, title) {
+			continue
+		}
+		if u, err := wikipediaArticleOfficialURL(ctx, alt); err == nil && u != "" {
+			return u, nil
+		}
+	}
+	return "", nil
+}
+
+// wikipediaArticleOfficialURL asks for one article's official website: its
+// Wikidata item's "official website" (P856), else the article's external
+// links voted by domain.
+func wikipediaArticleOfficialURL(ctx context.Context, title string) (string, error) {
 	page := strings.ReplaceAll(title, " ", "_")
 	raw, err := wikiGET(ctx, "https://en.wikipedia.org/w/api.php?action=query&prop=pageprops&redirects=1&format=json&titles="+url.QueryEscape(page))
 	if err != nil {
@@ -720,6 +805,32 @@ func wikipediaOfficialURL(ctx context.Context, title string) (string, error) {
 		return "", nil
 	}
 	return pickOfficialFromExtlinks(title, links), nil
+}
+
+// wikipediaSearchTitles lists the article titles the encyclopedia's search
+// returns for the words (the best match first), at most three.
+func wikipediaSearchTitles(ctx context.Context, query string) ([]string, error) {
+	raw, err := wikiGET(ctx, "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch="+url.QueryEscape(query))
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Query struct {
+			Search []struct {
+				Title string `json:"title"`
+			} `json:"search"`
+		} `json:"query"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil
+	}
+	var out []string
+	for _, s := range doc.Query.Search {
+		if s.Title != "" {
+			out = append(out, s.Title)
+		}
+	}
+	return out, nil
 }
 
 // wikibaseItemOf reads the Wikidata item id (Q…) of a pageprops answer.

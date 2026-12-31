@@ -25,7 +25,9 @@ func previousSubject(g *Graph, previous string) (concept, where string) {
 		return "", ""
 	}
 	where, _ = res.Params["where"].(string)
-	return res.ConceptName, where
+	// A web search is about its topic ("what is vlc" → "VLC"): the next
+	// request's "its" is that, not the browser.
+	return resolutionSubject(g, res), where
 }
 
 // completeFollowup gives a subject-less request its subject from the
@@ -53,6 +55,13 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	if regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`).MatchString(strings.NewReplacer("please", "", "now", "").Replace(lower)) {
 		clauses := Clauses(strings.TrimSpace(previous))
 		return clauses[len(clauses)-1], true
+	}
+	// "go to its official website" after "search what is vlc": the
+	// possessive is the subject of the previous request (VLC).
+	if eff, ok := possessiveRequest(request, subject); ok {
+		if res := ResolveLocal(g, eff); res != nil {
+			return eff, true
+		}
 	}
 	own := ResolveLocal(g, request)
 	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" {
