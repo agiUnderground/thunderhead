@@ -218,6 +218,48 @@ func (p lettersProber) Probe(ctx context.Context, obs *Observation, px *Pixels, 
 		return best
 	}
 	matches := matchNames(rd.Words, scope.Space.graph)
+	// The name written under a desktop icon ("Home", "File System", "Trash")
+	// names that icon: the reading is matched against the icon concepts' own
+	// labels, so the icon the user names is the one picked (not whichever
+	// icon the prober proposed first). The evidence is the icon's box — the
+	// desktop-icon prober's rectangle around and above the label — not the
+	// label's own thin strip (an icon is never a line of text).
+	if scope.Anchor.DetailString("role") == "icon-name" && scope.Space != nil {
+		// The icon's whole box: its picture (the cluster the icon prober
+		// found just above the label) joined with the label's own words.
+		box := Rect{}
+		for _, ic := range obs.Evidence(CIcon) {
+			if ic.Rect.X1 < r.X0-40 || ic.Rect.X0 > r.X1+24 {
+				continue // not the picture above this label
+			}
+			if ic.Rect.Y1 < r.Y0-48 || ic.Rect.Y0 > r.Y1+8 {
+				continue
+			}
+			// The icon's own picture decides where it can be grabbed: the
+			// label's overhang to the side is not part of the icon (a drag
+			// started past the picture would grab the bare desktop).
+			b := unionRect(ic.Rect, r)
+			if ic.Rect.W() >= 24 {
+				b = Rect{X0: ic.Rect.X0, Y0: min(ic.Rect.Y0, r.Y0), X1: ic.Rect.X1, Y1: max(ic.Rect.Y1, r.Y1)}
+			}
+			if b.W() < 24 || b.H() < 24 || b.W() > 160 || b.H() > 160 {
+				continue
+			}
+			if box.Empty() || b.Area() < box.Area() {
+				box = b
+			}
+		}
+		if !box.Empty() {
+			for _, c := range scope.Space.graph.Concepts() {
+				l, _ := c.Attributes["iconLabel"].(string)
+				if l != "" && strings.EqualFold(strings.TrimSpace(rd.Text), l) {
+					out = append(out, &Evidence{ConceptID: c.ID, ProberID: p.ID(), Conf: 0.9, Rect: box, At: time.Now(),
+						Details: map[string]any{"static": true, "text": rd.Text, "alias": l, "match": 0.95, "named": true,
+							"contentRect": rectDetails(box), "note": "the desktop icon its label names"}})
+				}
+			}
+		}
+	}
 	// A lone glyph where digits are expected is a key's digit or sign: the
 	// keypad is the context, so the reading names the key even when an
 	// ambiguous shape (a bold display 0 looks like an o) left the general

@@ -321,6 +321,7 @@ func SeedGraph() *Graph {
 	seedLayers(g)
 	seedIntegrity(g)
 	seedWindowPlacement(g)
+	seedImageEditor(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.
 	for _, c := range g.Concepts() {
@@ -347,6 +348,13 @@ func SeedGraph() *Graph {
 		{"app.firefox", "desktop.web-browser"}, {"app.chromium", "desktop.web-browser"},
 		{"app.google-chrome", "desktop.web-browser"},
 		{"app.epiphany", "desktop.web-browser"}, {"app.falkon", "desktop.web-browser"},
+		// The media players are video players; "open vlc" is VLC itself (not
+		// the generic kind, which would install whichever player happened to
+		// be first), while "open a video player" stays the kind.
+		{"app.vlc", "desktop.video-player"}, {"app.mpv", "desktop.video-player"}, {"app.totem", "desktop.video-player"},
+		{"app.rhythmbox", "desktop.music-player"}, {"app.spotify", "desktop.music-player"},
+		{"app.ristretto", "desktop.image-viewer"}, {"app.gwenview", "desktop.image-viewer"}, {"app.eog", "desktop.image-viewer"},
+		{"app.file-roller", "desktop.archive-manager"}, {"app.ark", "desktop.archive-manager"},
 	} {
 		if a, ok := g.Get(pair[0]); ok {
 			if b, ok2 := g.Get(pair[1]); ok2 && a != b {

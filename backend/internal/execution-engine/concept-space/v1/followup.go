@@ -381,6 +381,34 @@ func CompleteFollowupWith(g *Graph, mem *ConceptMemory, request, previous string
 	return request, false
 }
 
+// reCorrectionPrefix matches the words a user puts before a correction of what
+// was just done: "i mean go to /home/root", "I said open the Downloads
+// folder", "no, /tmp", "actually the right one", "sorry, make it bigger".
+var reCorrectionPrefix = regexp.MustCompile(`(?i)^\s*(?:no|nope|not\s+that|sorry|excuse\s+me|i\s+mean|i\s+meant|i\s+said|what\s+i\s+mean(?:\s+is)?|actually|rather)\b[\s,:;.!\-–—]*`)
+
+// CorrectionRest reads a message that corrects the previous request ("i mean
+// go to /home/root", "I said open the Downloads folder", "no, /root/ctx"):
+// the rest of the message is what the user meant, to be done instead of the
+// previous request (the previous place or subject is replaced, never kept
+// alongside). ok is false when the message is not a correction, or names
+// nothing after the correction words ("no", "i mean", "sorry").
+func CorrectionRest(text string) (string, bool) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return "", false
+	}
+	m := reCorrectionPrefix.FindStringIndex(t)
+	if m == nil {
+		return "", false
+	}
+	rest := strings.TrimSpace(t[m[1]:])
+	rest = strings.TrimLeft(rest, " ,;:.-–—")
+	if rest == "" {
+		return "", false
+	}
+	return rest, true
+}
+
 // CompleteCorrection reads a correction given with feedback ("no, the left
 // one", "the right window") as the previous request done differently.
 func CompleteCorrection(g *Graph, correction, previous string) (string, bool) {

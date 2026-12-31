@@ -907,7 +907,7 @@ func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
 	}
 	identity := strings.ToLower(w.Class + " " + w.Instance)
 	for _, n := range names {
-		if strings.Contains(identity, n) {
+		if nameMatchesWindow(n, identity) {
 			return true
 		}
 	}
@@ -916,7 +916,30 @@ func (r *Runner) windowNamesProgram(w x11Window, conceptID string) bool {
 	}
 	title := strings.ToLower(w.Title)
 	for _, n := range names {
-		if strings.Contains(title, n) {
+		if nameMatchesWindow(n, title) {
+			return true
+		}
+	}
+	return false
+}
+
+// nameMatchesWindow reports whether a program name is written in a window's
+// class/instance or title. A short name ("vi", "sh", "R") is matched as a
+// whole word only: as a bare substring it would match any word that happens
+// to contain it ("vi" in "Vivaldi", "video", "view"), and an open browser
+// would pass for the program asked for ("already so, vim is on the screen").
+func nameMatchesWindow(name, text string) bool {
+	if name == "" || text == "" {
+		return false
+	}
+	if len(name) >= 4 {
+		return strings.Contains(text, name)
+	}
+	fields := strings.FieldsFunc(text, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_')
+	})
+	for _, w := range fields {
+		if w == name {
 			return true
 		}
 	}

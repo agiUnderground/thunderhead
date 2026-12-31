@@ -1059,6 +1059,26 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 			actionID, actionName = c.ID, c.Name
 		}
 	}
+	// "close three tabs", "close the previous three tabs": several tabs of the
+	// browser's strip — the count is read from the strip and that many tabs are
+	// closed (the active one, or the ones before it for "previous"); the
+	// browser's state is not a window count to close.
+	tabCount, tabPrevious := 0, false
+	if actionID == "act.close" && target != nil && (target.ID == "browser.state" || g.IsA(target.ID, "browser.state")) && containsAnyToken(tokens, "tab", "tabs") {
+		if tc, ok := g.Get("browser.tab"); ok {
+			target = tc
+			reasonOverride = "the tabs on the browser's tab strip"
+			if c, ok := g.Get("act.close-tab"); ok {
+				actionID, actionName = c.ID, c.Name
+			}
+			if n := extractCount(tokens); n > 0 {
+				tabCount = n
+			}
+			if containsAnyToken(tokens, "previous", "preceding", "earlier", "first", "left", "before") {
+				tabPrevious = true
+			}
+		}
+	}
 	// "switch to the terminal window", "focus the file manager": going to
 	// another open window is the window switcher's act.switch-window on the
 	// thing named (its window), not "enabling" it — "switch on" folds to the
@@ -1127,6 +1147,12 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 
 	params := map[string]any{}
+	if tabCount > 0 {
+		params["count"] = tabCount
+	}
+	if tabPrevious {
+		params["previous"] = true
+	}
 	if hasWait && waitMs > 0 {
 		params["ms"] = waitMs
 	}
@@ -1368,6 +1394,32 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		if path := extractPath(text); path != "" {
 			params["path"] = path
 		}
+		// A question or a search "on the web" ("search what is vlc", "google
+		// X", "search online for ...") is looked up in the browser on the web,
+		// not on this computer's disk: only a file or folder name is a disk
+		// search. The search engine's page is what the browser is shown.
+		q, _ := params["query"].(string)
+		if q == "" && webSearchWanted(text, "", params["path"]) {
+			// "google what is thunar": the words after the verb are the query.
+			rest := strings.TrimSpace(text)
+			for _, lead := range []string{"google", "search the web for", "search the web", "search online for", "search online", "look up", "search for", "search", "look for"} {
+				if len(rest) >= len(lead) && strings.EqualFold(rest[:len(lead)], lead) {
+					rest = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rest[len(lead):]), " :,.-"))
+					break
+				}
+			}
+			if rest != "" {
+				q = rest
+				params["query"] = q
+			}
+		}
+		if q != "" && webSearchWanted(text, q, params["path"]) {
+			params["web"] = true
+			if c, ok := g.Get("desktop.web-browser"); ok {
+				target = c
+				reasonOverride = fmt.Sprintf("a web search for %q in the browser (not a search of this computer's disk)", q)
+			}
+		}
 	}
 	// Launching/opening a program that is not in the concept graph yet
 	// ("launch spotify", "open nonexistentapp", "start app foobar"): keep the
@@ -1376,6 +1428,36 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		if prog := extractUnknownProgram(text, actionPhrase); prog != "" {
 			params["name"] = prog
 			params["unknownProgram"] = true
+		}
+	}
+
+	// A named thing on the web page a browser shows ("click on About" while
+	// a site is open): the words pick something in the page's content — a
+	// link, a button, a line of text — never a tab of the browser's own
+	// strip (the tab bar is chrome, the page is what the person is looking
+	// at). The page-text prober reads the page and finds the words' box.
+	if (actionID == "act.click" || actionID == "act.double-click") && browserContextOnScreen(g, rc) &&
+		(target == nil || pageChromeTarget(g, target.ID)) {
+		if linkC, ok := g.Get("web.page.link"); ok {
+			var sel []string
+			for _, tok := range tokens {
+				if actionWords_[tok] || chromeWord(tok) {
+					continue
+				}
+				sel = append(sel, tok)
+			}
+			if len(sel) > 0 {
+				if params == nil {
+					params = map[string]any{}
+				}
+				params["select"] = strings.Join(sel, " ")
+				params["query"] = strings.Join(sel, " ")
+				if rc.Site != "" {
+					params["site"] = rc.Site
+				}
+				target = linkC
+				reasonOverride = fmt.Sprintf("the text %q on the page the browser shows (page content, not the browser's tabs)", strings.Join(sel, " "))
+			}
 		}
 	}
 
@@ -2407,6 +2489,30 @@ func routeScore(g *Graph, c *Concept, ctx map[string]bool, rc ResolveContext) fl
 	return round(score, 3)
 }
 
+// webSearchWanted reports whether a search is looked up on the web: the
+// request says so ("search the web", "online", "google"), or its query is a
+// question about something ("what is vlc", "how to ...") rather than a file
+// or folder name on this computer.
+func webSearchWanted(text, query string, path any) bool {
+	if p, _ := path.(string); p != "" {
+		return false
+	}
+	low := strings.ToLower(text)
+	for _, w := range []string{"web", "online", "internet", "google", "duckduckgo", "wikipedia"} {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	for _, pre := range []string{"what is", "what are", "what's", "who is", "who was", "how to", "how do", "how does",
+		"why ", "where can", "when was", "when is", "meaning of", "definition of", "which "} {
+		if strings.HasPrefix(q, pre) {
+			return true
+		}
+	}
+	return false
+}
+
 // indexToken returns the first position of a token in a token list (-1 when
 // absent).
 func indexToken(tokens []string, want string) int {
@@ -2416,6 +2522,34 @@ func indexToken(tokens []string, want string) int {
 		}
 	}
 	return -1
+}
+
+// pageChromeTarget reports whether a concept is part of the browser's own
+// interface (its tabs, toolbar, menus) rather than the page it shows: a
+// named text ("About") is looked for in the page content before it is taken
+// for a tab.
+func pageChromeTarget(g *Graph, id string) bool {
+	if id == "browser.chrome" || g.HasPartTo(id, "browser.chrome") {
+		return true
+	}
+	for _, p := range []string{"browser.tab", "browser.entry", "browser.menu", "net.scheme"} {
+		if id == p || strings.HasPrefix(id, p+".") || g.IsA(id, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// chromeWord reports whether a word names part of the browser's own
+// interface (a tab, the address bar, a navigation button), not the page.
+func chromeWord(w string) bool {
+	switch w {
+	case "tab", "tabs", "address", "url", "reload", "refresh", "back", "forward", "stop", "home",
+		"bookmark", "bookmarks", "star", "menu", "downloads", "history", "extension", "profile",
+		"close", "minimize", "maximize", "window", "title", "bar", "toolbar", "button", "browser":
+		return true
+	}
+	return false
 }
 
 // browserContextOnScreen reports whether a browser is part of the current
@@ -2854,7 +2988,9 @@ var (
 	reCoverVerb = regexp.MustCompile(`(?i)\bcover\b`)
 	rePutOver   = regexp.MustCompile(`(?i)\b(?:put|place|move|set)\b.*\b(?:over|above|on top of)\b`)
 	reTileVerb  = regexp.MustCompile(`(?i)\b(?:tile|tiling|snap|split screen|split the screen|side[- ]by[- ]side)\b`)
-	reNextTo    = regexp.MustCompile(`(?i)\b(?:next to|beside|alongside)\b`)
+	// "takes exactly half of the screen", "half the screen", "fills half of it"
+	reHalfScreen = regexp.MustCompile(`(?i)\bhalf\b(?:\s+of)?(?:\s+(?:the|this|my))?\s+(?:screen|display|desktop)\b`)
+	reNextTo     = regexp.MustCompile(`(?i)\b(?:next to|beside|alongside)\b`)
 )
 
 // textProgram is a program named in a request and where its name sits in
@@ -2862,6 +2998,24 @@ var (
 type textProgram struct {
 	id      string
 	at, end int
+}
+
+// notAProgramWord reports whether a program "named" in a request is really a
+// common word whose alias is a single short token ("so" is also the shared
+// object of code.library, "box" a container).
+func notAProgramWord(tokens []string, p textProgram) bool {
+	if p.end-p.at != 1 || p.at < 0 || p.at >= len(tokens) {
+		return false
+	}
+	switch tokens[p.at] {
+	case "so", "it", "in", "on", "to", "a", "an", "the", "is", "be", "as", "or", "and", "do",
+		"go", "no", "up", "my", "we", "he", "she", "they", "you", "i", "one", "new", "all", "any",
+		"box", "app", "run", "set", "use", "get", "add", "top", "bar", "map", "key", "pad", "tab",
+		"log", "cpu", "ram", "gpu", "io", "os", "vm", "db", "ui", "id", "ip", "us", "ok", "if",
+		"of", "for", "with", "not", "there", "here", "that", "this", "these", "those":
+		return true
+	}
+	return false
 }
 
 // programsInText returns the programs the request names (its words matched
@@ -3044,6 +3198,60 @@ func geometryAction(g *Graph, res *Resolution, text string) *Resolution {
 			res.Reason += "; one window is put over another and covers half of it"
 			return res
 		}
+	}
+
+	// ---- One window taking half of the screen -----------------------------
+	// "make so the window takes exactly half of the screen", "the terminal
+	// fills half the screen": the window fills the half of the screen it is
+	// mostly on (left when it sits on the left, right when it sits on the
+	// right) — the side is chosen from where the window is, never guessed
+	// from the screen's background or snapping settings (no side word names
+	// the destination: "half of the screen" is not a wallpaper setting).
+	halfScreen := reHalfScreen.MatchString(low)
+	if halfScreen {
+		// A program named here is a desktop program, not a common English
+		// word that happens to be an alias ("so" is code.library's shared
+		// object).
+		kept := progs[:0]
+		for _, p := range progs {
+			if !notAProgramWord(tokens, p) {
+				kept = append(kept, p)
+			}
+		}
+		progs = kept
+	}
+	if halfScreen && (mentionsWindow || len(progs) > 0) && !reTileVerb.MatchString(low) {
+		side := "auto"
+		switch {
+		case strings.Contains(low, "left half") || containsAnyToken(tokens, "left", "leftmost"):
+			side = "left"
+		case strings.Contains(low, "right half") || containsAnyToken(tokens, "right", "rightmost"):
+			side = "right"
+		case containsAnyToken(tokens, "top"):
+			side = "top"
+		case containsAnyToken(tokens, "bottom"):
+			side = "bottom"
+		}
+		if res.Params == nil {
+			res.Params = map[string]any{}
+		}
+		res.Params["side"] = side
+		if len(progs) == 1 {
+			if c, ok := g.Get(progs[0].id); ok {
+				res.ConceptID, res.ConceptName = c.ID, c.Name
+			}
+			res.ActOn = progs[0].id
+		} else if c, ok := g.Get(CWindow); ok {
+			res.ConceptID, res.ConceptName, res.ActOn = c.ID, c.Name, c.ID
+		}
+		res.ActionID, res.ActionName = "act.tile", "tile"
+		res.Confidence = max(res.Confidence, 0.85)
+		if side == "auto" {
+			res.Reason = "the window takes half of the screen, on the side it is mostly on"
+		} else {
+			res.Reason = "the window takes the " + side + " half of the screen"
+		}
+		return res
 	}
 
 	// ---- Tiling windows side by side ---------------------------------------

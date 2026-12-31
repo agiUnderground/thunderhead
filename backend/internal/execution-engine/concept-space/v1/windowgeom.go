@@ -207,6 +207,25 @@ func clampInto(r, work Rect, fixSize bool) Rect {
 }
 
 // tileRect is the half of the work area a window is tiled to.
+// halfSideFor picks the half of the work area a window is mostly on: the
+// larger of its overlaps with the left and right halves (a window centred
+// with equal overlap takes the side its centre lies on, left by default).
+func halfSideFor(w Rect, work Rect) string {
+	mid := work.X0 + work.W()/2
+	left := min(w.X1, mid) - max(w.X0, work.X0)
+	right := min(w.X1, work.X1) - max(w.X0, mid)
+	switch {
+	case left > right:
+		return "left"
+	case right > left:
+		return "right"
+	}
+	if cx, _ := w.Center(); cx < mid {
+		return "left"
+	}
+	return "right"
+}
+
 func tileRect(work Rect, side string) Rect {
 	midX, midY := work.X0+work.W()/2, work.Y0+work.H()/2
 	switch side {
@@ -898,6 +917,15 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 	}
 	if len(slots) == 0 {
 		return r.fail(ctx, "no windows on screen to tile side by side")
+	}
+	// "half of the screen" with no side named: the half the window is mostly
+	// on (its larger overlap with the work area's left or right half).
+	for i := range slots {
+		if slots[i].side != "auto" {
+			continue
+		}
+		slots[i].side = halfSideFor(slots[i].win.rect(), work)
+		r.event("plan", CWindow, "x11.windows", fmt.Sprintf("%s sits mostly on the %s: it takes the %s half of the screen", slots[i].label, slots[i].side, slots[i].side))
 	}
 	type placed struct {
 		label          string
