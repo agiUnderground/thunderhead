@@ -1940,6 +1940,11 @@ func bareThingClause(text string) bool {
 	if explicitClauseKind(text) != "" || len(parseGoalMentions(text)) > 0 {
 		return false
 	}
+	// A conditional clause ("if the terminal is open, close it") is a step of
+	// its own, never a bare thing the first clause's verb carries onto.
+	if _, _, _, ok := splitConditionalClause(text); ok {
+		return false
+	}
 	if _, isCalc := calcExpr(text); isCalc {
 		return false
 	}

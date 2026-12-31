@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"os"
 	"strconv"
+	"testing"
 )
 
 // The tests' pictures change the moment the fake actuator acts (there is no
@@ -22,4 +23,16 @@ func init() {
 			waitScale = f
 		}
 	}
+}
+
+// setWaitScale lowers waitScale for the rest of one test and restores the
+// suite's factor when the test ends. A test whose fake desktop never changes
+// (a menu that never appears, a window that refuses to maximize) only waits
+// out expectation windows that are known to miss: it does not depend on
+// their length, so it can use a much shorter one than the rest of the suite.
+func setWaitScale(t *testing.T, s float64) {
+	t.Helper()
+	old := waitScale
+	waitScale = s
+	t.Cleanup(func() { waitScale = old })
 }

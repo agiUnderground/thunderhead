@@ -972,6 +972,7 @@ type Runner struct {
 	fsStepWinsBefore       []uint32        // application windows before that step
 	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
 	hostX11                bool            // the window list is the real X display's (tests give a complete fake one)
+	hostActuator           bool            // the actuator drives the real desktop (tests give a fake one)
 	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)
 	s                      *Space
 	ep                     *Episode
@@ -1048,6 +1049,10 @@ func NewRunner(deps RunnerDeps) *Runner {
 	// dialog guard reads the X tree directly then); a synthetic desktop's
 	// list is complete as given and must not touch a real X display.
 	r.hostX11 = deps.Windows != nil && reflect.ValueOf(deps.Windows).Pointer() == reflect.ValueOf(HostWindows).Pointer()
+	switch deps.Actuator.(type) {
+	case HostActuator, *HostActuator:
+		r.hostActuator = true
+	}
 	if deps.Actuator != nil {
 		r.raw = deps.Actuator
 		r.deps.Actuator = &steppingActuator{Actuator: deps.Actuator, r: r} // every action is a step while investigating
@@ -2454,7 +2459,8 @@ func (r *Runner) observe(ctx context.Context, full bool, notBefore ...time.Time)
 		cur, hasCursor = r.deps.Cursor()
 	}
 	obs := r.s.NewObservation(img, windows, cur, hasCursor, latency)
-	obs.ReadText = full // text is read on full observations, not on every verification poll
+	obs.HostX11 = r.hostX11 // only the host's window list may fall back to the X tree for windows it cannot describe
+	obs.ReadText = full     // text is read on full observations, not on every verification poll
 	if !full && r.recogRef != nil {
 		obs.DiffRef = r.recogRef // verify against the frame before the action
 	}
@@ -4009,7 +4015,7 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		return false, att
 	}
 	mistake := ""
-	if !met && (plan.Primitive == "act.click" || plan.Primitive == "act.double-click" || plan.Primitive == "act.right-click" || plan.Primitive == "act.drag") && pointerGrabbed() {
+	if !met && r.hostActuator && (plan.Primitive == "act.click" || plan.Primitive == "act.double-click" || plan.Primitive == "act.right-click" || plan.Primitive == "act.drag") && pointerGrabbed() {
 		// Nothing on screen reacts while another client holds the pointer:
 		// the click went to the holder. The stale grab is ended (a stuck
 		// window manager is replaced — every window stays).

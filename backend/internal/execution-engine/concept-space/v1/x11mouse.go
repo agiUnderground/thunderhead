@@ -154,6 +154,12 @@ func (r *Runner) parkCursor(ctx context.Context) {
 	if r.deps.Actuator == nil || ctx.Err() != nil {
 		return
 	}
+	// Only a real desktop has an X pointer to park: a fake actuator in the
+	// tests has none (reading the X server then just fails to connect and
+	// holds the action for nothing).
+	if !r.hostActuator {
+		return
+	}
 	// Near the thing that was acted on, when there is a quiet spot close to
 	// it (a person's hand stays by what it works on); else the quietest spot
 	// of the desktop.

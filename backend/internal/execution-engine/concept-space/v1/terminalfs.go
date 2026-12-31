@@ -1084,6 +1084,13 @@ func windowOccluders(obs *Observation, w *x11Window) []Rect {
 			add(o.rect())
 		}
 	}
+	// The full X tree lists override-redirect windows (a popup, the engine's
+	// own message box) the managed window list does not: only when the
+	// observation's list is the host's may it be read; a synthetic list in
+	// the tests is complete as given.
+	if !obs.HostX11 {
+		return out
+	}
 	if snap, err := X11Snapshot(*config.Display); err == nil && snap != "" {
 		var so Observation
 		so.Windows = snap

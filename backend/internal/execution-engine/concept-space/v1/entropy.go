@@ -53,7 +53,9 @@ func RegionEntropy(img *Observation, r Rect, step int) float64 {
 	if step < 1 {
 		step = 1
 	}
-	hist := map[uint32]int{}
+	// A 9-bit colour class (3 bits per channel) is at most 512 buckets: a
+	// fixed histogram keeps the per-pixel inner loop off the map runtime.
+	var hist [512]int32
 	n := 0
 	for y := r.Y0; y < r.Y1; y += step {
 		for x := r.X0; x < r.X1; x += step {
@@ -61,11 +63,11 @@ func RegionEntropy(img *Observation, r Rect, step int) float64 {
 				continue
 			}
 			c := img.Pix[y*img.W+x]
-			hist[uint32(c.R>>5)<<6|uint32(c.G>>5)<<3|uint32(c.B>>5)]++
+			hist[int(c.R>>5)<<6|int(c.G>>5)<<3|int(c.B>>5)]++
 			n++
 		}
 	}
-	return shannon(hist, n)
+	return shannon(hist[:], n)
 }
 
 // DualEntropy is the entropy (bits) of ink against ground in an area: the
@@ -183,7 +185,7 @@ func dominantColor(img *Observation, r Rect, step int) rgb {
 	return rgb{R: best.r, G: best.g, B: best.b}
 }
 
-func shannon(hist map[uint32]int, n int) float64 {
+func shannon(hist []int32, n int) float64 {
 	if n == 0 {
 		return 0
 	}
