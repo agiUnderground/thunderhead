@@ -339,7 +339,7 @@ func (s *Space) LatestProbedFrame() *Observation {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for i := len(s.frames) - 1; i >= 0; i-- {
-		if f := s.frames[i]; f != nil && f.ReadText && len(f.evidence) > 0 {
+		if f := s.frames[i]; f != nil && f.ReadText && f.EvidenceCount() > 0 {
 			return f
 		}
 	}

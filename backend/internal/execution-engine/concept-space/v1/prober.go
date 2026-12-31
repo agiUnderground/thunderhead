@@ -252,6 +252,8 @@ func (o *Observation) HasSamePixels(p *Observation) bool {
 // Rerun lets the probers whose id has the prefix run again on this
 // observation (a look over a wider area after a focused one found nothing).
 func (o *Observation) Rerun(prefix string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	for k := range o.ran {
 		if strings.HasPrefix(k, prefix+"|") {
 			delete(o.ran, k)
@@ -307,8 +309,11 @@ func (o *Observation) Reclassify(e *Evidence, conceptID string) {
 // engine has actually seen as desktop count; where it has not, nothing is
 // dropped. Decided once per evidence.
 func (o *Observation) Evidence(conceptID string) []*Evidence {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	all := o.evidence[conceptID]
 	if o.space != nil && !backgroundGateExempt[conceptID] && o.space.AnyBackgroundKnown() {
+		panels := o.evidence[CPanel]
 		out := all[:0]
 		for _, e := range all {
 			if !e.gateChecked {
@@ -320,7 +325,7 @@ func (o *Observation) Evidence(conceptID string) []*Evidence {
 				// entry lies on the desktop by nature and is still true; and
 				// what lies inside a window the window manager lists is never
 				// "on the desktop", whatever was remembered there.
-				e.gated = e.ProberID != "pixel.titlebar" && e.ProberID != "x11.windows" && !o.underX11Window(e.Rect) && o.onBackground(conceptID, e)
+				e.gated = e.ProberID != "pixel.titlebar" && e.ProberID != "x11.windows" && !o.underX11Window(e.Rect) && o.onBackground(conceptID, e, panels)
 			}
 			if !e.gated {
 				out = append(out, e)
@@ -354,7 +359,9 @@ func (o *Observation) underX11Window(r Rect) bool {
 }
 
 // onBackground reports whether an evidence lies on the empty desktop.
-func (o *Observation) onBackground(conceptID string, e *Evidence) bool {
+// onBackground is called with o.mu held; panels is the panel evidence taken
+// under that lock (it must not lock again itself).
+func (o *Observation) onBackground(conceptID string, e *Evidence, panels []*Evidence) bool {
 	if conceptID == CPanel && !e.DetailBool("partial") && e.Rect.W() >= o.W/2 {
 		return false // the panel is where the desktop ends, not on it
 	}
@@ -362,7 +369,7 @@ func (o *Observation) onBackground(conceptID string, e *Evidence) bool {
 	// workspace cell), never the desktop's own texture — even where the
 	// desktop memory holds the panel's pixels (learned while it was there).
 	if conceptID != "background" {
-		for _, pn := range o.evidenceAll(CPanel) {
+		for _, pn := range panels {
 			if pn.DetailBool("partial") {
 				continue
 			}

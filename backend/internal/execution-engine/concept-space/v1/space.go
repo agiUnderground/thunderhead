@@ -467,6 +467,20 @@ func (s *Space) NewObservation(img image.Image, windows string, cursor image.Poi
 	return obs
 }
 
+// NewPrivateObservation wraps a frame for a background goroutine (the crash
+// watch) without putting it in the shared frame ring: the frame is probed by
+// that goroutine alone, never concurrently with a running task.
+func (s *Space) NewPrivateObservation(img image.Image, windows string) *Observation {
+	s.mu.Lock()
+	s.frameSeq++
+	id := s.frameSeq
+	s.mu.Unlock()
+	obs := NewObservation(id, img, nil)
+	obs.space = s
+	obs.Windows = windows
+	return obs
+}
+
 // LatestFrame returns the most recent observation (nil when none).
 func (s *Space) LatestFrame() *Observation {
 	s.mu.RLock()
