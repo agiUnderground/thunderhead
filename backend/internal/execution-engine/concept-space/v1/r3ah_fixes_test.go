@@ -704,3 +704,24 @@ func TestCloseClockPopupClosesOnlyThePopup(t *testing.T) {
 		t.Fatalf("status %s detail %q; want it said that no popup is open", rep.status, rep.detail)
 	}
 }
+
+// The taskbar's item is often not proposed as a panel button (the items
+// prober sees the switcher and the tray, not the taskbar's title): the
+// label the reader read on the panel is the button — the panel's height
+// around it, beside the applications button.
+func TestTaskbarButtonFromTheLabelAlone(t *testing.T) {
+	s := newTestSpace(t)
+	obs := s.NewObservation(newSynthScreen(1920, 1080).withPanel().img, "", image.Point{}, false, 0)
+	_ = obs.Add(&Evidence{ConceptID: "desktop.panel", ProberID: "pixel.panel", Conf: 0.9, Rect: Rect{0, 0, 1920, 27}})
+	_ = obs.Add(&Evidence{ConceptID: CApplicationsButton, ProberID: "pixel.panel-items", Conf: 0.9, Rect: Rect{0, 0, 111, 27}})
+	_ = obs.Add(&Evidence{ConceptID: "desktop.label", ProberID: "pixel.text", Conf: 0.9, Rect: Rect{120, 4, 200, 22}, Details: map[string]any{"text": "galculator"}})
+	r := NewRunner(RunnerDeps{Space: s, Request: "click the calculator button on the panel"})
+	btn, how := r.taskbarButtonFor(obs, x11Window{Title: "galculator", Class: "Galculator"}, "calculator")
+	cx, cy := btn.Center()
+	if btn.Empty() || cy != 13 || cx < 113 || cx > 300 {
+		t.Fatalf("taskbarButtonFor from the label alone = %v (%s); want the panel's item around the galculator label", btn, how)
+	}
+	if btn.X0 < 111 {
+		t.Fatalf("the button %v reaches into the applications button", btn)
+	}
+}

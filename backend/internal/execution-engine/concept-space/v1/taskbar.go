@@ -220,6 +220,24 @@ func (r *Runner) taskbarButtonFor(obs *Observation, win x11Window, name string) 
 	if !best.Empty() {
 		return best, fmt.Sprintf("the panel button labelled %q", title)
 	}
+	// The label was read but the panel item around it was not proposed: the
+	// taskbar button is the panel's height around the label (a click on the
+	// label is a click on its button), not touching the excluded items.
+	for _, l := range obs.Evidence("desktop.label") {
+		if !labelMatches(l.DetailString("text")) {
+			continue
+		}
+		for _, pn := range obs.Evidence("desktop.panel") {
+			if pn.Conf < 0.5 || !pn.Rect.ContainsRect(l.Rect) {
+				continue
+			}
+			btn := Rect{X0: max(pn.Rect.X0, l.Rect.X0-8), Y0: pn.Rect.Y0, X1: min(pn.Rect.X1, l.Rect.X1+28), Y1: pn.Rect.Y1}
+			if overlap(btn) {
+				continue
+			}
+			return btn, fmt.Sprintf("the panel's item labelled %q", title)
+		}
+	}
 	// The label the reader did not read: a wide panel item next to the
 	// applications button whose content is text-like (a title), not an icon.
 	for _, b := range obs.Evidence(CPanelButton) {
