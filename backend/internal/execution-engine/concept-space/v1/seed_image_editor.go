@@ -76,7 +76,7 @@ func seedImageEditor(g *Graph) {
 	e("act.select", "act.click", RelMeans, 0.7, map[string]any{
 		"scope": "gimp.tool.rectangle-select", "target": "gimp.tool.rectangle-select", "requires": "app.gimp"})
 	e("act.draw", "act.key", RelMeans, 0.75, map[string]any{
-		"scope": "geo.rectangle", "key": "r", "requires": "app.gimp",
+		"scope": "geo.rectangle", "key": "r", "requires": "app.gimp", "tool": "rectangle select tool",
 		"note": "GIMP: R is the rectangle select tool; the rectangle is dragged out on the canvas"})
 	e("act.draw", "act.drag", RelMeans, 0.8, map[string]any{
 		"scope": "geo.rectangle", "requires": "app.gimp",

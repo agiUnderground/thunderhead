@@ -172,25 +172,34 @@ func (r *Runner) dismissInterruption(ctx context.Context, itr *interruption) boo
 		return false
 	}
 	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
-	sleepCtx(ctx, 400*time.Millisecond)
-	after := r.observe(ctx, false)
-	if after == nil {
-		return false
-	}
-	// The window manager's list is the surest account of a dialog's life.
-	if after.Windows != "" {
-		for _, w := range x11WindowsOf(after) {
-			if w.app() && !w.Minimized && w.rect().IoU(itr.Rect) >= 0.3 {
-				return false
-			}
-		}
-	}
-	for _, inst := range r.s.NewEvaluator(after).Evaluate(ctx, "desktop.dialog", 4) {
-		if inst.Identified && inst.Rect.IoU(itr.Rect) >= 0.3 {
+	// A dialog takes a moment to go down (a loaded desktop, a big dialog
+	// GIMP draws): the screen is looked at for up to two seconds rather than
+	// once, so a dialog that closes on Escape is not reported as staying.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		sleepCtx(ctx, 400*time.Millisecond)
+		after := r.observe(ctx, false)
+		if after == nil {
 			return false
 		}
+		still := false
+		// The window manager's list is the surest account of a dialog's life.
+		if after.Windows != "" {
+			for _, w := range x11WindowsOf(after) {
+				if w.app() && !w.Minimized && w.rect().IoU(itr.Rect) >= 0.3 {
+					still = true
+				}
+			}
+		}
+		for _, inst := range r.s.NewEvaluator(after).Evaluate(ctx, "desktop.dialog", 4) {
+			if inst.Identified && inst.Rect.IoU(itr.Rect) >= 0.3 {
+				still = true
+			}
+		}
+		if !still || time.Now().After(deadline) || ctx.Err() != nil {
+			return !still
+		}
 	}
-	return true
 }
 
 // revalidateInstance checks an instance against a fresh frame before the way
