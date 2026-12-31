@@ -656,6 +656,27 @@ func (r *Runner) editorWaitDialog(ctx context.Context, before map[uint32]bool, t
 	return nil
 }
 
+// waitDialogLabels waits (a few seconds) until the dialog's labels can be
+// read: the window manager lists a dialog before it has finished drawing,
+// and the reading of a frame taken too early is empty (or the clicks and
+// keys sent then fall on a window that is not listening yet).
+func (r *Runner) waitDialogLabels(ctx context.Context, dlg *x11Window, timeout time.Duration) []fmLabel {
+	if dlg == nil {
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		if obs := r.observe(ctx, true, time.Now()); obs != nil {
+			if ls := r.textLabelsIn(obs, dlg.rect()); len(ls) > 0 {
+				sleepCtx(ctx, 150*time.Millisecond)
+				return ls
+			}
+		}
+		sleepCtx(ctx, 250*time.Millisecond)
+	}
+	return nil
+}
+
 // editorDialogOpen reports whether the dialog window is still on screen.
 func (r *Runner) editorDialogOpen(ctx context.Context, id uint32) bool {
 	if id == 0 {
@@ -917,41 +938,56 @@ func (r *Runner) editorSave(ctx context.Context, res *Resolution) error {
 	}
 	if dlg != nil {
 		r.event("met", "editor.save-dialog", "x11.windows", fmt.Sprintf("the Save As dialog is open: %q (%s)", dlg.Title, dlg.Class), 0, 2500, 0)
-		// The dialog's widget (and the Name field's focus and its selection of
-		// the old name) is ready a moment after the window is listed: typing
-		// before that replaces only the selected base name, leaving the old
-		// extension behind ("agenda-final.txt" + ".txt" → "agenda-final.txt.txt").
-		sleepCtx(ctx, 400*time.Millisecond)
-		// Click into the dialog's Name field (the entry along its top): the
-		// field is the dialog's own and it has to have the keyboard focus.
-		if dr := dlg.rect(); dr.W() > 200 && dr.H() > 100 {
-			_ = r.deps.Actuator.Click(ctx, dr.X0+dr.W()/2, dr.Y0+50)
-			sleepCtx(ctx, 250*time.Millisecond)
-		}
-		// Replace what is in the Name field with the full path: Enter saves
-		// straight to that file.
-		_ = r.deps.Actuator.TapKey(ctx, "a", []string{"ctrl"})
-		sleepCtx(ctx, 150*time.Millisecond)
-		if err := r.deps.Actuator.TypeText(ctx, want); err != nil {
-			return r.fail(ctx, fmt.Sprintf("could not type the path %s into the Save dialog: %v", want, err))
-		}
-		sleepCtx(ctx, 200*time.Millisecond)
-		_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
-		// The dialog closes and the file appears on disk.
-		deadline := time.Now().Add(8 * time.Second)
-		entered := time.Now()
+		r.waitDialogLabels(ctx, dlg, 4*time.Second)
+		// The Name field is emptied key by key and the full path typed into
+		// it: Ctrl+A does not always select the existing name in the file
+		// chooser's entry, and the path typed after it made a folder name
+		// ("agenda.txt/root/office/archive/agenda-final.txt"). Up to two
+		// tries: a chooser error dialog is dismissed with Enter first.
 		ok, closed := false, false
-		for time.Now().Before(deadline) && ctx.Err() == nil {
-			closed = !r.editorDialogOpen(ctx, dlg.ID)
-			if closed && editorFileSaved(want, beforeBytes, hadBefore, beforeMod) {
-				ok = true
-				break
+		for attempt := 0; attempt < 2 && !ok && ctx.Err() == nil; attempt++ {
+			if attempt > 0 {
+				// dismiss an error dialog of the chooser ("The folder contents
+				// could not be displayed"), whose OK is its default button
+				_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+				sleepCtx(ctx, 500*time.Millisecond)
 			}
-			if !closed && time.Since(entered) > 1800*time.Millisecond {
-				entered = time.Now()
-				_ = r.deps.Actuator.TapKey(ctx, "enter", nil) // the dialog was still waiting
+			sleepCtx(ctx, 300*time.Millisecond)
+			// Click into the dialog's Name field (the entry along its top):
+			// the field is the dialog's own and it has to have the keyboard
+			// focus before anything is typed.
+			if dr := dlg.rect(); dr.W() > 200 && dr.H() > 100 {
+				_ = r.deps.Actuator.Click(ctx, dr.X0+dr.W()/2, dr.Y0+50)
+				sleepCtx(ctx, 250*time.Millisecond)
 			}
-			sleepCtx(ctx, 200*time.Millisecond)
+			for i := 0; i < 48; i++ {
+				_ = r.deps.Actuator.TapKey(ctx, "backspace", nil)
+				time.Sleep(8 * time.Millisecond)
+			}
+			sleepCtx(ctx, 120*time.Millisecond)
+			if err := r.deps.Actuator.TypeText(ctx, want); err != nil {
+				return r.fail(ctx, fmt.Sprintf("could not type the path %s into the Save dialog: %v", want, err))
+			}
+			sleepCtx(ctx, 250*time.Millisecond)
+			_ = r.deps.Actuator.TapKey(ctx, "enter", nil)
+			// The dialog closes and the file appears on disk.
+			deadline := time.Now().Add(6 * time.Second)
+			entered := time.Now()
+			for time.Now().Before(deadline) && ctx.Err() == nil {
+				closed = !r.editorDialogOpen(ctx, dlg.ID)
+				if closed && editorFileSaved(want, beforeBytes, hadBefore, beforeMod) {
+					ok = true
+					break
+				}
+				if !closed && time.Since(entered) > 2000*time.Millisecond {
+					entered = time.Now()
+					_ = r.deps.Actuator.TapKey(ctx, "enter", nil) // the dialog was still waiting
+				}
+				sleepCtx(ctx, 200*time.Millisecond)
+			}
+			if !ok && closed {
+				break // closed without writing the file: another try would not help
+			}
 		}
 		if !ok {
 			if !closed {
@@ -1103,7 +1139,16 @@ func (r *Runner) editorFindReplace(ctx context.Context, res *Resolution, w x11Wi
 		return r.fail(ctx, "the Find and Replace dialog did not open in the text editor")
 	}
 	r.event("met", "editor.find-dialog", "x11.windows", fmt.Sprintf("the Find and Replace dialog is open: %q (%s)", dlg.Title, dlg.Class), 0, 2500, 0)
-	labels := r.textLabelsIn(r.observe(ctx, true, time.Now()), dlg.rect())
+	labels := r.waitDialogLabels(ctx, dlg, 4*time.Second)
+	if len(labels) == 0 {
+		// Nothing in the dialog could be read to click the fields safely:
+		// close it rather than typing blind into the document.
+		if r.editorDialogOpen(ctx, dlg.ID) {
+			_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+			sleepCtx(ctx, 250*time.Millisecond)
+		}
+		return r.fail(ctx, "the Find and Replace dialog opened but its fields could not be read (empty frame)")
+	}
 	// The two fields are clicked in by their captions ("Search for" /
 	// "Replace with:") — Tab from the search entry lands on its drop-down
 	// arrow, not in the replacement field, and the text typed there is lost.
