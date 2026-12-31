@@ -149,8 +149,8 @@
         },
         {
           "after": 4,
-          "kind": "dir",
-          "path": "/root/invoices"
+          "kind": "detail_contains",
+          "text": "invoices"
         },
         {
           "after": 5,
