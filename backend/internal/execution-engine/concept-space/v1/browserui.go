@@ -265,7 +265,33 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 				break
 			}
 		}
+		// The band is a title bar when it holds a centered title (or nothing
+		// but the window's buttons). A browser that draws its own tabs at the
+		// very top of the window (Chromium) has them inside that band too: the
+		// row of tab titles — the new-tab "+" among them, or several labels
+		// spread from the left with no centered title — is the strip itself
+		// and keeps its place, even when the toolbar under it carries several
+		// labels of its own.
+		stripInBand := false
 		if allIn {
+			bigs, titled, plus := 0, false, false
+			for _, it := range clusters[best].items {
+				r := it.Rect
+				if r.W() <= 30 && r.H() <= 28 {
+					if readText != nil && strings.Contains(readText(r), "+") {
+						plus = true
+					}
+					continue
+				}
+				bigs++
+				cx, _ := r.Center()
+				if abs64(cx-centerX) <= wr.W()/5 && leftMates(r) == 0 {
+					titled = true
+				}
+			}
+			stripInBand = plus || (bigs >= 2 && !titled)
+		}
+		if allIn && !stripInBand {
 			for i := best + 1; i < len(clusters); i++ {
 				if len(clusters[i].items) >= 2 && !inHeader(clusters[i].items[0].Rect) {
 					best = i
@@ -289,6 +315,15 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			marks = append(marks, l)
 			continue
 		}
+		// A wider reading that is still only marks (a tab's close "x" with the
+		// new-tab "+" or a tab's edge between them) is the strip's buttons,
+		// not a tab: a tab has a title, and a title has letters.
+		if txt := ""; readText != nil {
+			if txt = readText(r); txt != "" && !hasLetters(txt) {
+				marks = append(marks, l)
+				continue
+			}
+		}
 		big = append(big, l)
 	}
 	// A label that contains other labels is the whole tab row merged into one
@@ -300,7 +335,10 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			if a == b {
 				continue
 			}
-			if a.Rect.ContainsRect(b.Rect) && b.Rect.Area()*2 <= a.Rect.Area() {
+			// A couple of pixels of slack: a line read whole may be a pixel
+			// shorter than the label it swallowed ("Wikipedia, the free
+			// encyclopedia" ending one row above "Example Domain").
+			if a.Rect.Pad(2).ContainsRect(b.Rect) && b.Rect.Area()*2 <= a.Rect.Area() {
 				container = true
 				break
 			}
@@ -325,7 +363,11 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 			b := kept[j]
 			if a.Rect.Overlaps(b.Rect) && (a.Rect.IoU(b.Rect) > 0.05 || a.Rect.ContainsRect(b.Rect) || b.Rect.ContainsRect(a.Rect)) {
 				used[j] = true
-				if b.Rect.W() > bestTab.Rect.W() {
+				// The better reading wins (a line merged from a close mark and
+				// the next tab's title reads as marks); of equal readings the
+				// wider box is the tab.
+				if textQuality(b.DetailString("text")) > textQuality(bestTab.DetailString("text")) ||
+					(textQuality(b.DetailString("text")) == textQuality(bestTab.DetailString("text")) && b.Rect.W() > bestTab.Rect.W()) {
 					bestTab = b
 				}
 			}
@@ -342,6 +384,12 @@ func browserChromeRows(labels, headers []*Evidence, wr Rect, own func(Rect) bool
 	// is the window's own controls (minimize, maximize, close), not a tab.
 	if readText != nil {
 		for _, l := range marks {
+			// Only a small mark is the new-tab button: a wide letterless
+			// reading (the strip's marks read as one line) merely contains a
+			// "+" among its marks.
+			if l.Rect.W() > 30 || l.Rect.H() > 28 {
+				continue
+			}
 			if strings.Contains(readText(l.Rect), "+") {
 				if newTab.Empty() || l.Rect.X0 < newTab.X0 {
 					newTab = l.Rect
@@ -487,11 +535,33 @@ func (p browserChromeProber) readWindow(ctx context.Context, s *Space, obs *Obse
 			sy0, sy1 = wr.Y0+3, titleBottom-1
 		}
 		for _, r := range chromeBandLabels(px, Rect{X0: wr.X0, Y0: sy0, X1: wr.X1, Y1: sy1}, wr.X0+36, wr.X1-110) {
-			if labelRead(labels, r) {
+			if r.H() > 15 {
+				// Taller than a line of text: the tab's shaded top rows came
+				// with it (a single wide tab at the window's left) and the
+				// letter reader reads the edge as marks. Only the text rows
+				// are kept: rows whose ink covers part of the width (glyphs),
+				// not a solid edge row.
+				if t := textRows(px, r); t.H() >= 8 && t.H() < r.H() {
+					r = t
+				}
+			}
+			txt := readText(r)
+			if l := labelRead(labels, r); l != nil {
+				// The text prober read this label already: its reading is kept
+				// when it is the better one (a tab's title read against its
+				// own fill is often cleaner than against the strip's tint —
+				// the active tab's white face next to the previous tab's
+				// close mark read as one garbled line).
+				if textQuality(l.DetailString("text")) >= textQuality(txt) {
+					continue
+				}
+				l.Rect = r
+				l.Details["text"] = txt
+				l.Details["contentRect"] = rectDetails(r)
 				continue
 			}
 			labels = append(labels, &Evidence{ConceptID: "desktop.label", ProberID: "pixel.text", Conf: 0.7, Rect: r, At: time.Now(),
-				Details: map[string]any{"text": readText(r), "contentRect": rectDetails(r), "note": "read against the strip's own colour"}})
+				Details: map[string]any{"text": txt, "contentRect": rectDetails(r), "note": "read against the strip's own colour"}})
 		}
 		titleBottom, tabLabels, _, newTabMark = browserChromeRows(labels, headers, wr, own, readText)
 	}
@@ -921,14 +991,16 @@ func readAddressBarText(obs *Observation, px *Pixels, r Rect, vocab map[string]b
 	return strings.TrimSpace(readLine(px, r.Pad(2), vocab).Text)
 }
 
-// labelRead reports whether a label of the strip band repeats text the text
-// prober already read: the labels overlapping it cover most of it.
-func labelRead(labels []*Evidence, r Rect) bool {
+// labelRead returns the label of the text prober that already read a label
+// of the strip band: a label of the same extent covers most of it (nil when
+// the band's label is new).
+func labelRead(labels []*Evidence, r Rect) *Evidence {
 	area := r.Area()
 	if area == 0 {
-		return false
+		return nil
 	}
 	covered := 0
+	var best *Evidence
 	for _, l := range labels {
 		// A label that spans several of the strip's labels (the tab row read
 		// as one line) is not a reading of this one: only a label of the same
@@ -938,9 +1010,45 @@ func labelRead(labels []*Evidence, r Rect) bool {
 		}
 		if o := l.Rect.Intersection(r); o.Area() > 0 {
 			covered += o.Area()
+			if best == nil || o.Area() > best.Rect.Intersection(r).Area() {
+				best = l
+			}
 		}
 	}
-	return covered*10 >= area*6
+	if best != nil && covered*10 < area*6 {
+		best = nil
+	}
+	return best
+}
+
+// hasLetters reports whether a reading has a letter in it: a tab's title has
+// letters, a line of marks has none.
+func hasLetters(s string) bool {
+	for _, r := range s {
+		if isASCIILetter(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// textQuality is how much a reading reads as text: its letters and digits
+// less the marks among them (a line that begins with a favicon or a close
+// mark read as marks — "1@ wikipedia", "x @) Example Domain" — is a worse
+// reading of the title than the title alone; a garbled line scores near
+// zero).
+func textQuality(s string) int {
+	n := 0
+	for _, r := range s {
+		switch {
+		case isASCIILetter(r):
+			n++
+		case r == ' ' || r == '-' || r == '.' || r == ':' || r == '/' || isASCIIDigit(r):
+		default:
+			n--
+		}
+	}
+	return n
 }
 
 // chromeBandLabels finds the lines of ink in a band of a browser's chrome
@@ -2738,4 +2846,44 @@ func pageSettled(obs, prev *Observation, page Rect) bool {
 		return true
 	}
 	return changedFraction(obs, prev, page, 3) <= 0.002
+}
+
+// textRows trims a label rectangle to its text rows: against the label's
+// dominant colour, the rows whose ink covers a part of the width (glyphs:
+// a few percent to most of it) — a solid row (a tab's shaded edge) or an
+// empty one is not text. The trimmed rectangle keeps the label's columns.
+func textRows(px *Pixels, r Rect) Rect {
+	if r.W() < 8 || r.H() < 4 {
+		return r
+	}
+	samples := make([]rgb, 0, 64)
+	for y := r.Y0; y < r.Y1; y += max(1, r.H()/8) {
+		for x := r.X0; x < r.X1; x += max(1, r.W()/16) {
+			samples = append(samples, px.At(x, y))
+		}
+	}
+	bg := regionColor(px, r)
+	if cs := dominantOf(samples, 24); cs.Share >= 0.3 {
+		bg = cs.Color
+	}
+	y0, y1 := -1, -1
+	for y := r.Y0; y < r.Y1; y++ {
+		n := 0
+		for x := r.X0; x < r.X1; x++ {
+			if dist(px.At(x, y), bg) > 40 {
+				n++
+			}
+		}
+		frac := float64(n) / float64(r.W())
+		if frac >= 0.02 && frac <= 0.85 {
+			if y0 < 0 {
+				y0 = y
+			}
+			y1 = y
+		}
+	}
+	if y0 < 0 || y1 <= y0 {
+		return r
+	}
+	return Rect{X0: r.X0, Y0: max(r.Y0, y0-1), X1: r.X1, Y1: min(r.Y1, y1+2)}
 }
