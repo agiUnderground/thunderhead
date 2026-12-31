@@ -1443,6 +1443,16 @@ func (r *Runner) Run(ctx context.Context) error {
 	if n, _ := res.Params["count"].(int); res.ActionID == "act.open" && n > 1 && r.s.graph.IsA(actOn, "program") {
 		return r.openMany(ctx, res, actOn, n)
 	}
+	// Acting on an entry of an open menu ("open applications menu and click
+	// settings", "hover over settings", "open multimedia" in the open
+	// applications menu): the pointer goes into the entry first, then the
+	// entry is clicked or hovered, and the outcome is verified on the screen
+	// — the submenu/settings window opening, never a menu that merely
+	// closed. Tried before an unknown program launch: "open multimedia" with
+	// the menu open is its entry, not a program to install or run.
+	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
+		return err
+	}
 	// Unknown/unlisted program launch ("launch spotify", "open nonexistentapp"):
 	// probe PATH and .desktop entries locally before wasting time on screen retries.
 	if unk, _ := res.Params["unknownProgram"].(bool); unk && (res.ActionID == "act.open" || res.ActionID == "act.run") {
@@ -1483,14 +1493,6 @@ func (r *Runner) Run(ctx context.Context) error {
 	// button", "click it again"): the button is clicked, never the
 	// applications button beside it.
 	if handled, err := r.taskbarButtonStep(ctx, res, actOn); handled {
-		return err
-	}
-	// Acting on an entry of an open menu ("open applications menu and click
-	// settings", "hover over settings"): the pointer goes into the entry
-	// first, then the entry is clicked or hovered, and the outcome is
-	// verified on the screen — the submenu/settings window opening, never a
-	// menu that merely closed.
-	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
 		return err
 	}
 	// An image editor's own jobs (GIMP open: a new image, a shape drawn on

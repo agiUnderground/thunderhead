@@ -367,6 +367,16 @@ func QuotedText(text string) string {
 
 // containsPhrase reports whether the token sequence of phrase appears in
 // tokens and where.
+// hoverPreposition reports whether a word is a preposition that says where
+// the pointer rests ("hover over X", "point at X"), not the thing itself.
+func hoverPreposition(w string) bool {
+	switch w {
+	case "over", "on", "at", "onto", "upon", "into", "to", "above", "under":
+		return true
+	}
+	return false
+}
+
 func containsPhrase(tokens, phrase []string) (int, bool) {
 	if len(phrase) == 0 || len(phrase) > len(tokens) {
 		return -1, false
@@ -953,6 +963,23 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				matches = append(matches, match{c: c, phrase: phrase, at: at, exact: aliasSurfaceMatch(rawTokens, at, Tokenize(alias))})
 			}
 		}
+	}
+	// "hover over X", "point at X": the preposition right after the hover
+	// verb is not the thing hovered — "over" is also a calculator's divide
+	// button alias, and "hover over system" must hover the System entry, not
+	// the divide key of a calculator somewhere else.
+	if containsAnyToken(tokens, "hover", "hovering", "point") {
+		kept := matches[:0]
+		for _, m := range matches {
+			if len(m.phrase) == 1 && m.at > 0 && hoverPreposition(m.phrase[0]) {
+				switch tokens[m.at-1] {
+				case "hover", "hovering", "point", "rest", "move":
+					continue
+				}
+			}
+			kept = append(kept, m)
+		}
+		matches = kept
 	}
 	// "list files but arrange them in table", "list them in columns": the
 	// table (or the columns) is how the listing is laid out, not what is

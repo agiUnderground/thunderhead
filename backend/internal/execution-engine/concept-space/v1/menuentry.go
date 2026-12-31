@@ -48,7 +48,7 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 		actOn == CMenu || actOn == "desktop.applications-menu" || actOn == CApplicationsButton || r.s.graph.IsA(actOn, CMenu) {
 		return false, nil
 	}
-	if res.ActionID == "act.click" && (res.ConceptID == "desktop.desktop" || res.ConceptID == "display") {
+	if res.ActionID == "act.click" && (res.ConceptID == "desktop.desktop" || res.ConceptID == "display") && menuEntryNameFromRequest(res) == "" {
 		return false, nil
 	}
 	// Only when a menu is part of what is on screen, or the request
@@ -306,7 +306,8 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 		}
 		ids = append(ids, id)
 	}
-	if len(ids) == 0 {
+	lit := menuEntryNameFromRequest(res)
+	if len(ids) == 0 && lit == "" {
 		return nil, nil
 	}
 	// The names the target is called by (name and aliases, lower case).
@@ -325,9 +326,69 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 		}
 		names[id] = list
 	}
+	// A request that names something which is not a concept ("open
+	// multimedia", "hover over system") still names the entry of the open
+	// menu: the words left after the action are read against the menu's
+	// lines, so the entry is found by what it says rather than by a concept
+	// the graph happens to have.
+	if lit != "" && len([]rune(lit)) >= 3 && !containsString(ids, "literal") {
+		ids = append(ids, "literal")
+		names["literal"] = []string{lit}
+	}
 	px := &Pixels{obs: obs, prober: "pixel.menu-entry"}
 	vocab := r.s.words()
 	var seen []string
+	// match finds which of the requested names a line of text says, and
+	// returns the instance on that line.
+	match := func(txt string, rect Rect) *Instance {
+		words := wordSplit.FindAllString(txt, -1)
+		for _, id := range ids {
+			for _, name := range names[id] {
+				nw := wordSplit.FindAllString(name, -1)
+				ok := false
+				if len(nw) == 1 {
+					for _, w := range words {
+						if wordSimilar(w, nw[0]) {
+							ok = true
+							break
+						}
+					}
+				} else if len(nw) > 1 {
+					ok = containsSimilarPhrase(words, nw)
+				}
+				if ok {
+					cn := id
+					if c, ok := r.s.graph.Get(id); ok && c.Name != "" {
+						cn = c.Name
+					}
+					return &Instance{ID: "menu-read:" + id, ConceptID: id, ConceptName: cn, Rect: rect,
+						Anchor: &Evidence{ConceptID: id, ProberID: "pixel.letters", Conf: 0.8, Rect: rect}, Posterior: 0.8, Identified: true, EvaluatedAt: time.Now()}
+				}
+			}
+		}
+		return nil
+	}
+	// The labels the letter prober already read inside the menu come first:
+	// the prober has run over this frame, so an entry's text is there.
+	for _, l := range obs.Evidence("desktop.label") {
+		if l == nil || l.Rect.Empty() {
+			continue
+		}
+		cx, cy := l.Rect.Center()
+		if !inAnyRect(menus, cx, cy) {
+			continue
+		}
+		txt := strings.ToLower(strings.TrimSpace(l.DetailString("text")))
+		if txt == "" {
+			continue
+		}
+		seen = append(seen, txt)
+		if inst := match(txt, l.Rect); inst != nil {
+			return inst, seen
+		}
+	}
+	// Then the menu's lines read straight from the pixels: a shell popup
+	// window whose text no prober ran over is not a window prober's scope.
 	for _, menu := range menus {
 		_, lines := px.TextLines(menu, 3)
 		for _, ln := range lines {
@@ -340,31 +401,52 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 				continue
 			}
 			seen = append(seen, txt)
-			words := wordSplit.FindAllString(txt, -1)
-			for _, id := range ids {
-				for _, name := range names[id] {
-					nw := wordSplit.FindAllString(name, -1)
-					match := false
-					if len(nw) == 1 {
-						for _, w := range words {
-							if wordSimilar(w, nw[0]) {
-								match = true
-								break
-							}
-						}
-					} else if len(nw) > 1 {
-						match = containsSimilarPhrase(words, nw)
-					}
-					if match {
-						c, _ := r.s.graph.Get(id)
-						return &Instance{ID: "menu-read:" + id, ConceptID: id, ConceptName: c.Name, Rect: ln.Rect,
-							Anchor: &Evidence{ConceptID: id, ProberID: "pixel.letters", Conf: 0.8, Rect: ln.Rect}, Posterior: 0.8, Identified: true, EvaluatedAt: time.Now()}, seen
-					}
-				}
+			if inst := match(txt, ln.Rect); inst != nil {
+				return inst, seen
 			}
 		}
 	}
 	return nil, seen
+}
+
+// menuEntryWords are the words of a menu request that say nothing about
+// which entry is meant: the verb, the prepositions, and the generic menu
+// words.
+var menuEntryWords = map[string]bool{
+	"open": true, "click": true, "press": true, "tap": true, "push": true, "hit": true,
+	"hover": true, "hovering": true, "point": true, "rest": true, "move": true, "select": true,
+	"over": true, "on": true, "at": true, "onto": true, "upon": true, "into": true, "to": true,
+	"the": true, "a": true, "an": true, "of": true, "in": true, "for": true,
+	"entry": true, "item": true, "menu": true, "submenu": true, "import": true,
+	"mouse": true, "pointer": true, "cursor": true, "please": true, "now": true, "then": true,
+}
+
+// menuEntryNameFromRequest returns the name a request gives of an entry of an
+// open menu when the target is not a known concept: the unknown program name
+// ("open multimedia"), or the words left after the action and the prepositions
+// ("hover over system" → "system"). Empty when the request names nothing
+// beyond the action ("open", "click").
+func menuEntryNameFromRequest(res *Resolution) string {
+	if res == nil {
+		return ""
+	}
+	if n, ok := res.Params["name"].(string); ok {
+		if n = strings.ToLower(strings.TrimSpace(n)); n != "" {
+			return n
+		}
+	}
+	var words []string
+	for _, w := range res.Tokens {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w == "" || menuEntryWords[w] {
+			continue
+		}
+		words = append(words, w)
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	return strings.Join(words, " ")
 }
 
 // wordSimilar reports whether a word read off the screen is the word wanted:

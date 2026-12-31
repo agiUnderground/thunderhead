@@ -12,6 +12,38 @@ import (
 
 var pronounRe = regexp.MustCompile(`(?i)\b(it|them|that|this|one|him|her|same one|same)\b`)
 
+// previousSubjectIsMenu reports whether the previous request was about a menu
+// (the applications menu, the open menu surface).
+func previousSubjectIsMenu(g *Graph, previous string) bool {
+	clauses := Clauses(strings.TrimSpace(previous))
+	if len(clauses) == 0 {
+		return false
+	}
+	res := ResolveLocal(g, clauses[len(clauses)-1])
+	if res == nil {
+		return false
+	}
+	if menuSubject(g, res.ConceptID) {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(res.ConceptName))
+	return name == "menu" || name == "submenu" || strings.HasSuffix(name, " menu")
+}
+
+// menuSubject reports whether a concept id is a menu (the applications menu, the
+// menu surface): a follow-up that names an entry is about that menu's entry.
+func menuSubject(g *Graph, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, m := range []string{CMenu, "desktop.applications-menu", "ui.menu", "ui.submenu", "desktop.context-menu"} {
+		if id == m || g.IsA(id, m) {
+			return true
+		}
+	}
+	return false
+}
+
 // previousSubject resolves the thing the previous request was about: the
 // last clause's concept (and where it was), or "" when that named nothing.
 var reFollowupAgain = regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`)
@@ -93,6 +125,16 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	own := ResolveLocal(g, request)
 	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" && !followupOverridesOwn(g, request, own) {
 		return request, false // it names its own subject
+	}
+	// The previous request was about a menu ("open the applications menu")
+	// and this one names an entry that is not a concept of its own ("open
+	// multimedia", "open system", "hover over system"): it is an entry of
+	// the open menu. Appending the menu ("open multimedia applications
+	// menu") would reopen the menu instead of acting on its entry — the
+	// entry is read from the open menu by its name.
+	if own != nil && (own.ConceptID == "display" || own.ConceptID == "desktop") && pronounRe.FindStringIndex(request) == nil &&
+		menuEntryNameFromRequest(own) != "" && previousSubjectIsMenu(g, previous) {
+		return request, false
 	}
 	// A click that names what to click on ("click on About", "press Submit"):
 	// the words are the thing on screen (a link, a button, a line of text on

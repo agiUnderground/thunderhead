@@ -1,0 +1,50 @@
+{
+  "scenarios": [
+    {
+      "id": "r4e-apps-menu-open-submenu-entry",
+      "title": "applications menu: a follow-up naming a category entry ('open system') clicks the entry of the open menu (not the applications button again) and its submenu opens",
+      "steps": [
+        "open the applications menu",
+        "open system"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "applications menu"},
+        {"after": 2, "kind": "detail_contains", "text": "clicked its entry in the menu"},
+        {"after": 2, "kind": "detail_contains", "text": "submenu opened"}
+      ]
+    },
+    {
+      "id": "r4e-apps-menu-hover-submenu-entry",
+      "title": "applications menu: hovering a category entry moves the pointer onto the entry (it was parked outside) and the submenu opens while the menu stays open",
+      "steps": [
+        "open the applications menu",
+        "hover over settings"
+      ],
+      "checks": [
+        {"after": 2, "kind": "detail_contains", "text": "moved the pointer onto its entry"}
+      ]
+    },
+    {
+      "id": "r4e-apps-menu-hover-named-entry",
+      "title": "applications menu: 'hover over system' (an entry that is not a concept of the graph) reads the open menu's lines, moves the pointer onto the System entry and the submenu opens",
+      "steps": [
+        "open the applications menu",
+        "hover over system"
+      ],
+      "checks": [
+        {"after": 2, "kind": "detail_contains", "text": "moved the pointer onto its entry"},
+        {"after": 2, "kind": "detail_contains", "text": "submenu opened"}
+      ]
+    },
+    {
+      "id": "r4e-apps-menu-cursor-control-clicks",
+      "title": "engine view + cursor control: the applications menu clicked through the session endpoints stays open while the engine view observes and runs text recognition; the pointer is not parked away from an open popup menu",
+      "steps": [
+        "open the applications menu"
+      ],
+      "checks": [
+        {"after": 1, "kind": "detail_contains", "text": "applications menu confirmed"}
+      ]
+    }
+  ]
+}
