@@ -573,6 +573,26 @@ func rootBrowserFlags(cmd string) string {
 	return cmd
 }
 
+// browserCommand is the command that opens an address in a browser: an
+// installed browser's own binary first (chromium, firefox, google-chrome — the
+// programs the ways know and the engine itself installs, a Chromium snapshot
+// in /usr/local/bin included), and only when none is installed the desktop's
+// generic opener (xdg-open). xdg-open cannot open a browser installed from
+// its own archive (a Chromium snapshot has no .desktop entry): on Xfce it
+// falls back to "www-browser" and fails in a terminal window ("Failed to
+// execute child process www-browser: No such file or directory").
+func (r *Runner) browserCommand() string {
+	for _, tool := range []string{"chromium", "firefox", "google-chrome", "chromium-browser", "brave-browser"} {
+		if toolAvailable(tool) {
+			return tool
+		}
+	}
+	if toolAvailable("xdg-open") {
+		return "xdg-open"
+	}
+	return ""
+}
+
 // fasterInstallCommand fills in an install command for the package manager
 // that will run it. By default a package manager pulls in every recommended
 // package of the program: on a fresh container that is two to five times as
@@ -636,7 +656,8 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		}
 		cmd = strings.ReplaceAll(cmd, "{downloader}", tool)
 	}
-	if strings.Contains(cmd, "{installer}") {
+	installing := strings.Contains(cmd, "{installer}")
+	if installing {
 		tool := pickTool([]string{"apt-get", "apt", "dnf", "yum", "pacman", "zypper"})
 		if tool == "" {
 			return "", fmt.Errorf("no package manager (apt, dnf, pacman, zypper) is installed")
@@ -644,7 +665,7 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		cmd = fasterInstallCommand(tool, cmd)
 	}
 	if strings.Contains(cmd, "{browser}") {
-		tool := pickTool([]string{"xdg-open", "firefox", "chromium", "google-chrome"})
+		tool := r.browserCommand()
 		if tool == "" {
 			return "", fmt.Errorf("no web browser command is installed")
 		}
@@ -678,7 +699,7 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 				}
 			}
 		}
-		if strings.Contains(cmd, "{installer}") {
+		if installing {
 			// Installing: the package is named after the program's command
 			// (firefox, thunar, galculator), not after its description
 			// ("web browser" is not a package).

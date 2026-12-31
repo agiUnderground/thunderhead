@@ -154,3 +154,73 @@ func TestFasterInstallCommand(t *testing.T) {
 		}
 	}
 }
+
+// The package named in an install command is the program's package (the
+// binary it is started with: galculator), not its display name ("Calculator"):
+// the installer template is filled with the package even after the package
+// manager has taken the place of {installer} and the flags were added.
+func TestInstallCommandNamesThePackage(t *testing.T) {
+	if tool := pickTool([]string{"apt-get", "apt", "dnf", "yum", "pacman", "zypper"}); tool == "" {
+		t.Skip("no package manager on this machine")
+	}
+	s := newTestSpace(t)
+	r := NewRunner(RunnerDeps{Space: s})
+	n := 0
+	for _, id := range []string{"app.calculator", "app.system-monitor", "app.gimp", "app.vlc", "app.text-editor"} {
+		c, ok := s.Graph().Get(id)
+		if !ok || !s.Graph().IsA(id, "program") {
+			continue
+		}
+		pkg := launchPackage(r, id)
+		if pkg == "" {
+			continue
+		}
+		n++
+		res := &Resolution{ConceptID: id, ActOn: id, ActionID: "act.install", ConceptName: c.Name}
+		got, err := r.fillCommand(res, "{installer} install -y {name}")
+		if err != nil {
+			t.Fatalf("fillCommand(%s): %v", id, err)
+		}
+		if !strings.HasSuffix(strings.TrimSpace(got), " "+pkg) && !strings.HasSuffix(strings.TrimSpace(got), " '"+pkg+"'") {
+			t.Errorf("fillCommand(%s) = %q, want the package %q at the end (not the display name %q)", id, got, pkg, c.Name)
+		}
+		if strings.Contains(got, c.Name) && strings.ToLower(c.Name) != pkg {
+			t.Errorf("fillCommand(%s) = %q names the display name %q instead of the package", id, got, c.Name)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no program with an install way to check")
+	}
+}
+
+// Opening an address prefers an installed browser's own binary over the
+// desktop's generic opener: xdg-open cannot know a browser installed from its
+// own release archive (a Chromium snapshot in /usr/local/bin has no .desktop
+// entry) and on Xfce falls back to www-browser ("Failed to execute child
+// process www-browser").
+func TestBrowserCommandPrefersTheBrowserBinary(t *testing.T) {
+	freshToolsOnPath(t, "xdg-open=/bin/true", "chromium=/bin/true")
+	s := newTestSpace(t)
+	r := NewRunner(RunnerDeps{Space: s})
+	res := &Resolution{ConceptID: "web.site", ActOn: "web.site", ActionID: "act.open", ConceptName: "website",
+		Params: map[string]any{"url": "https://duckduckgo.com/?q=what+is+vlc", "domain": "duckduckgo.com"}}
+	got, err := r.fillCommand(res, "{browser} {url}")
+	if err != nil {
+		t.Fatalf("fillCommand: %v", err)
+	}
+	if !strings.HasPrefix(got, "chromium ") || !strings.Contains(got, "https://duckduckgo.com/?q=what+is+vlc") {
+		t.Fatalf("fillCommand = %q, want the installed chromium opening the address (not xdg-open)", got)
+	}
+	if strings.Contains(got, "xdg-open") {
+		t.Fatalf("fillCommand = %q, want chromium, not the generic xdg-open opener", got)
+	}
+	// With no browser installed the generic opener is the last resort.
+	freshToolsOnPath(t, "xdg-open=/bin/true")
+	if got, err := r.fillCommand(res, "{browser} {url}"); err != nil || !strings.HasPrefix(got, "xdg-open ") {
+		t.Fatalf("fillCommand with only xdg-open = %q, %v; want the generic opener", got, err)
+	}
+	freshToolsOnPath(t)
+	if _, err := r.fillCommand(res, "{browser} {url}"); err == nil {
+		t.Fatal("fillCommand with no browser and no xdg-open must fail honestly")
+	}
+}
