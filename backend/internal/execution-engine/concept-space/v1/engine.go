@@ -1265,6 +1265,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if did, err := r.interpreterStep(ctx, res); did {
 		return err
 	}
+	// A program that runs inside a terminal (vim, neovim, nano, htop): it has
+	// no window of its own — the window is the terminal's — so it is opened in
+	// a terminal (an idle one reused) and confirmed by its screen inside that
+	// terminal, never by a window named after it.
+	if did, err := r.terminalProgramStep(ctx, res); did {
+		return err
+	}
 	// The official website of a program ("go to VLC's official website"):
 	// the site Wikipedia names, opened from the search results or by its
 	// address.
@@ -1595,6 +1602,12 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			if obs := r.observe(ctx, true); obs == nil && ctx.Err() != nil {
 				return r.cancel(ctx)
+			}
+			// A terminal-hosted program (vim, neovim, nano, htop) the path
+			// just installed is opened now: in a terminal, confirmed by its
+			// screen there.
+			if did, err := r.terminalProgramStep(ctx, res); did {
+				return err
 			}
 			plans = r.usablePlans(r.s.Plans(res.ActionID, actOn), res, actOn)
 			if len(plans) == 0 {

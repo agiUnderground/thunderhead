@@ -324,6 +324,7 @@ func SeedGraph() *Graph {
 	seedWindowPlacement(g)
 	seedImageEditor(g)
 	seedRootRefusals(g)
+	seedTerminalPrograms(g)
 	// The window manager's list names every running program, minimized ones
 	// included: each program knows it as a prober of its own.
 	for _, c := range g.Concepts() {
@@ -672,7 +673,7 @@ func seedMoreOfTheWorld(g *Graph) {
 			cmd string
 			p   float64
 			req string
-		}{{"gnome-system-monitor", 0.6, "gnome"}, {"plasma-systemmonitor", 0.5, "kde"}, {"xfce4-taskmanager", 0.6, "xfce"}, {"htop", 0.5, ""}}},
+		}{{"gnome-system-monitor", 0.6, "gnome"}, {"plasma-systemmonitor", 0.5, "kde"}, {"xfce4-taskmanager", 0.6, "xfce"}}},
 		{"desktop.software", "software center", "software center,software manager,package manager,app store,install software", []struct {
 			cmd string
 			p   float64
@@ -1180,7 +1181,7 @@ func seedDesktopWorld(g *Graph) {
 
 	// ---- Actions: goals and primitives -----------------------------------------
 	add("act.open", "open", "make something start to exist on screen or run", KindAction, aliases("open", "launch", "start", "run", "show", "display", "go to"))
-	add("act.close", "close", "make something stop being shown", KindAction, aliases("close", "dismiss", "hide", "cancel"))
+	add("act.close", "close", "make something stop being shown", KindAction, aliases("close", "dismiss", "hide", "cancel", "quit"))
 	add("act.select", "select", "choose or highlight an item on screen", KindAction, aliases("select", "pick", "choose", "highlight", "focus"))
 	add("act.minimize", "minimize", "hide a window but keep its program running", KindAction, aliases("minimize"))
 	add("act.maximize", "maximize", "make a window fill the screen", KindAction, aliases("maximize"))

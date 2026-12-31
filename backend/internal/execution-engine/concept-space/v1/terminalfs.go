@@ -1033,12 +1033,18 @@ func (r *Runner) shellTerminalIn(obs *Observation) *x11Window {
 		if atPrompt, ok := terminalAtShellPrompt(obs, &ww); ok && atPrompt {
 			return &ww
 		}
+		// An editor's ~ frame or a program's prompt means a program is
+		// running in this terminal: a shell command typed there would land in
+		// the program, not in a shell — a fresh terminal is opened instead.
+		if terminalTildeFrame(obs, &ww) || terminalShowsProgramPrompt(obs, &ww) {
+			continue
+		}
 		// The prompt line could not be read (a text cursor over it, the
 		// engine's own message box across it): a terminal that is not
 		// showing a program's prompt is still the terminal open on the
 		// desktop — the command goes into it rather than into a second
 		// terminal opened beside it.
-		if fallback == nil && !terminalShowsProgramPrompt(obs, &ww) {
+		if fallback == nil {
 			f := ww
 			fallback = &f
 		}

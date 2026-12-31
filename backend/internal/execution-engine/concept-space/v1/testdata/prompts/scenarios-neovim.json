@@ -1,0 +1,115 @@
+{
+  "scenarios": [
+    {
+      "id": "nvim-open-fresh",
+      "title": "open neovim over an open terminal: nvim runs there and is confirmed by its own screen",
+      "setup": [],
+      "steps": [
+        "open a terminal",
+        "open neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "NVIM|Nvim"
+        },
+        {
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "nvim-open-browser-only",
+      "title": "open neovim with only a browser on screen: no false already-so, nvim opens in a terminal",
+      "setup": [],
+      "steps": [
+        "open a browser",
+        "open neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "NVIM|Nvim"
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "vim-stays-vim",
+      "title": "open vim opens vim (never neovim) and is confirmed by the VIM screen",
+      "setup": [],
+      "steps": [
+        "open a file manager",
+        "open vim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "vim",
+          "not_text": "neovim"
+        },
+        {
+          "after": 2,
+          "kind": "detail_regex",
+          "pattern": "Vi IMproved|Vim is open source"
+        },
+        {
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "nvim-quit",
+      "title": "quit neovim leaves the terminal open at its shell prompt",
+      "setup": [],
+      "steps": [
+        "open a terminal",
+        "open neovim",
+        "quit neovim"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "neovim",
+          "not_text": "already so"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "neovim"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "terminal",
+          "count": 1
+        }
+      ]
+    }
+  ]
+}

@@ -59,6 +59,19 @@ func (r *Runner) alreadySo(ctx context.Context, res *Resolution, actOn string) b
 			if obs == nil {
 				return false
 			}
+			if terminalHostedProgram(r.s.graph, thing) {
+				// A TUI program (vim, neovim, nano, htop) runs inside a
+				// terminal: it is on screen only when a terminal window shows
+				// its own screen (the VIM/NVIM intro, the editor's ~ frame).
+				// A terminal at a shell prompt — or any other window — is not
+				// it, and must never be reported as "already so".
+				if term, ev, ok := r.terminalProgramOnScreen(obs, thing); ok && !r.terminalAtPrompt(obs, term) {
+					r.event("judge", thing, "desktop.output", fmt.Sprintf("%s is on screen already in the terminal: %s", res.ConceptName, ev))
+					return true
+				}
+				r.event("judge", thing, "", fmt.Sprintf("%s is not on screen in any terminal window", res.ConceptName))
+				return false
+			}
 			open := 0
 			for _, w := range x11WindowsOf(obs) {
 				if !w.app() || w.Minimized {
