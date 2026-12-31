@@ -43,6 +43,12 @@ func (r *Runner) terminalCommandStep(ctx context.Context, res *Resolution) (bool
 	if req == "" {
 		return false, nil
 	}
+	// Without the window manager's window list there is no terminal to type
+	// into (a synthetic screen, a bare test): the local ways (find on the
+	// computer, the editor step, ...) are what is left.
+	if r.deps.Windows == nil {
+		return false, nil
+	}
 	// A script file the user named to run ("run /root/hello.sh") and text to
 	// write into a file ("write the text X into /root/f") carry their own
 	// parameters from the resolution: the editor/script step runs them
