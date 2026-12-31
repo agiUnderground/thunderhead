@@ -1,0 +1,154 @@
+{
+  "scenarios": [
+    {
+      "id": "look-click-small-blue-rectangle",
+      "title": "click the small blue rectangle: the colour, rectangle shape and small size pick the small of the two blue rectangles, it is clicked and the page reacts",
+      "setup": [
+        "cat > /tmp/look.html <<'HTMLEOF'\n<!doctype html>\n<html><head><title>Look test</title>\n<style>\n  body { background:#f4f4f4; font-family:sans-serif; margin:24px; color:#222; }\n  body.hit { background:#303030; color:#fff; }\n  h1 { font-size:22px; }\n  .bigblue { position:absolute; left:60px; top:120px; width:320px; height:140px; background:#2864dc; }\n  .smallblue { position:absolute; left:520px; top:150px; width:90px; height:40px; background:#2864dc; }\n  .orangebtn { position:absolute; left:60px; top:330px; width:220px; height:56px; background:#f0a000; border:none; border-radius:6px; font-size:20px; color:#222; }\n  .greenround { position:absolute; left:340px; top:320px; width:76px; height:76px; border-radius:50%; background:#32aa46; border:none; }\n  .yellowcircle { position:absolute; left:760px; top:140px; width:120px; height:120px; border-radius:50%; background:#f0d73c; }\n  .redx { position:absolute; left:520px; top:520px; width:64px; height:64px; }\n  .yellowicon { position:absolute; left:700px; top:500px; width:48px; height:48px; background:#f0d73c; border-radius:8px; }\n</style></head>\n<body>\n<h1 id=\"msg\">Nothing clicked yet</h1>\n<div class=\"bigblue\" onclick=\"hit('big blue rectangle')\"></div>\n<div class=\"smallblue\" onclick=\"hit('small blue rectangle')\"></div>\n<button class=\"orangebtn\" onclick=\"hit('orange button')\">Orange</button>\n<button class=\"greenround\" onclick=\"hit('green round button')\"></button>\n<div class=\"yellowcircle\"></div>\n<svg class=\"redx\" viewBox=\"0 0 64 64\" onclick=\"hit('red X')\"><line x1=\"6\" y1=\"6\" x2=\"58\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/><line x1=\"58\" y1=\"6\" x2=\"6\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/></svg>\n<div class=\"yellowicon\" onclick=\"hit('yellow icon')\"></div>\n<script>\nfunction hit(name){\n  document.body.classList.add('hit');\n  document.getElementById('msg').textContent = 'Clicked: ' + name;\n  document.title = 'Clicked ' + name;\n}\n</script>\n</body></html>\n\nHTMLEOF",
+        "IP=$(hostname -i | awk '{print $1}'); grep -v look.test /etc/hosts > /tmp/hosts.look; echo \"$IP look.test\" >> /tmp/hosts.look; cat /tmp/hosts.look > /etc/hosts",
+        "pgrep -f 'http.server 80' >/dev/null || (setsid python3 -m http.server 80 --directory /tmp >/tmp/look-http.log 2>&1 </dev/null &)",
+        "pkill -f 'chrome-linux/chrom[e]' 2>/dev/null; sleep 1; (DISPLAY=:2 setsid chromium --no-sandbox --test-type http://look.test/look.html >/tmp/look-chrome.log 2>&1 </dev/null &); sleep 6"
+      ],
+      "steps": [
+        "click the small blue rectangle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Clicked small blue rectangle"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "small blue rectangle"
+        }
+      ]
+    },
+    {
+      "id": "look-press-orange-button",
+      "title": "press the orange button: the orange colour family (orange ~ gold ~ yellow) and the button shape pick the orange button, not the yellow circle or icon",
+      "setup": [
+        "cat > /tmp/look.html <<'HTMLEOF'\n<!doctype html>\n<html><head><title>Look test</title>\n<style>\n  body { background:#f4f4f4; font-family:sans-serif; margin:24px; color:#222; }\n  body.hit { background:#303030; color:#fff; }\n  h1 { font-size:22px; }\n  .bigblue { position:absolute; left:60px; top:120px; width:320px; height:140px; background:#2864dc; }\n  .smallblue { position:absolute; left:520px; top:150px; width:90px; height:40px; background:#2864dc; }\n  .orangebtn { position:absolute; left:60px; top:330px; width:220px; height:56px; background:#f0a000; border:none; border-radius:6px; font-size:20px; color:#222; }\n  .greenround { position:absolute; left:340px; top:320px; width:76px; height:76px; border-radius:50%; background:#32aa46; border:none; }\n  .yellowcircle { position:absolute; left:760px; top:140px; width:120px; height:120px; border-radius:50%; background:#f0d73c; }\n  .redx { position:absolute; left:520px; top:520px; width:64px; height:64px; }\n  .yellowicon { position:absolute; left:700px; top:500px; width:48px; height:48px; background:#f0d73c; border-radius:8px; }\n</style></head>\n<body>\n<h1 id=\"msg\">Nothing clicked yet</h1>\n<div class=\"bigblue\" onclick=\"hit('big blue rectangle')\"></div>\n<div class=\"smallblue\" onclick=\"hit('small blue rectangle')\"></div>\n<button class=\"orangebtn\" onclick=\"hit('orange button')\">Orange</button>\n<button class=\"greenround\" onclick=\"hit('green round button')\"></button>\n<div class=\"yellowcircle\"></div>\n<svg class=\"redx\" viewBox=\"0 0 64 64\" onclick=\"hit('red X')\"><line x1=\"6\" y1=\"6\" x2=\"58\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/><line x1=\"58\" y1=\"6\" x2=\"6\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/></svg>\n<div class=\"yellowicon\" onclick=\"hit('yellow icon')\"></div>\n<script>\nfunction hit(name){\n  document.body.classList.add('hit');\n  document.getElementById('msg').textContent = 'Clicked: ' + name;\n  document.title = 'Clicked ' + name;\n}\n</script>\n</body></html>\n\nHTMLEOF",
+        "IP=$(hostname -i | awk '{print $1}'); grep -v look.test /etc/hosts > /tmp/hosts.look; echo \"$IP look.test\" >> /tmp/hosts.look; cat /tmp/hosts.look > /etc/hosts",
+        "pgrep -f 'http.server 80' >/dev/null || (setsid python3 -m http.server 80 --directory /tmp >/tmp/look-http.log 2>&1 </dev/null &)",
+        "pkill -f 'chrome-linux/chrom[e]' 2>/dev/null; sleep 1; (DISPLAY=:2 setsid chromium --no-sandbox --test-type http://look.test/look.html >/tmp/look-chrome.log 2>&1 </dev/null &); sleep 6"
+      ],
+      "steps": [
+        "press the orange button"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Clicked orange button"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "orange button"
+        }
+      ]
+    },
+    {
+      "id": "look-click-green-round-button",
+      "title": "click the green round button: the round shape picks the green circle, not the green square",
+      "setup": [
+        "cat > /tmp/look.html <<'HTMLEOF'\n<!doctype html>\n<html><head><title>Look test</title>\n<style>\n  body { background:#f4f4f4; font-family:sans-serif; margin:24px; color:#222; }\n  body.hit { background:#303030; color:#fff; }\n  h1 { font-size:22px; }\n  .bigblue { position:absolute; left:60px; top:120px; width:320px; height:140px; background:#2864dc; }\n  .smallblue { position:absolute; left:520px; top:150px; width:90px; height:40px; background:#2864dc; }\n  .orangebtn { position:absolute; left:60px; top:330px; width:220px; height:56px; background:#f0a000; border:none; border-radius:6px; font-size:20px; color:#222; }\n  .greenround { position:absolute; left:340px; top:320px; width:76px; height:76px; border-radius:50%; background:#32aa46; border:none; }\n  .yellowcircle { position:absolute; left:760px; top:140px; width:120px; height:120px; border-radius:50%; background:#f0d73c; }\n  .redx { position:absolute; left:520px; top:520px; width:64px; height:64px; }\n  .yellowicon { position:absolute; left:700px; top:500px; width:48px; height:48px; background:#f0d73c; border-radius:8px; }\n</style></head>\n<body>\n<h1 id=\"msg\">Nothing clicked yet</h1>\n<div class=\"bigblue\" onclick=\"hit('big blue rectangle')\"></div>\n<div class=\"smallblue\" onclick=\"hit('small blue rectangle')\"></div>\n<button class=\"orangebtn\" onclick=\"hit('orange button')\">Orange</button>\n<button class=\"greenround\" onclick=\"hit('green round button')\"></button>\n<div class=\"yellowcircle\"></div>\n<svg class=\"redx\" viewBox=\"0 0 64 64\" onclick=\"hit('red X')\"><line x1=\"6\" y1=\"6\" x2=\"58\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/><line x1=\"58\" y1=\"6\" x2=\"6\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/></svg>\n<div class=\"yellowicon\" onclick=\"hit('yellow icon')\"></div>\n<script>\nfunction hit(name){\n  document.body.classList.add('hit');\n  document.getElementById('msg').textContent = 'Clicked: ' + name;\n  document.title = 'Clicked ' + name;\n}\n</script>\n</body></html>\n\nHTMLEOF",
+        "IP=$(hostname -i | awk '{print $1}'); grep -v look.test /etc/hosts > /tmp/hosts.look; echo \"$IP look.test\" >> /tmp/hosts.look; cat /tmp/hosts.look > /etc/hosts",
+        "pgrep -f 'http.server 80' >/dev/null || (setsid python3 -m http.server 80 --directory /tmp >/tmp/look-http.log 2>&1 </dev/null &)",
+        "pkill -f 'chrome-linux/chrom[e]' 2>/dev/null; sleep 1; (DISPLAY=:2 setsid chromium --no-sandbox --test-type http://look.test/look.html >/tmp/look-chrome.log 2>&1 </dev/null &); sleep 6"
+      ],
+      "steps": [
+        "click the green round button"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Clicked green round button"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "green round button"
+        }
+      ]
+    },
+    {
+      "id": "look-click-red-x",
+      "title": "click the red X: the X shape picks the red X strokes, not the filled red shape",
+      "setup": [
+        "cat > /tmp/look.html <<'HTMLEOF'\n<!doctype html>\n<html><head><title>Look test</title>\n<style>\n  body { background:#f4f4f4; font-family:sans-serif; margin:24px; color:#222; }\n  body.hit { background:#303030; color:#fff; }\n  h1 { font-size:22px; }\n  .bigblue { position:absolute; left:60px; top:120px; width:320px; height:140px; background:#2864dc; }\n  .smallblue { position:absolute; left:520px; top:150px; width:90px; height:40px; background:#2864dc; }\n  .orangebtn { position:absolute; left:60px; top:330px; width:220px; height:56px; background:#f0a000; border:none; border-radius:6px; font-size:20px; color:#222; }\n  .greenround { position:absolute; left:340px; top:320px; width:76px; height:76px; border-radius:50%; background:#32aa46; border:none; }\n  .yellowcircle { position:absolute; left:760px; top:140px; width:120px; height:120px; border-radius:50%; background:#f0d73c; }\n  .redx { position:absolute; left:520px; top:520px; width:64px; height:64px; }\n  .yellowicon { position:absolute; left:700px; top:500px; width:48px; height:48px; background:#f0d73c; border-radius:8px; }\n</style></head>\n<body>\n<h1 id=\"msg\">Nothing clicked yet</h1>\n<div class=\"bigblue\" onclick=\"hit('big blue rectangle')\"></div>\n<div class=\"smallblue\" onclick=\"hit('small blue rectangle')\"></div>\n<button class=\"orangebtn\" onclick=\"hit('orange button')\">Orange</button>\n<button class=\"greenround\" onclick=\"hit('green round button')\"></button>\n<div class=\"yellowcircle\"></div>\n<svg class=\"redx\" viewBox=\"0 0 64 64\" onclick=\"hit('red X')\"><line x1=\"6\" y1=\"6\" x2=\"58\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/><line x1=\"58\" y1=\"6\" x2=\"6\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/></svg>\n<div class=\"yellowicon\" onclick=\"hit('yellow icon')\"></div>\n<script>\nfunction hit(name){\n  document.body.classList.add('hit');\n  document.getElementById('msg').textContent = 'Clicked: ' + name;\n  document.title = 'Clicked ' + name;\n}\n</script>\n</body></html>\n\nHTMLEOF",
+        "IP=$(hostname -i | awk '{print $1}'); grep -v look.test /etc/hosts > /tmp/hosts.look; echo \"$IP look.test\" >> /tmp/hosts.look; cat /tmp/hosts.look > /etc/hosts",
+        "pgrep -f 'http.server 80' >/dev/null || (setsid python3 -m http.server 80 --directory /tmp >/tmp/look-http.log 2>&1 </dev/null &)",
+        "pkill -f 'chrome-linux/chrom[e]' 2>/dev/null; sleep 1; (DISPLAY=:2 setsid chromium --no-sandbox --test-type http://look.test/look.html >/tmp/look-chrome.log 2>&1 </dev/null &); sleep 6"
+      ],
+      "steps": [
+        "click the red X"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Clicked red X"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "red X"
+        }
+      ]
+    },
+    {
+      "id": "look-click-small-yellow-icon",
+      "title": "click the small yellow icon: the icon kind and small size pick the yellow rounded icon on the page",
+      "setup": [
+        "cat > /tmp/look.html <<'HTMLEOF'\n<!doctype html>\n<html><head><title>Look test</title>\n<style>\n  body { background:#f4f4f4; font-family:sans-serif; margin:24px; color:#222; }\n  body.hit { background:#303030; color:#fff; }\n  h1 { font-size:22px; }\n  .bigblue { position:absolute; left:60px; top:120px; width:320px; height:140px; background:#2864dc; }\n  .smallblue { position:absolute; left:520px; top:150px; width:90px; height:40px; background:#2864dc; }\n  .orangebtn { position:absolute; left:60px; top:330px; width:220px; height:56px; background:#f0a000; border:none; border-radius:6px; font-size:20px; color:#222; }\n  .greenround { position:absolute; left:340px; top:320px; width:76px; height:76px; border-radius:50%; background:#32aa46; border:none; }\n  .yellowcircle { position:absolute; left:760px; top:140px; width:120px; height:120px; border-radius:50%; background:#f0d73c; }\n  .redx { position:absolute; left:520px; top:520px; width:64px; height:64px; }\n  .yellowicon { position:absolute; left:700px; top:500px; width:48px; height:48px; background:#f0d73c; border-radius:8px; }\n</style></head>\n<body>\n<h1 id=\"msg\">Nothing clicked yet</h1>\n<div class=\"bigblue\" onclick=\"hit('big blue rectangle')\"></div>\n<div class=\"smallblue\" onclick=\"hit('small blue rectangle')\"></div>\n<button class=\"orangebtn\" onclick=\"hit('orange button')\">Orange</button>\n<button class=\"greenround\" onclick=\"hit('green round button')\"></button>\n<div class=\"yellowcircle\"></div>\n<svg class=\"redx\" viewBox=\"0 0 64 64\" onclick=\"hit('red X')\"><line x1=\"6\" y1=\"6\" x2=\"58\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/><line x1=\"58\" y1=\"6\" x2=\"6\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/></svg>\n<div class=\"yellowicon\" onclick=\"hit('yellow icon')\"></div>\n<script>\nfunction hit(name){\n  document.body.classList.add('hit');\n  document.getElementById('msg').textContent = 'Clicked: ' + name;\n  document.title = 'Clicked ' + name;\n}\n</script>\n</body></html>\n\nHTMLEOF",
+        "IP=$(hostname -i | awk '{print $1}'); grep -v look.test /etc/hosts > /tmp/hosts.look; echo \"$IP look.test\" >> /tmp/hosts.look; cat /tmp/hosts.look > /etc/hosts",
+        "pgrep -f 'http.server 80' >/dev/null || (setsid python3 -m http.server 80 --directory /tmp >/tmp/look-http.log 2>&1 </dev/null &)",
+        "pkill -f 'chrome-linux/chrom[e]' 2>/dev/null; sleep 1; (DISPLAY=:2 setsid chromium --no-sandbox --test-type http://look.test/look.html >/tmp/look-chrome.log 2>&1 </dev/null &); sleep 6"
+      ],
+      "steps": [
+        "click the small yellow icon"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "Clicked yellow icon"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "yellow icon"
+        }
+      ]
+    },
+    {
+      "id": "look-show-yellow-circle",
+      "title": "show me where you see the yellow circle: the described look is found and a highlight box marks it on the screen",
+      "setup": [
+        "cat > /tmp/look.html <<'HTMLEOF'\n<!doctype html>\n<html><head><title>Look test</title>\n<style>\n  body { background:#f4f4f4; font-family:sans-serif; margin:24px; color:#222; }\n  body.hit { background:#303030; color:#fff; }\n  h1 { font-size:22px; }\n  .bigblue { position:absolute; left:60px; top:120px; width:320px; height:140px; background:#2864dc; }\n  .smallblue { position:absolute; left:520px; top:150px; width:90px; height:40px; background:#2864dc; }\n  .orangebtn { position:absolute; left:60px; top:330px; width:220px; height:56px; background:#f0a000; border:none; border-radius:6px; font-size:20px; color:#222; }\n  .greenround { position:absolute; left:340px; top:320px; width:76px; height:76px; border-radius:50%; background:#32aa46; border:none; }\n  .yellowcircle { position:absolute; left:760px; top:140px; width:120px; height:120px; border-radius:50%; background:#f0d73c; }\n  .redx { position:absolute; left:520px; top:520px; width:64px; height:64px; }\n  .yellowicon { position:absolute; left:700px; top:500px; width:48px; height:48px; background:#f0d73c; border-radius:8px; }\n</style></head>\n<body>\n<h1 id=\"msg\">Nothing clicked yet</h1>\n<div class=\"bigblue\" onclick=\"hit('big blue rectangle')\"></div>\n<div class=\"smallblue\" onclick=\"hit('small blue rectangle')\"></div>\n<button class=\"orangebtn\" onclick=\"hit('orange button')\">Orange</button>\n<button class=\"greenround\" onclick=\"hit('green round button')\"></button>\n<div class=\"yellowcircle\"></div>\n<svg class=\"redx\" viewBox=\"0 0 64 64\" onclick=\"hit('red X')\"><line x1=\"6\" y1=\"6\" x2=\"58\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/><line x1=\"58\" y1=\"6\" x2=\"6\" y2=\"58\" stroke=\"#dc3232\" stroke-width=\"10\"/></svg>\n<div class=\"yellowicon\" onclick=\"hit('yellow icon')\"></div>\n<script>\nfunction hit(name){\n  document.body.classList.add('hit');\n  document.getElementById('msg').textContent = 'Clicked: ' + name;\n  document.title = 'Clicked ' + name;\n}\n</script>\n</body></html>\n\nHTMLEOF",
+        "IP=$(hostname -i | awk '{print $1}'); grep -v look.test /etc/hosts > /tmp/hosts.look; echo \"$IP look.test\" >> /tmp/hosts.look; cat /tmp/hosts.look > /etc/hosts",
+        "pgrep -f 'http.server 80' >/dev/null || (setsid python3 -m http.server 80 --directory /tmp >/tmp/look-http.log 2>&1 </dev/null &)",
+        "pkill -f 'chrome-linux/chrom[e]' 2>/dev/null; sleep 1; (DISPLAY=:2 setsid chromium --no-sandbox --test-type http://look.test/look.html >/tmp/look-chrome.log 2>&1 </dev/null &); sleep 6"
+      ],
+      "steps": [
+        "show me where you see the yellow circle"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "yellow circle"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "see it here"
+        }
+      ]
+    }
+  ]
+}
