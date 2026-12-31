@@ -1892,11 +1892,21 @@ func (p menuProber) byShape(ctx context.Context, obs *Observation, px *Pixels, s
 		if len(lines) < 3 {
 			continue
 		}
+		// A menu's rows are evenly spaced: the regularity is the spread of
+		// the pitches between the lines, so a small value is what a menu's
+		// rows look like (0 = perfectly even).
 		reg := LineRegularity(lines)
-		if reg < 0.3 {
+		if reg > 0.7 {
 			continue
 		}
-		conf := round(clamp(0.5+0.35*reg, 0, 0.9), 2)
+		conf := 0.5 + 0.3*math.Min(1, float64(len(lines))/5)
+		switch {
+		case reg <= 0.35:
+			conf += 0.2
+		case reg <= 0.7:
+			conf += 0.1
+		}
+		conf = round(clamp(conf, 0, 0.9), 2)
 		out = append(out, &Evidence{ConceptID: "desktop.menu", ProberID: p.ID(), Conf: conf, Rect: w.Rect, At: time.Now(),
 			Details: map[string]any{"byShape": true, "lines": len(lines), "regularity": round(reg, 2), "contentRect": rectDetails(w.Rect)}})
 		for i, l := range lines {

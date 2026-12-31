@@ -841,7 +841,11 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			if left == 0 {
 				if closed == 0 {
 					if programID != "" {
-						return r.fail(ctx, fmt.Sprintf("no window of the %s on screen", res.ConceptName))
+						// Nothing of the program is open: there is nothing to
+						// close, and the program is not opened just to be
+						// closed — say so plainly, not as a failure.
+						r.event("judge", res.ConceptID, "", fmt.Sprintf("nothing to %s — no %s is on screen", res.ActionName, res.ConceptName))
+						return r.finish("completed", fmt.Sprintf("%s: nothing to close — no %s is on screen", epRequest(r), res.ConceptName))
 					}
 					return r.finish("completed", fmt.Sprintf("%s: no windows were open", epRequest(r)))
 				}

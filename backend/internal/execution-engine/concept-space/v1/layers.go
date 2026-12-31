@@ -1201,7 +1201,14 @@ func matchX11Layer(m *LayerModel, pl *Layer) *Layer {
 			}
 		} else if pl.Kind == LayerWindow || pl.Kind == LayerDialog {
 			if xl.Kind != LayerWindow && xl.Kind != LayerDialog {
-				continue
+				// A pixel "window" that is the popup menu the window manager
+				// lists (the applications menu reads as a window by the
+				// pixels) is that menu, not a window behind it: kept apart it
+				// sat under the menu layer and every label inside the menu
+				// counted as covered by the menu itself (an unreadable menu).
+				if !menu(xl.Kind) || xl.Rect.IoU(pl.Rect) < 0.7 {
+					continue
+				}
 			}
 		} else if pl.Kind == LayerPanel {
 			if xl.Kind != LayerPanel {
