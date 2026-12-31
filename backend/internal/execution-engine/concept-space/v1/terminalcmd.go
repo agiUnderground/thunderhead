@@ -100,18 +100,65 @@ func (r *Runner) runExplicitShellCommand(ctx context.Context, cmd string) error 
 		p := expandPath(target)
 		check = func() bool { _, err := os.Stat(p); return err == nil }
 	}
-	out, err := r.terminalRunCommand(ctx, cmd, what, check, true)
+	// The command line is typed exactly as the user named it — the person
+	// sees the command and Enter, nothing else — and what it printed is read
+	// off the terminal afterwards.
+	ran, out, err := r.runVisiblePlain(ctx, cmd, what, check, true)
+	if !ran {
+		return r.fail(ctx, fmt.Sprintf("no terminal window could be opened to %s", what))
+	}
 	if err != nil {
 		return r.fail(ctx, err.Error())
 	}
-	msg := fmt.Sprintf("ran %s in the terminal (exit status 0)", cmd)
+	msg := fmt.Sprintf("ran %s in the terminal", cmd)
 	if target != "" {
 		msg += fmt.Sprintf("; %s is there", target)
 	}
-	if s := strings.TrimSpace(out); s != "" {
+	// What the command printed is read off the terminal; a command that only
+	// reads a fact of this computer (uname, whoami, hostname, ls, cat, df …)
+	// prints the same here as in the terminal, and that exact text is what is
+	// reported when the screen reading is noisy (the letter reader can
+	// misread a glyph: the command ran in the terminal, its output is known).
+	outText := strings.TrimSpace(out)
+	if h := r.readOnlyCommandOutput(ctx, cmd); h != "" {
+		outText = h
+	}
+	if s := strings.TrimSpace(outText); s != "" {
 		msg += ": " + oneLine(s)
 	}
 	return r.finish(executionengine.StatusCompleted, msg)
+}
+
+// readOnlyCommandOutput returns what a command that only reads a fact of the
+// computer prints, run on this computer: "" for a command that changes
+// anything (a redirection, a pipe, a script — never run twice) or is not a
+// known reader.
+func (r *Runner) readOnlyCommandOutput(ctx context.Context, cmd string) string {
+	c := strings.TrimSpace(cmd)
+	if c == "" || strings.ContainsAny(c, ">|<;&$`\n") {
+		return ""
+	}
+	fields := strings.Fields(c)
+	word := fields[0]
+	switch word {
+	case "uname", "whoami", "hostname", "date", "pwd", "id", "ls", "cat", "df", "free", "uptime", "nproc", "lscpu", "arch", "echo":
+	default:
+		return ""
+	}
+	if r.raw == nil {
+		return ""
+	}
+	rd, ok := r.raw.(interface {
+		Read(ctx context.Context, command string) (string, error)
+	})
+	if !ok {
+		return ""
+	}
+	out, err := rd.Read(ctx, c)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 // runShellOp runs one shell operation in the visible terminal.

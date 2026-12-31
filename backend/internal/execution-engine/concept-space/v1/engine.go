@@ -980,6 +980,11 @@ func NewRunner(deps RunnerDeps) *Runner {
 	if deps.MaxAttempts <= 0 {
 		deps.MaxAttempts = 6
 	}
+	if waitScale != 1 && deps.MaxTime > 0 {
+		// The task's time budget bounds the waits the engine makes (an
+		// expectation window, a pause): it scales with them in the tests.
+		deps.MaxTime = time.Duration(float64(deps.MaxTime) * waitScale)
+	}
 	// No artificial wall-clock deadline by default: tasks only stop when
 	// completed, canceled by ctx, or when the engine itself decides it cannot
 	// complete the goal (deps.MaxTime > 0 still honored when explicitly set).
@@ -4282,6 +4287,13 @@ func planExpectGroup(plan Plan) string {
 func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*ExpectationState, inst *Instance, actStart time.Time) bool {
 	poll := r.deps.PollBase
 	var prevFrame *Observation // the frame of the previous look (a page still loading changes)
+	// The last observation whose expectations were evaluated: while the
+	// screen does not change, evaluating it again would only repeat the
+	// same probers (they are the expensive part of a poll) for the same
+	// answer. A time gate (an expectation's MinMs) coming due still counts.
+	var lastEval *Observation
+	var lastEvalHint Rect
+	var lastEvalElapsed time.Duration
 	for {
 		meetAlternatives(exps)
 		pending := pendingExpectations(exps)
@@ -4303,13 +4315,13 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		elapsed := time.Since(actStart)
 		deadline := time.Duration(math.MaxInt64)
 		for _, e := range pending {
-			if d := time.Duration(e.MaxMs) * time.Millisecond; d < deadline {
+			if d := scaledWait(e.MaxMs); d < deadline {
 				deadline = d
 			}
 		}
 		if elapsed >= deadline {
 			for _, e := range pending {
-				if time.Duration(e.MaxMs)*time.Millisecond <= elapsed {
+				if scaledWait(e.MaxMs) <= elapsed {
 					e.Status = "missed"
 					r.event("missed", e.ConceptID, "", fmt.Sprintf("%s not seen within %.1fs", e.ConceptName, float64(e.MaxMs)/1000), e.MinMs, e.MaxMs, elapsed.Milliseconds())
 				}
@@ -4346,6 +4358,9 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		obs.Hint = hint
 		prevLook := prevFrame
 		prevFrame = obs
+		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) {
+			continue // the frame did not change: the answer cannot either
+		}
 		// Something the plan did not open may have appeared while waiting: an
 		// error dialog, a confirmation prompt, a notification. It is recognized
 		// as such, recorded, dismissed with Escape (never its own buttons), and
@@ -4996,7 +5011,7 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						still = true
 						stackedClosed = false
 					}
-					if (!still || stackedClosed) && elapsed >= time.Duration(e.MinMs)*time.Millisecond {
+					if (!still || stackedClosed) && elapsed >= scaledWait(e.MinMs) {
 						e.Status = "met"
 						e.ActualMs = elapsed.Milliseconds()
 						e.Rect = inst.Rect
@@ -5086,7 +5101,21 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 			r.ep.Frame = infoOf(obs)
 			r.emit(false)
 		}
+		lastEval, lastEvalHint, lastEvalElapsed = obs, hint, elapsed
 	}
+}
+
+// minMsCrossed reports whether any pending expectation's MinMs gate came due
+// between the last evaluation and now (the screen did not change, but an
+// expectation that waits for a minimum time may be met now).
+func minMsCrossed(pending []*ExpectationState, from, to time.Duration) bool {
+	for _, e := range pending {
+		gate := scaledWait(e.MinMs)
+		if gate > from && gate <= to {
+			return true
+		}
+	}
+	return false
 }
 
 // looksLikeMenu reports whether a window candidate is a menu (a submenu
@@ -5582,9 +5611,39 @@ func allMet(exps []*ExpectationState) bool {
 	return true
 }
 
+// waitScale scales every wait the engine makes while verifying an action
+// (an expectation's MinMs/MaxMs window, the pause between polls). It is 1 on
+// a real desktop; the test binary lowers it so a window that never confirms
+// does not hold the suite for seconds (the tests' fake catches change at
+// once, so a shorter window sees the same thing).
+var waitScale = 1.0
+
+// scaledDur scales a fixed pause of the engine ("the screen is still settling
+// after its action"): 1 on a real desktop, lower in the tests.
+func scaledDur(d time.Duration) time.Duration {
+	if waitScale == 1 {
+		return d
+	}
+	return time.Duration(float64(d) * waitScale)
+}
+
+// scaledWait returns an expectation window in real time.
+func scaledWait(ms int64) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(float64(ms) * waitScale * float64(time.Millisecond))
+}
+
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
+	}
+	if waitScale != 1 {
+		d = time.Duration(float64(d) * waitScale)
+		if d <= 0 {
+			d = time.Microsecond
+		}
 	}
 	select {
 	case <-ctx.Done():

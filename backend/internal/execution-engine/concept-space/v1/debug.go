@@ -1381,11 +1381,11 @@ func (s *Space) tuneFromX11(obs *Observation) {
 // stranger: it is dismissed with Escape — never with its own buttons — and if
 // it stays, the task stops with the reason instead of acting through it.
 func (r *Runner) guardDialog() error {
-	if r.deps.Capture == nil || r.raw == nil || r.ctx == nil || time.Since(r.lastDialogCheck) < 1500*time.Millisecond {
+	if r.deps.Capture == nil || r.raw == nil || r.ctx == nil || time.Since(r.lastDialogCheck) < scaledDur(1500*time.Millisecond) {
 		return nil
 	}
 	r.lastDialogCheck = time.Now()
-	if r.lastActionAt.IsZero() || time.Since(r.lastActionAt) < 2500*time.Millisecond {
+	if r.lastActionAt.IsZero() || time.Since(r.lastActionAt) < scaledDur(2500*time.Millisecond) {
 		return nil // nothing of the engine's yet, or the screen is still settling after its action
 	}
 	obs := r.observe(r.ctx, false)

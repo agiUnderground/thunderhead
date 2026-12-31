@@ -2327,6 +2327,18 @@ func resizeAdjective(g *Graph, res *Resolution, text string) *Resolution {
 	if res.ActionID == "act.resize" {
 		return nil
 	}
+	// "close the bigger terminal window", "minimize the larger one": the
+	// size word picks WHICH window is meant, it does not ask to resize one —
+	// the action is still closing (minimizing) the window of that size.
+	if res.ActionID == "act.close" || res.ActionID == "act.minimize" || res.ActionID == "act.close-all" {
+		if size := windowSizeWord(text); size != "" {
+			if res.Params == nil {
+				res.Params = map[string]any{}
+			}
+			res.Params["size"] = size
+			return res
+		}
+	}
 	sizing := false
 	for _, w := range []string{"wider", "broader", "narrower", "thinner", "taller", "shorter", "bigger", "larger", "smaller", "resize"} {
 		if strings.Contains(" "+text+" ", " "+w+" ") {
@@ -2366,6 +2378,21 @@ func resizeAdjective(g *Graph, res *Resolution, text string) *Resolution {
 		return res
 	}
 	return nil
+}
+
+// windowSizeWord reads the size word that picks which window is meant ("the
+// bigger one", "the smallest window", "the maximized one"): "bigger" by
+// area, "smaller" by area, "" when no size is named.
+func windowSizeWord(text string) string {
+	for _, w := range Tokenize(strings.ToLower(text)) {
+		switch w {
+		case "small", "smaller", "smallest", "narrow", "thinner", "shorter", "tiny", "minimized":
+			return "smaller"
+		case "big", "bigger", "biggest", "large", "larger", "largest", "maximized", "wide", "widest", "tall", "tallest":
+			return "bigger"
+		}
+	}
+	return ""
 }
 
 // contextTokens are the content words of the whole request that lie outside

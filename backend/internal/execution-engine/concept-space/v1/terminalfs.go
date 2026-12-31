@@ -3,6 +3,7 @@ package conceptspace
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -567,6 +568,63 @@ func terminalTextLines(px *Pixels, r Rect, bg rgb) []Rect {
 	}
 	if run >= 0 && nrows-run >= 5 {
 		out = append(out, trimLineRows(r, rowInk, run, nrows))
+	}
+	// Terminal lines sit close together: a descender of one line touches an
+	// ascender of the next and the two rows merge into one band (a band read
+	// as one line is a jumble). A band much taller than a line is cut at the
+	// rows between the lines that carry the least ink.
+	return splitMergedBands(out, rowInk, r)
+}
+
+// splitMergedBands cuts bands that hold more than one terminal line into
+// their lines: the line height is taken from the single-line bands, and each
+// cut goes to the row with the least ink near where the next line starts.
+func splitMergedBands(bands []Rect, rowInk []int, r Rect) []Rect {
+	if len(bands) == 0 {
+		return bands
+	}
+	// The height of one line: the shortest band that carries text (a cursor
+	// cross or a scroll edge can make a band taller than a line).
+	lineH := 0
+	for _, b := range bands {
+		if h := b.H(); h >= 8 && h <= 20 && (lineH == 0 || h < lineH) {
+			lineH = h
+		}
+	}
+	if lineH == 0 {
+		lineH = 14
+	}
+	pitch := lineH + 5
+	var out []Rect
+	for _, b := range bands {
+		h := b.H()
+		if float64(h) < 1.7*float64(pitch) {
+			out = append(out, b)
+			continue
+		}
+		n := int(math.Round(float64(h) / float64(pitch)))
+		if n <= 1 {
+			out = append(out, b)
+			continue
+		}
+		cut := []int{b.Y0}
+		for k := 1; k < n; k++ {
+			target := b.Y0 + k*h/n
+			best, bestInk := target, 1<<30
+			for y := max(b.Y0+4, target-3); y <= min(b.Y1-4, target+3); y++ {
+				if off := y - r.Y0; off >= 0 && off < len(rowInk) && rowInk[off] < bestInk {
+					bestInk, best = rowInk[off], y
+				}
+			}
+			cut = append(cut, best)
+		}
+		cut = append(cut, b.Y1)
+		for i := 0; i+1 < len(cut); i++ {
+			if cut[i+1]-cut[i] < 5 {
+				continue
+			}
+			out = append(out, trimLineRows(r, rowInk, cut[i]-r.Y0, cut[i+1]-r.Y0))
+		}
 	}
 	return out
 }
@@ -1137,17 +1195,29 @@ func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) e
 		}
 	}
 	r.ensureTerminalFront(ctx)
-	listCmd := "ls"
+	// A plain listing is what a person runs at a terminal prompt: `ls -lah`
+	// (long format, sizes a person can read), unless the request names an
+	// option of its own ("ls -a", "list with -R"); a request to arrange the
+	// listing in a table aligns its columns (column(1) when the computer has
+	// it, awk otherwise — the table a person would print).
+	listCmd := "ls -lah"
 	if dirsOnly {
 		listCmd = "ls -d */ 2>/dev/null || echo '(no directories)'"
+	} else if opt := requestLsOption(r.deps.Request); opt != "" {
+		listCmd = "ls " + opt
+	} else if requestWantsTable(r.deps.Request) {
+		if commandWorksCached("column") {
+			listCmd = "ls -lah | column -t"
+		} else {
+			listCmd = `ls -lah | awk 'NR==1 {next} {n=$9; for(i=10;i<=NF;i++) n=n" "$i; printf "%-11s %-3s %-8s %-8s %-6s %-4s %-3s %-6s %s\n", $1,$2,$3,$4,$5,$6,$7,$8,n}'`
+		}
 	}
+	shownCmd := listCmd
 	outFile := tempPath(".tl-") // short: the whole line is typed into the terminal
 	defer os.Remove(outFile)
 	cmd := listCmd
 	if dir != "" {
-		cmd = fmt.Sprintf("cd %s && { %s; }", shellQuote(dir), listCmd)
-	} else {
-		cmd = fmt.Sprintf("{ %s; }", listCmd)
+		cmd = fmt.Sprintf("cd %s && %s", shellQuote(dir), listCmd)
 	}
 	// tee shows the listing in the terminal and keeps a copy to read it.
 	cmd = fmt.Sprintf("%s 2>&1 | tee %s", cmd, shellQuote(outFile))
@@ -1157,9 +1227,11 @@ func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) e
 	}
 	if dirsOnly {
 		what += " (the folders in it)"
+	} else if requestWantsTable(r.deps.Request) {
+		what += " (arranged in a table)"
 	}
 	r.event("act", "desktop.terminal", "desktop.terminal", fmt.Sprintf("%s in the terminal: %s", what, cmd))
-	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
+	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, shownCmd), true, nil)
 	count := func() int { return len(readListFile(outFile)) }
 	before := count()
 	done := func() bool { return count() > 0 || dir != "" && len(expectedNames(dir, dirsOnly)) == 0 }
@@ -1176,7 +1248,10 @@ func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) e
 		r.s.Memory().SetFact("terminal.cwd", "folder", dir, 0.95, "action", 30*time.Minute)
 	}
 	// The listing is what the terminal printed (tee kept a copy of it).
-	msg := fmt.Sprintf("%s listed in the terminal", dirLabel(dir))
+	msg := fmt.Sprintf("%s listed in the terminal (%s)", dirLabel(dir), shownCmd)
+	if !dirsOnly && requestWantsTable(r.deps.Request) {
+		msg = fmt.Sprintf("%s listed in the terminal arranged in a table (%s)", dirLabel(dir), shownCmd)
+	}
 	if len(names) > 0 {
 		msg += ": " + strings.Join(names, ", ")
 	} else if dirsOnly {
@@ -1187,6 +1262,32 @@ func (r *Runner) terminalList(ctx context.Context, path string, dirsOnly bool) e
 	return r.finish(executionengine.StatusCompleted, msg)
 }
 
+// requestWantsTable reports whether the listing is asked to be arranged in
+// columns ("list files but arrange them in table", "in columns", "tabular").
+func requestWantsTable(req string) bool {
+	low := strings.ToLower(req)
+	for _, w := range []string{"table", "tabular", "column", "columns", "aligned", "align "} {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// requestLsOption reads an ls option the request names itself ("list files
+// with ls -la", "ls -R", "list -a"): "" when it names none.
+func requestLsOption(req string) string {
+	if m := regexp.MustCompile(`(?i)\bls\s+(-[a-z]+(?:\s+-[a-z]+)*)`).FindStringSubmatch(req); m != nil {
+		return strings.Join(strings.Fields(m[1]), " ")
+	}
+	for _, f := range strings.Fields(req) {
+		if len(f) >= 2 && f[0] == '-' && len(f) <= 6 && strings.Trim(f[1:], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
+			return f
+		}
+	}
+	return ""
+}
+
 func dirLabel(dir string) string {
 	if dir == "" {
 		return "the folder the terminal is in"
@@ -1194,7 +1295,9 @@ func dirLabel(dir string) string {
 	return dir
 }
 
-// readListFile reads the listing the shell wrote (one name per field).
+// readListFile reads the listing the shell wrote: the long format of `ls
+// -lah` (columns of size, owner, date and the name last, aligned by column or
+// awk), or a bare list of names (the directory listing of `ls -d */`).
 func readListFile(path string) []string {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -1206,7 +1309,20 @@ func readListFile(path string) []string {
 		if line == "" || strings.HasPrefix(line, "total ") {
 			continue
 		}
-		for _, f := range strings.Fields(line) {
+		fs := strings.Fields(line)
+		// The long format: "-rw-r--r-- 1 root root 2.3K Dec 31 10:00 name".
+		if len(fs) >= 9 && reLsLongFirst.MatchString(fs[0]) {
+			name := strings.Join(fs[8:], " ")
+			if i := strings.Index(name, " -> "); i > 0 {
+				name = name[:i]
+			}
+			name = strings.TrimSuffix(strings.TrimSpace(name), "/")
+			if name != "" {
+				out = append(out, name)
+			}
+			continue
+		}
+		for _, f := range fs {
 			f = strings.TrimSuffix(strings.TrimSpace(f), "/")
 			if f != "" && f != "(no" && f != "directories)" {
 				out = append(out, f)
@@ -1215,6 +1331,8 @@ func readListFile(path string) []string {
 	}
 	return uniqStrings(out)
 }
+
+var reLsLongFirst = regexp.MustCompile(`^[-dlcbps][rwxsStT-]{9}[.+@]?$`)
 
 // expectedNames are the names a listing of dir should show (its
 // subdirectories when dirsOnly, else its entries).

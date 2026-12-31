@@ -216,7 +216,7 @@ func (r *Runner) closeBrowserTab(ctx context.Context, res *Resolution) error {
 	r.setPhase(PhaseVerify)
 	r.subtask(4, "Verify the browser tab closed (tab strip re-measured)", true, nil)
 
-	deadline := time.Now().Add(time.Duration(exp.MaxMs) * time.Millisecond)
+	deadline := time.Now().Add(scaledWait(exp.MaxMs))
 	lastCount, lastTitle := len(tabsBefore), titleBefore
 	sleepCtx(ctx, 250*time.Millisecond)
 	for ctx.Err() == nil {

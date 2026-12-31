@@ -20,6 +20,11 @@ package conceptspace
 //	TH_LIVE_TIMEOUT    seconds per step (default 150)
 //	TH_LIVE_OUT        results directory (default testdata/results/live/scenarios-<time>)
 //	TH_LIVE_FAIL       "1": fail the test on a failed scenario (default 0: report only)
+//	TH_LIVE_SEQ        "1": non-isolated sequential mode — the desktop is never
+//	                   cleaned between scenarios and one session runs them back
+//	                   to back, so windows and remembered facts accumulate the
+//	                   way they do for a real user (the scenarios-sequence.json
+//	                   group is run then)
 
 import (
 	"bytes"
@@ -33,18 +38,19 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
 type scenarioCheck struct {
-	After   int    `json:"after"`
-	Kind    string `json:"kind"` // dir|file|absent|file_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop
-	Path    string `json:"path,omitempty"`
-	Text    string `json:"text,omitempty"`
-	Pattern string `json:"pattern,omitempty"`
-	Class   string `json:"class,omitempty"`
+	After    int    `json:"after"`
+	Kind     string `json:"kind"` // dir|file|absent|file_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|desktop
+	Path     string `json:"path,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Pattern  string `json:"pattern,omitempty"`
+	Class    string `json:"class,omitempty"`
 	Contains string `json:"contains,omitempty"`
 	Side    string `json:"side,omitempty"` // window_side / window_side_by_side: left|right
 	Count   int    `json:"count"`
@@ -54,11 +60,14 @@ type scenarioCheck struct {
 }
 
 type scenario struct {
-	ID    string          `json:"id"`
-	Title string          `json:"title"`
-	Setup []string        `json:"setup,omitempty"`
-	Steps []string        `json:"steps"`
+	ID     string          `json:"id"`
+	Title  string          `json:"title"`
+	Setup  []string        `json:"setup,omitempty"`
+	Steps  []string        `json:"steps"`
 	Checks []scenarioCheck `json:"checks,omitempty"`
+	// fromSeq marks a scenario read from scenarios-sequence.json: the group
+	// meant to run back to back without cleaning the desktop.
+	fromSeq bool
 }
 
 type scenarioStepResult struct {
@@ -76,25 +85,26 @@ type scenarioCheckResult struct {
 }
 
 type scenarioResult struct {
-	ID      string                `json:"id"`
-	Title   string                `json:"title"`
-	Steps   []scenarioStepResult  `json:"steps"`
-	Checks  []scenarioCheckResult `json:"checks,omitempty"`
-	Passed  bool                  `json:"passed"`
+	ID     string                `json:"id"`
+	Title  string                `json:"title"`
+	Steps  []scenarioStepResult  `json:"steps"`
+	Checks []scenarioCheckResult `json:"checks,omitempty"`
+	Passed bool                  `json:"passed"`
 }
 
 type x11WindowInfo struct {
-	Title    string   `json:"title"`
-	Type     string   `json:"type"`
-	Class    string   `json:"class"`
-	Instance string   `json:"instance"`
-	X        int      `json:"x"`
-	Y        int      `json:"y"`
-	Width    int      `json:"width"`
-	Height   int      `json:"height"`
-	Active   bool     `json:"active"`
-	Minimized bool    `json:"minimized"`
-	State    []string `json:"state"`
+	Title     string   `json:"title"`
+	Type      string   `json:"type"`
+	Class     string   `json:"class"`
+	Instance  string   `json:"instance"`
+	X         int      `json:"x"`
+	Y         int      `json:"y"`
+	Width     int      `json:"width"`
+	Height    int      `json:"height"`
+	Active    bool     `json:"active"`
+	Minimized bool     `json:"minimized"`
+	State     []string `json:"state"`
+	Desktop   int      `json:"desktop"`
 }
 
 type x11List struct {
@@ -112,7 +122,12 @@ func TestLiveScenarios(t *testing.T) {
 	var corpus struct {
 		Scenarios []scenario `json:"scenarios"`
 	}
+	seqMode := os.Getenv("TH_LIVE_SEQ") == "1"
 	for _, f := range files {
+		isSeq := strings.Contains(filepath.Base(f), "sequence")
+		if isSeq && !seqMode {
+			continue // the back-to-back group runs only in sequential mode
+		}
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatalf("scenario corpus %s: %v", f, err)
@@ -122,6 +137,9 @@ func TestLiveScenarios(t *testing.T) {
 		}
 		if err := json.Unmarshal(raw, &c); err != nil {
 			t.Fatalf("scenario corpus %s: %v", f, err)
+		}
+		for i := range c.Scenarios {
+			c.Scenarios[i].fromSeq = isSeq
 		}
 		corpus.Scenarios = append(corpus.Scenarios, c.Scenarios...)
 	}
@@ -242,14 +260,21 @@ func TestLiveScenarios(t *testing.T) {
 			continue
 		}
 		// A fresh desktop per scenario: windows left by the previous scenario
-		// would change what "the window" or "how many windows" means.
-		if container != "" && os.Getenv("TH_LIVE_RESET") != "0" {
+		// would change what "the window" or "how many windows" means. In the
+		// sequential mode (TH_LIVE_SEQ=1) nothing is cleaned and one session
+		// runs everything, the way a real user's desktop accumulates state.
+		if !seqMode && container != "" && os.Getenv("TH_LIVE_RESET") != "0" {
 			_, _ = dexec("pkill -x mousepad; pkill -x thunar; pkill -x xfce4-terminal; pkill -x galculator; pkill -x xfce4-settings-manager; sleep 1")
 		}
-		for _, cmd := range sc.Setup {
-			_, _ = dexec(cmd)
+		if !seqMode {
+			for _, cmd := range sc.Setup {
+				_, _ = dexec(cmd)
+			}
 		}
 		session := "scen-" + sc.ID
+		if seqMode {
+			session = "live-seq"
+		}
 		sr := scenarioResult{ID: sc.ID, Title: sc.Title}
 		okSteps := true
 		for i, step := range sc.Steps {
@@ -412,6 +437,32 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 		return windows().Desktop == chk.Desktop, fmt.Sprintf("desktop == %d (got %d)", chk.Desktop, windows().Desktop)
 	case "window_side", "window_side_by_side":
 		return evalWindowSideCheck(chk, windows().Windows)
+	case "window_desktop":
+		// A window moved to another workspace is unmapped and drops out of
+		// the window list: wmctrl -lx lists every window with its desktop.
+		out, err := dexec("DISPLAY=${DISPLAY:-:2} wmctrl -lx 2>/dev/null")
+		var hit []string
+		for _, line := range strings.Split(out, "\n") {
+			fs := strings.Fields(line)
+			if len(fs) < 5 {
+				continue
+			}
+			d, perr := strconv.Atoi(fs[1])
+			if perr != nil {
+				continue
+			}
+			all := strings.ToLower(fs[3] + " " + strings.Join(fs[4:], " "))
+			if strings.Contains(all, strings.ToLower(chk.Contains)) {
+				hit = append(hit, fmt.Sprintf("%s@%d", strings.Join(fs[4:], " "), d))
+				if d == chk.Desktop {
+					return true, fmt.Sprintf("window %q on desktop %d (wmctrl: %v)", chk.Contains, chk.Desktop, hit)
+				}
+			}
+		}
+		if err != nil && strings.Contains(out+err.Error(), "no TH_LIVE_CONTAINER") {
+			return true, "skipped: no container"
+		}
+		return false, fmt.Sprintf("window %q on desktop %d not found (wmctrl: %v)", chk.Contains, chk.Desktop, hit)
 	}
 	return false, "unknown check kind " + chk.Kind
 }
@@ -451,7 +502,7 @@ func evalWindowSideCheck(chk scenarioCheck, ws []x11WindowInfo) (bool, string) {
 			hit = append(hit, w)
 		}
 	}
-	maximized := func(w x11WindowInfo) bool {
+	maximized := func(w *x11WindowInfo) bool {
 		for _, s := range w.State {
 			if strings.Contains(strings.ToUpper(s), "MAXIMIZED") {
 				return true
@@ -462,7 +513,7 @@ func evalWindowSideCheck(chk scenarioCheck, ws []x11WindowInfo) (bool, string) {
 	side := strings.ToLower(chk.Side)
 	if chk.Kind == "window_side" {
 		for _, w := range hit {
-			if maximized(w) {
+			if maximized(&w) {
 				continue
 			}
 			cx := w.X + w.Width/2

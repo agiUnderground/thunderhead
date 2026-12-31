@@ -290,6 +290,34 @@ func x11StateHas(states []string, suffix string) bool {
 	return false
 }
 
+// x11DesktopOfWindow reads one window's _NET_WM_DESKTOP straight from the X
+// server: a window moved to another workspace is unmapped and leaves the
+// window list (it is not on screen), so the list cannot tell where it went —
+// its desktop property can.
+func x11DesktopOfWindow(display string, id uint32) (int, bool) {
+	if id == 0 {
+		return 0, false
+	}
+	if display != "" {
+		_ = os.Setenv("DISPLAY", display)
+	}
+	conn, err := xconn.Shared(display)
+	if err != nil {
+		return 0, false
+	}
+	d, ok := x11Uint32Property(conn, xproto.Window(id), "_NET_WM_DESKTOP")
+	if !ok {
+		return 0, false
+	}
+	if d == 0xffffffff {
+		return -1, true
+	}
+	if d >= 1<<20 {
+		return 0, false
+	}
+	return int(d), true
+}
+
 // x11Desktops tells which virtual desktop is current (0-based) and how many
 // there are, as the window manager reports them on a frame.
 func x11Desktops(obs *Observation) (int, int) {

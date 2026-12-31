@@ -341,7 +341,7 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 	r.subtask(4, fmt.Sprintf("Verify the %s entry opened (window or submenu; the menu is not merely closed)", res.ConceptName), true, nil)
 
 	actStart := time.Now()
-	deadline := actStart.Add(time.Duration(exp.MaxMs) * time.Millisecond)
+	deadline := actStart.Add(scaledWait(exp.MaxMs))
 	menusAfter := 0
 	var newWin *x11Window
 	sleepCtx(ctx, 250*time.Millisecond)
@@ -483,7 +483,7 @@ func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Inst
 	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("the pointer rests on the %s entry with the menu still open in 0.1–2.0s", res.ConceptName), exp.MinMs, exp.MaxMs, 0)
 	r.setPhase(PhaseVerify)
 	actStart := time.Now()
-	deadline := actStart.Add(time.Duration(exp.MaxMs) * time.Millisecond)
+	deadline := actStart.Add(scaledWait(exp.MaxMs))
 	for ctx.Err() == nil {
 		sleepCtx(ctx, 200*time.Millisecond)
 		obs := r.observe(ctx, true)

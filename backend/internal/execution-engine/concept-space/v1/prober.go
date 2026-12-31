@@ -182,6 +182,7 @@ type Observation struct {
 	Hint           Rect         // area an expectation is looked for in (zero = whole screen)
 	StaticOnly     bool         // run only static probers (diff probers would mistake a change for the concept)
 	DiffRef        *Observation // frame that diff probers compare against (defaults to prev)
+	SamePixels     bool         // identical pixels to the previous frame (nothing changed on screen)
 
 	prev          *Observation
 	space         *Space // the space this frame belongs to (its desktop image gates evidence)
@@ -213,6 +214,12 @@ type Observation struct {
 // NewObservation wraps a captured frame.
 func NewObservation(id int64, img image.Image, prev *Observation) *Observation {
 	pix, w, h := toRGB(img)
+	return newObservation(id, img, prev, pix, w, h, false)
+}
+
+// newObservation wraps an already converted frame: pix may be a buffer shared
+// with the previous observation when the frame did not change (same == true).
+func newObservation(id int64, img image.Image, prev *Observation, pix []rgb, w, h int, same bool) *Observation {
 	seed := id*7919 + int64(time.Now().UnixNano()%1_000_003)
 	// Only the previous frame is ever compared against: the chain of frames
 	// is cut here so that history is not kept alive by the newest frame
@@ -224,10 +231,22 @@ func NewObservation(id int64, img image.Image, prev *Observation) *Observation {
 		}
 	}
 	return &Observation{
-		ID: id, At: time.Now(), Img: img, W: w, H: h, Pix: pix, prev: prev, ReadText: true,
+		ID: id, At: time.Now(), Img: img, W: w, H: h, Pix: pix, prev: prev, ReadText: true, SamePixels: same,
 		evidence: map[string][]*Evidence{}, ran: map[string]bool{}, rng: rand.New(rand.NewSource(seed)),
 		profiles: map[string]*stripProfile{}, reads: map[string]int{},
 	}
+}
+
+// HasSamePixels reports whether two observations show exactly the same
+// pixels: a shared buffer (the same frame) or equal bytes.
+func (o *Observation) HasSamePixels(p *Observation) bool {
+	if o == nil || p == nil || o.W != p.W || o.H != p.H || len(o.Pix) != len(p.Pix) || len(o.Pix) == 0 {
+		return false
+	}
+	if &o.Pix[0] == &p.Pix[0] {
+		return true
+	}
+	return pixEqual(o.Pix, p.Pix)
 }
 
 // Rerun lets the probers whose id has the prefix run again on this

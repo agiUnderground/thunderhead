@@ -19,6 +19,8 @@ import (
 	executionengine "thunderhead/internal/execution-engine"
 	"time"
 
+	"thunderhead/internal/config"
+
 	"thunderhead/internal/llm"
 )
 
@@ -279,6 +281,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 	timedOut := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
 	screen := obsRectSize(r)
 	where, _ := res.Params["where"].(string)
+	// "the bigger terminal window", "the smallest one": the size picks which
+	// window is meant (its area on screen — a maximized window is the
+	// biggest there is), like a side or a corner does.
+	size, _ := res.Params["size"].(string)
 	programID := r.closeProgramScope(res)
 	// "close all windows except the terminal": the named program's windows are
 	// kept and everything else is closed — the scope is every window, and the
@@ -350,6 +356,14 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 		sortTargets := func() {
 			sort.SliceStable(targets, func(i, j int) bool {
 				a, b := targets[i].Rect, targets[j].Rect
+				if size == "bigger" || size == "smaller" {
+					if a.Area() != b.Area() {
+						if size == "bigger" {
+							return a.Area() > b.Area()
+						}
+						return a.Area() < b.Area()
+					}
+				}
 				if inScreenRegion(a, where, screen) != inScreenRegion(b, where, screen) {
 					return inScreenRegion(a, where, screen)
 				}
@@ -479,9 +493,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			}
 			targets = kept
 		}
-		if count == 1 && where != "" && len(targets) > 1 {
-			// "the right one" names one window: if that one cannot be closed
-			// the task fails — another window is never closed in its place.
+		if count == 1 && (where != "" || size != "") && len(targets) > 1 {
+			// "the right one", "the bigger one" names one window: if that one
+			// cannot be closed the task fails — another window is never closed
+			// in its place.
 			targets = targets[:1]
 		}
 		if len(targets) == 0 {
@@ -2132,7 +2147,22 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 	}
 	if cur >= 0 && n > 0 {
 		target = ((target % n) + n) % n
+		// "move the calculator to workspace 2", "open calc and move it to
+		// another workspace": the window is moved to that workspace (through
+		// the window manager, verified by the workspace the window manager
+		// reports the window on) and that workspace is shown.
+		movedNote := ""
+		if moveProg := r.workspaceMoveProgram(res, text); moveProg != "" {
+			note, ok := r.moveWindowToWorkspace(ctx, moveProg, target, n)
+			if !ok {
+				return r.fail(ctx, fmt.Sprintf("did not succeed: no window of the %s could be moved to workspace %d of %d", res.ConceptName, target+1, n))
+			}
+			movedNote = note
+		}
 		if target == cur {
+			if movedNote != "" {
+				return r.finish(executionengine.StatusCompleted, movedNote+" (already on workspace "+strconv.Itoa(target+1)+")")
+			}
 			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("workspace %d of %d is already the current one", cur+1, n))
 		}
 		// The switcher on the panel is the way a person goes about it: the
@@ -2144,7 +2174,11 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 			r.event("act", "workspace", "pixel.pager", fmt.Sprintf("go from workspace %d to workspace %d of %d: click cell %d of the workspace switcher at (%d,%d)", cur+1, target+1, n, target+1, cx, cy))
 			_ = r.deps.Actuator.Click(ctx, cx, cy)
 			if r.workspaceNow(ctx, target, len(cells)) {
-				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to workspace %d of %d (clicked it in the workspace switcher)", target+1, n))
+				msg := fmt.Sprintf("switched to workspace %d of %d (clicked it in the workspace switcher)", target+1, n)
+				if movedNote != "" {
+					msg = movedNote + "; " + msg
+				}
+				return r.finish(executionengine.StatusCompleted, msg)
 			}
 			r.event("judge", "workspace", "pixel.pager", "the click on the switcher did not change the workspace: telling the window manager instead")
 		}
@@ -2157,7 +2191,11 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 			}
 		}
 		if r.workspaceNow(ctx, target, n) {
-			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("switched to workspace %d of %d", target+1, n))
+			msg := fmt.Sprintf("switched to workspace %d of %d", target+1, n)
+			if movedNote != "" {
+				msg = movedNote + "; " + msg
+			}
+			return r.finish(executionengine.StatusCompleted, msg)
 		}
 		return r.fail(ctx, fmt.Sprintf("did not succeed: the current workspace is still %d of %d", cur+1, n))
 	}
@@ -2186,6 +2224,126 @@ func (r *Runner) switchWorkspace(ctx context.Context, res *Resolution) error {
 		sleepCtx(ctx, 150*time.Millisecond)
 	}
 	return r.fail(ctx, "did not succeed: the screen did not change to another workspace")
+}
+
+// workspaceMoveProgram returns the program whose window the request moves to
+// another workspace ("move the calculator to workspace 2", "open calc and
+// move it to another workspace", "move the terminal window to the next
+// workspace" → its program id, "active" for "move the window" with no
+// program named, "" when the request only switches workspaces.
+func (r *Runner) workspaceMoveProgram(res *Resolution, text string) string {
+	moving := false
+	for _, w := range []string{"move", "send", "put", "take", "bring", "shift"} {
+		if strings.Contains(" "+text+" ", " "+w+" ") {
+			moving = true
+			break
+		}
+	}
+	if !moving {
+		return ""
+	}
+	same := func(id string) bool {
+		switch id {
+		case "", "workspace", "desktop", "display", CWindow, "window", "background":
+			return true
+		}
+		return false
+	}
+	if res != nil && !same(res.ActOn) {
+		return res.ActOn
+	}
+	if res != nil && !same(res.ConceptID) {
+		return res.ConceptID
+	}
+	if id, _ := windowConceptInText(r.s.graph, text); id != "" {
+		return id
+	}
+	if strings.Contains(text, "window") || strings.Contains(text, " it ") {
+		return "active"
+	}
+	return ""
+}
+
+// moveWindowToWorkspace moves a window of the program (or the active window)
+// to the given virtual desktop (0-based) through the window manager
+// (_NET_WM_DESKTOP: wmctrl -r -t / xdotool set_desktop_for_window) and
+// verifies the window manager now lists it on that desktop.
+func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target, n int) (string, bool) {
+	obs := r.observe(ctx, false)
+	if obs == nil || r.deps.Actuator == nil {
+		return "", false
+	}
+	var win *x11Window
+	all := x11WindowsOf(obs)
+	if prog == "active" || prog == "" {
+		for _, w := range all {
+			if w.Active && w.app() && !w.Minimized {
+				ww := w
+				win = &ww
+				break
+			}
+		}
+		if win == nil {
+			for _, w := range all {
+				if w.app() && !w.Minimized && w.Width > 80 && w.Height > 60 {
+					ww := w
+					win = &ww
+					break
+				}
+			}
+		}
+	} else {
+		for _, w := range r.x11ProgramWindows(obs, prog) {
+			if w.Width <= 0 || w.Height <= 0 {
+				continue
+			}
+			ww := w
+			win = &ww
+			break
+		}
+	}
+	if win == nil {
+		r.event("judge", "workspace", "x11.windows", fmt.Sprintf("no window of %s on the desktop to move to workspace %d", prog, target+1))
+		return "", false
+	}
+	id := win.ID
+	title := win.Title
+	r.event("act", "workspace", "x11.windows", fmt.Sprintf("move the window %q (id %d) to workspace %d of %d through the window manager", title, id, target+1, n))
+	cmd := fmt.Sprintf("wmctrl -i -r 0x%x -t %d 2>/dev/null || xdotool set_desktop_for_window %d %d", id, target, id, target)
+	run := r.deps.Actuator.RunSync
+	if r.raw != nil {
+		run = r.raw.RunSync
+	}
+	if err := run(ctx, cmd); err != nil {
+		r.event("judge", "workspace", "", "the window manager could not move the window: "+err.Error())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return "", false
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+		o := r.observe(ctx, false)
+		onTarget := false
+		if o != nil {
+			if cur := x11WindowInObs(o, id); cur != nil && cur.Desktop == target {
+				onTarget = true
+			}
+		}
+		if !onTarget {
+			// A window moved to another workspace is unmapped, so it is no
+			// longer in the window list (it is not on screen): its
+			// _NET_WM_DESKTOP property is read from the X server instead.
+			if d, ok := x11DesktopOfWindow(*config.Display, id); ok && d == target {
+				onTarget = true
+			}
+		}
+		if onTarget {
+			r.event("met", "workspace", "x11.windows", fmt.Sprintf("the window manager put the window %q on workspace %d of %d (its _NET_WM_DESKTOP changed)", title, target+1, n), 100, 2500, 0)
+			return fmt.Sprintf("moved the window %q to workspace %d of %d", title, target+1, n), true
+		}
+	}
+	return "", false
 }
 
 // workspaceNow waits for the workspace to be the given one: the window
@@ -3372,6 +3530,242 @@ func (r *Runner) runVisible(ctx context.Context, cmd, what string, done func() b
 		}
 		sleepCtx(ctx, 300*time.Millisecond)
 	}
+}
+
+// plainCommandTimeout bounds a command typed plainly at a terminal prompt
+// (no exit marker): a command that does not bring its prompt back within it
+// is interrupted and reported as not finished.
+const plainCommandTimeout = 90 * time.Second
+
+// runVisiblePlain types a command line at the visible terminal's prompt
+// EXACTLY as given — the person sees the command and Enter, nothing else —
+// and reads what the terminal shows afterwards. The shell's prompt coming
+// back is how the engine knows the command ended; the lines between the
+// echoed command and the prompt are its output. check (when given) is the
+// effect on disk. Nothing is appended to the line: no cat, no echo $? — the
+// verification is invisible.
+func (r *Runner) runVisiblePlain(ctx context.Context, cmd, what string, check func() bool, readOut bool) (ran bool, out string, err error) {
+	if r.deps.Windows == nil || r.deps.Actuator == nil {
+		return false, "", nil
+	}
+	term := r.shellTerminal(ctx)
+	if term == nil {
+		for _, w := range r.terminalWindows(ctx) {
+			ww := w
+			r.raiseTerminal(ctx, &ww)
+			if t := r.shellTerminal(ctx); t != nil {
+				term = t
+				break
+			}
+		}
+	}
+	if term == nil {
+		if !r.openTerminal(ctx) {
+			return false, "", nil
+		}
+		term = r.shellTerminal(ctx)
+		if term == nil {
+			return false, "", nil
+		}
+		r.termOwned = true
+	}
+	if cur := r.raiseTerminal(ctx, term); cur != nil {
+		term = cur
+	}
+	if wide := r.widenTerminal(ctx); wide != nil && wide.ID == term.ID {
+		term = wide
+	}
+	r.event("act", "desktop.terminal", "x11.windows", fmt.Sprintf("%s in the terminal: %s", what, cmd))
+	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
+	r.lastActionAt = time.Now()
+	defer func() { r.lastActionAt = time.Now() }()
+	tr := term.rect()
+	tx, ty := tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10)
+	_ = r.deps.Actuator.Click(ctx, tx, ty)
+	sleepCtx(ctx, 200*time.Millisecond)
+	if !r.terminalFocused(ctx, tr) {
+		if pt, ok := r.safeFocusPoint(tr); ok {
+			_ = r.deps.Actuator.Click(ctx, pt.X, pt.Y)
+			sleepCtx(ctx, 200*time.Millisecond)
+		}
+	}
+	if !r.terminalFocused(ctx, tr) {
+		r.event("explore", "desktop.terminal", "x11.windows", "the terminal did not take the keyboard focus: the command is not typed (the host runs it instead)")
+		return false, "", nil
+	}
+	before := r.observe(ctx, false)
+	sleepCtx(ctx, 150*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, " "+cmd); err != nil {
+		return true, "", err
+	}
+	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+		return true, "", err
+	}
+	start := time.Now()
+	for {
+		if ctx.Err() != nil {
+			r.abortTerminalCommand(ctx)
+			return true, "", ctx.Err()
+		}
+		now := time.Now()
+		r.lastActionAt = now
+		if now.Sub(start) > plainCommandTimeout {
+			r.abortTerminalCommand(ctx)
+			return true, "", fmt.Errorf("%s did not finish within %d seconds", what, int(plainCommandTimeout/time.Second))
+		}
+		sleepCtx(ctx, 250*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			return true, "", nil
+		}
+		if cur := r.terminalByID(ctx, term.ID); cur != nil {
+			term = cur
+		}
+		changed := before != nil && regionDiffRatio(obs, before, term.rect()) > 0.0005
+		if !changed {
+			if now.Sub(start) > 15*time.Second {
+				return true, "", fmt.Errorf("%s: the command did not appear in the terminal (the typing went elsewhere)", what)
+			}
+			continue
+		}
+		lines, promptBack, echoed := terminalCommandResult(obs, term, cmd)
+		if !promptBack {
+			continue
+		}
+		if !echoed && now.Sub(start) < 1500*time.Millisecond {
+			continue // the command line may still be drawing/being read
+		}
+		out = strings.Join(lines, " ")
+		// The shell is back at its prompt: the command ended. A command whose
+		// effect is on disk is checked there; one that prints is read from
+		// the screen; an error the shell printed is a failure.
+		if check != nil && !check() {
+			sleepCtx(ctx, 400*time.Millisecond)
+			if !check() {
+				if msg := shellErrorIn(out); msg != "" {
+					return true, out, fmt.Errorf("%s failed: %s", what, msg)
+				}
+				return true, out, fmt.Errorf("%s finished without doing it%s", what, saidSuffix(clipText(out, 200)))
+			}
+		}
+		if check == nil || check() {
+			if msg := shellErrorIn(out); msg != "" {
+				return true, out, fmt.Errorf("%s failed: %s", what, msg)
+			}
+		}
+		if readOut && strings.TrimSpace(out) == "" && now.Sub(start) < 1500*time.Millisecond {
+			continue // the output may still be drawing
+		}
+		return true, out, nil
+	}
+}
+
+// compactForMatch strips everything that is not a letter or a digit and
+// lower-cases the rest: two readings of the same line match when their
+// letters and digits agree, whatever the spacing or case.
+func compactForMatch(s string) string {
+	var b strings.Builder
+	for _, r2 := range strings.ToLower(s) {
+		if (r2 >= 'a' && r2 <= 'z') || (r2 >= '0' && r2 <= '9') {
+			b.WriteRune(r2)
+		}
+	}
+	return b.String()
+}
+
+// terminalCommandResult reads what a terminal shows after cmd was typed: the
+// lines below the echoed command line (its output, prompts left out),
+// whether the shell's prompt is the last line again, and whether the echoed
+// command line itself was found.
+func terminalCommandResult(obs *Observation, term *x11Window, cmd string) (out []string, promptBack, echoed bool) {
+	if obs == nil || term == nil {
+		return nil, false, false
+	}
+	lines := terminalLastLines(obs, term.rect(), 14)
+	if len(lines) == 0 {
+		return nil, false, false
+	}
+	// The prompt line is the last shell prompt the terminal shows: a cursor
+	// cross or a scroll edge below it is not text and is ignored.
+	promptAt := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if shellPromptLine(lines[i]) {
+			promptAt = i
+			break
+		}
+	}
+	promptBack = promptAt >= 0
+	// The echoed command line: the first word of the command (a letter-read
+	// line may misread a character; a compact match of the first word is
+	// enough to find the line).
+	fields := strings.Fields(cmd)
+	key := ""
+	if len(fields) > 0 {
+		key = compactForMatch(fields[0])
+	}
+	echoAt := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		c := compactForMatch(lines[i])
+		if key != "" && strings.Contains(c, key) && !shellPromptLine(lines[i]) {
+			echoAt = i
+			break
+		}
+	}
+	echoed = echoAt >= 0
+	from, to := 0, len(lines)
+	if echoAt >= 0 {
+		from = echoAt + 1
+	}
+	if promptAt >= from {
+		to = promptAt
+	}
+	for i := from; i < to; i++ {
+		l := strings.TrimSpace(lines[i])
+		if l == "" || shellPromptLine(l) || junkTextLine(l) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out, promptBack, echoed
+}
+
+// junkTextLine reports whether a line read off the screen is noise (a cursor
+// glyph, the edge of a scroll bar) rather than text: a couple of characters,
+// or mostly punctuation.
+func junkTextLine(l string) bool {
+	good, bad := 0, 0
+	for _, r2 := range l {
+		switch {
+		case r2 >= 'a' && r2 <= 'z', r2 >= 'A' && r2 <= 'Z', r2 >= '0' && r2 <= '9':
+			good++
+		case r2 == ' ':
+		default:
+			bad++
+		}
+	}
+	if good+bad == 0 {
+		return true
+	}
+	if good < 2 {
+		return true
+	}
+	return bad > good
+}
+
+// shellErrorIn reports the shell error a command printed, when the text
+// holds one ("command not found", "No such file or directory", ...).
+func shellErrorIn(out string) string {
+	low := strings.ToLower(out)
+	for _, s := range []string{"command not found", "no such file or directory", "permission denied", "cannot ", "can't open", "is a directory", "not a directory", "syntax error", "invalid option", "unrecognized option", "operation not permitted", "read-only file system", "no space left", "segmentation fault"} {
+		if strings.Contains(low, s) {
+			if i := strings.Index(low, s); i >= 0 {
+				lo := max(0, i-24)
+				return strings.TrimSpace(out[lo:min(len(out), i+len(s)+8)])
+			}
+			return s
+		}
+	}
+	return ""
 }
 
 // abortTerminalCommand interrupts whatever is running in the terminal (Ctrl+C)
