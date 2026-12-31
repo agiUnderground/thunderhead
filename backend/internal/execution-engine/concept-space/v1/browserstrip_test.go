@@ -281,54 +281,74 @@ func TestSwitchToUnknownTabFailsHonestly(t *testing.T) {
 	}
 }
 
-// "close the tab with kernel": the tab is shown by a click on its label and
-// closed with Ctrl+W; the strip shows one tab less and the named tab is gone.
+// "close the tab with kernel": a background tab whose close mark is on the
+// strip is closed by clicking that mark (the tab shown stays); when the
+// strip shows no close mark there, the tab is shown by a click on its label
+// and closed with Ctrl+W. The strip shows one tab less either way.
 func TestCloseNamedTabShowsItThenClosesIt(t *testing.T) {
 	raw := crashPageTestFont(t)
 	tabs := []string{"Example Domain", "Wikipedia", "kernel.org", "Python"}
 	shown, _ := chromiumStripScreen(t, raw, tabs, 3, "Welcome to Python.org - Chromium", "https://www.python.org/")
 	onKernel, _ := chromiumStripScreen(t, raw, tabs, 2, "kernel.org - Chromium", "https://kernel.org/")
 	after, _ := chromiumStripScreen(t, raw, []string{"Example Domain", "Wikipedia", "Python"}, 2, "Welcome to Python.org - Chromium", "https://www.python.org/")
-	s := newTestSpace(t)
-	act := &fakeActuator{}
-	rep := &fakeReporter{}
-	src := &frameSource{frames: []image.Image{shown, onKernel, after}}
-	act.advance = func() {
-		if len(act.keys) > 0 || len(act.clicks) > 0 {
-			src.advance()
+
+	run := func(frames []image.Image) (*fakeActuator, *fakeReporter) {
+		s := newTestSpace(t)
+		act := &fakeActuator{}
+		rep := &fakeReporter{}
+		src := &frameSource{frames: frames}
+		act.advance = func() {
+			if len(act.keys) > 0 || len(act.clicks) > 0 {
+				src.advance()
+			}
 		}
-	}
-	windows := func(ctx context.Context) (string, error) {
-		switch src.acted {
-		case 0:
+		windows := func(ctx context.Context) (string, error) {
+			if len(frames) == 4 && src.acted == 2 {
+				return chromiumX11("kernel.org - Chromium", true), nil
+			}
 			return chromiumX11("Welcome to Python.org - Chromium", true), nil
-		case 1:
-			return chromiumX11("kernel.org - Chromium", true), nil
 		}
-		return chromiumX11("Welcome to Python.org - Chromium", true), nil
+		r := NewRunner(RunnerDeps{Space: s, TaskID: "cl1", Request: "close the tab with kernel", Reporter: rep, Actuator: act, NoSentinel: true,
+			Capture: src.capture, Windows: windows, PollBase: time.Millisecond, PollMax: 4 * time.Millisecond, RetryDelay: time.Millisecond, MaxTime: 12 * time.Second})
+		if err := r.Run(context.Background()); err != nil {
+			t.Fatalf("close the tab with kernel: %v", err)
+		}
+		return act, rep
 	}
-	r := NewRunner(RunnerDeps{Space: s, TaskID: "cl1", Request: "close the tab with kernel", Reporter: rep, Actuator: act, NoSentinel: true,
-		Capture: src.capture, Windows: windows, PollBase: time.Millisecond, PollMax: 4 * time.Millisecond, RetryDelay: time.Millisecond, MaxTime: 12 * time.Second})
-	if err := r.Run(context.Background()); err != nil {
-		t.Fatalf("close the tab with kernel: %v", err)
-	}
+
+	// 1. The close mark on the strip: one click on it, no key, no tab switch.
+	act, rep := run([]image.Image{shown, after})
 	if rep.status != executionengine.StatusCompleted {
 		t.Fatalf("status = %s (%s)", rep.status, rep.message)
 	}
-	var clickX int
+	var clickX, clickY int
 	for _, c := range act.clicks {
 		if c[1] >= 36 && c[1] <= 64 {
-			clickX = c[0]
+			clickX, clickY = c[0], c[1]
 		}
 	}
-	if clickX < 476 || clickX >= 714 {
-		t.Fatalf("the tab click (%d) is not on kernel.org's label (476..714); clicks=%v", clickX, act.clicks)
+	// kernel.org is the third tab (476..714): its close mark is at its right end.
+	if clickX < 620 || clickX >= 714 || clickY < 36 || clickY > 64 {
+		t.Fatalf("the tab click (%d,%d) is not the close mark of kernel.org's tab (620..714, 36..64); clicks=%v", clickX, clickY, act.clicks)
 	}
-	if len(act.keys) != 1 || act.keys[0] != "ctrl+w" {
-		t.Fatalf("keys = %v, want [ctrl+w]", act.keys)
+	if len(act.keys) != 0 {
+		t.Fatalf("keys = %v, want none (the close mark closes it)", act.keys)
 	}
 	if !strings.Contains(rep.detail, "kernel") || !strings.Contains(rep.detail, "3 tab(s) now (4 before)") {
 		t.Fatalf("detail = %q, want the named tab and the strip count 4 → 3", rep.detail)
+	}
+
+	// 2. No close mark takes effect: the tab is shown by a click on its label
+	// and closed with Ctrl+W.
+	act2, rep2 := run([]image.Image{shown, shown, onKernel, after})
+	if rep2.status != executionengine.StatusCompleted {
+		t.Fatalf("fallback: status = %s (%s)", rep2.status, rep2.message)
+	}
+	if len(act2.keys) != 1 || act2.keys[0] != "ctrl+w" {
+		t.Fatalf("fallback keys = %v, want [ctrl+w]", act2.keys)
+	}
+	if !strings.Contains(rep2.detail, "kernel") || !strings.Contains(rep2.detail, "3 tab(s) now (4 before)") {
+		t.Fatalf("fallback detail = %q, want the named tab and the strip count 4 → 3", rep2.detail)
 	}
 }
 
