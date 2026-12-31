@@ -1392,12 +1392,25 @@ func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 	// like it carries ink (that merged every line of a message into one).
 	colInk := make([]int, cols)
 	nrows := pr.H()
+	// The band scan samples two pixels per column over the whole area: read
+	// the frame buffer directly when no overlay or pixel recording applies.
+	fast := len(px.hide) == 0 && !(px.obs.space != nil && px.obs.space.recordPixels.Load())
+	sw := px.obs.W
+	frame := px.obs.Pix
 	for i := 0; i < cols; i++ {
 		x := pr.X0 + i*2
 		n := 0
-		for y := pr.Y0; y < pr.Y1; y++ {
-			if dist(px.At(x, y), bg) > 48 {
-				n++
+		if fast {
+			for y := pr.Y0; y < pr.Y1; y++ {
+				if dist(frame[y*sw+x], bg) > 48 {
+					n++
+				}
+			}
+		} else {
+			for y := pr.Y0; y < pr.Y1; y++ {
+				if dist(px.At(x, y), bg) > 48 {
+					n++
+				}
 			}
 		}
 		colInk[i] = n
@@ -1411,7 +1424,11 @@ func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 			if border(i) {
 				continue
 			}
-			if dist(px.At(pr.X0+i*2, y), bg) > 48 {
+			if fast {
+				if dist(frame[y*sw+pr.X0+i*2], bg) > 48 {
+					n++
+				}
+			} else if dist(px.At(pr.X0+i*2, y), bg) > 48 {
 				n++
 			}
 		}
@@ -1435,6 +1452,9 @@ func textBands(px *Pixels, pr Rect, bg rgb) []Rect {
 	}
 	if run >= 0 && pr.Y1-run >= 5 {
 		out = append(out, Rect{X0: pr.X0, Y0: run, X1: pr.X1, Y1: pr.Y1})
+	}
+	if fast {
+		px.reads += cols * nrows * 2
 	}
 	return out
 }
