@@ -725,3 +725,82 @@ func TestTaskbarButtonFromTheLabelAlone(t *testing.T) {
 		t.Fatalf("the button %v reaches into the applications button", btn)
 	}
 }
+
+// A display lighter than the window's body is found even when the menu row
+// above it is not read as a label (a wide, resized calculator's small grey
+// menu words): the body's own light colour reads as "light" as the white
+// display does, so the box was the menu row. The first band of rows lighter
+// than the body is the display, and the digits on it read.
+func TestDisplayBoxFoundAsLighterBandWithoutMenuLabels(t *testing.T) {
+	win := Rect{960, 27, 1920, 1080}
+	img := newSynthScreen(1920, 1080).withPanel().withWindow(win).img
+	set := func(r Rect, c color.RGBA) {
+		for y := r.Y0; y < r.Y1; y++ {
+			for x := r.X0; x < r.X1; x++ {
+				img.SetRGBA(x, y, c)
+			}
+		}
+	}
+	body := color.RGBA{0xf6, 0xf5, 0xf4, 255}
+	set(Rect{win.X0 + 2, win.Y0 + 30, win.X1 - 2, win.Y1 - 2}, body)
+	disp := Rect{win.X0 + 12, win.Y0 + 61, win.X1 - 12, win.Y0 + 113}
+	set(Rect{disp.X0 - 1, disp.Y0 - 1, disp.X1 + 1, disp.Y1 + 1}, color.RGBA{213, 208, 204, 255})
+	set(disp, color.RGBA{255, 255, 255, 255})
+	raw := fontFile(t, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+	parsed, err := opentype.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The menu row in galculator's faint grey: the reader proposes no label.
+	menu, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 12, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer menu.Close()
+	md := &font.Drawer{Dst: img, Face: menu, Src: image.NewUniform(color.RGBA{146, 149, 149, 255})}
+	md.Dot = fixed.P(win.X0+13, win.Y0+49)
+	md.DrawString("File Edit View Calculator Help")
+	// The display's number, large, at the right.
+	big, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 30, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer big.Close()
+	bd := &font.Drawer{Dst: img, Face: big, Src: image.NewUniform(color.Black)}
+	w := bd.MeasureString("42").Ceil()
+	bd.Dot = fixed.P(disp.X1-20-w, disp.Y0+38)
+	bd.DrawString("42")
+	// The keys below (the pad's first row).
+	small, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: 12, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer small.Close()
+	for i, text := range []string{"7", "8", "9", "/", "sqrt"} {
+		x0 := win.X0 + 60 + i*184
+		set(Rect{x0 - 40, win.Y0 + 300, x0 + 140, win.Y0 + 470}, color.RGBA{240, 239, 238, 255})
+		d := &font.Drawer{Dst: img, Face: small, Src: image.NewUniform(color.Black)}
+		tw := d.MeasureString(text).Ceil()
+		d.Dot = fixed.P(x0+50+(140-40-tw)/2, win.Y0+385)
+		d.DrawString(text)
+	}
+	s := newTestSpace(t)
+	wins := `{"windows":[{"id":42,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":` +
+		itoa(win.X0) + `,"y":` + itoa(win.Y0) + `,"width":` + itoa(win.W()) + `,"height":` + itoa(win.H()) + `}]}`
+	obs := s.NewObservation(img, wins, image.Point{}, false, 0)
+	obs.ReadText = true
+	ctx := context.Background()
+	_ = s.ensureProber(ctx, obs, "pixel.letters", "desktop.label", "desktop.label")
+	_ = s.ensureEvidence(ctx, obs, "calc.display", 0)
+	r := NewRunner(RunnerDeps{Space: s, Request: "what does the calculator show?"})
+	box := r.calcDisplay(obs)
+	if box.Empty() {
+		t.Fatal("no display box")
+	}
+	if box.Y0 < disp.Y0-4 || box.Y1 > disp.Y1+4 {
+		t.Errorf("display box %v is not the light band %v (the menu row was taken for the display)", box, disp)
+	}
+	if got := strings.TrimSpace(readDisplay(obs, box)); got != "42" {
+		t.Errorf("the display reads %q, want 42", got)
+	}
+}

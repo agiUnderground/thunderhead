@@ -118,46 +118,107 @@ func (p calculatorPartsProber) Probe(ctx context.Context, obs *Observation, px *
 		// (the digits on it are ink), down to the box's border line or to the
 		// first label of the toolbar below it.
 		box := Rect{X0: win.X0 + 6, Y0: top, X1: win.X1 - 6, Y1: min(win.Y1, bottom)}.Clamp(obs.W, obs.H)
-		bg := px.RectEstimate(Rect{X0: box.X0 + 8, Y0: box.Y0 + 2, X1: box.X1 - 8, Y1: min(box.Y1, box.Y0+40)}, 32, 32).Color
-		rowLight := func(y int) bool {
-			n, ok := 0, 0
-			for x := box.X0 + 4; x < box.X1-4; x += 2 {
-				n++
-				if dist(px.At(x, y), bg) <= 22 {
-					ok++
+		// A display is lighter than the window's body (galculator's white
+		// display on its light-grey body). The first band of rows under the
+		// header that is mostly lighter than the body is the display box —
+		// also when the menu row above it was not read as a label (small grey
+		// menu words on a wide window), where the body's own colour reads as
+		// "light" as the display does. The band stops at the box's border or
+		// at the first key below it.
+		found := false
+		bodyR := Rect{X0: win.X0 + win.W()/4, Y0: win.Y0 + win.H()/2, X1: win.X1 - win.W()/4, Y1: win.Y1 - win.H()/16}.Clamp(obs.W, obs.H)
+		if body := px.RectEstimate(bodyR, 48, 16).Color; int(body.R)+int(body.G)+int(body.B) >= 450 {
+			bodySum := int(body.R) + int(body.G) + int(body.B)
+			lighter := func(x, y int) bool {
+				c := px.At(x, y)
+				return int(c.R)+int(c.G)+int(c.B) >= bodySum+12
+			}
+			lightRow := func(y int) bool {
+				n, ok := 0, 0
+				for x := win.X0 + 8; x < win.X1-8; x += 6 {
+					n++
+					if lighter(x, y) {
+						ok++
+					}
+				}
+				return ok*10 >= n*6
+			}
+			y0 := -1
+			for y := max(win.Y0+header-8, win.Y0); y < min(win.Y1-20, box.Y1); y++ {
+				if lightRow(y) {
+					y0 = y
+					break
 				}
 			}
-			return ok*100 >= n*55
+			if y0 >= 0 {
+				y1 := y0
+				for y := y0; y < win.Y1-4 && lightRow(y); y++ {
+					y1 = y + 1
+				}
+				if y1-y0 >= 20 {
+					// The box's sides on a row just inside it, above the
+					// digits (which sit lower in the box).
+					yy := y0 + min(3, (y1-y0)/5)
+					x0, x1 := win.X1, win.X0
+					for x := win.X0 + 2; x < win.X1-2; x++ {
+						if lighter(x, yy) {
+							x0 = min(x0, x)
+							x1 = max(x1, x+1)
+						}
+					}
+					if x1-x0 >= 60 {
+						box = Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}.Clamp(obs.W, obs.H)
+						found = true
+						conf = max(conf, 0.85)
+						note = "the light display box under the header (lighter than the window's body)"
+					}
+				}
+			}
 		}
-		end := box.Y0
-		for y := box.Y0; y < box.Y1; y++ {
-			if rowLight(y) {
+		if !found {
+			bg := px.RectEstimate(Rect{X0: box.X0 + 8, Y0: box.Y0 + 2, X1: box.X1 - 8, Y1: min(box.Y1, box.Y0+40)}, 32, 32).Color
+			rowLight := func(y int) bool {
+				n, ok := 0, 0
+				for x := box.X0 + 4; x < box.X1-4; x += 2 {
+					n++
+					if dist(px.At(x, y), bg) <= 22 {
+						ok++
+					}
+				}
+				return ok*100 >= n*55
+			}
+			end := box.Y0
+			for y := box.Y0; y < box.Y1; y++ {
+				if rowLight(y) {
+					end = y + 1
+					continue
+				}
+				if end-box.Y0 >= 20 {
+					break // a border line or the toolbar under the display
+				}
 				end = y + 1
-				continue
 			}
-			if end-box.Y0 >= 20 {
-				break // a border line or the toolbar under the display
+			for _, l := range obs.Evidence("desktop.label") {
+				if l.Rect.Y0 > box.Y0+20 && l.Rect.Y0 < end && win.ContainsRect(l.Rect) && l.Rect.H() <= 13 {
+					end = min(end, l.Rect.Y0-3) // the toolbar's first label
+				}
 			}
-			end = y + 1
-		}
-		for _, l := range obs.Evidence("desktop.label") {
-			if l.Rect.Y0 > box.Y0+20 && l.Rect.Y0 < end && win.ContainsRect(l.Rect) && l.Rect.H() <= 13 {
-				end = min(end, l.Rect.Y0-3) // the toolbar's first label
+			if end-box.Y0 >= 24 {
+				box.Y1 = end
 			}
-		}
-		if end-box.Y0 >= 24 {
-			box.Y1 = end
-		}
-		if inner := lightBoxWithin(px, Rect{X0: box.X0, Y0: box.Y0, X1: box.X1, Y1: min(box.Y1, box.Y0+16)}); inner.W() >= 60 {
-			box.X0, box.X1 = inner.X0, inner.X1
+			if inner := lightBoxWithin(px, Rect{X0: box.X0, Y0: box.Y0, X1: box.X1, Y1: min(box.Y1, box.Y0+16)}); inner.W() >= 60 {
+				box.X0, box.X1 = inner.X0, inner.X1
+			}
 		}
 		if box.W() < 60 || box.H() < 24 || seen[box] {
 			continue
 		}
 		seen[box], seen[c.Rect] = true, true
 		// The display is the light box the digits sit in, inside that part.
-		if inner := lightBoxWithin(px, box); inner.W() >= 60 && inner.H() >= 20 {
-			box = inner
+		if !found {
+			if inner := lightBoxWithin(px, box); inner.W() >= 60 && inner.H() >= 20 {
+				box = inner
+			}
 		}
 		// The number pad is the rest of the window below the display: where
 		// digits are what the keys show (above it, the menu and the toolbar
