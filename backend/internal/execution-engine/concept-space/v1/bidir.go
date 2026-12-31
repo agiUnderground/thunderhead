@@ -95,15 +95,18 @@ func (r *Runner) planFacts(obs *Observation) *planFacts {
 				f.thing[inst.ConceptID] = true
 			}
 		}
-	} else {
-		for _, e := range obs.AllEvidence() {
-			if e.Conf < 0.5 {
-				continue // a weak proposal is not a thing on screen
-			}
-			f.onScreen[e.ConceptID] = true
-			if !representativeProbers[e.ProberID] {
-				f.thing[e.ConceptID] = true
-			}
+	}
+	// What the frame's own readers see is on screen too: the page a browser
+	// shows and the site in its address bar are read by the browser's prober,
+	// not among the salient instances, and a request about the page's content
+	// ("click on About") needs no step to bring the page there — it is there.
+	for _, e := range obs.AllEvidence() {
+		if e.Conf < 0.5 {
+			continue // a weak proposal is not a thing on screen
+		}
+		f.onScreen[e.ConceptID] = true
+		if !representativeProbers[e.ProberID] {
+			f.thing[e.ConceptID] = true
 		}
 	}
 	for _, w := range x11WindowsOf(obs) {
@@ -112,6 +115,17 @@ func (r *Runner) planFacts(obs *Observation) *planFacts {
 			f.onScreen["program"], f.thing["program"] = true, true
 			if c := programNamedBy(r.s.graph, w); c != "" {
 				f.onScreen[c], f.thing[c] = true, true
+				// A browser window shows a web page: the site, the page and
+				// its content (its links and text) are on screen — a frame
+				// that was not re-read (the screen did not change since the
+				// last look) carries no evidence of them, and without them a
+				// request about the page ("click on About") planned steps to
+				// bring a page there that was already shown.
+				if r.s.graph.IsA(c, "desktop.web-browser") {
+					for _, id := range []string{"web.site", "web.page", "browser.viewport", "web.page.link", "web.page.text"} {
+						f.onScreen[id], f.thing[id] = true, true
+					}
+				}
 			}
 		}
 	}

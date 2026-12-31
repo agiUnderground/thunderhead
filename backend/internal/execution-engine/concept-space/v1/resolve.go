@@ -1438,11 +1438,11 @@ func ResolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// strip (the tab bar is chrome, the page is what the person is looking
 	// at). The page-text prober reads the page and finds the words' box.
 	if (actionID == "act.click" || actionID == "act.double-click") && browserContextOnScreen(g, rc) &&
-		(target == nil || pageChromeTarget(g, target.ID)) {
+		(target == nil || pageChromeTarget(g, target.ID) || pageContentTarget(g, target.ID)) {
 		if linkC, ok := g.Get("web.page.link"); ok {
 			var sel []string
 			for _, tok := range tokens {
-				if actionWords_[tok] || chromeWord(tok) {
+				if actionWords_[tok] || chromeWord(tok) || pageWord(tok) {
 					continue
 				}
 				sel = append(sel, tok)
@@ -2537,6 +2537,29 @@ func pageChromeTarget(g *Graph, id string) bool {
 		if id == p || strings.HasPrefix(id, p+".") || g.IsA(id, p) {
 			return true
 		}
+	}
+	return false
+}
+
+// pageContentTarget reports whether a concept is the page content itself (the
+// web page or the site shown) rather than a piece of the browser's own
+// interface: a click the request says is on page words ("click on About
+// website", after the previous request "go to freebsd.org") picks the words
+// in the page, never a tab.
+func pageContentTarget(g *Graph, id string) bool {
+	switch id {
+	case "web.page", "web-page", "web.site", "web.page.content", "web.page.text", "web.page.nav", "web.page.header":
+		return true
+	}
+	return false
+}
+
+// pageWord reports whether a word names a page or a site in general ("about
+// website" — the website is where the words are, not the words themselves).
+func pageWord(w string) bool {
+	switch w {
+	case "website", "webpage", "site", "page", "web", "internet", "html", "content":
+		return true
 	}
 	return false
 }

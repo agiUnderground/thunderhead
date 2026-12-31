@@ -563,7 +563,7 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		if tool == "" {
 			return "", fmt.Errorf("no web browser command is installed")
 		}
-		cmd = strings.ReplaceAll(cmd, "{browser}", tool)
+		cmd = strings.ReplaceAll(cmd, "{browser}", rootBrowserFlags(tool))
 	}
 	// Opening a named file or place ("open /root/shopping.txt in a text
 	// editor"): the program's command gets the path as its argument

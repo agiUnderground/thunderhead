@@ -363,15 +363,19 @@ func (r *Runner) closeBrowserTabs(ctx context.Context, res *Resolution, n int, p
 		if previous && len(tabsNow) > 1 {
 			// The tab before the active one: click its label to show it, then
 			// close the tab shown (Ctrl+W never closes the last remaining one
-			// when a previous tab was asked for).
-			cx, cy := tabsNow[0].Center()
+			// when a previous tab was asked for). The click lands on the left
+			// part of the label: a tab's own close mark ("x") sits at its right
+			// end, and a click there closes that tab instead of showing it —
+			// then Ctrl+W would close a second tab.
+			t := tabsNow[0]
+			cx, cy := t.X0+max(4, t.W()/3), t.Y0+t.H()/2
 			_ = r.deps.Actuator.MoveTo(ctx, cx, cy)
 			sleepCtx(ctx, 60*time.Millisecond)
 			if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
 				why = fmt.Sprintf("the tab at (%d,%d) could not be clicked: %v", cx, cy, err)
 				break
 			}
-			sleepCtx(ctx, 200*time.Millisecond)
+			sleepCtx(ctx, 220*time.Millisecond)
 		} else {
 			r.focusBrowserWindow(ctx, *win, tabsNow)
 		}

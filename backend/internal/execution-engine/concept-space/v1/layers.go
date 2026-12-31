@@ -552,7 +552,11 @@ func (m *LayerModel) OwnerOfInstance(inst *Instance) *Layer {
 	}
 	if inst.Anchor != nil && inst.Anchor.Details != nil {
 		if lid, ok := inst.Anchor.Details["layerId"].(string); ok && lid != "" {
-			if l := m.Find(lid); l != nil && l.Kind != LayerDesktop {
+			// A pixel layer inferred inside the page (a shape the probers
+			// took for a window) lies under the real window and must not
+			// own the browser's own chrome: only a real (non-inferred) layer
+			// the evidence was read from owns the rectangle.
+			if l := m.Find(lid); l != nil && l.Kind != LayerDesktop && !l.Inferred {
 				return l
 			}
 		}

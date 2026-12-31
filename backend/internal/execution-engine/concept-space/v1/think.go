@@ -2836,6 +2836,14 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		if ctx.Err() != nil {
 			return r.cancel(ctx)
 		}
+		// A machine that has never refreshed its package index knows no
+		// package at all ("Unable to locate package"): the index is refreshed
+		// first, in the same command and the same terminal — one install path,
+		// never a second terminal opened for the refresh.
+		if pre := r.indexRefreshPrefix(); pre != "" {
+			cmd = pre + " && " + cmd
+			r.event("plan", actOn, "", "the package index is empty: refreshing it first, in the same command ("+pre+")")
+		}
 		r.event("act", actOn, "", fmt.Sprintf("install with: %s", cmd))
 		r.s.Memory().RecordAction(actOn, res.ConceptName, "install: "+cmd)
 		r.subtask(3, fmt.Sprintf("Installing %s: %s", res.ConceptName, cmd), true, nil)
@@ -3501,6 +3509,43 @@ func (r *Runner) updatePackageIndexBounded(ctx context.Context, budget time.Dura
 		r.event("explore", "act.update", "", fmt.Sprintf("the package index refresh did not finish (%v)", err))
 	}
 	return false
+}
+
+// aptListsDir is where apt keeps its package index (a test points it at a
+// temporary directory).
+var aptListsDir = "/var/lib/apt/lists"
+
+// packageIndexStale reports whether the package manager's index has not been
+// built yet: a fresh container has an empty /var/lib/apt/lists, so every
+// package is "not available" until the index is refreshed. Only the package
+// managers whose index lives there are judged; others answer false.
+func (r *Runner) packageIndexStale() bool {
+	entries, err := os.ReadDir(aptListsDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), "_Packages") || strings.HasSuffix(e.Name(), "_Packages.lz4") {
+			return false
+		}
+	}
+	return true
+}
+
+// indexRefreshPrefix returns the command that refreshes the package index
+// when it is stale ("" when it is fresh, or no command is known): it is put
+// in front of an install command so the refresh and the install are one
+// command in one terminal.
+func (r *Runner) indexRefreshPrefix() string {
+	if !r.packageIndexStale() {
+		return ""
+	}
+	for _, cmd := range r.commandsFor(&Resolution{ConceptID: "act.update", ActOn: "act.update", ActionID: "act.update", ConceptName: "update"}, Plan{Command: true}) {
+		if !strings.Contains(cmd, "{") {
+			return cmd
+		}
+	}
+	return ""
 }
 
 // updatePackageIndex refreshes the system package list with the way the
