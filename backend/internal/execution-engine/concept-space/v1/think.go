@@ -2292,6 +2292,19 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 		r.event("judge", "de.panel-clock", "", "the panel clock could not be confirmed; the time is reported without clicking")
 		return report()
 	}
+	// A popup already open next to the clock (from an earlier click) is the
+	// clock popup itself: clicking the clock again would close it.
+	for _, w := range x11WindowsOf(obs) {
+		if !clockPopupWindow(w) || w.app() {
+			continue
+		}
+		wr := w.rect()
+		if wr.X1 >= clk.Rect.X0-480 && wr.X0 <= clk.Rect.X1+480 && wr.Y1 >= clk.Rect.Y0-520 && wr.Y0 <= clk.Rect.Y1+520 {
+			r.event("met", "desktop.popup", "x11.windows", fmt.Sprintf("the clock's popup %q is already open near the clock at %v", w.Title, wr))
+			r.s.Memory().RecordEvent("goal-met", "de.panel-clock", "clock", "time: "+formatted+"; popup already open "+w.Title, 0)
+			return r.finish("completed", fmt.Sprintf("current time: %s (the panel clock popup is already open at %d,%d)", formatted, wr.X0, wr.Y0))
+		}
+	}
 	menusBefore := menuRectsOf(obs)
 	winsBefore := map[uint32]bool{}
 	for _, w := range x11WindowsOf(obs) {
@@ -2335,8 +2348,11 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 			break
 		}
 		// A new window near the clock / a small dialog (a calendar window).
+		// The clock's popup may be the panel's own window (a utility/popup
+		// window owned by the panel, as Xfce's clock calendar is) and it may
+		// overlap another window (a calculator): overlapping is not a failure.
 		for _, w := range x11WindowsOf(o) {
-			if !w.app() || w.Minimized || w.Title == "" || winsBefore[w.ID] || w.Width < 60 || w.Height < 40 {
+			if winsBefore[w.ID] || !clockPopupWindow(w) {
 				continue
 			}
 			wr := w.rect()
@@ -2407,6 +2423,32 @@ func (r *Runner) showTime(ctx context.Context, res *Resolution) error {
 		return r.fail(ctx, fmt.Sprintf("open clock did not succeed: clicking the panel clock at (%d,%d) opened no clock popup", cx, cy))
 	}
 	return report()
+}
+
+// clockPopupWindow reports whether a window the window manager lists can be
+// the clock's popup: an application window, or the panel's own popup — a
+// dialog/utility/popup/menu window (Xfce's clock calendar is a utility
+// window of xfce4-panel, which is not an application window) or an
+// override-redirect popup. Panels and the desktop themselves are not.
+func clockPopupWindow(w x11Window) bool {
+	if w.Minimized || w.Width < 60 || w.Height < 40 {
+		return false
+	}
+	if w.Title == "" && w.Class == "" && w.Instance == "" {
+		return false
+	}
+	if w.app() {
+		return true
+	}
+	t := strings.ToLower(w.Type)
+	if strings.Contains(t, "desktop") {
+		return false
+	}
+	if strings.Contains(t, "dialog") || strings.Contains(t, "utility") || strings.Contains(t, "popup") ||
+		strings.Contains(t, "menu") || strings.Contains(t, "combo") || w.OverrideRedirect {
+		return true
+	}
+	return false
 }
 
 // reconcileWithX11 splits pixel window targets that span several of the

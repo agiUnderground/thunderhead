@@ -25,6 +25,14 @@ var (
 	calcHowMuch = regexp.MustCompile(`(?i)^how\s+much\s*(?:(?:is|does|would|will|are|do)\s+)?`)
 	// A comparison of the results of the calculations before it.
 	compareRe = regexp.MustCompile(`(?i)\b(?:compare|comparison|which (?:one |number |result )?(?:is )?(?:bigger|larger|greater|smaller|less|biggest|largest|greatest|smallest|higher|lower)|what is (?:bigger|larger|greater|smaller|less|the biggest|the largest)|the (?:biggest|largest|greatest|smallest) (?:one|number|result))\b`)
+	// Where the keys are pressed ("press 12 + 34 on the calculator", "press
+	// 77832 on the calculator"): the calculator is named after the keys, not
+	// as the object of the request.
+	calcOnCalcRe = regexp.MustCompile(`(?i)\s+(?:on|in|into)\s+(?:the\s+)?(?:calculator|calc|keypad|number pad)\s*[?.!]?\s*$`)
+	// A number pressed on the calculator's keys ("press 77832 on the
+	// calculator", "type 123 on the calc"): a number is one or more digits,
+	// pressed in order — each digit its own key.
+	calcPressRe = regexp.MustCompile(`(?i)^(?:please\s+)?(?:press|type|enter|tap|hit|key in)\s+(\d+(?:\.\d+)?)\s*(?:on|in|into)?\s*(?:the\s+)?(?:calculator|calc|keypad|number pad)?\s*[?.!]?\s*$`)
 )
 
 // calcExpr reads a clause that is a calculation ("calculate 5 + 5", "8 * 45",
@@ -37,6 +45,9 @@ func calcExpr(clause string) (string, bool) {
 	if m := calcHowMuch.FindStringIndex(t); m != nil {
 		t = strings.TrimSpace(t[m[1]:])
 	}
+	// "press 12 + 34 on the calculator": the keys are pressed on the
+	// calculator, which is where, not part of the expression.
+	t = strings.TrimSpace(calcOnCalcRe.ReplaceAllString(t, ""))
 	if !calcExprRe.MatchString(t) {
 		return "", false
 	}
@@ -542,4 +553,254 @@ func xdotoolKeys(expr string) (string, bool) {
 		return "", false
 	}
 	return strings.Join(keys, " "), true
+}
+
+// ---- Working the calculator itself -------------------------------------------
+//
+// The calculator's own requests: clear it ("clear the calculator"), press a
+// number on its keys ("press 77832 on the calculator"). Both act on the
+// calculator window (opened if none is on screen), on the keys the pixels
+// identify or the keyboard where they are not read, and both verify their
+// outcome on the calculator's own display: a cleared display reads 0, a
+// number pressed reads as pressed.
+
+// calculatorConcept reports whether id names a calculator (its program or
+// its desktop twin) — the things whose keys and display work the calculator.
+func calculatorConcept(g *Graph, id string) bool {
+	if id == "" {
+		return false
+	}
+	switch id {
+	case "app.calculator", "desktop.calculator", "calc.display":
+		return true
+	}
+	if g != nil && (g.IsA(id, "desktop.calculator") || g.IsA(id, "app.calculator")) {
+		return true
+	}
+	return false
+}
+
+// calcPressSequence reads a request that presses a number on the
+// calculator's keys into the digits to press ("press 77832 on the
+// calculator" → "77832"); ok is false for anything else.
+func calcPressSequence(clause string) (string, bool) {
+	m := calcPressRe.FindStringSubmatch(strings.TrimSpace(clause))
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// calculatorStep handles the requests that work the calculator itself:
+// clearing it and pressing a number on its keys. handled is false when the
+// request is not one of those (opening it, computing an expression, clicking
+// its window).
+func (r *Runner) calculatorStep(ctx context.Context, res *Resolution, actOn string) (bool, error) {
+	if res == nil || (!calculatorConcept(r.s.graph, actOn) && !calculatorConcept(r.s.graph, res.ConceptID)) {
+		return false, nil
+	}
+	switch res.ActionID {
+	case "act.clear":
+		return true, r.clearCalculator(ctx, res)
+	case "act.click", "act.key", "act.type", "act.press":
+		if seq, ok := calcPressSequence(r.deps.Request); ok {
+			return true, r.pressOnCalculator(ctx, res, seq)
+		}
+	}
+	return false, nil
+}
+
+// calcSeqKeyRects is where the keys of a digit sequence are on a frame, in
+// the order they are pressed (no "=" key: a number is just pressed). ok when
+// every key of the sequence is on screen.
+func (r *Runner) calcSeqKeyRects(obs *Observation, seq string) ([]calcKey, bool) {
+	if obs == nil || seq == "" {
+		return nil, false
+	}
+	var keys []calcKey
+	for _, ch := range seq {
+		cid := calcKeyConcept(string(ch))
+		if cid == "" {
+			return nil, false
+		}
+		rect := keyRect(obs, cid)
+		if rect.Empty() {
+			return nil, false
+		}
+		keys = append(keys, calcKey{name: strings.TrimPrefix(cid, "desktop.button-"), rect: rect})
+	}
+	return keys, true
+}
+
+// clearCalcDisplay clears the calculator's display once: the all-clear key
+// where its pixels identify it, else the keyboard's Escape (the key a person
+// presses to clear an entry). It returns what did the clearing.
+func (r *Runner) clearCalcDisplay(ctx context.Context, win x11Window, obs *Observation) string {
+	act := r.deps.Actuator
+	if act == nil {
+		return ""
+	}
+	if obs != nil {
+		if c := keyRect(obs, "desktop.button-op-all-clear"); !c.Empty() {
+			cx, cy := c.Center()
+			logf("calc: press all-clear at (%d,%d)", cx, cy)
+			_ = act.Click(ctx, cx, cy)
+			sleepCtx(ctx, 200*time.Millisecond)
+			return "the all-clear key"
+		}
+	}
+	if win.ID != 0 {
+		_ = act.RunSync(ctx, fmt.Sprintf("xdotool windowactivate %d", win.ID))
+		// The desktop's focus follows the pointer: the pointer is put over
+		// the calculator's window, or the key is typed into nothing.
+		if win.Width > 0 && win.Height > 0 {
+			_ = act.RunSync(ctx, fmt.Sprintf("xdotool mousemove %d %d", win.X+win.Width/2, win.Y+win.Height/2))
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+	}
+	_ = act.RunSync(ctx, "xdotool key --clearmodifiers Escape")
+	sleepCtx(ctx, 200*time.Millisecond)
+	return "the Escape key"
+}
+
+// clearCalculator clears the calculator ("clear the calculator"): the
+// calculator is found (opened when none is on screen), its all-clear key
+// pressed (the keyboard's Escape where the key is not read), and its display
+// read back — it must show 0, or the task does not claim it was cleared.
+func (r *Runner) clearCalculator(ctx context.Context, res *Resolution) error {
+	win, err := r.findCalculator(ctx)
+	if err != nil {
+		return r.fail(ctx, err.Error())
+	}
+	r.subtask(2, "Clear the calculator", true, nil)
+	readZero := func() (string, bool) {
+		o := r.observe(ctx, true)
+		if o == nil {
+			return "", false
+		}
+		r.ensureCalcDisplay(ctx, o)
+		d := strings.TrimSpace(readDisplay(o, r.calcDisplay(o)))
+		v, perr := strconv.ParseFloat(d, 64)
+		return d, perr == nil && almostEqual(v, 0)
+	}
+	how := ""
+	if o := r.observe(ctx, true); o != nil && !keyRect(o, "desktop.button-op-all-clear").Empty() {
+		how = r.clearCalcDisplay(ctx, win, o)
+	} else {
+		how = r.clearCalcDisplay(ctx, win, nil)
+	}
+	display, zero := readZero()
+	logf("calc: clear by %s: the display reads %q (zero %v)", how, display, zero)
+	if !zero {
+		// Done once the other way — on the all-clear key when the keyboard
+		// was used, by the keyboard when the key was pressed.
+		r.event("judge", "desktop.calculator", "", fmt.Sprintf("the display still reads %q after clearing by %s: clearing the other way", display, how))
+		if strings.Contains(how, "all-clear") {
+			how = r.clearCalcDisplay(ctx, win, nil)
+		} else if o := r.observe(ctx, true); o != nil {
+			how = r.clearCalcDisplay(ctx, win, o)
+		}
+		display, zero = readZero()
+		logf("calc: clear again by %s: the display reads %q (zero %v)", how, display, zero)
+	}
+	if !zero {
+		r.event("judge", "calc.state", "", fmt.Sprintf("clear the calculator: the display reads %q, not 0", display))
+		return r.fail(ctx, fmt.Sprintf("the calculator was cleared by %s but its display reads %q, not 0", how, display))
+	}
+	r.event("met", "calc.state", "", fmt.Sprintf("cleared the calculator (%s): the display shows 0", how), 80, 1500, 0)
+	r.s.Memory().RecordEvent("calc-result", "calc.state", "calculator cleared", fmt.Sprintf("cleared the calculator (%s): the display shows 0", how), 0)
+	r.s.Memory().SetFact("last.calc", "calc.state", "0", 0.95, "action", 30*time.Minute)
+	r.subtask(2, "Calculator cleared: the display shows 0", false, nil)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("cleared the calculator (%s): the display shows 0", how))
+}
+
+// pressOnCalculator presses a number on the calculator's keys ("press 77832
+// on the calculator"): the display is cleared first (the number pressed is
+// the number shown), every digit is pressed in order — on its key where the
+// keypad is read on screen, else typed — and the display is read back: the
+// number it shows must be the number pressed.
+func (r *Runner) pressOnCalculator(ctx context.Context, res *Resolution, seq string) error {
+	want, err := strconv.ParseFloat(seq, 64)
+	if err != nil {
+		return r.fail(ctx, fmt.Sprintf("press %s on the calculator: not a number", seq))
+	}
+	win, err := r.findCalculator(ctx)
+	if err != nil {
+		return r.fail(ctx, err.Error())
+	}
+	r.subtask(2, fmt.Sprintf("Press %s on the calculator", seq), true, nil)
+	// One look: the clear key and the digit keys are where they are. The
+	// display is cleared first, then the digits pressed in order.
+	byKeys := false
+	if obs := r.observe(ctx, true); obs != nil {
+		how := r.clearCalcDisplay(ctx, win, obs)
+		r.event("act", "desktop.calculator", "", fmt.Sprintf("cleared the display by %s, then the keys of %s", how, seq))
+		obs = r.observe(ctx, true)
+		if keys, ok := r.calcSeqKeyRects(obs, seq); ok && r.deps.Actuator != nil {
+			byKeys = true
+			r.event("act", "desktop.calculator", "", fmt.Sprintf("the keys of %s are on screen: pressed where they are, digit by digit", seq))
+			for _, k := range keys {
+				cx, cy := k.rect.Center()
+				logf("calc: press %s at (%d,%d)", k.name, cx, cy)
+				if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+					return r.fail(ctx, fmt.Sprintf("pressing the %s key: %v", k.name, err))
+				}
+				sleepCtx(ctx, 140*time.Millisecond)
+			}
+		}
+	}
+	if !byKeys {
+		if err := r.typeCalc(ctx, win, seq); err != nil {
+			return r.fail(ctx, err.Error())
+		}
+	}
+	read := func() (string, bool) {
+		o := r.observe(ctx, true)
+		if o == nil {
+			return "", false
+		}
+		r.ensureCalcDisplay(ctx, o)
+		d, _, ok := r.readResult(o, want)
+		return d, ok
+	}
+	display, ok := read()
+	logf("calc: press %s: the display reads %q (verified %v)", seq, display, ok)
+	if !ok {
+		// A key was missed (or the display misread): done once the other way
+		// — by keyboard when the keys were pressed, on the keys when typed.
+		how := "by keyboard"
+		if !byKeys {
+			how = "on the keys"
+		}
+		r.event("judge", "desktop.calculator", "", fmt.Sprintf("the display reads %q, not %s: pressing it again %s", display, seq, how))
+		if byKeys {
+			err = r.typeCalc(ctx, win, seq)
+		} else if o := r.observe(ctx, true); o != nil {
+			if keys, kok := r.calcSeqKeyRects(o, seq); kok && r.deps.Actuator != nil {
+				for _, k := range keys {
+					cx, cy := k.rect.Center()
+					if err = r.deps.Actuator.Click(ctx, cx, cy); err != nil {
+						break
+					}
+					sleepCtx(ctx, 140*time.Millisecond)
+				}
+			} else {
+				err = fmt.Errorf("the keys are not on screen")
+			}
+		}
+		if err == nil {
+			sleepCtx(ctx, 250*time.Millisecond)
+			display, ok = read()
+			logf("calc: press %s again %s: the display reads %q (verified %v)", seq, how, display, ok)
+		}
+	}
+	if !ok {
+		r.event("judge", "desktop.calculator", "", fmt.Sprintf("press %s: the display reads %q, not %s", seq, display, seq))
+		return r.fail(ctx, fmt.Sprintf("the calculator's display reads %q after pressing %s, not %s", display, seq, seq))
+	}
+	r.event("met", "desktop.calculator", "", fmt.Sprintf("pressed %s on the calculator: the display reads %q", seq, display), 80, 1500, 0)
+	r.s.Memory().RecordEvent("calc-result", "desktop.calculator", "calculator number", fmt.Sprintf("pressed %s on the calculator: the display reads %s", seq, display), 0)
+	r.s.Memory().SetFact("last.calc", "desktop.calculator", display, 0.95, "action", 30*time.Minute)
+	r.subtask(2, fmt.Sprintf("Pressed %s: the display reads %s", seq, display), false, nil)
+	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("pressed %s on the calculator: the display reads %s", seq, display))
 }

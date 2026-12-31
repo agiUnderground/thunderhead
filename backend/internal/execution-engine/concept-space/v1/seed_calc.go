@@ -112,4 +112,22 @@ func seedCalculatorFunctions(g *Graph) {
 	g.AddEdge("calc.series", "calc.series.results", RelCauses, 0.9, map[string]any{"note": "a series produces its results"})
 	add("calc.series.results", "the results of a series", "the results of the calculations of a series, in order, remembered", "results of the series", "the results", "remembered results")
 	g.AddEdge("calc.series.results", "calc.display", RelShows, 0.7, nil)
+
+	// ---- Clearing the calculator and pressing a number on its keys -------------
+	// The calculator itself is cleared (its all-clear key resets the display to
+	// 0), and a number is pressed on its keys one digit at a time, the display
+	// reading the number back.
+	for _, prog := range []string{"desktop.calculator", "app.calculator"} {
+		if _, ok := g.Get(prog); !ok {
+			continue
+		}
+		g.AddEdge(prog, "act.clear", RelAffords, 0.9, map[string]any{"note": "clearing the calculator presses its all-clear key: the display shows 0"})
+	}
+	if _, ok := g.Get("act.clear"); ok {
+		g.AddEdge("act.clear", "fn.all-clear", RelMeans, 0.85, map[string]any{"scope": "desktop.calculator", "note": "clearing the calculator is its all-clear key"})
+	}
+	add("calc.number", "a number pressed on the calculator", "a number of one or more digits pressed on the calculator's keys in order; the display shows the number", "number on the calculator", "number pressed on the calculator")
+	g.AddEdge("calc.number", "desktop.button-digit-0", RelHasPart, 0.8, map[string]any{"optional": true, "repeat": true, "note": "each digit of the number is its own key press, in order"})
+	g.AddEdge("calc.number", "calc.display", RelShows, 0.85, map[string]any{"note": "the display shows the number pressed"})
+	g.AddEdge("desktop.calculator", "calc.number", RelAffords, 0.9, nil)
 }

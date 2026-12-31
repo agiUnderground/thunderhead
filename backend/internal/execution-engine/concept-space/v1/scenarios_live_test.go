@@ -46,6 +46,7 @@ type scenarioCheck struct {
 	Pattern string `json:"pattern,omitempty"`
 	Class   string `json:"class,omitempty"`
 	Contains string `json:"contains,omitempty"`
+	Side    string `json:"side,omitempty"` // window_side / window_side_by_side: left|right
 	Count   int    `json:"count"`
 	State   string `json:"state,omitempty"`
 	NotText string `json:"not_text,omitempty"`
@@ -84,6 +85,7 @@ type scenarioResult struct {
 
 type x11WindowInfo struct {
 	Title    string   `json:"title"`
+	Type     string   `json:"type"`
 	Class    string   `json:"class"`
 	Instance string   `json:"instance"`
 	X        int      `json:"x"`
@@ -372,6 +374,9 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 		ws := windows().Windows
 		n := 0
 		for _, w := range ws {
+			if skipWindowForCount(w) {
+				continue
+			}
 			if strings.Contains(strings.ToLower(w.Class+" "+w.Instance), strings.ToLower(chk.Class)) {
 				n++
 			}
@@ -405,8 +410,92 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 		return false, fmt.Sprintf("no %s window with state %s", chk.Class, chk.State)
 	case "desktop":
 		return windows().Desktop == chk.Desktop, fmt.Sprintf("desktop == %d (got %d)", chk.Desktop, windows().Desktop)
+	case "window_side", "window_side_by_side":
+		return evalWindowSideCheck(chk, windows().Windows)
 	}
 	return false, "unknown check kind " + chk.Kind
+}
+
+// skipWindowForCount skips the windows that are not a window of a program
+// for counting: a tooltip (the calculator's "Seven 7" hover label carries its
+// class) or a popup/menu surface.
+func skipWindowForCount(w x11WindowInfo) bool {
+	t := strings.ToLower(w.Type)
+	if strings.Contains(t, "tooltip") || strings.Contains(t, "popup") || strings.Contains(t, "menu") {
+		return true
+	}
+	return w.Width < 120 || w.Height < 80
+}
+
+// evalWindowSideCheck judges where the windows of one class lie: "window_side"
+// requires a window of the class on that half of the screen (its center; not
+// maximized, no wider than half the screen plus a margin), and
+// "window_side_by_side" requires two of them — one on the left half, one on
+// the right — neither maximized, with the left window's right edge close to
+// the right window's left edge (one side of each window close to the matching
+// side of the other).
+func evalWindowSideCheck(chk scenarioCheck, ws []x11WindowInfo) (bool, string) {
+	screenW := 1920
+	for _, w := range ws {
+		if x1 := w.X + w.Width; x1 > screenW {
+			screenW = x1
+		}
+	}
+	mid := screenW / 2
+	var hit []x11WindowInfo
+	for _, w := range ws {
+		if w.Minimized || skipWindowForCount(w) {
+			continue
+		}
+		if strings.Contains(strings.ToLower(w.Class+" "+w.Instance), strings.ToLower(chk.Class)) {
+			hit = append(hit, w)
+		}
+	}
+	maximized := func(w x11WindowInfo) bool {
+		for _, s := range w.State {
+			if strings.Contains(strings.ToUpper(s), "MAXIMIZED") {
+				return true
+			}
+		}
+		return false
+	}
+	side := strings.ToLower(chk.Side)
+	if chk.Kind == "window_side" {
+		for _, w := range hit {
+			if maximized(w) {
+				continue
+			}
+			cx := w.X + w.Width/2
+			inSide := (side == "left" && cx < mid) || (side == "right" && cx >= mid)
+			if inSide && w.Width <= screenW*55/100 {
+				return true, fmt.Sprintf("%s window on the %s side at (%d,%d) %dx%d", chk.Class, side, w.X, w.Y, w.Width, w.Height)
+			}
+		}
+		return false, fmt.Sprintf("no %s window on the %s side (windows: %+v)", chk.Class, side, hit)
+	}
+	// window_side_by_side
+	var left, right *x11WindowInfo
+	for i := range hit {
+		w := &hit[i]
+		if maximized(w) {
+			return false, fmt.Sprintf("%s window at (%d,%d) %dx%d is maximized (side by side must not maximize)", chk.Class, w.X, w.Y, w.Width, w.Height)
+		}
+		cx := w.X + w.Width/2
+		if cx < mid && (left == nil || w.X < left.X) {
+			left = w
+		} else if cx >= mid && (right == nil || w.X > right.X) {
+			right = w
+		}
+	}
+	if left == nil || right == nil {
+		return false, fmt.Sprintf("%s windows not side by side: left=%v right=%v (%+v)", chk.Class, left, right, hit)
+	}
+	gap := right.X - (left.X + left.Width)
+	if gap < -20 || gap > 60 {
+		return false, fmt.Sprintf("%s windows not adjacent: left ends at %d, right starts at %d (gap %d)", chk.Class, left.X+left.Width, right.X, gap)
+	}
+	return true, fmt.Sprintf("%s side by side: left (%d,%d) %dx%d, right (%d,%d) %dx%d (gap %d)", chk.Class,
+		left.X, left.Y, left.Width, left.Height, right.X, right.Y, right.Width, right.Height, gap)
 }
 
 func truncate(s string, n int) string {
