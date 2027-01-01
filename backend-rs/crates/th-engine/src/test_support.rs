@@ -323,7 +323,7 @@ pub fn draw_menu(img: &mut Frame, r: Rect) {
 /// src)`; the Go tests use DejaVu, this crate embeds JetBrains Mono).
 /// A negative `x` is taken as an offset from the right edge (`-x - width`).
 pub fn draw_text_at(img: &mut Frame, text: &str, size: f32, x: i32, baseline: i32, color: [u8; 4]) {
-    let Ok(font) = FontArc::try_from_vec(TEST_FONT.to_vec()) else {
+    let Ok(font) = FontArc::try_from_vec(wd_font()) else {
         return;
     };
     // The em is `size` pixels (Go: opentype FaceOptions{Size: size, DPI: 72}):
@@ -3702,7 +3702,7 @@ pub fn draw_wd_window(img: &mut Frame, w: &WdWin, sw: i32, sh: i32) {
 /// The embedded face's metrics at `px` pixels: `(ascent_ceil, height_ceil)`
 /// (Go's `face.Metrics().Ascent.Ceil()` / `Height.Ceil()`).
 fn test_face_metrics(px: f32) -> (i32, i32) {
-    let Ok(font) = FontArc::try_from_vec(TEST_FONT.to_vec()) else {
+    let Ok(font) = FontArc::try_from_vec(wd_font()) else {
         return (0, 0);
     };
     let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
@@ -3715,10 +3715,32 @@ fn test_face_metrics(px: f32) -> (i32, i32) {
     (scaled.ascent().ceil() as i32, scaled.height().ceil() as i32)
 }
 
+/// The font the fake-desktop text is drawn in (Go's `wdFontBytes`: the regular
+/// DejaVuSans, else the bold DejaVuSans, else LiberationSans; the embedded
+/// mono font when the machine has none).
+fn wd_font() -> Vec<u8> {
+    static FONT: OnceLock<Vec<u8>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        for p in [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ] {
+            if let Ok(raw) = std::fs::read(p) {
+                if !raw.is_empty() {
+                    return raw;
+                }
+            }
+        }
+        TEST_FONT.to_vec()
+    })
+    .clone()
+}
+
 /// Paints a line of text on the fake desktop with a real font (Go's
 /// `drawWDText`), returning the text's box.
 pub fn draw_wd_text(img: &mut Frame, px: i32, text: &str, x: i32, y: i32) -> Rect {
-    let Ok(font) = FontArc::try_from_vec(TEST_FONT.to_vec()) else {
+    let Ok(font) = FontArc::try_from_vec(wd_font()) else {
         return Rect::default();
     };
     let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
@@ -3729,7 +3751,7 @@ pub fn draw_wd_text(img: &mut Frame, px: i32, text: &str, x: i32, y: i32) -> Rec
     let scale = PxScale::from(px as f32 * height_unscaled / em);
     let scaled = font.as_scaled(scale);
     let asc = scaled.ascent().ceil() as i32;
-    draw_text_at(img, text, px as f32, x, y + asc, [20, 20, 20, 255]);
+    draw_text_at_with(img, &font, scale, text, x, y + asc, [20, 20, 20, 255]);
     // Measure the drawn width like Go's Drawer.MeasureString.
     let mut pen = 0.0f32;
     let mut prev: Option<char> = None;
@@ -4442,8 +4464,9 @@ pub fn draw_test_line(img: &mut Frame, raw: &[u8], px: i32, text: &str, x: i32, 
     let scale = PxScale::from(px as f32 * height_unscaled / em);
     let scaled = font.as_scaled(scale);
     let asc = scaled.ascent().ceil() as i32;
-    // Draw with the same colour as Go's drawTestLine (dark grey 20,20,20).
-    draw_text_at(img, text, px as f32, x, y + asc, [20, 20, 20, 255]);
+    // Draw with the same colour as Go's drawTestLine (dark grey 20,20,20) and
+    // with the font the box was measured in (DejaVu, not the embedded mono).
+    draw_text_at_with(img, &font, scale, text, x, y + asc, [20, 20, 20, 255]);
     let mut pen = 0.0f32;
     let mut prev: Option<char> = None;
     for c in text.chars() {

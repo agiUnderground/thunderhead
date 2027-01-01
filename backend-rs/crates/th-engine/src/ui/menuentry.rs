@@ -92,30 +92,6 @@ impl Runner {
             return (false, Ok(()));
         };
         let menus = self.menu_rects_for(ctx, &obs, true);
-        if std::env::var("TH_DEBUG_MENU").is_ok() {
-            eprintln!(
-                "[dbg] menu_entry_step res={} {} params={:?} menus={:?}",
-                res.concept_id, res.action_id, res.params, menus
-            );
-            let _ = self.s.ensure_evidence(ctx, &obs, C_MENU, 0);
-            let _ = self.s.ensure_evidence(ctx, &obs, "desktop.window", 0);
-            eprintln!(
-                "[dbg] menu evidence={:?} eval={:?}",
-                obs.evidence(C_MENU).iter().map(|e| (e.rect, e.conf, e.prober_id.clone())).collect::<Vec<_>>(),
-                self.s.new_evaluator(&obs).evaluate(ctx, C_MENU, 8).iter().map(|i| (i.rect, i.posterior, i.identified)).collect::<Vec<_>>()
-            );
-            eprintln!(
-                "[dbg] window evidence={:?}",
-                obs.evidence("desktop.window").iter().map(|e| (e.rect, e.conf, e.prober_id.clone())).collect::<Vec<_>>()
-            );
-            let mut ids: HashMap<String, i32> = HashMap::new();
-            for e in obs.all_evidence() {
-                *ids.entry(e.concept_id.clone()).or_insert(0) += 1;
-            }
-            let mut v: Vec<_> = ids.into_iter().collect();
-            v.sort();
-            eprintln!("[dbg] all evidence: {v:?}");
-        }
         if menus.is_empty() {
             if !hover {
                 return (false, Ok(()));
@@ -2245,39 +2221,5 @@ mod r5b_menuentry_tests {
             got < want,
             "with a submenu open: Settings Editor {got} vs Settings Manager {want}, want the exact alias higher"
         );
-    }
-}
-
-#[cfg(test)]
-mod tmp_menu_dbg {
-    use super::*;
-    use crate::test_support::*;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    #[test]
-    fn tmp_dbg_probers() {
-        let Some(raw) = crash_page_test_font() else { return };
-        let mut sc = new_synth_screen(1920, 1080).with_panel().with_applications_button();
-        let menu = Rect::new(0, 27, 320, 27 + 70 + 3 * 36);
-        fill(&mut sc.img, menu, [0xf7, 0xf7, 0xf7, 255]);
-        for (i, name) in ["Falkon", "Settings", "Help"].iter().enumerate() {
-            draw_test_line(&mut sc.img, &raw, 18, name, menu.x0 + 40, menu.y0 + 30 + i as i32 * 36);
-        }
-        let img = sc.img;
-        let s = new_test_space();
-        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
-        obs.set_read_text(true);
-        let ctx = Ctx::background();
-        let px = Pixels::new(obs.clone(), "test");
-        let scope = Scope { space: Some(s.clone()), ..Default::default() };
-        for (name, evs) in [
-            ("frame", FrameProber.probe(&ctx, &obs, &px, &scope).unwrap()),
-            ("regions", RegionsProber.probe(&ctx, &obs, &px, &scope).unwrap()),
-            ("window(ensure)", { let _ = s.ensure_evidence(&ctx, &obs, "desktop.window", 0); Vec::new() }),
-        ] {
-            eprintln!("[dbg] {name}: {:?}", evs.iter().map(|e| (e.concept_id.clone(), e.rect, e.conf)).collect::<Vec<_>>());
-        }
-        eprintln!("[dbg] all evidence: {:?}", obs.all_evidence().iter().map(|e| (e.concept_id.clone(), e.prober_id.clone(), e.rect, e.conf)).collect::<Vec<_>>());
     }
 }

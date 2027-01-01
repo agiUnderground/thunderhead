@@ -4528,11 +4528,6 @@ impl Runner {
             duration: Duration::from_millis(dur_ms.max(0) as u64),
             detail: Some(detail),
         };
-        if std::env::var("TH_DEBUG_EVENTS").is_ok() {
-            for ev in &self.ep_ref().timeline {
-                eprintln!("[ev] {:5} {:10} {:28} {:30} {}", ev.offset_ms, ev.kind, ev.concept, ev.prober, ev.note);
-            }
-        }
         self.s.push_episode(rec.clone());
         if let Some(store) = self.s.store() {
             if let Err(e) = store.append_episode(&rec) {

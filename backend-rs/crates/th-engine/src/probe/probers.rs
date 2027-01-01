@@ -2378,9 +2378,6 @@ impl Prober for RegionsProber {
                 r = refined;
             }
             let cf = px.uniform_rect(r, c.color, 28, 24);
-            if std::env::var("TH_DEBUG_REGIONS").is_ok() {
-                eprintln!("[dbg] cand k={k} r={r:?} color={:?} cf={:?}", c.color, cf);
-            }
             if cf.inside < 0.6 || cf.border < 0.7 || cf.outside > 0.3 {
                 continue;
             }
