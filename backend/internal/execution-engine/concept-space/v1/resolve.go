@@ -3547,10 +3547,28 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 	// on screen): the request must name a kind of page element by its own
 	// words, and must not be about another program's interface ("click the
 	// button in the terminal" is the terminal's button).
+	// A literal the request writes out — a file / archive name
+	// ("download-me.txt", "hello-2.12.tar.gz"), a name after "named"/
+	// "called", quoted text — is hidden from the concept matching (its
+	// words name nothing of the space: "tar" there is not the tar program),
+	// but it is the text of the page's element: the selector reads it from
+	// the request as written.
+	litWords := pageLiteralWords(text)
+	litSet := map[string]bool{}
+	for _, w := range litWords {
+		litSet[w] = true
+	}
 	if site == "" {
 		vocab := vocabulary(g)
-		for _, p := range programsInText(g, tokens, vocab) {
-			if !g.IsA(p.id, "desktop.web-browser") && !notAProgramWord(tokens, p) {
+		progToks := make([]string, 0, len(tokens))
+		for _, t := range tokens {
+			if litSet[t] {
+				continue
+			}
+			progToks = append(progToks, t)
+		}
+		for _, p := range programsInText(g, progToks, vocab) {
+			if !g.IsA(p.id, "desktop.web-browser") && !notAProgramWord(progToks, p) {
 				return nil
 			}
 		}
@@ -3621,6 +3639,11 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 		if kindWords[tok] || pageFiller[tok] || lookWords[tok] {
 			continue
 		}
+		if tok == "neg" || tok == "minus" {
+			// A hyphen in a name ("hello-2.12.tar.gz") tokenizes to "neg":
+			// it is no word of the page's text.
+			continue
+		}
 		if tok == "download" || tok == "downloads" || tok == "downloading" || tok == "fetch" {
 			if !downloadLabel {
 				verbSeen = true
@@ -3671,13 +3694,42 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 	if q := QuotedText(text); q != "" {
 		var qs []string
 		for _, w := range Tokenize(strings.ToLower(q)) {
-			if pageFiller[w] || len([]rune(w)) < 2 && !hasDigit(w) {
+			if pageFiller[w] || w == "neg" || w == "minus" || len([]rune(w)) < 2 && !hasDigit(w) {
 				continue
 			}
 			qs = append(qs, w)
 		}
 		if len(qs) > 0 {
 			selectors = qs
+		}
+	}
+	// A literal the concept matching hid (a file name masked out of the
+	// request, a name after "named", quoted text read another way) is still
+	// the text of the element on the page: when its words are not all in the
+	// selector yet, they lead it, in the order written ("hello-2.12.tar.gz"
+	// is "hello 2 12 tar gz").
+	if len(litWords) > 0 && !allWordsIn(litWords, selectors) {
+		var lits []string
+		for _, w := range litWords {
+			// An action word inside the literal is part of the text written
+			// out ("click 'Dismiss for 7 days'", "download-me.txt"), not the
+			// request's verb.
+			if kindWords[w] || pageFiller[w] || chromeWord(w) || pageWord(w) || lookWords[w] || sameSiteName(w, name) || w == "neg" || w == "minus" {
+				continue
+			}
+			if !containsString(lits, w) {
+				lits = append(lits, w)
+			}
+		}
+		if len(lits) > 0 {
+			var rest []string
+			for _, w := range selectors {
+				if containsString(litWords, w) || containsString(lits, w) || actionWords_[w] {
+					continue
+				}
+				rest = append(rest, w)
+			}
+			selectors = append(lits, rest...)
 		}
 	}
 	if elemID == "" {
@@ -3757,6 +3809,69 @@ func allChromeWords(words []string) bool {
 	}
 	for _, w := range words {
 		if !chromeWord(w) && !pageWord(w) && !actionWords_[w] {
+			return false
+		}
+	}
+	return true
+}
+
+// A literal name written out in a request about a page element: quoted or
+// backticked text, a name after "named"/"called", and a file-like name
+// ("download-me.txt", "hello-2.12.tar.gz").
+var (
+	reLitQuoted  = regexp.MustCompile("[\"`]([^\"`]{1,80})[\"`]")
+	reLitSQuoted = regexp.MustCompile("(?:^|\\s)'([^']{1,80})'(?:\\s|$|[.,;:])")
+	reLitNamed   = regexp.MustCompile("(?i)\\b(?:named|called)\\s+[\"'`]?([^\\s,;]+)[\"'`]?")
+	reLitFile    = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9]{1,8})+`)
+)
+
+// pageLiteralWords returns the words of the literal names a request about a
+// page's element writes out, as the page would read them (lower case, split
+// on punctuation: "hello-2.12.tar.gz" is "hello 2 12 tar gz").
+func pageLiteralWords(text string) []string {
+	var lits []string
+	for _, m := range reLitQuoted.FindAllStringSubmatch(text, -1) {
+		lits = append(lits, m[1])
+	}
+	for _, m := range reLitSQuoted.FindAllStringSubmatch(text, -1) {
+		lits = append(lits, m[1])
+	}
+	for _, m := range reLitNamed.FindAllStringSubmatch(text, -1) {
+		lits = append(lits, m[1])
+	}
+	for _, m := range reLitFile.FindAllString(text, -1) {
+		if _, _, ok := siteDomainIn(m); ok {
+			continue // a website address is the site, not the text of an element
+		}
+		// A dotted number ("6.1.197") is a version in the page's words, not a
+		// literal name: the request's own words order it (the selector keeps
+		// "version 6 1 197").
+		if !strings.ContainsAny(strings.ToLower(m), "abcdefghijklmnopqrstuvwxyz") {
+			continue
+		}
+		lits = append(lits, m)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, l := range lits {
+		low := strings.ToLower(l)
+		for _, w := range strings.FieldsFunc(low, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+		}) {
+			if w == "" || seen[w] {
+				continue
+			}
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// allWordsIn reports whether every word of words is in list.
+func allWordsIn(words, list []string) bool {
+	for _, w := range words {
+		if !containsString(list, w) {
 			return false
 		}
 	}

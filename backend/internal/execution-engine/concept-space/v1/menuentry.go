@@ -51,6 +51,13 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	if res.ActionID == "act.click" && (res.ConceptID == "desktop.desktop" || res.ConceptID == "display") && menuEntryNameFromRequest(res) == "" {
 		return false, nil
 	}
+	// "open the python tab": a tab picked by its name or place on the strip is
+	// the browser's own tab, not an entry of some open menu — a browser bubble
+	// drawn inside the window (Chromium's "Restore pages?" notice after an
+	// unclean shutdown) is no menu to click a tab in.
+	if tabSearchIsNotAMenuEntry(r.s.graph, res) {
+		return false, nil
+	}
 	// Only when a menu is part of what is on screen, or the request
 	// explicitly asks for an entry/submenu or a hover: everything else stays
 	// on its normal ways. The screen is looked at fresh: the last frame of
@@ -164,6 +171,27 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 		return true, err
 	}
 	return true, nil
+}
+
+// tabSearchIsNotAMenuEntry reports whether a request picks a browser tab by its
+// name or place on the strip ("open the python tab", "click the second tab"):
+// that is the strip's own tab, never an entry of an open menu (a menu entry
+// the request names is a menuEntry parameter or a tab-menu entry like "Close
+// other tabs").
+func tabSearchIsNotAMenuEntry(g *Graph, res *Resolution) bool {
+	if res == nil {
+		return false
+	}
+	if res.ActionID != "act.click" && res.ActionID != "act.open" && res.ActionID != "act.enable" && res.ActionID != "act.select" {
+		return false // only a click/open is ever judged a menu entry
+	}
+	if res.Params["menuEntry"] == true || tabMenuEntryKind(res.Tokens) != "" {
+		return false
+	}
+	if res.ConceptID != "browser.tab" && !g.IsA(res.ConceptID, "browser.tab") {
+		return false
+	}
+	return res.Params["select"] != nil || res.Params["tabPos"] != nil
 }
 
 // x11PopupMenus lists the menu popups the X server's window tree has that the

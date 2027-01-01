@@ -103,8 +103,12 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	}
 	lower := strings.ToLower(request)
 	// A complete request names its action and needs no subject: a key
-	// ("press escape", "ctrl+c"), a pause, a scroll direction.
-	if own := ResolveLocal(g, request); own != nil && (own.ActionID == "act.key" || own.ActionID == "act.wait" || own.ActionID == "act.scroll" || strings.HasPrefix(own.ActionID, "act.scroll-")) {
+	// ("press escape", "ctrl+c"), a pause, a scroll direction — and the
+	// browser's own new window / new tab ("open a new window" after the file
+	// manager was opened is still a browser window, never "... file manager":
+	// its target is the display and the browser on screen is what it acts on).
+	if own := ResolveLocal(g, request); own != nil && (own.ActionID == "act.key" || own.ActionID == "act.wait" || own.ActionID == "act.scroll" || strings.HasPrefix(own.ActionID, "act.scroll-") ||
+		own.ActionID == "act.open-in-new-window" || own.ActionID == "act.new-tab" || own.ActionID == "act.reopen-closed-tab") {
 		return request, false
 	}
 	// "again", "do it again", "repeat that": the previous step once more.
