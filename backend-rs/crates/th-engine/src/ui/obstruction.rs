@@ -40,7 +40,12 @@ impl Runner {
     /// the window. `exclude_id` is the window itself (0 when unknown).
     ///
     /// Go: `screenObstructions`.
-    pub fn screen_obstructions(&self, obs: &Observation, target: Rect, exclude_id: u32) -> Vec<ScreenObstruction> {
+    pub fn screen_obstructions(
+        &self,
+        obs: &Observation,
+        target: Rect,
+        exclude_id: u32,
+    ) -> Vec<ScreenObstruction> {
         let mut out: Vec<ScreenObstruction> = Vec::new();
         let mut seen: HashSet<Rect> = HashSet::new();
         let mut add = |o: ScreenObstruction| {
@@ -117,7 +122,10 @@ impl Runner {
                     kind: "dialog".into(),
                     concept: "desktop.dialog".into(),
                     rect: rct,
-                    note: format!("a dialog {:?} lies over the window at ({},{})", w.title, rct.x0, rct.y0),
+                    note: format!(
+                        "a dialog {:?} lies over the window at ({},{})",
+                        w.title, rct.x0, rct.y0
+                    ),
                 });
             }
         }
@@ -143,7 +151,10 @@ pub fn obstruction_click_point(obs: &Observation, menu: Rect, target: Rect) -> O
         // from its buttons), then the middle, then corners.
         let (cx, cy) = r.center();
         let pts = [
-            Point::new(r.x0 + (r.w() / 5).min(120), r.y0 + 14.min((r.h() / 10).max(4))),
+            Point::new(
+                r.x0 + (r.w() / 5).min(120),
+                r.y0 + 14.min((r.h() / 10).max(4)),
+            ),
             Point::new(r.x0 + r.w() / 2, r.y0 + 14.min((r.h() / 10).max(4))),
             Point::new(cx, cy),
             Point::new(r.x0 + 12, r.y0 + 12),
@@ -203,7 +214,12 @@ impl Runner {
     /// a note for the report.
     ///
     /// Go: `dismissObstruction`.
-    pub fn dismiss_obstruction(&mut self, ctx: &Ctx, ob: &ScreenObstruction, target: Rect) -> (bool, String) {
+    pub fn dismiss_obstruction(
+        &mut self,
+        ctx: &Ctx,
+        ob: &ScreenObstruction,
+        target: Rect,
+    ) -> (bool, String) {
         let Some(act) = self.deps.actuator.clone() else {
             return (false, String::new());
         };
@@ -211,18 +227,16 @@ impl Runner {
             return (false, String::new());
         }
         if ob.kind == "dialog" {
-            return (false, format!("the {} is still open over the window", ob.kind));
+            return (
+                false,
+                format!("the {} is still open over the window", ob.kind),
+            );
         }
         let obs = self.s.latest_frame();
         let pt = obs
             .as_ref()
             .and_then(|o| obstruction_click_point(o, ob.rect, target))
-            .unwrap_or_else(|| {
-                Point::new(
-                    (ob.rect.x0 - 30).max(4),
-                    (ob.rect.y0 - 30).max(4),
-                )
-            });
+            .unwrap_or_else(|| Point::new((ob.rect.x0 - 30).max(4), (ob.rect.y0 - 30).max(4)));
         self.event(
             "act",
             &ob.concept,
@@ -262,7 +276,12 @@ impl Runner {
         }
         // The click did not dismiss it: the graph's own way of closing a menu
         // (Escape) is tried, then the frame is checked once more.
-        self.event("act", C_MENU, "", "the click did not dismiss the menu: Escape is pressed");
+        self.event(
+            "act",
+            C_MENU,
+            "",
+            "the click did not dismiss the menu: Escape is pressed",
+        );
         let _ = act.tap_key(ctx, "escape", None);
         sleep_ctx(ctx, Duration::from_millis(200));
         if gone(self) {
@@ -274,7 +293,13 @@ impl Runner {
                 ),
             );
         }
-        (false, format!("an open menu at ({},{}) could not be dismissed", ob.rect.x0, ob.rect.y0))
+        (
+            false,
+            format!(
+                "an open menu at ({},{}) could not be dismissed",
+                ob.rect.x0, ob.rect.y0
+            ),
+        )
     }
 
     /// The reusable hypothesis -> investigate -> act -> retry step of a failed
@@ -360,18 +385,29 @@ mod tests {
         let target = Rect::new(200, 100, 800, 700);
         let menu = Rect::new(100, 80, 500, 500);
         let p = obstruction_click_point(&obs, menu, target).expect("a click point");
-        assert!(target.contains_point(p.x, p.y), "the click point {p:?} is not on the window");
-        assert!(!menu.contains_point(p.x, p.y), "the click point {p:?} lies in the menu");
+        assert!(
+            target.contains_point(p.x, p.y),
+            "the click point {p:?} is not on the window"
+        );
+        assert!(
+            !menu.contains_point(p.x, p.y),
+            "the click point {p:?} lies in the menu"
+        );
 
         // The whole target under the menu: a point of the screen outside both.
         let full_menu = Rect::new(0, 0, 1920, 1080);
-        assert!(obstruction_click_point(&obs, full_menu, target).is_none() || {
-            let p = obstruction_click_point(&obs, full_menu, target).unwrap();
-            !full_menu.contains_point(p.x, p.y)
-        });
+        assert!(
+            obstruction_click_point(&obs, full_menu, target).is_none() || {
+                let p = obstruction_click_point(&obs, full_menu, target).unwrap();
+                !full_menu.contains_point(p.x, p.y)
+            }
+        );
         let big_menu = Rect::new(100, 80, 900, 800);
         let p = obstruction_click_point(&obs, big_menu, target).expect("a desktop point");
-        assert!(!big_menu.contains_point(p.x, p.y) && !target.contains_point(p.x, p.y), "the desktop point {p:?} is covered");
+        assert!(
+            !big_menu.contains_point(p.x, p.y) && !target.contains_point(p.x, p.y),
+            "the desktop point {p:?} is covered"
+        );
     }
 
     /// The obstruction kinds and notes of a frame: an open menu surface and a
@@ -396,10 +432,246 @@ mod tests {
         // layer model still builds a menu layer from the evidence, as Go's
         // does, so `screenObstructions` itself reports it.)
         let obs2 = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
-        obs2.add(Evidence::new(C_MENU, "pixel.menu", 0.8, Rect::new(0, 0, 1920, 1080)));
-        assert!(menu_rects_of(&obs2).is_empty(), "the whole screen is not a menu");
+        obs2.add(Evidence::new(
+            C_MENU,
+            "pixel.menu",
+            0.8,
+            Rect::new(0, 0, 1920, 1080),
+        ));
+        assert!(
+            menu_rects_of(&obs2).is_empty(),
+            "the whole screen is not a menu"
+        );
         // A frame with no menu evidence and no windows has nothing obstructing.
         let obs3 = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
-        assert!(s.screen_obstructions(&obs3, Rect::new(200, 100, 800, 700), 0).is_empty());
+        assert!(
+            s.screen_obstructions(&obs3, Rect::new(200, 100, 800, 700), 0)
+                .is_empty()
+        );
+    }
+}
+
+/// Go: `r4c_fixes_test.go` — a failed close investigates an obstruction and
+/// retries; `screenObstructions`/`dismissObstruction` on a frame with an open
+/// menu.
+#[cfg(test)]
+mod menu_obstruction_tests {
+    use super::*;
+    use crate::test_support::{
+        CloseWin, DesktopActuator, FakeDesktop, FakeReporter, new_test_space,
+    };
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// A desktop with a context menu open over a calculator: while the menu is
+    /// open a click only dismisses it (the menu grabs the pointer), so the
+    /// close button never sees the click. Once the menu is dismissed the close
+    /// works (Go: `menuDesktop`).
+    struct MenuDesktop {
+        d: Arc<FakeDesktop>,
+        menu: Rect,
+        open: Arc<AtomicBool>,
+    }
+
+    impl MenuDesktop {
+        fn new(d: Arc<FakeDesktop>, menu: Rect) -> Arc<MenuDesktop> {
+            Arc::new(MenuDesktop {
+                d,
+                menu,
+                open: Arc::new(AtomicBool::new(true)),
+            })
+        }
+        fn is_open(&self) -> bool {
+            self.open.load(Ordering::SeqCst)
+        }
+        fn screen(&self) -> Frame {
+            let mut img = (*self.d.screen()).clone();
+            if self.is_open() {
+                for y in self.menu.y0..self.menu.y1 {
+                    for x in self.menu.x0..self.menu.x1 {
+                        img.set(x, y, [250, 250, 250, 255]);
+                    }
+                }
+            }
+            img
+        }
+        fn windows_json(&self) -> String {
+            let raw = self.d.windows_json();
+            if !self.is_open() {
+                return raw;
+            }
+            let mut doc: Value =
+                serde_json::from_str(&raw).unwrap_or_else(|_| json!({"windows": []}));
+            if let Some(wins) = doc.get_mut("windows").and_then(|w| w.as_array_mut()) {
+                wins.push(json!({
+                    "id": 99, "title": "Show menu bar", "class": "", "instance": "", "visible": true,
+                    "state": [], "windowType": "POPUP", "overrideRedirect": true,
+                    "position": {"x": self.menu.x0, "y": self.menu.y0},
+                    "size": {"width": self.menu.w(), "height": self.menu.h()},
+                }));
+            }
+            doc.to_string()
+        }
+    }
+
+    struct MenuActuator {
+        inner: Arc<DesktopActuator>,
+        m: Arc<MenuDesktop>,
+    }
+
+    impl Actuator for MenuActuator {
+        fn click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            if self.m.is_open() {
+                // The open menu grabs the pointer: the click dismisses the
+                // menu and never reaches the window's controls.
+                self.m.open.store(false, Ordering::SeqCst);
+                return Ok(());
+            }
+            self.inner.click(ctx, x, y)
+        }
+        fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.double_click(ctx, x, y)
+        }
+        fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.right_click(ctx, x, y)
+        }
+        fn move_to(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.move_to(ctx, x, y)
+        }
+        fn type_text(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+            self.inner.type_text(ctx, text)
+        }
+        fn tap_key(&self, ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+            self.inner.tap_key(ctx, key, mods)
+        }
+        fn scroll(&self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+            self.inner.scroll(ctx, x, y, amount)
+        }
+        fn drag_to(&self, ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+            self.inner.drag_to(ctx, x, y, to_x, to_y)
+        }
+        fn run(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.inner.run(ctx, command)
+        }
+        fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.inner.run_sync(ctx, command)
+        }
+    }
+
+    fn calc_desktop(calc: Rect) -> Arc<FakeDesktop> {
+        FakeDesktop::new(vec![CloseWin {
+            id: 1,
+            title: "galculator".into(),
+            class: "Galculator".into(),
+            instance: "galculator".into(),
+            rect: calc,
+            ..Default::default()
+        }])
+    }
+
+    /// Go: `TestCloseWindowDismissesOpenContextMenuAndRetries`.
+    #[test]
+    fn close_window_dismisses_open_context_menu_and_retries() {
+        let calc = Rect::new(700, 300, 1100, 700);
+        let d = calc_desktop(calc);
+        let m = MenuDesktop::new(d.clone(), Rect::new(850, 480, 1050, 520));
+        let act = Arc::new(MenuActuator {
+            inner: DesktopActuator::new(d.clone()),
+            m: m.clone(),
+        });
+        let s = new_test_space();
+        let rep = FakeReporter::new();
+        let m_cap = m.clone();
+        let m_win = m.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "close-menu".into(),
+            request: "close the calculator".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(Arc::new(m_cap.screen())))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(m_win.windows_json()))),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(60),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        assert!(
+            !m.is_open(),
+            "the context menu was never dismissed (clicks {})",
+            act.inner.clicks().len()
+        );
+        assert!(
+            !d.has(1),
+            "the calculator was not closed after the menu was dismissed (detail {:?})",
+            rep.detail()
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
+        );
+        let saw_judge = r
+            .episode()
+            .timeline
+            .iter()
+            .any(|ev| ev.note.contains("investigating the screen"));
+        assert!(
+            saw_judge,
+            "the engine did not say it investigated the obstruction: {:?}",
+            r.episode().timeline
+        );
+    }
+
+    /// Go: `TestDismissObstructionClicksOutsideTheMenu`.
+    #[test]
+    fn dismiss_obstruction_clicks_outside_the_menu() {
+        let calc = Rect::new(700, 300, 1100, 700);
+        let d = calc_desktop(calc);
+        let m = MenuDesktop::new(d.clone(), Rect::new(850, 480, 1050, 520));
+        let act = Arc::new(MenuActuator {
+            inner: DesktopActuator::new(d.clone()),
+            m: m.clone(),
+        });
+        let s = new_test_space();
+        let m_cap = m.clone();
+        let m_win = m.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "obs".into(),
+            request: "close the calculator".into(),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(Arc::new(m_cap.screen())))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(m_win.windows_json()))),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let obs = r.observe(&ctx, true).expect("observation");
+        let obstructions = r.screen_obstructions(&obs, calc, 1);
+        assert!(
+            !obstructions.is_empty(),
+            "the open context menu was not found as an obstruction"
+        );
+        let (cleared, note) = r.dismiss_obstruction(&ctx, &obstructions[0], calc);
+        assert!(
+            cleared && note.contains("dismissed"),
+            "dismiss_obstruction = {cleared}, {note:?}; want it dismissed"
+        );
+        assert!(
+            !m.is_open(),
+            "the menu is still open after dismiss_obstruction"
+        );
+        assert!(d.has(1), "dismissing the menu closed the window");
+        let _ = Mutex::new(());
     }
 }

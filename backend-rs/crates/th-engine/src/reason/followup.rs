@@ -1607,3 +1607,45 @@ mod followup_memory_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod browser_page_nav_followup_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// Follow-up completion keeps a click that names its own words ("click on
+    /// About" after "go to freebsd.org") as written: the previous request's
+    /// subject ("website") is not appended, and the words become the page
+    /// link to click.
+    ///
+    /// Go: `TestClickOnNamedTextIsNotCompletedWithThePreviousSubject` (browser_page_nav_test.go).
+    #[test]
+    fn test_click_on_named_text_is_not_completed_with_the_previous_subject() {
+        let g = seed_graph();
+        if let Some(eff) = complete_followup(&g, "click on About", "go to freebsd.org") {
+            panic!("click on About was completed as {eff:?}, want it kept as written");
+        }
+        match complete_followup(&g, "click on it", "go to freebsd.org") {
+            Some(eff) if eff.contains("website") => {}
+            other => panic!("click on it = {other:?}, want the previous subject appended"),
+        }
+        // The words still pick the page content, never a browser tab.
+        let rc = ResolveContext {
+            site: "freebsd.org".to_string(),
+            on_screen: Some(std::sync::Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "desktop.web-browser" | "browser.tab" | "browser.tab-bar" | "browser.chrome" | "web.page" | "web.site"
+                )
+            })),
+            ..Default::default()
+        };
+        let res = resolve_local_ctx(&g, "click on About website", &rc).expect("click on About website");
+        assert!(
+            res.act_on == "web.page.link" && res.action_id == "act.click",
+            "click on About website -> {res:?}, want act.click on web.page.link"
+        );
+        let sel = param_str(&res, "select");
+        assert_eq!(sel.trim(), "about", "select = {sel:?}, want just the named words (about)");
+    }
+}

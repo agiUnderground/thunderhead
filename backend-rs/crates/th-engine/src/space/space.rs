@@ -161,9 +161,19 @@ fn default_slot() -> &'static Mutex<(Option<Arc<Space>>, Option<String>)> {
     DEFAULT_SPACE.get_or_init(|| Mutex::new((None, None)))
 }
 
+thread_local! {
+    /// A concept space installed for the calling thread only. `default()`
+    /// returns it before the process-wide one.
+    static THREAD_SPACE: std::cell::RefCell<Option<Arc<Space>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Returns the process-wide concept space, opening the SQLite store in the
-/// data directory on first use.
+/// data directory on first use. A space installed for the current thread
+/// (`set_default`, `with_thread_space`) takes precedence.
 pub fn default() -> anyhow::Result<Arc<Space>> {
+    if let Some(s) = THREAD_SPACE.with(|slot| slot.borrow().clone()) {
+        return Ok(s);
+    }
     let mut slot = default_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = &slot.0 {
         return Ok(s.clone());
@@ -189,11 +199,35 @@ pub fn default() -> anyhow::Result<Arc<Space>> {
     }
 }
 
-/// Installs a space as the process-wide instance (tests).
+/// Installs a space as the process-wide instance (tests). The calling thread
+/// also keeps it, so tests that `cargo test` runs in parallel threads each
+/// see the space they installed (`default()` prefers the thread's own).
 pub fn set_default(s: Option<Arc<Space>>) {
+    THREAD_SPACE.with(|slot| *slot.borrow_mut() = s.clone());
     let mut slot = default_slot().lock().unwrap_or_else(|e| e.into_inner());
     slot.0 = s;
     slot.1 = None;
+}
+
+/// Runs `f` with `s` as the concept space of the calling thread: `default()`
+/// returns it in preference to the process-wide space while `f` runs.
+///
+/// Tests install their own space this way: `cargo test` runs the tests of one
+/// binary in parallel threads, where a process-wide default would race (Go's
+/// tests run one at a time).
+pub fn with_thread_space<R>(s: &Arc<Space>, f: impl FnOnce() -> R) -> R {
+    THREAD_SPACE.with(|slot| *slot.borrow_mut() = Some(s.clone()));
+    let _clear = ClearThreadSpace;
+    f()
+}
+
+/// Clears the calling thread's space when the `with_thread_space` call ends.
+struct ClearThreadSpace;
+
+impl Drop for ClearThreadSpace {
+    fn drop(&mut self) {
+        THREAD_SPACE.with(|slot| *slot.borrow_mut() = None);
+    }
 }
 
 /// Creates a space backed by a SQLite database file (":memory:" works).

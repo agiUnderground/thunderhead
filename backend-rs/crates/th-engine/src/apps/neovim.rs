@@ -2400,3 +2400,191 @@ mod neovim_knowledge_tests {
         );
     }
 }
+
+/// Go: `neovim_test.go` — the Neovim plans for key requests and their keys,
+/// insert text and modes (`neovimPlanForKeyRequests`,
+/// `neovimPlanKeysTextAndModes`).
+#[cfg(test)]
+mod neovim_plan_tests {
+    use super::*;
+
+    /// Go: `TestNeovimPlanForKeyRequests`.
+    #[test]
+    fn neovim_plan_for_key_requests() {
+        for (request, want) in [
+            ("delete this line", "dd"),
+            ("delete a line in neovim", "dd"),
+            ("delete the current word in neovim", "diw"),
+            ("go to the first line and insert", "ggI"),
+            ("insert at the top in neovim", "ggI"),
+            ("insert hello at the top in neovim", "ggIhello<Esc>"),
+            ("insert a new line below in neovim", "o"),
+            ("append at the end of the line in neovim", "A"),
+            ("search for foo", "/foo<Enter>"),
+            ("search for foo in neovim", "/foo<Enter>"),
+            ("next match in neovim", "n"),
+            ("save the file and quit", ":wqa<Enter>"),
+            ("save and quit in neovim", ":wqa<Enter>"),
+            ("save the file in neovim", ":w<Enter>"),
+            ("quit without saving in neovim", ":qa!<Enter>"),
+            ("undo in neovim", "u"),
+            ("redo in neovim", "<C-R>"),
+            ("select the current word and replace it", "ciw"),
+            (
+                "select the current word and replace it with bar",
+                "ciwbar<Esc>",
+            ),
+            ("change the current word to baz in neovim", "ciwbaz<Esc>"),
+            ("go to line 42 in neovim", "42G"),
+            ("go to line 3 in neovim", "3G"),
+            ("go to the last line in neovim", "G"),
+            ("go to the end of the file in neovim", "G"),
+            ("yank the current line in neovim", "yy"),
+            ("yank this line in neovim", "yy"),
+            ("duplicate this line in neovim", "yyp"),
+            ("duplicate the current line in neovim", "yyp"),
+            ("paste in neovim", "p"),
+            (
+                "search and replace foo with bar in neovim",
+                ":%s/foo/bar/g<Enter>",
+            ),
+            ("replace all foo with bar in neovim", ":%s/foo/bar/g<Enter>"),
+            (
+                "find and replace foo with bar in neovim",
+                ":%s/foo/bar/g<Enter>",
+            ),
+            ("replace foo with bar in neovim", ":%s/foo/bar/g<Enter>"),
+            ("split vertically in neovim", ":vsplit<Enter>"),
+            ("split horizontally in neovim", ":split<Enter>"),
+            ("split the window in neovim", ":split<Enter>"),
+            ("open a new tab in neovim", ":tabnew<Enter>"),
+            ("next buffer in neovim", ":bn<Enter>"),
+            ("go to the beginning of the line in neovim", "0"),
+            ("delete to the end of the line in neovim", "D"),
+            ("repeat the last change in neovim", "."),
+            ("replace the current word with cat in neovim", "ciwcat<Esc>"),
+            ("delete the current word in neovim", "diw"),
+            ("comment this line in neovim", "I#<Esc>"),
+            ("indent this line in neovim", ">>"),
+            (
+                "go to the first line and insert hello at the top in neovim",
+                "ggIhello<Esc>",
+            ),
+        ] {
+            let Some(p) = neovim_plan_for(request) else {
+                panic!("{request:?}: no Neovim plan");
+            };
+            assert_eq!(
+                p.seq, want,
+                "{request:?} -> {:?} (keys {:?} text {:?}), want {want:?}",
+                p.seq, p.keys, p.text
+            );
+        }
+        // A request that is not an edit has no plan (so the engine is not
+        // hijacked).
+        for req in ["open a browser", "take a screenshot", "what time is it"] {
+            if let Some(p) = neovim_plan_for(req) {
+                panic!("{req:?} was read as a Neovim edit: {p:?}");
+            }
+        }
+    }
+
+    /// Go: `TestNeovimPlanKeysTextAndModes`.
+    #[test]
+    fn neovim_plan_keys_text_and_modes() {
+        for (request, keys, text, esc, enter, motion) in [
+            ("go to line 3 in neovim", "3G", "", false, false, true),
+            (
+                "go to the end of the file in neovim",
+                "G",
+                "",
+                false,
+                false,
+                true,
+            ),
+            (
+                "replace the current word with cat in neovim",
+                "ciw",
+                "cat",
+                true,
+                false,
+                false,
+            ),
+            (
+                "delete the current word in neovim",
+                "diw",
+                "",
+                false,
+                false,
+                false,
+            ),
+            ("undo in neovim", "u", "", false, false, false),
+            ("redo in neovim", "ctrl+r", "", false, false, false),
+            ("comment this line in neovim", "I#", "", true, false, false),
+            ("indent this line in neovim", ">>", "", false, false, false),
+            (
+                "find and replace foo with bar in neovim",
+                ":%s/foo/bar/g",
+                "",
+                false,
+                true,
+                false,
+            ),
+            (
+                "split the window in neovim",
+                ":split",
+                "",
+                false,
+                true,
+                false,
+            ),
+            (
+                "open a new tab in neovim",
+                ":tabnew",
+                "",
+                false,
+                true,
+                false,
+            ),
+            (
+                "duplicate this line in neovim",
+                "yyp",
+                "",
+                false,
+                false,
+                false,
+            ),
+        ] {
+            let Some(p) = neovim_plan_for(request) else {
+                panic!("{request:?}: no Neovim plan");
+            };
+            assert!(
+                p.keys == keys
+                    && p.text == text
+                    && p.esc == esc
+                    && p.enter == enter
+                    && p.motion == motion,
+                "{request:?} plan = keys {:?} text {:?} esc {} enter {} motion {}, want keys {keys:?} text {text:?} esc {esc} enter {enter} motion {motion}",
+                p.keys,
+                p.text,
+                p.esc,
+                p.enter,
+                p.motion
+            );
+        }
+        // An insert-mode edit always ends with Esc in its reported sequence.
+        for req in [
+            "replace the current word with cat in neovim",
+            "comment this line in neovim",
+            "insert hello at the top in neovim",
+        ] {
+            let Some(p) = neovim_plan_for(req) else {
+                panic!("{req:?}: no Neovim plan");
+            };
+            assert!(
+                p.esc && p.seq.ends_with("<Esc>"),
+                "{req:?} leaves insert mode open: {p:?}"
+            );
+        }
+    }
+}

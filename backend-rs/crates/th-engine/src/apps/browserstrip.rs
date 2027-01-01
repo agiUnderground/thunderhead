@@ -2458,7 +2458,7 @@ mod tests {
 mod browserstrip_e2e_tests {
     use super::*;
     use crate::test_support::{
-        FakeActuator, FakeReporter, FrameSource, crash_page_test_font, draw_page_text,
+        FakeActuator, FakeReporter, FrameSource, crash_page_test_font, draw_page_text_embedded,
         draw_page_text_font, fill, frame_capture, new_synth_screen, new_test_space,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2482,7 +2482,7 @@ mod browserstrip_e2e_tests {
             |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
                 match &raw {
                     Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
-                    None => draw_page_text(img, text, size, color, x, y),
+                    None => draw_page_text_embedded(img, text, size, color, x, y),
                 }
             };
         let mut img = new_synth_screen(1920, 1080).with_panel().img;

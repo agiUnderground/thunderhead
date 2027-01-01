@@ -35,7 +35,13 @@ impl Prober for TitlebarProber {
         vec!["desktop.label".to_string()]
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let Some(s) = scope.space.as_deref() else {
             return Ok(Vec::new());
         };
@@ -108,7 +114,10 @@ impl Prober for TitlebarProber {
                 }
                 let buttons = Rect::new((band.x1 - 110).max(band.x0), band.y0, band.x1, band.y1);
                 let gl = 1.0 - px.rect_estimate(buttons, 24, 40).share;
-                if dist(px.rect_estimate(band, 24, 40).color, px.rect_estimate(body, 24, 40).color) < 25
+                if dist(
+                    px.rect_estimate(band, 24, 40).color,
+                    px.rect_estimate(body, 24, 40).color,
+                ) < 25
                     && gl < 0.01
                 {
                     continue;
@@ -474,5 +483,60 @@ mod tests {
         // just touching edges is not an overlap
         assert!(!overlaps_any(Rect::new(100, 0, 200, 100), &list));
         assert!(!overlaps_any(Rect::new(0, 0, 10, 10), &list));
+    }
+}
+
+/// Go: `browserui_test.go` — the window buttons are named on the glyphs of
+/// the header: the maximize slot is centred on the maximize glyph, not on the
+/// close one.
+#[cfg(test)]
+mod window_button_slot_tests {
+    use super::*;
+    use crate::test_support::{new_synth_screen, new_test_space};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Go: `TestWindowButtonSlotsOnTheGlyphs`.
+    #[test]
+    fn window_button_slots_on_the_glyphs() {
+        let s = new_test_space();
+        let win = Rect::new(400, 200, 1200, 800);
+        let img = new_synth_screen(1920, 1080).with_window(win).img;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let ctx = Ctx::background();
+        // The synthesised header has three buttons: minimize, maximize, close
+        // (rightmost), each 28 wide at X1-96, X1-64, X1-32, with its glyph at
+        // bx+9..bx+19, Y0+9..Y0+19.
+        for (concept, cx, cy) in [
+            ("desktop.window-button.maximize", win.x1 - 50, win.y0 + 14),
+            ("desktop.window-button.close", win.x1 - 18, win.y0 + 14),
+            ("desktop.window-button.minimize", win.x1 - 82, win.y0 + 14),
+        ] {
+            let mut best: Option<Arc<Instance>> = None;
+            for inst in s.new_evaluator(&obs).evaluate(&ctx, concept, 8) {
+                if inst.identified
+                    && best
+                        .as_ref()
+                        .map(|b| inst.posterior > b.posterior)
+                        .unwrap_or(true)
+                {
+                    best = Some(inst);
+                }
+            }
+            let Some(best) = best else {
+                panic!("{concept} not identified");
+            };
+            let (gx, gy) = best.rect.center();
+            assert!(
+                abs64(gx - cx) <= 4 && abs64(gy - cy) <= 4,
+                "{concept} at ({gx},{gy}), want the glyph centre ({cx},{cy})"
+            );
+        }
     }
 }

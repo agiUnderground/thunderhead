@@ -2127,3 +2127,360 @@ mod download_helpers_tests {
         assert_eq!(g.detail_string("word"), "Download");
     }
 }
+
+/// Go: `download_program_test.go` — the apt-gated end-to-end cases (skipped on
+/// a machine without apt-get or without the package in the apt index).
+#[cfg(test)]
+mod download_e2e_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsActuator, FakeFsDesktop, TempDir as HarnessTemp, TextDrawer,
+    };
+    use crate::test_support::{ENV_LOCK, FakeReporter, new_synth_screen, new_test_space};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    struct HomeGuard(Option<std::ffi::OsString>);
+
+    impl HomeGuard {
+        fn set(dir: &str) -> HomeGuard {
+            let old = std::env::var_os("HOME");
+            // SAFETY: the test holds ENV_LOCK while HOME is replaced.
+            unsafe { std::env::set_var("HOME", dir) };
+            HomeGuard(old)
+        }
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            // SAFETY: see HomeGuard::set.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
+    /// Whether `apt-cache show <pkg>` knows the package (the Go tests' gate).
+    fn apt_knows(pkg: &str) -> bool {
+        let Ok(out) = std::process::Command::new("apt-cache")
+            .args(["show", pkg])
+            .output()
+        else {
+            return false;
+        };
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains(&format!("Package: {pkg}"))
+    }
+
+    fn apt_get_installed() -> bool {
+        tool_available("apt-get")
+    }
+
+    /// Go: `TestDownloadProgramViaPackageManager`.
+    #[test]
+    fn download_program_via_package_manager() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !apt_get_installed() {
+            eprintln!("skip: apt-get not installed");
+            return;
+        }
+        if !apt_knows("gimp") {
+            eprintln!("skip: apt index does not know gimp");
+            return;
+        }
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let dl = home.join("Downloads");
+        std::fs::create_dir_all(&dl).expect("mkdir Downloads");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        let dl_w = dl.clone();
+        with_d(&d, |d| {
+            d.on_run_sync = Some(Box::new(move |cmd: &str, _ctx: &Ctx| {
+                // the package manager puts the .deb in Downloads
+                if cmd.contains("apt-get download 'gimp'") {
+                    std::fs::write(join_path(&dl_w, "gimp_3.2.2-1_amd64.deb"), b"!<arch>\ndeb")?;
+                }
+                Ok(())
+            }));
+        });
+        let rep = FakeReporter::new();
+        let img = new_synth_screen(1920, 1080).img;
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "dl-1".into(),
+            request: "download gimp installer".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(Arc::new(FakeFsActuator { d: d.clone() })),
+            no_sentinel: true,
+            behind_the_scenes: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(Arc::new(img.clone())))),
+            max_time: Duration::from_secs(10),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("run");
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let ran = with_d(&d, |d| d.commands.clone());
+        assert!(
+            ran.first()
+                .map(|c| c.contains("apt-get download 'gimp'"))
+                .unwrap_or(false),
+            "the package was not downloaded with apt-get download: {ran:?}"
+        );
+        // With the lists present the download is tried directly: no
+        // apt-get update.
+        for c in &ran {
+            assert!(
+                !c.contains("update"),
+                "the package index was updated although the lists were there: {ran:?}"
+            );
+        }
+        assert!(
+            !ran[0].contains(" install"),
+            "the package was installed, not only downloaded: {:?}",
+            ran[0]
+        );
+        let want_file = home.join("Downloads/gimp_3.2.2-1_amd64.deb");
+        let fact = s
+            .memory()
+            .get_fact("last.downloaded")
+            .map(|f| f.value.as_str().map(str::to_string).unwrap_or_default())
+            .unwrap_or_default();
+        assert_eq!(fact, want_file, "last.downloaded");
+        let detail = rep.detail();
+        assert!(
+            detail.contains("downloaded") && detail.contains("gimp") && detail.contains(&want_file),
+            "detail = {detail:?}, want the downloaded file named"
+        );
+    }
+
+    /// Go: `TestDownloadProgramPackageEmptyIndexBoundedUpdate`.
+    #[test]
+    fn download_program_package_empty_index_bounded_update() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !apt_get_installed() {
+            eprintln!("skip: apt-get not installed");
+            return;
+        }
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let dl = home.join("Downloads");
+        std::fs::create_dir_all(&dl).expect("mkdir Downloads");
+        let s = new_test_space();
+        let mut probe_r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "probe".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(crate::test_support::FakeActuator::new()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let pkg = probe_r.package_name_for("app.vscode");
+        assert!(!pkg.is_empty(), "no package name for app.vscode");
+        if apt_knows(&pkg) {
+            eprintln!("skip: {pkg} is in the host's package index; cannot simulate an empty index");
+            return;
+        }
+        // The package lists are empty (a fresh container).
+        fn absent(_tool: &str) -> bool {
+            false
+        }
+        set_package_index_present_fn(Some(absent));
+        let d = desktop(&home.s());
+        let dl_w = dl.clone();
+        let pkg_w = pkg.clone();
+        with_d(&d, |d| {
+            d.on_run_sync = Some(Box::new(move |cmd: &str, _ctx: &Ctx| {
+                if cmd.contains("apt-get update") {
+                    return Ok(());
+                }
+                if cmd.contains("apt-get download") {
+                    return std::fs::write(
+                        join_path(&dl_w, &format!("{pkg_w}_1.0_amd64.deb")),
+                        b"!<arch>\ndeb",
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"));
+                }
+                Ok(())
+            }));
+        });
+        let rep = FakeReporter::new();
+        let img = new_synth_screen(1920, 1080).img;
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "dl-empty".into(),
+            request: "download vscode".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(Arc::new(FakeFsActuator { d: d.clone() })),
+            no_sentinel: true,
+            behind_the_scenes: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(Arc::new(img.clone())))),
+            max_time: Duration::from_secs(10),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            ..Default::default()
+        });
+        let mut notes: Vec<String> = Vec::new();
+        let (did, err) =
+            r.download_program_package(&Ctx::background(), "app.vscode", "VS Code", &mut notes);
+        assert!(
+            err.is_ok() && did,
+            "download_program_package = {did}, {:?} (notes {notes:?})",
+            err.err().map(|e| e.to_string())
+        );
+        set_package_index_present_fn(None);
+        let commands = with_d(&d, |d| d.commands.clone());
+        // The order: the index was refreshed (bounded), then the package
+        // fetched.
+        let idx_update = commands.iter().position(|c| c.contains("apt-get update"));
+        let pkg_dl = commands.iter().position(|c| c.contains("apt-get download"));
+        match (idx_update, pkg_dl) {
+            (Some(u), Some(p)) if u < p => {}
+            _ => {
+                panic!("commands = {commands:?}, want a bounded index refresh before the download")
+            }
+        }
+        let fact = s
+            .memory()
+            .get_fact("last.downloaded")
+            .map(|f| f.value.as_str().map(str::to_string).unwrap_or_default())
+            .unwrap_or_default();
+        assert!(
+            fact.ends_with(&format!("{pkg}_1.0_amd64.deb")),
+            "last.downloaded = {fact:?}, want {pkg}_1.0_amd64.deb"
+        );
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+    }
+
+    /// Go: `TestUpdatePackageIndexBoundedTimesOut`.
+    #[test]
+    fn update_package_index_bounded_times_out() {
+        let s = new_test_space();
+        let home = HarnessTemp::short();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            d.on_run_sync = Some(Box::new(move |_cmd: &str, ctx: &Ctx| {
+                // a slow mirror: never finishes in time
+                while ctx.is_live() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                anyhow::bail!("context canceled")
+            }));
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "upd".into(),
+            request: "update".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(Arc::new(FakeFsActuator { d: d.clone() })),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let start = Instant::now();
+        assert!(
+            !r.update_package_index_bounded(&Ctx::background(), Duration::from_millis(200)),
+            "a blocked index update reported success"
+        );
+        let took = start.elapsed();
+        assert!(
+            took <= Duration::from_secs(3),
+            "the bounded index update took {took:?} (budget 200ms)"
+        );
+        // It ran on the host (not typed into a terminal).
+        let (typed, commands) = with_d(&d, |d| (d.typed.clone(), d.commands.clone()));
+        assert!(
+            typed.is_empty() && !commands.is_empty(),
+            "update commands = {commands:?} typed = {typed:?}"
+        );
+    }
+
+    /// Go: `TestDownloadProgramPackageAcceptsAlreadyDownloadedFile`: apt-get
+    /// download keeps the archive's own timestamp, so the package file in
+    /// Downloads looks unchanged — it is still the thing asked for and the
+    /// task completes.
+    #[test]
+    fn download_program_package_accepts_already_downloaded_file() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !apt_get_installed() {
+            eprintln!("skip: apt-get not installed");
+            return;
+        }
+        if !apt_knows("gimp") {
+            eprintln!("skip: apt index does not know gimp");
+            return;
+        }
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let dl = home.join("Downloads");
+        std::fs::create_dir_all(&dl).expect("mkdir Downloads");
+        let existing = home.join("Downloads/gimp_3.2.2-1_amd64.deb");
+        std::fs::write(&existing, b"!<arch>\ndeb").expect("write");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            // the download "rewrites" nothing
+            d.on_run_sync = Some(Box::new(|_cmd: &str, _ctx: &Ctx| Ok(())));
+        });
+        let rep = FakeReporter::new();
+        let img = new_synth_screen(1920, 1080).img;
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "dl-again".into(),
+            request: "download gimp installer".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(Arc::new(FakeFsActuator { d: d.clone() })),
+            no_sentinel: true,
+            behind_the_scenes: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(Arc::new(img.clone())))),
+            max_time: Duration::from_secs(10),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("run");
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let fact = s
+            .memory()
+            .get_fact("last.downloaded")
+            .map(|f| f.value.as_str().map(str::to_string).unwrap_or_default())
+            .unwrap_or_default();
+        assert_eq!(fact, existing, "last.downloaded");
+        let _ = Path::new(&dl);
+    }
+}

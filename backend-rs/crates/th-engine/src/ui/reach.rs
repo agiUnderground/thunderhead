@@ -2050,3 +2050,191 @@ mod tests {
         panic!("no background command way");
     }
 }
+
+#[cfg(test)]
+mod browser_install_tests {
+    use super::*;
+    use crate::test_support::*;
+    use serde_json::json;
+
+    /// Opening a site on a computer with no browser installed cannot run the
+    /// browser command: the path is to install a web browser first (the
+    /// browser's own release archive or its package), and then the site opens
+    /// in it.
+    ///
+    /// Go: `TestSiteOnFreshComputerInstallsBrowserFirst` (browser_install_test.go).
+    #[test]
+    fn test_site_on_fresh_computer_installs_browser_first() {
+        let Some(_fresh) = FreshPath::new(&["apt-get"]) else {
+            eprintln!("skipping: no apt-get on this machine to put on the fresh PATH");
+            return;
+        };
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "go to https://duckduckgo.com/?q=what+is+vlc".to_string(),
+            ..Default::default()
+        });
+        let res = resolve_local(s.graph(), "go to https://duckduckgo.com/?q=what+is+vlc").expect("resolution");
+        assert!(
+            res.act_on == "web.site" && res.action_id == "act.open",
+            "resolution = {res:?}, want opening the site"
+        );
+        assert!(
+            !r.any_command_installed("desktop.web-browser"),
+            "a fresh PATH with no browser must count as no browser installed"
+        );
+        let facts = r.plan_facts(None);
+        let (ok, miss) = r.goal_executable(&res, &facts);
+        assert!(!ok, "goalExecutable = true ({miss:?}) on a computer with no browser");
+        // The site's command way says what it lacks: a web browser.
+        let mut site_plan: Option<Plan> = None;
+        for p in s.plans(&res.action_id, &res.act_on) {
+            if p.primitive == "act.run" && p.command {
+                site_plan = Some(p);
+            }
+        }
+        let Some(site_plan) = site_plan else { panic!("no command way to open the site") };
+        let miss = r.plan_requirement(&res, &site_plan, &facts);
+        assert_eq!(miss, "desktop.web-browser", "planRequirement(site command way) = {miss:?}, want the web browser missing");
+        let path = r.plan_path(&res, &facts);
+        assert!(!path.is_empty(), "no path to open a site on a computer without a browser");
+        let req = path[0].request.to_lowercase();
+        assert!(
+            req.contains("install") && req.contains("browser"),
+            "path[0] = {:?}, want installing a web browser first (path: {path:?})",
+            path[0].request
+        );
+        // The browser kind is realized by a browser of its own (the archive or
+        // the package), not by a generic launcher.
+        let sub = r.realize_kind("desktop.web-browser");
+        assert!(
+            !sub.is_empty() && sub != "desktop.web-browser",
+            "realizeKind(web browser) = {sub:?}, want a real browser program"
+        );
+    }
+
+    /// With a browser installed the site opens directly: no install step is
+    /// planned and the way is executable.
+    ///
+    /// Go: `TestSiteWithBrowserInstalledNeedsNoInstall` (browser_install_test.go).
+    #[test]
+    fn test_site_with_browser_installed_needs_no_install() {
+        let Some(_fresh) = FreshPath::new(&["apt-get", "firefox=/bin/true"]) else {
+            eprintln!("skipping: no apt-get on this machine to put on the fresh PATH");
+            return;
+        };
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "go to https://duckduckgo.com/?q=what+is+vlc".to_string(),
+            ..Default::default()
+        });
+        let res = resolve_local(s.graph(), "go to https://duckduckgo.com/?q=what+is+vlc").expect("no resolution for the site");
+        assert!(
+            r.any_command_installed("desktop.web-browser"),
+            "a browser on PATH must count as installed"
+        );
+        let facts = r.plan_facts(None);
+        let (ok, miss) = r.goal_executable(&res, &facts);
+        assert!(ok, "goalExecutable = false ({miss:?}) with a browser installed");
+        let path = r.plan_path(&res, &facts);
+        assert!(path.is_empty(), "path = {path:?}, want none with a browser installed");
+    }
+
+    /// An install command is written for the package manager that will run
+    /// it: apt installs without the recommended packages and non-interactively;
+    /// dnf and zypper get their own "no weak dependencies" flags.
+    ///
+    /// Go: `TestFasterInstallCommand` (browser_install_test.go).
+    #[test]
+    fn test_faster_install_command() {
+        for (tool, input, want) in [
+            ("apt-get", "{installer} install -y {name}", "DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y {name}"),
+            ("apt", "{installer} install -y {name}", "DEBIAN_FRONTEND=noninteractive apt install --no-install-recommends -y {name}"),
+            (
+                "apt-get",
+                "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends chromium",
+                "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium",
+            ),
+            ("apt-get", "{installer} update", "apt-get update"),
+            ("dnf", "{installer} install -y {name}", "dnf install --setopt=install_weak_deps=False -y {name}"),
+            ("zypper", "{installer} install -y {name}", "zypper install --no-recommends -y {name}"),
+        ] {
+            let got = faster_install_command(tool, input);
+            assert_eq!(got, want, "fasterInstallCommand({tool:?}, {input:?}) = {got:?}, want {want:?}");
+        }
+        // The generic program install way, filled in for the package manager
+        // on this machine: apt-get without recommends, named package, one terminal.
+        let candidates: Vec<String> = ["apt-get", "apt", "dnf", "yum", "pacman", "zypper"].iter().map(|s| s.to_string()).collect();
+        let tool = pick_tool(&candidates);
+        if !tool.is_empty() {
+            let s = new_test_space();
+            let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+            let res = Resolution {
+                concept_id: "app.gimp".to_string(),
+                act_on: "app.gimp".to_string(),
+                action_id: "act.install".to_string(),
+                concept_name: "GIMP".to_string(),
+                ..Default::default()
+            };
+            let got = r.fill_command(&res, "{installer} install -y {name}").expect("fillCommand");
+            assert!(
+                got.contains(&tool) && got.contains("gimp"),
+                "fillCommand = {got:?}, want {tool} installing gimp"
+            );
+            if tool == "apt-get" || tool == "apt" {
+                assert!(
+                    got.contains("--no-install-recommends") && got.contains("DEBIAN_FRONTEND=noninteractive"),
+                    "fillCommand = {got:?}, want an apt install without recommends and non-interactive"
+                );
+            }
+            assert!(
+                got.matches("--no-install-recommends").count() <= 1,
+                "fillCommand = {got:?}: the flag was added twice"
+            );
+        }
+    }
+
+    /// Opening an address prefers an installed browser's own binary over the
+    /// desktop's generic opener: xdg-open cannot know a browser installed from
+    /// its own release archive.
+    ///
+    /// Go: `TestBrowserCommandPrefersTheBrowserBinary` (browser_install_test.go).
+    #[test]
+    fn test_browser_command_prefers_the_browser_binary() {
+        if FreshPath::new(&["xdg-open=/bin/true", "chromium=/bin/true"]).is_none() {
+            eprintln!("skipping: no xdg-open or chromium on this machine to put on the fresh PATH");
+            return;
+        }
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        let res = Resolution {
+            concept_id: "web.site".to_string(),
+            act_on: "web.site".to_string(),
+            action_id: "act.open".to_string(),
+            concept_name: "website".to_string(),
+            params: [("url".to_string(), json!("https://duckduckgo.com/?q=what+is+vlc")), ("domain".to_string(), json!("duckduckgo.com"))]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let got = r.fill_command(&res, "{browser} {url}").expect("fillCommand");
+        assert!(
+            got.starts_with("chromium ") && got.contains("https://duckduckgo.com/?q=what+is+vlc"),
+            "fillCommand = {got:?}, want the installed chromium opening the address (not xdg-open)"
+        );
+        assert!(!got.contains("xdg-open"), "fillCommand = {got:?}, want chromium, not the generic xdg-open opener");
+        // With no browser installed the generic opener is the last resort.
+        if FreshPath::new(&["xdg-open=/bin/true"]).is_some() {
+            let got = r.fill_command(&res, "{browser} {url}").expect("fillCommand with only xdg-open");
+            assert!(got.starts_with("xdg-open "), "fillCommand with only xdg-open = {got:?}; want the generic opener");
+        }
+        if FreshPath::new(&[]).is_some() {
+            assert!(
+                r.fill_command(&res, "{browser} {url}").is_err(),
+                "fillCommand with no browser and no xdg-open must fail honestly"
+            );
+        }
+    }
+}

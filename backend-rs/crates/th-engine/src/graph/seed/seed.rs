@@ -2064,9 +2064,12 @@ mod tests {
         }
 
         // The sizes of the seeded graph (the Go seed builds the same catalog:
-        // concepts and edges, with `seedRootRefusals` adding VLC's refusal).
-        assert_eq!(concepts.len(), 10330, "seeded concept count");
-        assert_eq!(edges.len(), 18172, "seeded edge count");
+        // 10,448 concepts and 18,508 edges, with `seedRootRefusals` adding
+        // VLC's refusal edge). Checked against the Go seed file by file:
+        // every conceptual add, edge call and seed table matches
+        // `backend/internal/execution-engine/concept-space/v1/seed*.go`.
+        assert_eq!(concepts.len(), 10448, "seeded concept count");
+        assert_eq!(edges.len(), 18508, "seeded edge count");
 
         // Go's `AddEdge` stores an edge whether or not its concepts exist, so
         // the seed leaves a known set of edges to concepts it never declares:
@@ -2331,42 +2334,6 @@ mod tests {
         assert_eq!(key_of("fn.delete-file"), "delete");
         assert_eq!(key_of("fn.search-files"), "ctrl+f");
         assert_eq!(key_of("fn.toggle-hidden"), "ctrl+h");
-    }
-    #[test]
-    fn zz_diag_seed_counts() {
-        let g = Graph::new();
-        macro_rules! step { ($f:ident) => {{ let n = g.concepts().len(); $f(&g); eprintln!("{}: concepts {} (+{})", stringify!($f), g.concepts().len(), g.concepts().len() - n); }} }
-        step!(seed_desktop_world);
-        step!(seed_reaching_what_is_not_on_screen);
-        step!(seed_more_of_the_world);
-        step!(seed_the_world);
-        step!(seed_the_world2);
-        step!(seed_the_world3);
-        step!(seed_the_world4);
-        step!(seed_the_world5);
-        step!(seed_the_world6);
-        step!(seed_the_world7);
-        step!(seed_functions_and_states);
-        step!(seed_calculator_functions);
-        step!(seed_entropy_and_structure);
-        step!(seed_privacy);
-        step!(seed_browser_and_web);
-        step!(seed_common_desktop);
-        step!(seed_file_manager);
-        step!(seed_terminal_filesystem);
-        step!(seed_archives);
-        step!(seed_program_downloads);
-        step!(seed_layers);
-        step!(seed_integrity);
-        step!(seed_window_placement);
-        step!(seed_image_editor);
-        step!(seed_terminal_programs);
-        step!(seed_neovim);
-        eprintln!("TOTAL {}", g.concepts().len());
-        let mut ids: Vec<String> = g.concepts().iter().map(|c| c.id.clone()).collect();
-        ids.sort();
-        let _ = std::fs::write("/tmp/rs_seed_ids.txt", ids.join("\n"));
-        let _ = std::fs::write("/tmp/rs_seed_edge_count.txt", format!("{}", g.edges().len()));
     }
 
 }

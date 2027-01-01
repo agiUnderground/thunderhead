@@ -4723,8 +4723,8 @@ mod browserchrome_tests {
 mod search_results_tests {
     use super::*;
     use crate::test_support::{
-        draw_page_text, draw_page_text_font, fill, new_synth_screen, new_test_space, probe,
-        wide_page_font,
+        draw_page_text_embedded, draw_page_text_font, fill, new_synth_screen, new_test_space,
+        probe, wide_page_font,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -4817,7 +4817,7 @@ mod search_results_tests {
             |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
                 match &raw {
                     Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
-                    None => draw_page_text(img, text, size, color, x, y),
+                    None => draw_page_text_embedded(img, text, size, color, x, y),
                 }
             };
         fill(
@@ -4921,7 +4921,7 @@ mod search_results_tests {
             |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
                 match &raw {
                     Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
-                    None => draw_page_text(img, text, size, color, x, y),
+                    None => draw_page_text_embedded(img, text, size, color, x, y),
                 }
             };
         fill(&mut img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
@@ -6020,8 +6020,8 @@ mod page_buttons_tests {
     use super::*;
     use crate::test_support::FrameSource;
     use crate::test_support::{
-        FakeActuator, FakeReporter, draw_page_text, draw_page_text_font, fill, frame_capture,
-        new_synth_screen, new_test_space, probe, wide_page_font,
+        FakeActuator, FakeReporter, draw_page_text_embedded, draw_page_text_font, fill,
+        frame_capture, new_synth_screen, new_test_space, probe, wide_page_font,
     };
     use std::time::Duration;
 
@@ -6045,7 +6045,7 @@ mod page_buttons_tests {
             |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
                 match &raw {
                     Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
-                    None => draw_page_text(img, text, size, color, x, y),
+                    None => draw_page_text_embedded(img, text, size, color, x, y),
                 }
             };
         let mut img = new_synth_screen(1920, 1080).img;
@@ -6056,7 +6056,7 @@ mod page_buttons_tests {
             Rect::new(win.x0, win.y0, win.x1, win.y0 + 28),
             [0xc8, 0xc8, 0xc8, 255],
         );
-        let _ = draw_page_text(
+        let _ = draw_page_text_embedded(
             &mut img,
             title,
             16.0,
@@ -6071,7 +6071,7 @@ mod page_buttons_tests {
             let _ = draw(&mut img, "x", 12.0, [20, 20, 20, 255], x, win.y0 + 40);
             x += 90;
         }
-        let _ = draw_page_text(
+        let _ = draw_page_text_embedded(
             &mut img,
             url,
             14.0,
@@ -6107,7 +6107,7 @@ mod page_buttons_tests {
                     let _ = draw_page_text_font(&mut img, &r, text, 14.0, label, x + 8, 424);
                 }
                 None => {
-                    let _ = draw_page_text(&mut img, text, 14.0, label, x + 8, 424);
+                    let _ = draw_page_text_embedded(&mut img, text, 14.0, label, x + 8, 424);
                 }
             }
             boxes.push(Rect::new(x, 420, x + w, 446));
@@ -6429,6 +6429,873 @@ mod page_buttons_tests {
                 .as_ref()
                 .map(|a| a.detail_string("text"))
                 .unwrap_or_default()
+        );
+    }
+}
+
+/// Go: `browserchrome_test.go` (the address-field shapes) and
+/// `browserui_test.go` (`sameSite`, `wordNamesFile`).
+#[cfg(test)]
+mod browserchrome_misc_tests {
+    use super::*;
+    use crate::test_support::{fill, new_synth_screen, new_test_space};
+    use std::time::Duration;
+
+    /// An empty address bar drawn as an outline (a 2 px coloured border) is
+    /// found as the field (Go: `TestBrowserAddressFieldFromOutline`).
+    #[test]
+    fn browser_address_field_from_outline() {
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
+        fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]); // the tab strip
+        // The field outline: x 132..1824, y 72..107 (a 2 px blue border).
+        let blue = [21, 94, 210, 255];
+        fill(&mut img, Rect::new(132, 72, 1824, 74), blue);
+        fill(&mut img, Rect::new(132, 105, 1824, 107), blue);
+        fill(&mut img, Rect::new(132, 72, 134, 107), blue);
+        fill(&mut img, Rect::new(1822, 72, 1824, 107), blue);
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "debug");
+        let got = browser_address_field(&px, Rect::new(0, 27, 1920, 1080), 61);
+        assert!(
+            !got.is_empty(),
+            "the empty address bar was not found from its outline"
+        );
+        assert!(
+            abs64(got.x0 - 132) <= 12
+                && abs64(got.x1 - 1824) <= 12
+                && abs64(got.y0 - 72) <= 6
+                && abs64(got.y1 - 107) <= 6,
+            "field = {got:?}, want about {{132 72 1824 107}}"
+        );
+    }
+
+    /// A field drawn as a filled band of its own colour on the toolbar
+    /// (Firefox) is read as well (Go: `TestBrowserAddressFieldFromFilledBand`).
+    #[test]
+    fn browser_address_field_from_filled_band() {
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [240, 241, 244, 255]); // the toolbar's grey
+        fill(
+            &mut img,
+            Rect::new(200, 80, 1700, 112),
+            [255, 255, 255, 255],
+        ); // the white field
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "debug");
+        let got = browser_address_field(&px, Rect::new(0, 27, 1920, 1080), 61);
+        assert!(!got.is_empty(), "the filled address bar was not found");
+        assert!(
+            abs64(got.x0 - 200) <= 16
+                && abs64(got.x1 - 1700) <= 16
+                && abs64(got.y0 - 80) <= 6
+                && abs64(got.y1 - 112) <= 6,
+            "field = {got:?}, want about {{200 80 1700 112}}"
+        );
+    }
+
+    /// A site name read off the address bar ("kernel.org" read as
+    /// "kerneI.org", "kernel.or") is the same site as the one the request
+    /// names (Go: `TestSameSiteName`).
+    #[test]
+    fn same_site_name_matches_misread_hosts() {
+        for (a, b, want) in [
+            ("kernel.org", "kernel", true),
+            ("kerneI.org", "kernel", true),
+            ("kernel.or", "kernel", true),
+            ("github.com", "kernel", false),
+            ("example", "", false),
+        ] {
+            assert_eq!(same_site(a, b), want, "same_site({a:?}, {b:?})");
+        }
+    }
+
+    /// The page's links and rows: a word that names a file is a download
+    /// link (Go: `TestWordNamesFile`).
+    #[test]
+    fn word_names_file_reads_the_archive_words() {
+        let g = crate::seed_graph();
+        for w in ["tarball", "tarba[(l", "tar.xz", "zip"] {
+            assert!(word_names_file(Some(&g), w), "{w:?} should name a file");
+        }
+        for w in ["pgp", "patch", "browse"] {
+            assert!(
+                !word_names_file(Some(&g), w),
+                "{w:?} should not name a file"
+            );
+        }
+        let aliases = g
+            .get("file.archive")
+            .map(|c| c.aliases.join(","))
+            .unwrap_or_default();
+        assert!(
+            aliases.contains("tarball"),
+            "file.archive has no tarball alias: {aliases:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod browserui_suite_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// Go: `TestSameSiteName` (browserui_test.go).
+    #[test]
+    fn test_same_site_name() {
+        for (a, b, want) in [
+            ("kernel.org", "kernel", true),
+            ("kerneI.org", "kernel", true),
+            ("kernel.or", "kernel", true),
+            ("github.com", "kernel", false),
+            ("example", "", false),
+        ] {
+            let got = same_site_name(a, b);
+            assert_eq!(got, want, "sameSite({a:?}, {b:?}) = {got}, want {want}");
+        }
+    }
+
+    /// The version of a downloaded file picks its row on the page even when a
+    /// digit is misread: "7.3.11" read as "7.3.)1" still starts with 731.
+    ///
+    /// Go: `TestVersionInLine` (browserui_test.go).
+    #[test]
+    fn test_version_in_line() {
+        let line = "stable 7.3.)1 2()26--12-23 [tarba[(l pgp patch [inc. patchl [vievV diff browse [changelog]";
+        assert!(
+            version_in_line(line, "7.3.11"),
+            "the stable row must match 7.3.11"
+        );
+        assert!(
+            !version_in_line(
+                "rnainl.ine-. 7.4 2()2%12-2() [tarball] [pgp] patch",
+                "7.3.11"
+            ),
+            "the mainline row must not match 7.3.11"
+        );
+        let got = version_in("linux-7.3.11.tar.xz");
+        assert_eq!(got, "7.3.11", "versionIn = {got:?}");
+    }
+
+    /// The signature is looked for next to the archive: a ".tar.sign" signs
+    /// the uncompressed tar of "linux-7.3.11.tar.xz".
+    ///
+    /// Go: `TestFindSignatureFor` (browserui_test.go).
+    #[test]
+    fn test_find_signature_for() {
+        let dir = TempDir::new("sig");
+        let archive = dir.join("linux-7.3.11.tar.xz");
+        std::fs::write(&archive, b"x").expect("write archive");
+        let sig = find_signature_for(&archive);
+        assert_eq!(sig, "", "no signature was written yet, found {sig:?}");
+        let sig_path = dir.join("linux-7.3.11.tar.sign");
+        std::fs::write(&sig_path, b"sig").expect("write sig");
+        let sig = find_signature_for(&archive);
+        assert_eq!(
+            sig, sig_path,
+            "findSignatureFor = {sig:?}, want {sig_path:?}"
+        );
+        let cmd = unpack_command("linux-7.3.11.tar.xz");
+        assert_eq!(
+            cmd, "tar -xf 'linux-7.3.11.tar.xz'",
+            "unpackCommand = {cmd:?}"
+        );
+        let cmd = unpack_command("notes.txt");
+        assert_eq!(cmd, "", "a text file is not an archive: {cmd:?}");
+    }
+
+    /// The page's links and rows: a link read from the page carries its row's
+    /// text; a word that names a file is a download link.
+    ///
+    /// Go: `TestWordNamesFile` (browserui_test.go).
+    #[test]
+    fn test_word_names_file() {
+        let g = seed_graph();
+        for w in ["tarball", "tarba[(l", "tar.xz", "zip"] {
+            assert!(word_names_file(Some(&g), w), "{w:?} should name a file");
+        }
+        for w in ["pgp", "patch", "browse"] {
+            assert!(
+                !word_names_file(Some(&g), w),
+                "{w:?} should not name a file"
+            );
+        }
+        let aliases = g
+            .get("file.archive")
+            .map(|c| c.aliases.join(","))
+            .unwrap_or_default();
+        assert!(
+            aliases.contains("tarball"),
+            "file.archive has no tarball alias: {aliases:?}"
+        );
+    }
+}
+
+/// Go: `r5c_fixes_test.go` — IP hosts and `host:port` as sites, a hero band's
+/// button, the cookie banner of a page vs the dialog guard, and the parked
+/// cursor never resting on the browser chrome.
+#[cfg(test)]
+mod r5c_fixes_tests {
+    use super::*;
+    use crate::test_support::{
+        FakeActuator, FakeReporter, FrameSource, draw_page_text_embedded, draw_page_text_font,
+        fill, frame_capture, new_synth_screen, new_test_space, wide_page_font,
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":{id},"title":{title:?},"class":{class:?},"instance":{class:?},"type":"normal","x":{},"y":{},"width":{},"height":{},"active":{active},"state":[]}}]}}"#,
+            w.x0,
+            w.y0,
+            w.w(),
+            w.h()
+        )
+    }
+
+    fn draw<'a>(
+        raw: &'a Option<Vec<u8>>,
+    ) -> impl Fn(&mut Frame, &str, f32, [u8; 4], i32, i32) -> Rect + 'a {
+        move |img, text, size, color, x, y| match raw {
+            Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+            None => draw_page_text_embedded(img, text, size, color, x, y),
+        }
+    }
+
+    /// An address whose host is an IP address or that carries a port is a
+    /// website address: "http://127.0.0.1:8001/" is the site 127.0.0.1:8001
+    /// opened in the browser, never the localhost concept (Go:
+    /// `TestR5cSiteDomainIPAndHostPort`).
+    #[test]
+    fn r5c_site_domain_ip_and_host_port() {
+        for (text, domain, url, ok) in [
+            (
+                "go to http://127.0.0.1:8001/",
+                "127.0.0.1:8001",
+                "http://127.0.0.1:8001/",
+                true,
+            ),
+            (
+                "go to http://192.168.1.10:8080/x",
+                "192.168.1.10:8080",
+                "http://192.168.1.10:8080/x",
+                true,
+            ),
+            (
+                "open http://127.0.0.1:8001/page.html",
+                "127.0.0.1:8001",
+                "http://127.0.0.1:8001/page.html",
+                true,
+            ),
+            (
+                "go to 127.0.0.1:8001",
+                "127.0.0.1:8001",
+                "127.0.0.1:8001",
+                true,
+            ),
+            ("go to 192.168.1.10", "192.168.1.10", "192.168.1.10", true),
+            (
+                "go to localhost:8001",
+                "localhost:8001",
+                "localhost:8001",
+                true,
+            ),
+            (
+                "go to example.com:8080/x",
+                "example.com:8080",
+                "example.com:8080/x",
+                true,
+            ),
+            (
+                "go to http://r4a.test:8001/",
+                "r4a.test:8001",
+                "http://r4a.test:8001/",
+                true,
+            ),
+            ("go to kernel.org", "kernel.org", "kernel.org", true),
+            // Not addresses: a time, a version, a file name, a three-part
+            // version.
+            ("meet at 10:30", "", "", false),
+            ("version 6.1.197", "", "", false),
+            ("version 1.2.3", "", "", false),
+            ("save notes.md", "", "", false),
+        ] {
+            let got = site_domain_in(text);
+            let (d, u) = match &got {
+                Some((d, u)) => (d.as_str(), u.as_str()),
+                None => ("", ""),
+            };
+            assert!(
+                (got.is_some()) == ok && d == domain && u == url,
+                "{text:?} -> ({d:?}, {u:?}, {}), want ({domain:?}, {url:?}, {ok})",
+                got.is_some()
+            );
+        }
+        let g = crate::seed_graph();
+        let res = resolve_local(&g, "go to http://127.0.0.1:8001/").expect("resolves");
+        assert_eq!(
+            (
+                res.concept_id.as_str(),
+                res.action_id.as_str(),
+                res.act_on.as_str()
+            ),
+            ("web.site", "act.open", "web.site"),
+            "\"go to http://127.0.0.1:8001/\" -> {res:?}, want web.site / act.open"
+        );
+        let domain = res
+            .params
+            .get("domain")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let url = res.params.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            domain == "127.0.0.1:8001" && url == "http://127.0.0.1:8001/",
+            "params = {:?}, want domain 127.0.0.1:8001 and the address as written",
+            res.params
+        );
+        assert_ne!(
+            res.concept_id, "net.localhost",
+            "the address was read as the localhost concept"
+        );
+        let res = resolve_local(&g, "go to http://192.168.1.10:8080/x").expect("resolves");
+        assert_eq!(res.concept_id, "web.site");
+        assert_eq!(
+            res.params.get("domain").and_then(|v| v.as_str()),
+            Some("192.168.1.10:8080")
+        );
+        let res = resolve_local(&g, "go to localhost:8001").expect("resolves");
+        assert_eq!(res.concept_id, "web.site");
+        assert_eq!(
+            res.params.get("domain").and_then(|v| v.as_str()),
+            Some("localhost:8001")
+        );
+        // The semantic frame carries the IP/port host as the domain role, and
+        // the address is one token of its own (its numbers are no words).
+        let f = parse_semantics(&g, "go to http://127.0.0.1:8001/");
+        assert_eq!(f.roles.domain, "127.0.0.1:8001", "roles.domain");
+        let mut found = String::new();
+        for tok in sem_tokens(&g, "go to http://127.0.0.1:8001/") {
+            if tok.kind == TOK_DOMAIN {
+                found = tok.text.clone();
+            }
+            assert_ne!(
+                tok.text, "8001",
+                "the address was split into words: {tok:?}"
+            );
+        }
+        assert!(
+            !found.is_empty() && found.contains("127.0.0.1:8001"),
+            "no domain token for the IP address (got {found:?})"
+        );
+        // A local page or a host with a port is opened over plain HTTP (a
+        // bare host:port is no TLS site); a domain without a port stays HTTPS.
+        for (u, http) in [
+            ("127.0.0.1:8001", true),
+            ("192.168.1.10", true),
+            ("localhost:8001", true),
+            ("example.com:8080/x", true),
+            ("localhost", true),
+            ("kernel.org", false),
+            ("https://kernel.org", false),
+        ] {
+            assert_eq!(
+                site_is_local_or_port(u),
+                http,
+                "site_is_local_or_port({u:?})"
+            );
+        }
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let res = resolve_local(&g, "go to 127.0.0.1:8001")
+            .unwrap_or_else(|| panic!("\"go to 127.0.0.1:8001\" -> nil, want web.site"));
+        assert_eq!(res.concept_id, "web.site");
+        let cmd = r.fill_command(&res, "{url}").expect("fill_command");
+        assert_eq!(
+            cmd, "http://127.0.0.1:8001",
+            "a bare host:port opened as {cmd:?}"
+        );
+    }
+
+    /// Paints a browser window whose page opens with a big blue hero band
+    /// (taller than a navigation bar) holding a heading, a yellow "Download
+    /// Python 3.15.3" button, a short paragraph and a picture beside them
+    /// (Go: `heroPageScreen`).
+    fn hero_page_screen() -> (Frame, Rect) {
+        let raw = wide_page_font();
+        let draw = draw(&raw);
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
+        // The browser's chrome: tab strip and toolbar with the address.
+        fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]);
+        fill(&mut img, Rect::new(0, 61, 1920, 105), [240, 240, 240, 255]);
+        fill(&mut img, Rect::new(100, 70, 1400, 98), [255, 255, 255, 255]);
+        let _ = draw(
+            &mut img,
+            "Download Python | Python.org",
+            12.0,
+            [40, 40, 40, 255],
+            72,
+            36,
+        );
+        let _ = draw(
+            &mut img,
+            "python.org/downloads/",
+            12.0,
+            [40, 40, 40, 255],
+            150,
+            78,
+        );
+        // The hero band: a big blue block, 400 px tall.
+        let blue = [28, 66, 98, 255];
+        fill(&mut img, Rect::new(0, 110, 1920, 510), blue);
+        // A picture beside the text: several coloured blocks (a photo).
+        fill(
+            &mut img,
+            Rect::new(1150, 150, 1650, 470),
+            [240, 200, 60, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(1200, 180, 1500, 300),
+            [180, 190, 200, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(1300, 260, 1620, 440),
+            [90, 130, 70, 255],
+        );
+        // The heading, the prominent button, the paragraph.
+        let yellow = [255, 220, 100, 255];
+        let _ = draw(
+            &mut img,
+            "Download the latest source release",
+            22.0,
+            yellow,
+            490,
+            180,
+        );
+        let btn = Rect::new(490, 240, 690, 284);
+        fill(&mut img, btn, yellow);
+        let _ = draw(
+            &mut img,
+            "Download Python 3.15.3",
+            14.0,
+            [25, 30, 40, 255],
+            500,
+            249,
+        );
+        let _ = draw(
+            &mut img,
+            "Looking for Python with a different OS? Python for",
+            14.0,
+            [235, 240, 245, 255],
+            490,
+            310,
+        );
+        let _ = draw(
+            &mut img,
+            "Windows, Linux/Unix, macOS, Android, iOS",
+            14.0,
+            yellow,
+            490,
+            336,
+        );
+        // The white page under the hero.
+        let _ = draw(
+            &mut img,
+            "Active Python releases",
+            14.0,
+            [34, 34, 34, 255],
+            490,
+            560,
+        );
+        (img, btn)
+    }
+
+    /// The hero band is read by the page text prober: the button drawn inside
+    /// it is a page button whose label is read against the button's own fill,
+    /// and "click the Download Python button" clicks it (Go:
+    /// `TestR5cHeroBandButtonReadAndPickedByWords`).
+    #[test]
+    fn r5c_hero_band_button_read_and_picked_by_words() {
+        let (img, btn) = hero_page_screen();
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "hero".into(),
+            request: "click the Download Python button".into(),
+            reporter: Some(rep),
+            actuator: Some(act),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(Arc::new(|_ctx: &Ctx| {
+                Ok(browser_x11_json(
+                    7,
+                    "Download Python | Python.org - Chromium",
+                    "Chromium-browser",
+                    true,
+                    Rect::new(0, 27, 1920, 1080),
+                ))
+            })),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let obs = r.observe(&ctx, true).expect("no observation");
+        let mut found: Option<Arc<Evidence>> = None;
+        for e in obs.evidence("web.page.button") {
+            if e.detail_string("text")
+                .to_lowercase()
+                .contains("download python")
+            {
+                found = Some(e);
+            }
+        }
+        let Some(found) = found else {
+            let labels: Vec<String> = obs
+                .evidence("web.page.button")
+                .iter()
+                .map(|e| e.detail_string("text"))
+                .collect();
+            panic!("the hero's Download Python button was not read (page buttons: {labels:?})");
+        };
+        let (cx, cy) = found.rect.center();
+        assert!(
+            btn.pad(3).contains_point(cx, cy),
+            "the read button is {:?} (center {cx},{cy}), want the painted button {btn:?}",
+            found.rect
+        );
+        // The request picks it by its words: the page button named "Download
+        // Python", clicked at the button's own box.
+        let res = resolve_local_ctx(
+            &s.graph().clone(),
+            "click the Download Python button",
+            &ResolveContext {
+                site: "python.org".into(),
+                on_screen: Some(Arc::new(|id: &str| {
+                    matches!(id, "desktop.web-browser" | "web.page" | "browser.viewport")
+                })),
+                ..Default::default()
+            },
+        );
+        let res =
+            res.unwrap_or_else(|| panic!("resolution = nil, want web.page.button / act.click"));
+        assert_eq!(res.concept_id, "web.page.button");
+        assert_eq!(res.action_id, "act.click");
+        assert_eq!(
+            res.params.get("select").and_then(|v| v.as_str()),
+            Some("download python"),
+            "select"
+        );
+        if let Some(ep) = r.ep.as_mut() {
+            ep.target = Some(Box::new(res));
+        }
+        let inst = r.recognize(&ctx, "web.page.button").unwrap_or_else(|| {
+            panic!("no page button recognized for click the Download Python button")
+        });
+        let (x, y) = inst.rect.center();
+        assert!(
+            btn.pad(4).contains_point(x, y),
+            "the click would land at ({x},{y}), want the hero button {btn:?} (read {:?})",
+            inst.anchor
+                .as_ref()
+                .map(|a| a.detail_string("text"))
+                .unwrap_or_default()
+        );
+        let got = inst
+            .anchor
+            .as_ref()
+            .map(|a| a.detail_string("text"))
+            .unwrap_or_default();
+        assert!(
+            got.to_lowercase().contains("download python"),
+            "button label = {got:?}, want Download Python 3.15.3"
+        );
+    }
+
+    /// Paints a browser window showing a page with (or without) a cookie
+    /// consent banner inside its page area: a panel with a notice and a
+    /// "Reject all" and "Accept all" button (Go: `cookieBannerScreen`).
+    fn cookie_banner_screen(with_banner: bool) -> (Frame, Rect, Rect, Rect) {
+        let raw = wide_page_font();
+        let draw = draw(&raw);
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
+        fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]);
+        fill(&mut img, Rect::new(0, 61, 1920, 105), [240, 240, 240, 255]);
+        fill(&mut img, Rect::new(100, 70, 1400, 98), [255, 255, 255, 255]);
+        let _ = draw(
+            &mut img,
+            "Welcome to Python.org",
+            12.0,
+            [40, 40, 40, 255],
+            72,
+            36,
+        );
+        let _ = draw(&mut img, "python.org", 12.0, [40, 40, 40, 255], 150, 78);
+        let _ = draw(
+            &mut img,
+            "Python is a programming language",
+            16.0,
+            [34, 34, 34, 255],
+            300,
+            160,
+        );
+        if !with_banner {
+            return (img, Rect::default(), Rect::default(), Rect::default());
+        }
+        let panel = Rect::new(480, 760, 1440, 920);
+        fill(&mut img, panel, [48, 52, 60, 255]);
+        let _ = draw(
+            &mut img,
+            "We use cookies to improve your experience on this site.",
+            14.0,
+            [240, 240, 240, 255],
+            510,
+            790,
+        );
+        let reject = Rect::new(700, 850, 860, 894);
+        fill(&mut img, reject, [225, 225, 225, 255]);
+        let _ = draw(&mut img, "Reject all", 14.0, [30, 30, 30, 255], 720, 859);
+        let accept = Rect::new(900, 850, 1060, 894);
+        fill(&mut img, accept, [40, 110, 200, 255]);
+        let _ = draw(&mut img, "Accept all", 14.0, [255, 255, 255, 255], 920, 859);
+        (img, reject, accept, panel)
+    }
+
+    fn cookie_guard_runner(s: &Arc<Space>, img: Frame) -> (Runner, Arc<FakeActuator>) {
+        let act = FakeActuator::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "cookie".into(),
+            request: "click the Download Python button".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(Arc::new(|_ctx: &Ctx| {
+                Ok(browser_x11_json(
+                    7,
+                    "Welcome to Python.org - Chromium",
+                    "Chromium-browser",
+                    true,
+                    Rect::new(0, 27, 1920, 1080),
+                ))
+            })),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        r.ctx = Some(Ctx::background());
+        r.last_action_at = chrono::Utc::now() - chrono::Duration::seconds(10);
+        (r, act)
+    }
+
+    /// The cookie banner a site shows on first load is part of the page: the
+    /// dialog guard clicks its own Reject button ("Reject all") instead of
+    /// pressing Escape and stopping the task (Go:
+    /// `TestR5cCookieBannerIsNotADialogGuardFailure`).
+    #[test]
+    fn r5c_cookie_banner_is_not_a_dialog_guard_failure() {
+        let (clean, _, _, _) = cookie_banner_screen(false);
+        let (banner, reject, _, _) = cookie_banner_screen(true);
+        let s = new_test_space();
+        let wj = browser_x11_json(
+            7,
+            "Welcome to Python.org - Chromium",
+            "Chromium-browser",
+            true,
+            Rect::new(0, 27, 1920, 1080),
+        );
+        s.new_observation(
+            Some(Arc::new(clean.clone())),
+            &wj,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let (mut r, act) = cookie_guard_runner(&s, banner);
+        if let Err(e) = r.guard_dialog() {
+            panic!("the cookie banner of the page was judged a dialog: {e}");
+        }
+        let clicks = act.clicks();
+        assert_eq!(
+            clicks.len(),
+            1,
+            "clicks = {clicks:?} (keys {:?}), want one click on the banner's Reject all button",
+            act.keys()
+        );
+        let (cx, cy) = clicks[0];
+        assert!(
+            reject.pad(4).contains_point(cx, cy),
+            "the banner click was at ({cx},{cy}), want the Reject all button {reject:?}"
+        );
+        for k in act.keys() {
+            assert_ne!(
+                k, "esc",
+                "the guard pressed Escape on the page's cookie banner"
+            );
+        }
+        // The banner is recognised on the changed box of its own: the notice
+        // mentions cookies and the rejecting button is picked over the
+        // accepting one.
+        let ctx = r.ctx.clone().unwrap_or_else(Ctx::background);
+        let obs = r.observe(&ctx, false).expect("observation");
+        let (btn, ok) = r.cookie_banner_at(&ctx, &obs, Rect::new(480, 720, 1440, 960));
+        let Some(btn) = btn.filter(|_| ok) else {
+            panic!("cookie_banner_at = (None, {ok}), want the Reject all button");
+        };
+        let text = btn.detail_string("text").to_lowercase();
+        assert!(
+            text.contains("reject"),
+            "picked {text:?}, want the Reject all button"
+        );
+        let (bx, by) = btn.rect.center();
+        assert!(
+            reject.pad(4).contains_point(bx, by),
+            "picked button at ({bx},{by}), want {reject:?}"
+        );
+        // A change on the page that says nothing of cookies is still a
+        // stranger to the guard: it presses Escape and does not click anything.
+        let s2 = new_test_space();
+        s2.new_observation(
+            Some(Arc::new(clean.clone())),
+            &wj,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let (mut img2, _, _, _) = cookie_banner_screen(false);
+        let raw = wide_page_font();
+        let draw2 = draw(&raw);
+        fill(
+            &mut img2,
+            Rect::new(500, 700, 1100, 850),
+            [210, 210, 210, 255],
+        );
+        let _ = draw2(
+            &mut img2,
+            "A stranger appeared here",
+            14.0,
+            [30, 30, 30, 255],
+            540,
+            760,
+        );
+        let (mut r2, act2) = cookie_guard_runner(&s2, img2);
+        let _ = r2.guard_dialog();
+        assert!(
+            act2.clicks().is_empty(),
+            "a non-cookie page change was clicked: {:?}",
+            act2.clicks()
+        );
+        assert!(
+            !act2.keys().is_empty(),
+            "a non-cookie page change did not go through the guard's Escape"
+        );
+    }
+
+    /// The pointer parked between actions never rests on the browser's own
+    /// toolbar or tab strip (Go: `TestR5cParkCursorNeverOnBrowserChrome`).
+    #[test]
+    fn r5c_park_cursor_never_on_browser_chrome() {
+        let raw = wide_page_font();
+        let draw = draw(&raw);
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
+        // The browser's chrome: a uniform tab strip and toolbar with the icons.
+        fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]);
+        fill(&mut img, Rect::new(0, 61, 1920, 107), [240, 240, 240, 255]);
+        fill(&mut img, Rect::new(100, 70, 1400, 98), [255, 255, 255, 255]);
+        // The Lens icon in the toolbar, a bare circle: tempting for a quiet
+        // spot.
+        fill(
+            &mut img,
+            Rect::new(1814, 74, 1844, 102),
+            [120, 120, 120, 255],
+        );
+        let _ = draw(&mut img, "python.org", 12.0, [40, 40, 40, 255], 150, 78);
+        // The page: a uniform blue band (the quietest thing on screen).
+        fill(&mut img, Rect::new(0, 107, 1920, 400), [28, 66, 98, 255]);
+        let s = new_test_space();
+        let wj = browser_x11_json(
+            7,
+            "Python.org - Chromium",
+            "Chromium-browser",
+            true,
+            Rect::new(0, 27, 1920, 1080),
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            &wj,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let wj_w = wj.clone();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(FakeActuator::new()),
+            capture: Some(frame_capture(&src)),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(wj_w.clone()))),
+            ..Default::default()
+        });
+        let chrome = browser_chrome_areas(&obs, s.graph());
+        assert!(!chrome.is_empty(), "no browser chrome found on the screen");
+        // A link near the top of the page: the nearest quiet spot would be on
+        // the toolbar, which must not be chosen.
+        let link = Rect::new(640, 130, 740, 150);
+        if let Some((x, y)) = r.quiet_spot_near(link, 24, 24) {
+            assert!(
+                y >= 140,
+                "quiet_spot_near parked the pointer at ({x},{y}), inside the browser chrome {chrome:?}"
+            );
+        }
+        // The desktop-wide quiet spot: every cell that overlaps the chrome is
+        // costly, so the pointer is not parked there either.
+        let (x, y) = r.quiet_spot(24, 24);
+        let spot = Rect::new(x, y, x + 24, y + 24);
+        for c in &chrome {
+            assert!(
+                !c.overlaps(&spot),
+                "quiet_spot chose ({x},{y}), inside the browser chrome {chrome:?}"
+            );
+        }
+        // The chrome areas cover the tab strip and toolbar, not the page.
+        let chrome_box = chrome[0];
+        assert!(
+            chrome_box.y0 <= 30 && chrome_box.y1 >= 105,
+            "chrome area {chrome_box:?}, want the tab strip and toolbar (y 27..107)"
+        );
+        assert!(
+            chrome_box.y1 <= 200,
+            "chrome area {chrome_box:?} reaches into the page"
         );
     }
 }

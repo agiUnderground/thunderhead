@@ -3914,8 +3914,13 @@ fn find_app_cache() -> &'static Mutex<FindAppCache> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The desktop-entry directories `find_installed_app` scans.
+/// The desktop-entry directories `find_installed_app` scans. The tests point
+/// it at an empty directory with `TH_XDG_APP_DIRS` (a colon-separated list,
+/// like `PATH`) so the machine's own installed browsers are not seen.
 fn xdg_app_dirs() -> Vec<String> {
+    if let Ok(v) = std::env::var("TH_XDG_APP_DIRS") {
+        return v.split(':').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+    }
     let mut dirs = vec![
         "/usr/share/applications".to_string(),
         "/usr/local/share/applications".to_string(),
@@ -7762,5 +7767,700 @@ mod think_test_suite {
             snap.memory.as_ref().is_some_and(|m| !m.timeline.is_empty()),
             "snapshot must expose working memory and its timeline"
         );
+    }
+}
+
+#[cfg(test)]
+mod browser_open_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// After "open a browser" runs the browser's command, the Firefox window
+    /// that appears confirms the opening: the task completes. It used to fail
+    /// with "response not confirmed" — an expectation on net.response (a
+    /// client-server response) that the screen can never show — although the
+    /// window was open.
+    ///
+    /// Go: `TestOpenBrowserVerifiesTheOpenedWindow` (browseropen_test.go).
+    #[test]
+    fn test_open_browser_verifies_the_opened_window() {
+        init_test_scale();
+        let s = new_test_space();
+        let before = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .img;
+        let after = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .with_window(Rect::new(100, 100, 1100, 800))
+            .img;
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let a = act.clone();
+        let windows: TestWindowsFn = Arc::new(move |_ctx: &Ctx| {
+            if a.commands().is_empty() {
+                return Ok(r#"{"windows":[]}"#.to_string()); // nothing open before the browser is started
+            }
+            Ok(r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","state":["_NET_WM_STATE_MAXIMIZED_VERT","_NET_WM_STATE_MAXIMIZED_HORZ"],"x":100,"y":100,"width":1920,"height":1080}]}"#.to_string())
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "openbrowser".to_string(),
+            request: "open a browser".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("open a browser");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        let cmds = act.commands();
+        assert!(
+            !cmds.is_empty() && cmds[0].contains("firefox"),
+            "commands = {cmds:?}, want the browser's own command"
+        );
+        let mut window_of = false;
+        let mut net_response = false;
+        for e in &r.episode().expectations {
+            if e.concept_id == C_WINDOW
+                && e.relation == "window-of"
+                && e.target == "desktop.web-browser"
+            {
+                window_of = true;
+                assert_eq!(
+                    e.status, "met",
+                    "the window-of expectation is {}, want met",
+                    e.status
+                );
+            }
+            if e.concept_id == "net.response" || e.concept_id == "net.request" {
+                net_response = true;
+            }
+        }
+        assert!(
+            window_of,
+            "no window-of expectation for the opened browser: {:?}",
+            r.episode().expectations
+        );
+        assert!(
+            !net_response,
+            "an expectation no screen can show (a network response) must not be awaited: {:?}",
+            r.episode().expectations
+        );
+    }
+
+    /// The human-observer stage of opening a program: the window the browser
+    /// opened is maximized the way a person does it — its maximize button is
+    /// pressed and the window manager reports the window maximized.
+    ///
+    /// Go: `TestOpenBrowserMaximizesTheOpenedWindow` (browseropen_test.go).
+    #[test]
+    fn test_open_browser_maximizes_the_opened_window() {
+        init_test_scale();
+        let s = new_test_space();
+        let before = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .img;
+        let after = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .with_window(Rect::new(100, 100, 1100, 800))
+            .img;
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let a = act.clone();
+        let windows: TestWindowsFn = Arc::new(move |_ctx: &Ctx| {
+            if a.commands().is_empty() {
+                return Ok(r#"{"windows":[]}"#.to_string());
+            }
+            if a.clicks().is_empty() {
+                return Ok(r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","state":[],"x":100,"y":100,"width":1000,"height":700}]}"#.to_string());
+            }
+            Ok(r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","state":["_NET_WM_STATE_MAXIMIZED_VERT","_NET_WM_STATE_MAXIMIZED_HORZ"],"x":0,"y":0,"width":1920,"height":1080}]}"#.to_string())
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "openbrowser".to_string(),
+            request: "open a browser".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("open a browser");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        assert_eq!(
+            clicks.len(),
+            1,
+            "clicks = {clicks:?}, want one click on the window's maximize button"
+        );
+        // The maximize button is the middle one of the header's three buttons.
+        let w = Rect::new(100, 100, 1100, 800);
+        let (cx, cy) = clicks[0];
+        assert!(
+            (w.x1 - 70..=w.x1 - 40).contains(&cx) && (w.y0..=w.y0 + 30).contains(&cy),
+            "clicked ({cx},{cy}), not the maximize button of the window at {w:?}"
+        );
+        let met = r.episode().timeline.iter().any(|ev| {
+            ev.kind == "met"
+                && ev.note.contains("human-observer stage")
+                && ev.note.contains("maximized")
+        });
+        assert!(
+            met,
+            "the maximize was not confirmed in the timeline: {:?}",
+            r.episode().timeline
+        );
+    }
+
+    /// A request that asks for the window to stay as it is opened is obeyed:
+    /// the engine does not force-maximize the browser.
+    ///
+    /// Go: `TestOpenBrowserWithoutMaximizeLeavesTheWindow` (browseropen_test.go).
+    #[test]
+    fn test_open_browser_without_maximize_leaves_the_window() {
+        init_test_scale();
+        let s = new_test_space();
+        let before = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .img;
+        let after = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .with_window(Rect::new(100, 100, 1100, 800))
+            .img;
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let a = act.clone();
+        let windows: TestWindowsFn = Arc::new(move |_ctx: &Ctx| {
+            if a.commands().is_empty() {
+                return Ok(r#"{"windows":[]}"#.to_string());
+            }
+            Ok(r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","state":[],"x":100,"y":100,"width":1000,"height":700}]}"#.to_string())
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "openbrowser".to_string(),
+            request: "open a browser without maximizing it".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background())
+            .expect("open a browser without maximizing it");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "the window must not be maximized: clicks = {:?}",
+            act.clicks()
+        );
+        let found = r
+            .episode()
+            .timeline
+            .iter()
+            .any(|ev| ev.kind == "judge" && ev.note.contains("left as it was opened"));
+        assert!(
+            found,
+            "the request not to maximize was not recorded: {:?}",
+            r.episode().timeline
+        );
+    }
+
+    /// Go: `TestKeepOpenedWindowPhrases` (browseropen_test.go).
+    #[test]
+    fn test_keep_opened_window_phrases() {
+        for req in [
+            "open a browser without maximizing it",
+            "open firefox without maximizing",
+            "open firefox and don't maximize it",
+            "open firefox, keep it small",
+            "open the browser not maximized",
+            "open firefox without fullscreen",
+            "open browser and leave it as it is",
+        ] {
+            assert!(
+                keep_opened_window(req),
+                "{req:?}: the window must be left as it opens"
+            );
+        }
+        for req in [
+            "open a browser",
+            "open firefox",
+            "open firefox and go to example.com",
+        ] {
+            assert!(
+                !keep_opened_window(req),
+                "{req:?}: a person maximizes the window that was opened"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod browser_raise_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// Go: `TestNamesBrowserRequests` (browserraise_test.go).
+    #[test]
+    fn test_names_browser_requests() {
+        let r = |concept: &str, act_on: &str, action: &str| Resolution {
+            concept_id: concept.to_string(),
+            act_on: act_on.to_string(),
+            action_id: action.to_string(),
+            ..Default::default()
+        };
+        let cases: Vec<(Resolution, bool)> = vec![
+            (r("web.site", "", "act.open"), true),
+            (r("web.page", "", "act.click"), true),
+            (r("desktop.web-browser", "", "act.new-tab"), true),
+            (r("browser.tab", "", "act.close-tab"), true),
+            (r("display", "browser.url-bar", "act.type"), true),
+            (r("app.calculator", "", "act.open"), false),
+            (r("desktop.terminal", "", "act.open"), false),
+        ];
+        for (res, want) in &cases {
+            let got = r_names_browser(Some(res));
+            assert_eq!(got, *want, "r_names_browser({res:?}) = {got}, want {want}");
+        }
+        assert!(
+            !r_names_browser(None),
+            "r_names_browser(nil) = true, want false"
+        );
+    }
+
+    /// A request that works in the browser ("go to example.com") must bring
+    /// the browser window to the front when another window covers it.
+    ///
+    /// Go: `TestBrowserRequestRaisesCoveredBrowserWindow` (browserraise_test.go).
+    #[test]
+    fn test_browser_request_raises_covered_browser_window() {
+        init_test_scale();
+        let covered = r#"{"windows":[
+            {"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","x":0,"y":27,"width":1920,"height":1053,"stackRank":1,"active":false},
+            {"id":8,"title":"VLC media player","class":"vlc","instance":"vlc","type":"normal","x":0,"y":27,"width":1920,"height":1053,"stackRank":2,"active":true}
+        ]}"#;
+        let raised = r#"{"windows":[
+            {"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","x":0,"y":27,"width":1920,"height":1053,"stackRank":1,"active":true},
+            {"id":8,"title":"VLC media player","class":"vlc","instance":"vlc","type":"normal","x":0,"y":27,"width":1920,"height":1053,"stackRank":2,"active":false}
+        ]}"#;
+        let raise_sent = |cmd: &str| cmd.contains("wmctrl -i -a 0x7");
+        let act = FakeActuator::new();
+        let a = act.clone();
+        let windows: TestWindowsFn = Arc::new(move |_ctx: &Ctx| {
+            for c in a.commands() {
+                if raise_sent(&c) {
+                    return Ok(raised.to_string());
+                }
+            }
+            Ok(covered.to_string())
+        });
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "browserraise".to_string(),
+            request: "go to example.com".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_millis(400),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        let cmds = act.commands();
+        assert!(
+            cmds.iter().any(|c| raise_sent(c)),
+            "commands = {cmds:?}, want the covered browser window raised (wmctrl -i -a 0x7) first"
+        );
+        assert!(
+            !cmds.is_empty() && raise_sent(&cmds[0]),
+            "commands = {cmds:?}, want the browser raised before anything else is tried"
+        );
+        // The raise is reported on the timeline.
+        let noted =
+            r.episode().timeline.iter().any(|ev| {
+                ev.note.contains("brought to the front") && ev.note.contains("web browser")
+            });
+        assert!(
+            noted,
+            "timeline has no note that the browser was brought to the front: {:?}",
+            r.episode().timeline
+        );
+    }
+
+    /// The browser already on top is left alone: nothing to raise, no window
+    /// manager command for it.
+    ///
+    /// Go: `TestBrowserRequestLeavesVisibleBrowserAlone` (browserraise_test.go).
+    #[test]
+    fn test_browser_request_leaves_visible_browser_alone() {
+        init_test_scale();
+        let on_top = r#"{"windows":[
+            {"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","x":0,"y":27,"width":1920,"height":1053,"stackRank":2,"active":true},
+            {"id":8,"title":"VLC media player","class":"vlc","instance":"vlc","type":"normal","x":0,"y":27,"width":1920,"height":1053,"stackRank":1,"active":false}
+        ]}"#;
+        let act = FakeActuator::new();
+        let windows: TestWindowsFn = Arc::new(move |_ctx: &Ctx| Ok(on_top.to_string()));
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "browserontop".to_string(),
+            request: "go to example.com".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_millis(300),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        for c in act.commands() {
+            assert!(
+                !c.contains("wmctrl -i -a"),
+                "commands = {:?}, want no window raise when the browser is on top already",
+                act.commands()
+            );
+        }
+    }
+
+    /// The hook leaves "open a browser" to the already-open program path: the
+    /// page hook must not fire for the program open.
+    ///
+    /// Go: `TestBrowserPageHookSkipsOpenBrowserProgram` (browserraise_test.go).
+    #[test]
+    fn test_browser_page_hook_skips_open_browser_program() {
+        let res = |concept: &str, action: &str| Resolution {
+            concept_id: concept.to_string(),
+            action_id: action.to_string(),
+            ..Default::default()
+        };
+        assert!(
+            !browser_page_hook(Some(&res("desktop.web-browser", "act.open"))),
+            "browser_page_hook(open a browser) = true, want false (handled as an open program)"
+        );
+        for r in [
+            res("desktop.web-browser", "act.new-tab"),
+            res("web.site", "act.open"),
+            res("browser.tab", "act.close-tab"),
+        ] {
+            assert!(
+                browser_page_hook(Some(&r)),
+                "browser_page_hook({} {}) = false, want true",
+                r.action_id,
+                r.concept_id
+            );
+        }
+        assert!(
+            !browser_page_hook(Some(&res("app.calculator", "act.open"))),
+            "browser_page_hook(open the calculator) = true, want false"
+        );
+        assert!(
+            !browser_page_hook(None),
+            "browser_page_hook(nil) = true, want false"
+        );
+    }
+}
+
+/// Go: `install_test.go` — the snap-stub package detection (`apt-cache show`),
+/// the install ways that leave out a snap-wrapper package, and preferring the
+/// program's own release archive over the distribution package.
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+    use crate::test_support::{ENV_LOCK, TempDir, new_test_space};
+
+    /// Replaces `PATH` with `dir` for the test's duration and drops the
+    /// command-probe cache before and after (Go's `t.Setenv("PATH", dir)` +
+    /// `forgetCommandWorks()`).
+    struct PathGuard(Option<std::ffi::OsString>);
+
+    impl Drop for PathGuard {
+        fn drop(&mut self) {
+            // SAFETY: the tests that mutate the environment hold ENV_LOCK.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("PATH", v),
+                    None => std::env::remove_var("PATH"),
+                }
+            }
+            forget_command_works();
+        }
+    }
+
+    fn path_guard(dir: &str) -> PathGuard {
+        let old = std::env::var_os("PATH");
+        // SAFETY: the tests that mutate the environment hold ENV_LOCK.
+        unsafe { std::env::set_var("PATH", dir) };
+        forget_command_works();
+        PathGuard(old)
+    }
+
+    /// A distribution package that only installs a snap (Ubuntu's firefox) is
+    /// recognized from `apt-cache show`: it depends on snapd, its version
+    /// carries "snap" and its description says it installs the snap. An
+    /// ordinary package is not one (Go: `TestAptShowIsSnapStub`).
+    #[test]
+    fn apt_show_is_snap_stub_rejects_ordinary_packages() {
+        let snap = "Package: firefox
+Priority: optional
+Section: web
+Version: 1:1snap1-0ubuntu9.1
+Pre-Depends: debconf, snapd (>= 2.54)
+Description-en: Installs Firefox snap and provides some system integration
+ This package is almost a transitional package, insofar as its main
+ purpose is to install the Firefox snap, but it also configures
+ *www-browser alternatives and provides the corresponding virtual
+ packages which other deb packages might depend on.";
+        assert!(
+            apt_show_is_snap_stub(snap),
+            "the Ubuntu firefox snap transition package must be recognized as a snap stub"
+        );
+        let normal = "Package: thunar
+Priority: optional
+Version: 4.18.6-1
+Depends: libgtk-3-0 (>= 3.24), libxfce4ui-2 (>= 4.15.1)
+Description-en: File manager for Xfce
+ Thunar is the file manager designed to be compliant with Xfce.";
+        assert!(
+            !apt_show_is_snap_stub(normal),
+            "an ordinary package must not be a snap stub"
+        );
+        // A package that merely mentions snap in its description is not a
+        // stub unless it says it installs a snap.
+        let mention = "Package: gnome-snap-helper
+Version: 1.0-1
+Depends: libgtk-3-0
+Description-en: A helper for snapping windows
+ A window snapping library.";
+        assert!(
+            !apt_show_is_snap_stub(mention),
+            "a package that mentions snap in passing is not a snap stub"
+        );
+    }
+
+    /// The distribution package that is only a snap wrapper is left out of
+    /// the install ways: the program's own release archive is the install
+    /// (Go: `TestInstallWaysSkipSnapStub`).
+    #[test]
+    fn install_ways_skip_snap_stub() {
+        let archive = "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends aria2 libgtk-3-0t64 && \
+(aria2c -q -x 8 -s 8 -d /tmp -o firefox.tar.xz 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US') && \
+tar -xJf /tmp/firefox.tar.xz -C /opt && ln -sf /opt/firefox/firefox /usr/local/bin/firefox";
+        let ways = vec![
+            "{installer} install -y {name}".to_string(),
+            archive.to_string(),
+            "firefox".to_string(),
+        ];
+        let is_firefox = |p: &str| p == "firefox";
+        let (kept, skipped) = filter_snap_stub_installs(&ways, "firefox", is_firefox);
+        assert_eq!(
+            skipped,
+            vec!["{installer} install -y {name}".to_string()],
+            "skipped = {skipped:?}, want the package-manager install of the wrapper"
+        );
+        assert!(
+            kept.len() == 2 && kept[0] == archive,
+            "kept = {kept:?}, want the archive install (and the programme itself)"
+        );
+        // A distribution whose package is the program itself keeps both ways.
+        let not_stub = |_: &str| false;
+        let (kept2, skipped2) = filter_snap_stub_installs(&ways, "firefox", not_stub);
+        assert!(
+            skipped2.is_empty() && kept2.len() == ways.len(),
+            "nothing may be skipped: kept={kept2:?} skipped={skipped2:?}"
+        );
+    }
+
+    /// On a machine whose apt cache carries the snap-stub firefox package,
+    /// the detector says so (skipped elsewhere)
+    /// (Go: `TestSnapStubPackageOnThisMachine`).
+    #[test]
+    fn snap_stub_package_on_this_machine() {
+        if !tool_available("apt-cache") {
+            eprintln!("skip: apt-cache is not installed");
+            return;
+        }
+        let Ok(out) = std::process::Command::new("apt-cache")
+            .args(["show", "firefox"])
+            .output()
+        else {
+            eprintln!("skip: no firefox package in the apt cache");
+            return;
+        };
+        if out.status.code() != Some(0) || out.stdout.is_empty() {
+            eprintln!("skip: no firefox package in the apt cache");
+            return;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        assert_eq!(
+            snap_stub_package("firefox"),
+            text.contains("snapd"),
+            "snap_stub_package(\"firefox\") vs apt-cache says snapd: {}",
+            text.contains("snapd")
+        );
+    }
+
+    /// The program's own release archive is preferred over the
+    /// distribution's package of it (Go: `TestInstallWaysPreferTheArchive`).
+    #[test]
+    fn install_ways_prefer_the_archive() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let empty = TempDir::new("install-path");
+        let _guard = path_guard(&empty.str()); // nothing installed: the ways are listed
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s),
+            ..Default::default()
+        });
+        let res = Resolution {
+            concept_id: "app.firefox".into(),
+            act_on: "app.firefox".into(),
+            action_id: "act.install".into(),
+            concept_name: "Firefox".into(),
+            ..Default::default()
+        };
+        let installs: Vec<String> = r
+            .commands_for(
+                &res,
+                &Plan {
+                    command: true,
+                    ..Default::default()
+                },
+            )
+            .into_iter()
+            .filter(|c| c.contains("{installer}"))
+            .collect();
+        assert!(
+            installs.len() >= 2,
+            "install ways = {installs:?}, want the archive and the package install"
+        );
+        let got = prefer_archive_installs(&installs);
+        assert!(
+            got[0].contains("firefox-latest-ssl"),
+            "first install way = {:?}, want the program's own release archive",
+            got[0]
+        );
+        assert!(
+            install_command_for_package(&got[got.len() - 1]),
+            "last install way = {:?}, want the distribution package as the fallback",
+            got[got.len() - 1]
+        );
+        // The order within each kind is kept.
+        assert_eq!(
+            got.len(),
+            installs.len(),
+            "prefer_archive_installs dropped a way: {installs:?} -> {got:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod browser_page_nav_install_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// An empty package index (a fresh container) is refreshed first, in the
+    /// same command as the install — never by opening a second terminal for
+    /// the refresh.
+    ///
+    /// Go: `TestInstallRefreshesAStalePackageIndexInTheSameCommand` (browser_page_nav_test.go).
+    #[test]
+    fn test_install_refreshes_a_stale_package_index_in_the_same_command() {
+        let dir = TempDir::new("apt-lists");
+        let old = std::env::var_os("TH_APT_LISTS_DIR");
+        // SAFETY: the environment is restored before returning.
+        unsafe { std::env::set_var("TH_APT_LISTS_DIR", dir.str()) };
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "install firefox".to_string(),
+            ..Default::default()
+        });
+        let stale = r.package_index_stale();
+        let pre = r.index_refresh_prefix();
+        let built_stale = {
+            std::fs::write(dir.join("archive.ubuntu.com_ubuntu_dists_Packages.lz4"), b"x").expect("write index");
+            r.package_index_stale()
+        };
+        let pre_built = r.index_refresh_prefix();
+        match old {
+            Some(v) => unsafe { std::env::set_var("TH_APT_LISTS_DIR", v) },
+            None => unsafe { std::env::remove_var("TH_APT_LISTS_DIR") },
+        }
+        assert!(stale, "a directory with no package lists is not reported stale");
+        assert!(pre.starts_with("apt-get update"), "indexRefreshPrefix = {pre:?}, want the apt index refresh");
+        assert!(!built_stale, "a built package index is reported stale");
+        assert_eq!(pre_built, "", "indexRefreshPrefix = {pre_built:?} with a built index, want none");
     }
 }

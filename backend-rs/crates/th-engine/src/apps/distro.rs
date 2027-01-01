@@ -124,12 +124,7 @@ mod chromium_install_tests {
     use super::*;
     use crate::test_support::{TempDir, new_test_space};
     use serde_json::json;
-    use std::sync::Mutex;
 
-    /// Serialises the tests that replace `PATH` (Go's `t.Setenv` is safe
-    /// because the package's tests run one at a time; Rust's test threads
-    /// share the process environment).
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// Replaces `PATH` with `dir` for the test's duration and drops the
     /// command-probe cache before and after (Go's `t.Setenv("PATH", dir)` +
@@ -191,7 +186,7 @@ mod chromium_install_tests {
     /// chromium-browser snap wrapper) (Go: `TestChromiumInstallWaysPerDistro`).
     #[test]
     fn chromium_install_ways_per_distro() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let empty = TempDir::new("chromium-path");
         let _path = PathGuard::new(&empty.str());
         let s = new_test_space();
@@ -318,7 +313,7 @@ mod chromium_install_tests {
     /// (Go: `TestChromeInstallWaysPerDistro`).
     #[test]
     fn chrome_install_ways_per_distro() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let empty = TempDir::new("chrome-path");
         let _path = PathGuard::new(&empty.str());
         let s = new_test_space();
@@ -386,7 +381,7 @@ mod chromium_install_tests {
     /// (Go: `TestOpenChromiumPlansInstallWhenMissing`).
     #[test]
     fn open_chromium_plans_install_when_missing() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // A package manager is on the machine, but no browser is installed.
         let dir = TempDir::new("chromium-plan");
         let apt_get = dir.join("apt-get");

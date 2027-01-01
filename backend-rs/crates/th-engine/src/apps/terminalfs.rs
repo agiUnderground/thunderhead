@@ -6877,10 +6877,6 @@ pub(crate) mod test_harness {
         HOME_OVERRIDE.with(|c| c.borrow().clone())
     }
 
-    /// Serialises the tests that pin the home folder: the process environment
-    /// is shared by every test thread in the binary.
-    static HOME_ENV_LOCK: Mutex<()> = Mutex::new(());
-
     /// Restores the home folder when dropped.
     pub(crate) struct HomeGuard {
         _lock: std::sync::MutexGuard<'static, ()>,
@@ -6890,8 +6886,8 @@ pub(crate) mod test_harness {
     impl Drop for HomeGuard {
         fn drop(&mut self) {
             HOME_OVERRIDE.with(|c| *c.borrow_mut() = None);
-            // SAFETY: `set_home` holds `HOME_ENV_LOCK` until this guard drops,
-            // and the value is restored to what it was before.
+            // SAFETY: `set_home` holds `test_support::ENV_LOCK` until this
+            // guard drops, and the value is restored to what it was before.
             match &self.saved {
                 Some(v) => unsafe { std::env::set_var("HOME", v) },
                 None => unsafe { std::env::remove_var("HOME") },
@@ -6902,16 +6898,43 @@ pub(crate) mod test_harness {
     /// Pins the home folder until the guard drops (Go's
     /// `t.Setenv("HOME", home)`): the thread's own override (read by
     /// `home_dir`) and the process environment (read by `expand_path` in
-    /// `reason/think.rs`). Tests that pin the home folder are serialised by
-    /// `HOME_ENV_LOCK`.
+    /// `reason/think.rs`). The environment is shared by every test thread in
+    /// the binary: the tests that mutate it hold `test_support::ENV_LOCK`.
     pub(crate) fn set_home(home: &str) -> HomeGuard {
-        let lock = HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = crate::test_support::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var_os("HOME");
         HOME_OVERRIDE.with(|c| *c.borrow_mut() = Some(home.to_string()));
-        // SAFETY: `HOME_ENV_LOCK` is held until the guard drops, and every
-        // test that mutates HOME goes through this function.
+        // SAFETY: `ENV_LOCK` is held until the guard drops.
         unsafe { std::env::set_var("HOME", home) };
         HomeGuard { _lock: lock, saved }
+    }
+
+    /// Restores an environment variable set with [`set_env`] when dropped.
+    pub(crate) struct EnvGuard {
+        key: &'static str,
+        saved: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: the tests that mutate the environment hold `ENV_LOCK`.
+            match &self.saved {
+                Some(v) => unsafe { std::env::set_var(self.key, v) },
+                None => unsafe { std::env::remove_var(self.key) },
+            }
+        }
+    }
+
+    /// Sets an environment variable until the guard drops (Go's `t.Setenv`).
+    /// The caller holds `test_support::ENV_LOCK` (as the tests that pin the
+    /// home folder do).
+    pub(crate) fn set_env(key: &'static str, value: &str) -> EnvGuard {
+        let saved = std::env::var_os(key);
+        // SAFETY: `ENV_LOCK` is held by the caller's test.
+        unsafe { std::env::set_var(key, value) };
+        EnvGuard { key, saved }
     }
 
     /// Reports whether the episode's timeline has an event of `typ` about
@@ -7919,5 +7942,935 @@ mod r4d_terminalfs_tests {
         });
         assert_eq!(r2.delete_name(&Resolution::default()), "bar", "deleteName(remove the folder bar)");
         assert_eq!(strip_trailing_kind_word("dir"), "dir", "stripTrailingKindWord(dir)");
+    }
+}
+
+// ---- terminal_window_fixes_test.go -----------------------------------------
+
+#[cfg(test)]
+mod tests_window_fixes {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::test_harness::*;
+    use super::*;
+    use crate::test_support::{WdDesktop, WdWin, new_synth_screen, run_wd};
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Runs a request and asserts the host was told it completed (Go's
+    /// `rep.status != StatusCompleted` check).
+    fn assert_completed(r: &mut Runner, rep: &FakeReporter) {
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+    }
+
+    /// Go: `TestTerminalListPlainUsesLsLahInTheOpenTerminal` — "list files in
+    /// terminal" lists in the terminal that is already open (never a second
+    /// one), with `ls -lah`, and the listing reported is what the terminal
+    /// printed.
+    #[test]
+    fn terminal_list_plain_uses_ls_lah_in_the_open_terminal() {
+        let home = TempDir::short();
+        let work = home.join("samples");
+        std::fs::create_dir_all(&work).expect("mkdir samples");
+        std::fs::write(format!("{work}/notes.txt"), b"x").expect("write notes.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&work));
+        let (mut r, rep) = runner(&d, &s, "list files in terminal", true);
+        assert_completed(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains("ls -lah"),
+            "a plain listing should be ls -lah: typed {typed:?}"
+        );
+        let detail = rep.detail();
+        assert!(
+            detail.contains("ls -lah") && detail.contains("notes.txt"),
+            "detail = {detail:?}, want the command and the listing"
+        );
+    }
+
+    /// Go: `TestTerminalListArrangesTable` — the listing is aligned into a
+    /// table (column(1) when the computer has it, awk otherwise) and the
+    /// table's columns are read back to the file names.
+    #[test]
+    fn terminal_list_arranges_table() {
+        let home = TempDir::short();
+        let work = home.join("samples");
+        std::fs::create_dir_all(&work).expect("mkdir samples");
+        for n in ["alpha.txt", "beta.txt"] {
+            std::fs::write(format!("{work}/{n}"), b"x").expect("write");
+        }
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&work));
+        let (mut r, rep) = runner(&d, &s, "in terminal, list files but arrange them in table", true);
+        assert_completed(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains("ls -lah") && (typed.contains("column -t") || typed.contains("awk")),
+            "a table listing must align the columns: typed {typed:?}"
+        );
+        let detail = rep.detail();
+        assert!(
+            detail.contains("arranged in a table"),
+            "detail = {detail:?}, want it to say the listing is arranged in a table"
+        );
+        assert!(
+            detail.contains("alpha.txt") && detail.contains("beta.txt"),
+            "detail = {detail:?}, want the file names read from the table"
+        );
+    }
+
+    /// Go: `TestReadListFileParsesLsLah` — the name is the last column, not
+    /// the permission/size/date fields before it.
+    #[test]
+    fn read_list_file_parses_ls_lah() {
+        let p = TempDir::short().join("list.txt");
+        let out = "total 12K\n\
+                   drwxr-xr-x 2 root root 4.0K Dec 31 10:00 bin\n\
+                   -rw-r--r-- 1 root root 2.3K Dec 31 10:00 my notes.txt\n\
+                   lrwxrwxrwx 1 root root   12 Dec 31 10:00 link -> target\n";
+        std::fs::write(&p, out).expect("write list.txt");
+        assert_eq!(
+            read_list_file(&p),
+            vec!["bin", "my notes.txt", "link"],
+            "read_list_file"
+        );
+    }
+
+    /// Go: `TestTypeUnameTypesOnlyTheCommandAndReportsItsOutput`.
+    #[test]
+    fn type_uname_types_only_the_command_and_reports_its_output() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "type uname -a", true);
+        assert_completed(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("uname -a"), "the command was not typed: {typed:?}");
+        for bad in ["echo $?", "cat ", "o=/tmp", "} > ", "| tee", ";"] {
+            assert!(
+                !typed.contains(bad),
+                "the typed line carries a visible wrapper ({bad:?}): {typed:?}"
+            );
+        }
+        let detail = rep.detail();
+        assert!(
+            detail.contains("ran uname -a") && detail.contains("Linux"),
+            "detail = {detail:?}, want the command and its output"
+        );
+    }
+
+    /// Go: `TestCheckKernelVersionIsAFactQuestion`.
+    #[test]
+    fn check_kernel_version_is_a_fact_question() {
+        let q = parse_question("check kernel version", "", "").expect("a fact question");
+        assert_eq!(
+            (q.kind.as_str(), q.about.as_str()),
+            ("fact", "os.kernel-version"),
+            "parse_question(check kernel version)"
+        );
+        let q = parse_question("check the hostname", "", "").expect("a fact question");
+        assert_eq!(
+            (q.kind.as_str(), q.about.as_str()),
+            ("fact", "os.hostname"),
+            "parse_question(check the hostname)"
+        );
+    }
+
+    /// Go: `TestCheckKernelVersionReadsUnameInTheTerminal`.
+    #[test]
+    fn check_kernel_version_reads_uname_in_the_terminal() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "check kernel version", true);
+        assert_completed(&mut r, &rep);
+        let detail = rep.detail();
+        assert!(
+            detail.contains("7.0.0-56-generic"),
+            "detail = {detail:?}, want the kernel version"
+        );
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains("uname -r"),
+            "the version should be read with uname -r in the open terminal: typed {typed:?}"
+        );
+    }
+
+    /// Go: `TestCloseBiggerTerminalWindowResolvesToSize`.
+    #[test]
+    fn close_bigger_terminal_window_resolves_to_size() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "close bigger terminal window").expect("resolves");
+        assert_eq!(res.action_id, "act.close", "resolve = {res:?}, want act.close (not a resize)");
+        assert_eq!(
+            res.params.get("size").and_then(|v| v.as_str()),
+            Some("bigger"),
+            "params = {:?}, want size=bigger",
+            res.params
+        );
+    }
+
+    /// Go: `TestCloseBiggerTerminalWindowClosesTheMaximizedOne`.
+    #[test]
+    fn close_bigger_terminal_window_closes_the_maximized_one() {
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            id: 91,
+            title: "Terminal - root@host: ~".to_string(),
+            class: "Xfce4-terminal".to_string(),
+            instance: "xfce4-terminal".to_string(),
+            rect: Rect::new(0, 27, 1920, 1053),
+            maximized: true,
+            ..Default::default()
+        });
+        d.add(WdWin {
+            id: 92,
+            title: "Terminal - root@host: ~".to_string(),
+            class: "Xfce4-terminal".to_string(),
+            instance: "xfce4-terminal".to_string(),
+            rect: Rect::new(40, 60, 840, 560),
+            active: true,
+            ..Default::default()
+        });
+        let (rep, _act, _r) = run_wd(&d, "close bigger terminal window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            d.by_id(91).is_none(),
+            "the bigger (maximized) window was not closed: {}",
+            rep.detail()
+        );
+        assert!(
+            d.by_id(92).is_some(),
+            "the small window was closed instead of the bigger one: {}",
+            rep.detail()
+        );
+    }
+
+    /// Go: `TestMoveCalculatorWindowToWorkspace`.
+    #[test]
+    fn move_calculator_window_to_workspace() {
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            id: 95,
+            title: "galculator".to_string(),
+            class: "Galculator".to_string(),
+            instance: "galculator".to_string(),
+            rect: Rect::new(200, 100, 600, 500),
+            active: true,
+            ..Default::default()
+        });
+        let (rep, act, _r) = run_wd(&d, "move the calculator window to workspace 2");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert_eq!(
+            d.by_id(95).map(|w| w.desktop),
+            Some(1),
+            "the calculator window's desktop = want 1 (workspace 2)"
+        );
+        assert_eq!(d.cur_desktop(), 1, "the current desktop, want 1 (workspace 2)");
+        assert!(
+            rep.detail().contains("moved the window"),
+            "detail = {:?}, want it to say the window was moved",
+            rep.detail()
+        );
+        assert!(
+            act.commands().iter().any(|c| c.contains("-t 1")),
+            "no wmctrl -t command ran: {:?}",
+            act.commands()
+        );
+    }
+
+    /// Go: `TestSameCaptureReusesPixels`.
+    #[test]
+    fn same_capture_reuses_pixels() {
+        let s = new_test_space();
+        let img = new_synth_screen(320, 200).img;
+        let o1 = s.new_observation(
+            Some(Arc::new(img.clone())),
+            "",
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let o2 = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        assert!(o2.same_pixels, "the same capture was not marked as unchanged");
+        assert!(o2.has_same_pixels(&o1), "has_same_pixels = false for the same capture");
+        assert!(
+            std::ptr::eq(o1.pix.as_ptr(), o2.pix.as_ptr()),
+            "the pixel buffer was converted again for the same capture"
+        );
+        let img2 = new_synth_screen(320, 200)
+            .with_window(Rect::new(20, 20, 120, 120))
+            .img;
+        let o3 = s.new_observation(
+            Some(Arc::new(img2)),
+            "",
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        assert!(!o3.same_pixels, "a different capture was marked as unchanged");
+        assert!(!o3.has_same_pixels(&o1), "has_same_pixels = true for a different capture");
+    }
+}
+
+// ---- terminal_select_test.go + actionfailure_test.go ------------------------
+
+#[cfg(test)]
+mod tests_select_actionfailure {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::test_harness::*;
+    use super::*;
+    use crate::test_support::new_synth_screen;
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    fn assert_completed(r: &mut Runner, rep: &FakeReporter) {
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+    }
+
+    /// Makes the fake desktop's terminal run a Python REPL: its last line is
+    /// the ">>>" prompt, not a shell prompt (Go: `pythonReplTerminal`).
+    fn python_repl_terminal(d: &mut FakeFsDesktop) {
+        let cwd = d.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+        if let Some(t) = d.term.as_mut() {
+            t.lines = vec![
+                format!("user@host:{cwd}$ python3"),
+                "Python 3.14.3 (main, Aug 20 2026, 10:41:58) [GCC 15.2.0] on linux".to_string(),
+                "Type \"help\", \"copyright\", \"credits\" or \"license\" for more information."
+                    .to_string(),
+                ">>> ".to_string(),
+            ];
+            t.repl = true;
+        }
+    }
+
+    // ---- A shell prompt is not a running program's prompt ------------------
+
+    /// Go: `TestShellPromptLine`.
+    #[test]
+    fn shell_prompt_line() {
+        for (line, want) in [
+            ("user@host:~$", true),
+            ("root@th-fix-a-1:/app#", true),
+            ("[user@host ~]%", true),
+            ("user@host ~>", true),
+            ("$", false),
+            (">>>", false),
+            (">>> ", false),
+            (">>> 1+1", false),
+            ("... ", false),
+            ("Python 3.14.3 (main)", false),
+            ("user@host:/tmp$ python3", false),
+            ("", false),
+        ] {
+            assert_eq!(super::shell_prompt_line(line), want, "shell_prompt_line({line:?})");
+        }
+    }
+
+    /// Go: `TestLooksLikeShellScript`.
+    #[test]
+    fn looks_like_shell_script() {
+        for c in [
+            "cd '/root/Downloads' && apt-get download 'gimp'",
+            "cd '/root/Downloads' && apt-get download 'gimp'; echo $? > /tmp/.thunderhead-exit-1",
+            "mkdir -p -- /tmp/x && ls -d -- /tmp/x",
+            "ls -d */ 2>/dev/null || echo '(no directories)'",
+            "echo hello > /tmp/f",
+            "export A=1",
+            "cd /tmp",
+        ] {
+            assert!(super::looks_like_shell_script(c), "looks_like_shell_script({c:?}) = false, want true");
+        }
+        for c in [
+            "firefox",
+            "gimp",
+            "konsole",
+            "libreoffice --writer",
+            "google-chrome --new-window",
+            "x-terminal-emulator",
+        ] {
+            assert!(!super::looks_like_shell_script(c), "looks_like_shell_script({c:?}) = true, want false");
+        }
+        // The package download command is a shell script: it never goes to the
+        // run dialog.
+        let cmd = package_download_command("apt-get", "gimp", "/root/Downloads");
+        assert!(
+            super::looks_like_shell_script(&cmd),
+            "package download command is not a shell script: {cmd:?}"
+        );
+    }
+
+    // ---- runVisible: a terminal running a program is not a shell -----------
+
+    /// Go: `TestRunVisibleRefusesTerminalRunningAProgram`.
+    #[test]
+    fn run_visible_refuses_terminal_running_a_program() {
+        let home = TempDir::short();
+        let dl = home.join("Downloads");
+        std::fs::create_dir_all(&dl).expect("mkdir Downloads");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        with_d(&d, python_repl_terminal);
+        // A terminal command opens a fresh terminal window (as a desktop does).
+        with_d(&d, |d| d.new_terminal_on_run = true);
+        let (mut r, rep) = runner(&d, &s, "download test", false);
+        let cmd = format!("cd '{dl}' && apt-get download 'gimp'");
+        let (ran, res) = r.run_visible(&Ctx::background(), &cmd, "downloading gimp", None);
+        if let Err(e) = res {
+            panic!("run_visible: {e}");
+        }
+        assert!(ran, "run_visible did not run the command (rep {})", rep.detail());
+        let (repl, typed) = with_d(&d, |d| {
+            let t = d.term.clone().expect("a terminal window");
+            (t.repl, t.typed)
+        });
+        // The terminal running python3 is gone from the screen (nothing was
+        // typed into it) and a fresh one got the command.
+        assert!(
+            !repl,
+            "a shell command was typed into the terminal running python3: {typed:?}"
+        );
+        assert_eq!(
+            typed.len(),
+            1,
+            "the fresh terminal did not get exactly one command: {typed:?}"
+        );
+        assert!(
+            typed[0].contains("apt-get download 'gimp'"),
+            "the fresh terminal did not get the full command: {typed:?}"
+        );
+        assert!(
+            typed[0].contains("; echo $? > /tmp/.te-"),
+            "the exit-code write is missing from the typed command: {:?}",
+            typed[0]
+        );
+        assert!(
+            !new_download_file(&dl, &DownloadBaseline::new(), "gimp").is_empty(),
+            "the package file did not land in {dl}"
+        );
+    }
+
+    /// Go: `TestRunVisibleFallsBackToHostWhenNoShellTerminal`.
+    #[test]
+    fn run_visible_falls_back_to_host_when_no_shell_terminal() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        with_d(&d, python_repl_terminal);
+        // no fresh terminal can be opened
+        with_d(&d, |d| d.fail_terminal_run = true);
+        let (mut r, _rep) = runner(&d, &s, "download test", false);
+        let cmd = format!("cd '{}' && apt-get download 'gimp'", home.s());
+        let (ran, res) = r.run_visible(&Ctx::background(), &cmd, "downloading gimp", None);
+        if let Err(e) = res {
+            panic!("run_visible: {e}");
+        }
+        assert!(ran == false, "run_visible claimed to run the command in a terminal");
+        let (term_typed, all_typed) = with_d(&d, |d| {
+            (
+                d.term.as_ref().map(|t| t.typed.clone()).unwrap_or_default(),
+                d.typed.clone(),
+            )
+        });
+        assert!(
+            term_typed.is_empty() && all_typed.is_empty(),
+            "something was typed although there is no shell: term={term_typed:?} typed={all_typed:?}"
+        );
+    }
+
+    // ---- The keyboard focus must be on the terminal -------------------------
+
+    /// Go: `TestRunVisibleDoesNotTypeWithoutTerminalFocus`.
+    #[test]
+    fn run_visible_does_not_type_without_terminal_focus() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            d.open_terminal(&home.s());
+            d.krunner = true;
+            d.active_id = 99; // KDE's run dialog has the keyboard focus
+        });
+        let (mut r, _rep) = runner(&d, &s, "download test", false);
+        let cmd = format!("cd '{}' && apt-get download 'gimp'", home.s());
+        let (ran, res) = r.run_visible(&Ctx::background(), &cmd, "downloading gimp", None);
+        if let Err(e) = res {
+            panic!("run_visible: {e}");
+        }
+        assert!(
+            !ran,
+            "run_visible typed although the terminal did not have the keyboard focus"
+        );
+        let (desk_typed, term_typed) = with_d(&d, |d| {
+            (d.typed.clone(), d.term.as_ref().map(|t| t.typed.clone()).unwrap_or_default())
+        });
+        assert!(
+            desk_typed.is_empty() && term_typed.is_empty(),
+            "the command was typed without terminal focus: {desk_typed:?} {term_typed:?}"
+        );
+    }
+
+    /// Go: `TestRunVisibleTypesWhenTerminalFocused`.
+    #[test]
+    fn run_visible_types_when_terminal_focused() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            d.open_terminal(&home.s());
+            d.krunner = true;
+            d.active_id = 2; // the terminal has the focus
+        });
+        let (mut r, _rep) = runner(&d, &s, "download test", false);
+        let (ran, res) = r.run_visible(&Ctx::background(), "echo hi", "echoing", None);
+        if let Err(e) = res {
+            panic!("run_visible: {e}");
+        }
+        assert!(ran, "run_visible did not run with the terminal focused");
+        let typed = with_d(&d, |d| d.term.as_ref().map(|t| t.typed.clone()).unwrap_or_default());
+        // The line starts with a space: the first key after the click is the
+        // one the terminal can lose, and a lost space does no harm.
+        assert_eq!(typed.len(), 1, "typed = {typed:?}");
+        assert!(
+            typed[0].trim_start_matches(' ').starts_with("echo hi"),
+            "typed = {typed:?}"
+        );
+    }
+
+    /// Go: `TestKonsoleIsATerminalWindow`.
+    #[test]
+    fn konsole_is_a_terminal_window() {
+        let g = seed_graph();
+        assert!(g.is_a("app.konsole", "desktop.terminal"), "app.konsole must be a kind of desktop.terminal");
+        let s = new_test_space();
+        let obs = Arc::new(Observation::new(
+            1,
+            Some(Arc::new(new_synth_screen(1920, 1080).img)),
+            None,
+        ));
+        obs.set_windows(
+            r#"{"windows":[{"id":7,"title":"app : bash — Konsole","class":"konsole","instance":"konsole","visible":true,"x":100,"y":100,"width":800,"height":500,"windowType":"NORMAL"}]}"#,
+        );
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            reporter: Some(FakeReporter::new()),
+            ..Default::default()
+        });
+        let wins = r.x11_program_windows(&obs, "desktop.terminal");
+        assert_eq!(
+            wins.len(),
+            1,
+            "the Konsole window is not matched as a terminal window: {wins:?}"
+        );
+        assert_eq!(wins[0].id, 7);
+    }
+
+    /// Go: `TestTerminalCovered`.
+    #[test]
+    fn terminal_covered() {
+        let w = X11Window {
+            id: 2,
+            class: "Xfce4-terminal".to_string(),
+            instance: "xfce4-terminal".to_string(),
+            x: 100,
+            y: 100,
+            width: 800,
+            height: 500,
+            stack_rank: 1,
+            type_: "NORMAL".to_string(),
+            ..Default::default()
+        };
+        let in_front = X11Window {
+            id: 3,
+            class: "konsole".to_string(),
+            instance: "konsole".to_string(),
+            x: 120,
+            y: 120,
+            width: 600,
+            height: 400,
+            stack_rank: 2,
+            type_: "NORMAL".to_string(),
+            ..Default::default()
+        };
+        let mut behind = in_front.clone();
+        behind.stack_rank = 1;
+        assert!(
+            super::terminal_covered(&w, &[w.clone(), in_front.clone()]),
+            "a window stacked above the terminal must mark it covered"
+        );
+        assert!(
+            !super::terminal_covered(&w, &[w.clone(), behind]),
+            "a window at the same stacking rank does not cover the terminal"
+        );
+        assert!(
+            !super::terminal_covered(&in_front, &[w.clone(), in_front.clone()]),
+            "the window in front is not covered"
+        );
+        // Stacking not reported: a terminal that is not focused and is
+        // overlapped cannot be judged from its pixels (they may be the
+        // covering window's).
+        let mut unknown_front = in_front.clone();
+        unknown_front.stack_rank = 0;
+        let mut unknown_w = w.clone();
+        unknown_w.stack_rank = 0;
+        assert!(
+            super::terminal_covered(&unknown_w, &[unknown_w.clone(), unknown_front.clone()]),
+            "unknown stacking with an overlapping window and no focus must count as covered"
+        );
+        let mut active_w = unknown_w.clone();
+        active_w.active = true;
+        assert!(
+            !super::terminal_covered(&active_w, &[active_w.clone(), unknown_front.clone()]),
+            "the focused terminal is not covered"
+        );
+    }
+
+    // ---- actionfailure_test.go ---------------------------------------------
+
+    /// Go: `TestTableListingResolvesToTheFilesNotTheTable`.
+    #[test]
+    fn table_listing_resolves_to_the_files_not_the_table() {
+        let g = seed_graph();
+        let cl = clauses("in terminal, list files but arrange them in table");
+        assert_eq!(
+            cl,
+            vec!["in terminal".to_string(), "list files but arrange them in table".to_string()],
+            "clauses"
+        );
+        // Whole request and bare clause: both are a listing of files — never
+        // "open terminal" and never a listing of "table".
+        for text in [
+            "in terminal, list files but arrange them in table",
+            "list files but arrange them in table",
+            "list files in table",
+            "list files as table",
+            "list files in a table",
+            "list files in columns",
+        ] {
+            let res = resolve_local(&g, text);
+            let Some(res) = res else {
+                panic!("{text:?} resolves to nil, want act.list");
+            };
+            assert_eq!(
+                res.action_id, "act.list",
+                "{text:?} resolves to {res:?}, want act.list (not act.open on the terminal)"
+            );
+            match res.concept_id.as_str() {
+                "file" | "desktop.file-manager" | "desktop.terminal" => {}
+                other => panic!(
+                    "{text:?} resolves to concept {other:?}, want the files listed (file/file manager/terminal) — not the table"
+                ),
+            }
+            if res.concept_id == "desktop.terminal"
+                && text != "in terminal, list files but arrange them in table"
+                && text != "list files in terminal"
+            {
+                panic!("{text:?} resolves to the terminal as the object; the listing's object is the files");
+            }
+        }
+        // "list the table" still names the table: the layout filter is only
+        // for a listing laid out as a table.
+        let res = resolve_local(&g, "list the table").expect("list the table resolves");
+        assert_eq!(res.concept_id, "desktop.table", "list the table resolves to {res:?}, want desktop.table");
+        assert!(
+            clause_owns_pronoun_object(Some(&g), "list files but arrange them in table"),
+            "\"list files but arrange them in table\" should keep its own plural object (the files) for \"them\""
+        );
+        assert!(
+            !clause_owns_pronoun_object(Some(&g), "list them"),
+            "\"list them\" names no plural object of its own: it takes the thing from the step before"
+        );
+        assert!(
+            !clause_owns_pronoun_object(Some(&g), "copy them to /tmp"),
+            "\"copy them to /tmp\" names no plural object of its own"
+        );
+        assert!(
+            !clause_owns_pronoun_object(Some(&g), "close it"),
+            "\"close it\" is not a plural pronoun with its own object"
+        );
+    }
+
+    /// Go: `TestTableListingStepKeepsItsWordsAndRunsColumn`.
+    #[test]
+    fn table_listing_step_keeps_its_words_and_runs_column() {
+        let home = TempDir::short();
+        let work = home.join("samples");
+        std::fs::create_dir_all(&work).expect("mkdir samples");
+        for n in ["alpha.txt", "beta.txt"] {
+            std::fs::write(format!("{work}/{n}"), b"x").expect("write");
+        }
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&work));
+        let (mut r, rep) = runner(&d, &s, "in terminal, list files but arrange them in table", true);
+        assert_completed(&mut r, &rep);
+        let detail = rep.detail();
+        assert!(
+            !detail.contains("arrange terminal in table"),
+            "the listing resolved against the terminal instead of the files: {detail:?}"
+        );
+        assert!(
+            detail.contains("arranged in a table")
+                && (detail.contains("column -t") || detail.contains("awk")),
+            "detail = {detail:?}, want the table listing and its command"
+        );
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains("ls -lah") && (typed.contains("column -t") || typed.contains("awk")),
+            "the table listing was not typed in the terminal: {typed:?}"
+        );
+        assert!(
+            detail.contains("alpha.txt") && detail.contains("beta.txt"),
+            "detail = {detail:?}, want the names read from the table"
+        );
+        // The terminal was already open: nothing is launched, the listing goes
+        // into it.
+        let commands = with_d(&d, |d| d.commands.clone());
+        for c in &commands {
+            assert!(
+                !c.contains("terminal"),
+                "a second terminal was launched although one was open: {c:?}"
+            );
+        }
+    }
+
+    // ---- A dead terminal (a failed child: "Failed to execute child") --------
+
+    /// Go: `TestTerminalChildFailureDialogDetected`.
+    #[test]
+    fn terminal_child_failure_dialog_detected() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.dead_terminal(&home.s()));
+        let (img, wj) = with_d(&d, |d| (d.screen(), d.windows_json()));
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let term = x11_windows_of(&obs)
+            .into_iter()
+            .find(|w| w.class == "Xfce4-terminal" && !is_dialog_window(w))
+            .unwrap_or_else(|| panic!("the dead terminal window was not listed"));
+        let dialogs = terminal_dialog_windows(&obs, &term);
+        assert_eq!(
+            dialogs.len(),
+            1,
+            "dialogs = {dialogs:?}, want the terminal's failed-child dialog (transient for {})",
+            term.id
+        );
+        assert_eq!(dialogs[0].transient_for, term.id);
+        assert!(
+            terminal_dead(&obs, &term),
+            "a terminal with a failed-child dialog and no shell is dead"
+        );
+        for text in [
+            "Failed to execute child process “www-browser”: Failed to execve: No such file or directory",
+            "failed to execute child",
+            "www-browser",
+        ] {
+            assert!(
+                terminal_child_failure_text(text),
+                "{text:?} should read as a child-process failure"
+            );
+        }
+        assert!(
+            !terminal_child_failure_text("Are you sure you want to close this window?"),
+            "a close confirmation is not a child-process failure"
+        );
+
+        // A terminal at its prompt is alive: not empty, no dialog.
+        let d2 = desktop(&home.s());
+        with_d(&d2, |d| d.open_terminal(&home.s()));
+        let (img2, wj2) = with_d(&d2, |d| (d.screen(), d.windows_json()));
+        let obs2 = s.new_observation(
+            Some(Arc::new(img2)),
+            &wj2,
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let term2 = x11_windows_of(&obs2)
+            .into_iter()
+            .find(|w| w.class == "Xfce4-terminal")
+            .unwrap_or_else(|| panic!("the healthy terminal window was not listed"));
+        assert!(
+            terminal_dialog_windows(&obs2, &term2).is_empty() && !terminal_dead(&obs2, &term2),
+            "a terminal at its shell prompt is not dead"
+        );
+    }
+
+    /// Go: `TestDeadTerminalIsClearedAndListRunsInAFreshTerminal`.
+    #[test]
+    fn dead_terminal_is_cleared_and_list_runs_in_a_fresh_terminal() {
+        let home = TempDir::short();
+        std::fs::write(home.join("notes.txt"), b"x").expect("write notes.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.dead_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "list files in terminal", true);
+        assert_completed(&mut r, &rep);
+        let detail = rep.detail();
+        assert!(
+            detail.contains("ls -lah") && detail.contains("notes.txt"),
+            "detail = {detail:?}, want the listing read in the fresh terminal"
+        );
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains("ls -lah"),
+            "the listing was not typed in the terminal: {typed:?}"
+        );
+        let cmds = with_d(&d, |d| d.commands.join(" | "));
+        assert!(
+            cmds.contains("wmctrl -i -c 0x2"),
+            "the dead terminal was not closed through the window manager: {cmds:?}"
+        );
+        assert!(cmds.contains("terminal"), "no fresh terminal was opened: {cmds:?}");
+        let (dialog, dead, nlines) = with_d(&d, |d| {
+            let t = d.term.clone().expect("a terminal window");
+            (t.dialog, t.dead, t.lines.len())
+        });
+        assert!(
+            !dialog && !dead && nlines > 0,
+            "the terminal left on screen is not a working one: dialog={dialog} dead={dead} lines={nlines}"
+        );
+    }
+
+    /// Go: `TestCheckKernelVersionAfterDeadTerminalTypesUnameInTheTerminal`.
+    #[test]
+    fn check_kernel_version_after_dead_terminal_types_uname_in_the_terminal() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.dead_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "check kernel version", true);
+        assert_completed(&mut r, &rep);
+        let detail = rep.detail();
+        assert!(
+            detail.contains("7.0.0-56-generic"),
+            "detail = {detail:?}, want the kernel version"
+        );
+        assert!(
+            detail.contains("uname -r"),
+            "detail = {detail:?}, want it to say the value was read with uname -r in the terminal"
+        );
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(typed.contains("uname -r"), "uname -r was not typed in the terminal: {typed:?}");
+        for bad in ["echo $?", "cat ", "| tee", ";"] {
+            assert!(
+                !typed.contains(bad),
+                "the typed line carries a visible wrapper ({bad:?}): {typed:?}"
+            );
+        }
+    }
+
+    /// Go: `TestTerminalWithOnlyCursorNoiseIsDead` — a terminal whose screen
+    /// shows only the block cursor (the letter reader makes ";" or "I" of it)
+    /// has no shell behind it: it is not a terminal to type into.
+    #[test]
+    fn terminal_with_only_cursor_noise_is_dead() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            d.open_terminal(&home.s());
+            if let Some(t) = d.term.as_mut() {
+                t.lines = vec![";".to_string()];
+            }
+        });
+        let (img, wj) = with_d(&d, |d| (d.screen(), d.windows_json()));
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let term = x11_windows_of(&obs)
+            .into_iter()
+            .find(|w| w.class == "Xfce4-terminal" && !is_dialog_window(w))
+            .unwrap_or_else(|| panic!("the terminal window was not listed"));
+        assert!(
+            terminal_empty_in(&obs, &term) && terminal_dead(&obs, &term),
+            "a terminal showing only cursor noise must read as dead (lines: {:?})",
+            terminal_last_lines(&obs, &term, 3)
+        );
+        let (r, _rep) = runner(&d, &s, "list files in terminal", true);
+        assert!(
+            r.shell_terminal_in(&obs).is_none(),
+            "shell_terminal_in returned a cursor-only terminal"
+        );
     }
 }

@@ -1047,8 +1047,14 @@ mod tests {
         assert_eq!(win.rect, Rect::new(10, 20, 810, 620));
         assert!(evs.iter().any(|e| e.concept_id == "program"));
         assert!(evs.iter().any(|e| e.concept_id == "desktop.window-header" && e.rect.h() == 34));
-        // The terminal window is named as its program and as a kind of one.
-        assert!(evs.iter().any(|e| e.concept_id == "desktop.terminal" && e.conf == 0.95));
+        // The terminal window is named as its program — the app the window's
+        // class names — and as the kinds of program it is (Go's kind-of
+        // evidence, confidence * 0.85).
+        assert!(evs.iter().any(|e| e.concept_id == "app.xfce4-terminal" && e.conf == 0.95));
+        assert!(
+            evs.iter().any(|e| e.concept_id == "desktop.terminal" && (e.conf - 0.95 * 0.85).abs() < 1e-9),
+            "a terminal window is a kind of desktop.terminal: {evs:?}"
+        );
         // The minimized crash dialog is a minimized program window, never the
         // program it names (GIMP) and never a visible window.
         let crash_prog: Vec<&Evidence> =

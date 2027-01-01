@@ -8656,3 +8656,247 @@ mod wave5_tests {
         assert!(eff.to_lowercase().contains("settings"), "hover over it -> {eff:?}, want the previous subject");
     }
 }
+
+/// Wave-7 fix-test ports of the resolver (r4b tab requests).
+#[cfg(test)]
+mod wave7_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn browser_on_screen_tabs() -> ResolveContext {
+        ResolveContext {
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "browser.tab" | "browser.tab-bar" | "browser.tab-new-button" | "desktop.web-browser"
+                        | "browser.window" | "web.page" | "web.site"
+                )
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// New-tab pages are tabs like any other: counts, new-tab closing by side,
+    /// moving a tab to an end, the tab named kept as the selector.
+    ///
+    /// Go: `TestR4bTabRequestsResolve` (r4b_tab_fixes_test.go).
+    #[test]
+    fn r4b_tab_requests_resolve() {
+        let g = seed_graph();
+        let rc = browser_on_screen_tabs();
+        struct Want {
+            concept: &'static str,
+            action: &'static str,
+            params: Vec<(&'static str, Value)>,
+            unset: Vec<&'static str>,
+        }
+        let w = |concept, action, params: Vec<(&'static str, Value)>, unset: Vec<&'static str>| Want {
+            concept,
+            action,
+            params,
+            unset,
+        };
+        let cases: Vec<(&str, Want)> = vec![
+            ("open 2 new tabs", w("desktop.web-browser", "act.new-tab", vec![("count", json!(2))], vec![])),
+            ("open two new tabs", w("desktop.web-browser", "act.new-tab", vec![("count", json!(2))], vec![])),
+            ("open a new tab", w("desktop.web-browser", "act.new-tab", vec![], vec!["count"])),
+            (
+                "move python tab all the way to the right",
+                w("browser.tab", "act.move", vec![("select", json!("python")), ("tabPlace", json!("last"))], vec!["corner", "dx", "dy"]),
+            ),
+            ("move the python tab to the far right", w("browser.tab", "act.move", vec![("select", json!("python")), ("tabPlace", json!("last"))], vec![])),
+            ("move the python tab to the left end", w("browser.tab", "act.move", vec![("select", json!("python")), ("tabPlace", json!("first"))], vec![])),
+            ("move the python tab one position to the right", w("browser.tab", "act.move", vec![("select", json!("python")), ("tabPlace", json!("next"))], vec![])),
+            ("open python tab", w("browser.tab", "act.click", vec![("select", json!("python"))], vec![])),
+            ("show me the python tab", w("browser.tab", "act.click", vec![("select", json!("python"))], vec![])),
+            ("close new tabs", w("browser.tab", "act.close-tab", vec![("newTab", json!(true)), ("allNew", json!(true))], vec!["select", "tabPos"])),
+            ("close all new tabs", w("browser.tab", "act.close-tab", vec![("newTab", json!(true)), ("allNew", json!(true))], vec![])),
+            ("close the new tab on the right", w("browser.tab", "act.close-tab", vec![("newTab", json!(true)), ("newTabSide", json!("right"))], vec!["allNew"])),
+            ("close the new tab", w("browser.tab", "act.close-tab", vec![("newTab", json!(true))], vec!["allNew", "newTabSide"])),
+            ("close the previous tab", w("browser.tab", "act.close-tab", vec![("tabPos", json!("previous"))], vec![])),
+            ("close the tab on the left", w("browser.tab", "act.close-tab", vec![("tabPos", json!("previous"))], vec!["where"])),
+            ("close the tab on the right", w("browser.tab", "act.close-tab", vec![("tabPos", json!("next"))], vec!["where"])),
+            ("close all tabs except the active one", w("browser.tab", "act.close-tab", vec![("others", json!(true))], vec![])),
+            ("right click on the tab with wikipedia", w("browser.tab", "act.right-click", vec![("select", json!("wikipedia"))], vec![])),
+            ("switch to the tab with python.org", w("browser.tab", "act.click", vec![("select", json!("python.org"))], vec![])),
+        ];
+        for (req, want) in &cases {
+            let res = resolve_local_ctx(&g, req, &rc).unwrap_or_else(|| panic!("{req:?} -> nil"));
+            assert_eq!(res.action_id, want.action, "{req:?} action");
+            assert_eq!(res.concept_id, want.concept, "{req:?} concept");
+            for (k, v) in &want.params {
+                let got = res.params.get(*k).cloned().unwrap_or(Value::Null);
+                assert_eq!(&got, v, "{req:?} -> params[{k}] (all: {:?})", res.params);
+            }
+            for k in &want.unset {
+                assert!(res.params.get(*k).is_none(), "{req:?} -> params[{k}] = {:?}, want it unset", res.params.get(*k));
+            }
+        }
+        // "how many new tabs are open?" is a tabs question counting new-tab pages.
+        let q = parse_question("how many new tabs are open?", "display", "").expect("tabs question");
+        assert!(q.kind == "tabs" && q.count && q.new_tabs, "how many new tabs are open? -> kind {} count {} new_tabs {}", q.kind, q.count, q.new_tabs);
+        let q2 = parse_question("how many tabs are open?", "browser.state", "browser state").expect("tabs question");
+        assert!(!q2.new_tabs, "how many tabs are open? -> want a tabs count of all tabs");
+    }
+}
+
+#[cfg(test)]
+mod site_suite_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// Website addresses are values the parser reads as addresses, not as the
+    /// words they are made of: "kernel.org" is the site kernel.org, not the
+    /// Linux kernel ("kernel").
+    ///
+    /// Go: `TestSiteDomainValues` (site_test.go).
+    #[test]
+    fn test_site_domain_values() {
+        for (text, domain, url, ok) in [
+            ("go to kernel.org", "kernel.org", "kernel.org", true),
+            ("open https://kernel.org/releases", "kernel.org", "https://kernel.org/releases", true),
+            ("check www.example.com/path now", "www.example.com", "www.example.com/path", true),
+            ("look at the sub.domain.co.uk site", "sub.domain.co.uk", "sub.domain.co.uk", true),
+            ("save notes.md", "", "", false),
+            ("open config.json", "", "", false),
+            ("download image.png from the folder", "", "", false),
+            ("version 1.2", "", "", false),
+            ("e.g. something", "", "", false),
+        ] {
+            let got = site_domain_in(text);
+            let (d, u, got_ok) = match &got {
+                Some((d, u)) => (d.as_str(), u.as_str(), true),
+                None => ("", "", false),
+            };
+            assert!(
+                got_ok == ok && d == domain && u == url,
+                "{text:?} -> ({d:?}, {u:?}, {got_ok}), want ({domain:?}, {url:?}, {ok})"
+            );
+        }
+        let g = seed_graph();
+        assert!(g.get("web.site").is_some(), "concept web.site missing");
+        assert!(g.is_a("web.site", "information"), "a website is information");
+        let res = resolve_local(&g, "go to kernel.org").expect("go to kernel.org");
+        assert!(
+            res.concept_id == "web.site" && res.action_id == "act.open" && res.act_on == "web.site",
+            "\"go to kernel.org\" -> {res:?}, want web.site / act.open"
+        );
+        assert!(
+            param_str(&res, "domain") == "kernel.org" && param_str(&res, "url") == "kernel.org",
+            "params = {:?}, want the domain and the address",
+            res.params
+        );
+        // The clause that names the address decides what is asked of the site.
+        match resolve_local(&g, "go to kernel.org and download latest LTS kernel") {
+            Some(res) if res.action_id == "act.open" && res.concept_id == "web.site" => {}
+            other => panic!("the whole request should open the site first: {other:?}"),
+        }
+        match resolve_local(&g, "download from kernel.org") {
+            Some(res)
+                if res.action_id == "act.download"
+                    && res.concept_id == "web.site"
+                    && param_str(&res, "domain") == "kernel.org" => {}
+            other => panic!("download from kernel.org -> {other:?}"),
+        }
+        // The address is not read as the words its name is made of.
+        let res = resolve_local(&g, "go to kernel.org").expect("go to kernel.org");
+        assert!(
+            res.concept_id != "os.kernel" && res.concept_id != "linux" && res.concept_id != "term.kernel",
+            "the domain was read as the Linux kernel: {res:?}"
+        );
+    }
+
+    /// The open browser is the current context the request belongs to: "go to
+    /// kernel.org" is connected to that browser — the resolution says so and
+    /// the semantic frame is bound to it.
+    ///
+    /// Go: `TestBrowserContextBinding` (site_test.go).
+    #[test]
+    fn test_browser_context_binding() {
+        let s = new_test_space();
+        let firefox = r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","x":100,"y":100,"width":1000,"height":700}]}"#;
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let _ = s.new_observation(Some(Arc::new(img.clone())), firefox, Point::default(), false, std::time::Duration::ZERO);
+
+        // The resolver binds the site request to the open browser when it is
+        // told what is on screen.
+        let rc = ResolveContext {
+            on_screen: Some(Arc::new(|id: &str| id == "desktop.web-browser")),
+            ..Default::default()
+        };
+        let res = resolve_local_ctx(s.graph(), "go to kernel.org", &rc).expect("resolution");
+        assert_eq!(
+            param_str(&res, "context"),
+            "desktop.web-browser",
+            "resolution = {res:?}, want the browser context bound"
+        );
+        assert!(
+            res.reason.contains("browser open now"),
+            "reason = {:?}, want the current browser context",
+            res.reason
+        );
+        // Without a browser on screen nothing is bound.
+        let res = resolve_local_ctx(s.graph(), "go to kernel.org", &ResolveContext::default()).expect("resolution");
+        let ctx_param = res.params.get("context");
+        assert!(
+            ctx_param.is_none() || ctx_param == Some(&Value::Null),
+            "resolution = {res:?}, want no context"
+        );
+
+        // The semantic frame of the request is bound to the browser open now.
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "go to kernel.org".to_string(),
+            ..Default::default()
+        });
+        let mut f = parse_semantics(s.graph(), "go to kernel.org");
+        assert!(f.context.is_none(), "a frame parsed without a screen has no context: {:?}", f.context);
+        r.bind_semantic_context(&mut f);
+        match &f.context {
+            Some(c) if c.concept_id == "desktop.web-browser" && c.on_screen => {}
+            other => panic!("the request is not bound to the open browser: {other:?}"),
+        }
+        // A request that has nothing to do with the browser is not bound.
+        let r2 = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "close the terminal".to_string(),
+            ..Default::default()
+        });
+        let mut f2 = parse_semantics(s.graph(), "close the terminal");
+        r2.bind_semantic_context(&mut f2);
+        assert!(f2.context.is_none(), "an unrelated request was bound to the browser: {:?}", f2.context);
+        // With no browser open, the request is not bound.
+        let s2 = new_test_space();
+        let _ = s2.new_observation(Some(Arc::new(img)), r#"{"windows":[]}"#, Point::default(), false, std::time::Duration::ZERO);
+        let r3 = Runner::new(RunnerDeps {
+            space: Some(s2.clone()),
+            request: "go to kernel.org".to_string(),
+            ..Default::default()
+        });
+        let mut f3 = parse_semantics(s2.graph(), "go to kernel.org");
+        r3.bind_semantic_context(&mut f3);
+        assert!(f3.context.is_none(), "nothing is open, yet the request was bound: {:?}", f3.context);
+    }
+
+    /// The site is opened by the browser's own command with the address
+    /// ("firefox https://kernel.org", "xdg-open https://kernel.org").
+    ///
+    /// Go: `TestSiteOpenWayCommand` (site_test.go).
+    #[test]
+    fn test_site_open_way_command() {
+        let s = new_test_space();
+        let plans = s.plans("act.open", "web.site");
+        let run = plans.iter().any(|p| p.primitive == "act.run" && p.command);
+        assert!(run, "no command way to open a site: {plans:?}");
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "go to kernel.org".to_string(),
+            ..Default::default()
+        });
+        let res = resolve_local(s.graph(), "go to kernel.org").expect("go to kernel.org");
+        let cmd = r.fill_command(&res, "{browser} {url}").expect("fillCommand");
+        assert!(cmd.contains("https://kernel.org"), "command = {cmd:?}, want the site's address");
+        let cmd = r.fill_command(&res, "{browser} {domain}").expect("fillCommand domain");
+        assert!(cmd.trim().ends_with("kernel.org"), "command = {cmd:?}, want the bare domain");
+    }
+}

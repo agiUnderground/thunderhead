@@ -1532,3 +1532,209 @@ mod r5d_close_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod closedialog_suite_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    fn wd_win(id: u32, title: &str, class: &str, instance: &str, rect: Rect) -> WdWin {
+        WdWin {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            rect,
+            ..WdWin::default()
+        }
+    }
+
+    /// "close all" with a terminal that asks to confirm its close (the
+    /// "Warning: Close window? There is still a process running." dialog):
+    /// "close all" answers the dialog with its positive button — never
+    /// Cancel, never the dialog's own close button — and both the terminal
+    /// and its dialog end up closed.
+    ///
+    /// Go: `TestCloseAllConfirmsTheProgramsCloseDialog` (closedialog_test.go).
+    #[test]
+    fn test_close_all_confirms_the_programs_close_dialog() {
+        let _scale = WaitScaleGuard::new(0.15); // the fake desktop answers at once: only waits are shortened
+        if crash_page_test_font().is_none() {
+            eprintln!("skipping: no sans font to render the dialog text");
+            return;
+        }
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            confirm_close: true,
+            ..wd_win(201, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(100, 100, 800, 600))
+        });
+        d.add(WdWin {
+            active: true,
+            ..wd_win(202, "calculator", "Galculator", "galculator", Rect::new(900, 300, 1250, 700))
+        });
+        let (rep, _act, r) = run_wd(&d, "close all");
+        if rep.status() != STATUS_COMPLETED {
+            let notes: Vec<String> = r
+                .episode()
+                .timeline
+                .iter()
+                .filter(|e| matches!(e.kind.as_str(), "act" | "judge" | "broken" | "completed" | "mistake"))
+                .map(|e| format!("{}: {}", e.kind, e.note))
+                .collect();
+            panic!(
+                "status = {:?} ({:?}) wins={:?} dialogClicks={:?}\ntimeline:\n  {}",
+                rep.status(),
+                rep.detail(),
+                d.ids(),
+                d.dialog_clicks(),
+                notes.join("\n  ")
+            );
+        }
+        for id in [201u32, 202u32] {
+            assert!(
+                d.by_id(id).is_none(),
+                "window {id} is still open: {:?} (detail {:?})",
+                d.titles(),
+                rep.detail()
+            );
+        }
+        for id in d.ids() {
+            let w = d.by_id(id).expect("win");
+            assert!(
+                w.dialog_of == 0,
+                "the close dialog is still open: {:?} (detail {:?})",
+                w.title,
+                rep.detail()
+            );
+        }
+        let mut positive = false;
+        let mut cancel = false;
+        for c in d.dialog_clicks() {
+            if c == "Close Window" {
+                positive = true;
+            } else if c.to_lowercase().contains("cancel") || c == "(dialog close)" {
+                cancel = true;
+            }
+        }
+        assert!(positive, "the dialog's positive button was never clicked: {:?} (detail {:?})", d.dialog_clicks(), rep.detail());
+        assert!(!cancel, "the dialog was cancelled instead of confirmed: {:?} (detail {:?})", d.dialog_clicks(), rep.detail());
+        assert_eq!(
+            visible_app_windows_from_json(&d.windows_json()).len(),
+            0,
+            "application windows remain in the window manager's list"
+        );
+    }
+
+    /// "close the terminal" on a terminal that asks to confirm its close: the
+    /// dialog is answered with its positive button and the terminal closes.
+    ///
+    /// Go: `TestCloseTerminalConfirmsItsCloseDialog` (closedialog_test.go).
+    #[test]
+    fn test_close_terminal_confirms_its_close_dialog() {
+        let _scale = WaitScaleGuard::new(0.15);
+        if crash_page_test_font().is_none() {
+            eprintln!("skipping: no sans font to render the dialog text");
+            return;
+        }
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            confirm_close: true,
+            active: true,
+            ..wd_win(211, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(100, 100, 800, 600))
+        });
+        d.add(wd_win(212, "calculator", "Galculator", "galculator", Rect::new(900, 300, 1250, 700)));
+        let (rep, _, _) = run_wd(&d, "close the terminal");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {:?} ({:?})", rep.status(), rep.detail());
+        assert!(
+            d.by_id(211).is_none(),
+            "the terminal is still open: {:?} (detail {:?})",
+            d.titles(),
+            rep.detail()
+        );
+        assert!(
+            d.by_id(212).is_some(),
+            "the calculator (another program) was closed: {:?}",
+            d.titles()
+        );
+        let mut found = false;
+        for c in d.dialog_clicks() {
+            if c == "Close Window" {
+                found = true;
+            }
+            assert!(!c.to_lowercase().contains("cancel"), "the dialog was cancelled: {:?}", d.dialog_clicks());
+        }
+        assert!(found, "the close dialog's positive button was not clicked: {:?} (detail {:?})", d.dialog_clicks(), rep.detail());
+    }
+
+    /// The program's own close-confirmation dialog is part of the window it
+    /// asks about: the remaining-windows check counts the pair as one window,
+    /// not two.
+    ///
+    /// Go: `TestRemainingWindowsCountsTheConfirmDialogAsPartOfItsWindow` (closedialog_test.go).
+    #[test]
+    fn test_remaining_windows_counts_the_confirm_dialog_as_part_of_its_window() {
+        if crash_page_test_font().is_none() {
+            eprintln!("skipping: no sans font to render the dialog text");
+            return;
+        }
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            confirm_close: true,
+            active: true,
+            ..wd_win(221, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(100, 100, 800, 600))
+        });
+        d.open_close_dialog(221);
+        let s = new_test_space();
+        let act = WdActuator::new(d.clone());
+        let cap: CaptureFn = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+        };
+        let wins: TestWindowsFn = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "rem".to_string(),
+            request: "close all".to_string(),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(cap),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let obs = r.observe(&ctx, true).expect("observation");
+        let n = visible_app_windows_from_json(&d.windows_json()).len();
+        assert_eq!(n, 2, "the fake desktop should list the terminal and its dialog, got {n}");
+        let res = Resolution {
+            concept_id: "display".to_string(),
+            action_id: "act.close".to_string(),
+            act_on: "display".to_string(),
+            ..Default::default()
+        };
+        let n = r.remaining_windows(&ctx, &obs, &res, "", "");
+        assert_eq!(n, 1, "remaining windows = {n}, want 1 (the dialog is part of the terminal it asks about)");
+        let res_t = Resolution {
+            concept_id: "desktop.terminal".to_string(),
+            action_id: "act.close".to_string(),
+            act_on: "desktop.terminal".to_string(),
+            ..Default::default()
+        };
+        let n = r.remaining_windows(&ctx, &obs, &res_t, "desktop.terminal", "");
+        assert_eq!(n, 1, "remaining terminal windows = {n}, want 1 (not the dialog as a second one)");
+        // With the terminal closed the dialog alone is still one thing open —
+        // never reported as nothing left while a dialog stands on screen.
+        d.remove(221);
+        let obs2 = r.observe(&ctx, true).expect("observation 2");
+        let n = r.remaining_windows(&ctx, &obs2, &res, "", "");
+        assert_eq!(n, 1, "remaining windows with only the dialog = {n}, want 1");
+    }
+}

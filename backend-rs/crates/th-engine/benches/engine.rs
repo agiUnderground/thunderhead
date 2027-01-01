@@ -370,6 +370,8 @@ fn bench_resolve_local() {
     for p in BENCH_PROMPTS {
         let _ = resolve_local_ctx(s.graph(), p, &rc); // warm-up: compiled patterns, fuzzy caches
     }
+    let resolved = BENCH_PROMPTS.iter().filter(|p| resolve_local_ctx(s.graph(), p, &rc).is_some()).count();
+    eprintln!("ResolveLocal sanity: {resolved}/{} prompts resolved", BENCH_PROMPTS.len());
     bench("ResolveLocal", BENCH_PROMPTS.len() as u64, || {
         for p in BENCH_PROMPTS {
             std::hint::black_box(resolve_local_ctx(s.graph(), p, &rc));

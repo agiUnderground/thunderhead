@@ -27,17 +27,23 @@ impl Runner {
         if low.contains("unpacked") || low.contains("extracted") {
             let p = self.artifact_path("last.extracted");
             if !p.is_empty() {
-                res.params.entry("path".to_string()).or_insert(Value::String(p));
+                res.params
+                    .entry("path".to_string())
+                    .or_insert(Value::String(p));
             }
         } else if low.contains("downloaded") {
             let p = self.artifact_path("last.downloaded");
             if !p.is_empty() {
-                res.params.entry("file".to_string()).or_insert(Value::String(p));
+                res.params
+                    .entry("file".to_string())
+                    .or_insert(Value::String(p));
             }
         } else if low.contains("there") || low.contains(" in it") || low.contains(" inside it") {
             let p = self.artifact_path("last.extracted");
             if !p.is_empty() {
-                res.params.entry("path".to_string()).or_insert(Value::String(p));
+                res.params
+                    .entry("path".to_string())
+                    .or_insert(Value::String(p));
             }
         }
     }
@@ -55,7 +61,11 @@ impl Runner {
     /// does: unpacking the archive in a visible terminal, opening the folder
     /// it unpacked to in the file manager and reading the files shown there.
     /// It reports whether the request was such a step (false: the usual ways).
-    pub(crate) fn artifact_step(&mut self, ctx: &Ctx, res: &Resolution) -> (bool, anyhow::Result<()>) {
+    pub(crate) fn artifact_step(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+    ) -> (bool, anyhow::Result<()>) {
         if self.deps.actuator.is_none() {
             return (false, Ok(()));
         }
@@ -69,8 +79,18 @@ impl Runner {
             return (true, err);
         }
         let low = self.deps.request.to_lowercase();
-        let file = res.params.get("file").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let mut path = res.params.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let file = res
+            .params
+            .get("file")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mut path = res
+            .params
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if !path.is_empty() {
             // The path a request names may be written from home
             // ("~/Downloads"): it is expanded here, before anything stats or
@@ -83,7 +103,9 @@ impl Runner {
         let mut unpack_verb = false;
         for w in tokenize(&low) {
             match w.as_str() {
-                "unpack" | "extract" | "untar" | "unzip" | "decompress" | "unarchive" => unpack_verb = true,
+                "unpack" | "extract" | "untar" | "unzip" | "decompress" | "unarchive" => {
+                    unpack_verb = true
+                }
                 _ => {}
             }
         }
@@ -100,12 +122,20 @@ impl Runner {
                 // ("extract the downloaded zip to /root/out").
                 let mut dest = String::new();
                 if !path.is_empty() && (low.contains(" into ") || low.contains(" to ")) {
-                    if std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false) {
+                    if std::fs::metadata(&path)
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false)
+                    {
                         dest = path.clone();
                     }
                 }
                 if !note.is_empty() {
-                    self.event("plan", "file.archive", "", &format!("the request does not name the archive: {note}"));
+                    self.event(
+                        "plan",
+                        "file.archive",
+                        "",
+                        &format!("the request does not name the archive: {note}"),
+                    );
                 }
                 return (true, self.extract_archive(ctx, &file, &dest, &note));
             }
@@ -139,7 +169,11 @@ impl Runner {
         if !self.is_artifact_folder(&path) {
             return (false, Ok(()));
         }
-        if low.contains("folder") || low.contains("directory") || low.contains("files") || low.contains("there") {
+        if low.contains("folder")
+            || low.contains("directory")
+            || low.contains("files")
+            || low.contains("there")
+        {
             return (true, self.show_folder(ctx, &path));
         }
         (false, Ok(()))
@@ -189,7 +223,10 @@ impl Runner {
             if name.is_empty() || !is_archive_file(name) {
                 continue;
             }
-            if std::fs::metadata(name).map(|m| !m.is_dir()).unwrap_or(false) {
+            if std::fs::metadata(name)
+                .map(|m| !m.is_dir())
+                .unwrap_or(false)
+            {
                 return (go_abs(name), String::new());
             }
             for d in downloads_folders() {
@@ -216,7 +253,11 @@ impl Runner {
             .collect();
         (
             archs[0].path.clone(),
-            format!("the newest of {} archives in Downloads was taken: {}", archs.len(), names.join(", ")),
+            format!(
+                "the newest of {} archives in Downloads was taken: {}",
+                archs.len(),
+                names.join(", ")
+            ),
         )
     }
 
@@ -226,14 +267,25 @@ impl Runner {
     /// archive into that folder; anything else (loose files, a zip, a .deb)
     /// into a folder named after the archive. The files on disk are the proof
     /// it unpacked, and what is there is reported.
-    pub(crate) fn extract_archive(&mut self, ctx: &Ctx, file: &str, dest_dir: &str, note: &str) -> anyhow::Result<()> {
+    pub(crate) fn extract_archive(
+        &mut self,
+        ctx: &Ctx,
+        file: &str,
+        dest_dir: &str,
+        note: &str,
+    ) -> anyhow::Result<()> {
         let file = clean_go_path(&expand_path(file));
         let md = match std::fs::metadata(&file) {
             Ok(m) => m,
-            Err(err) => return Err(self.fail(ctx, &format!("the archive {file} is not there: {err}"))),
+            Err(err) => {
+                return Err(self.fail(ctx, &format!("the archive {file} is not there: {err}")));
+            }
         };
         if md.is_dir() {
-            return Err(self.fail(ctx, &format!("{file} is a folder, not an archive: nothing to extract")));
+            return Err(self.fail(
+                ctx,
+                &format!("{file} is a folder, not an archive: nothing to extract"),
+            ));
         }
         // An important file is unpacked only once its checksum and signature
         // have been checked: a tampered kernel source is worse than none.
@@ -300,7 +352,10 @@ impl Runner {
         }
         let n = count_files_in(&folder, 0);
         if n == 0 {
-            return Err(self.fail(ctx, &format!("{base} was unpacked into {folder} but no files are there")));
+            return Err(self.fail(
+                ctx,
+                &format!("{base} was unpacked into {folder} but no files are there"),
+            ));
         }
         self.close_visible_terminal(ctx); // a person closes the terminal when the job is done
         self.s.memory().set_fact(
@@ -434,7 +489,10 @@ impl Runner {
             concept_name: "file manager".to_string(),
             ..Default::default()
         };
-        let plan = Plan { command: true, ..Default::default() };
+        let plan = Plan {
+            command: true,
+            ..Default::default()
+        };
         for c in self.commands_for(&res, &plan) {
             if c.contains('{') {
                 continue;
@@ -492,7 +550,8 @@ impl Runner {
                     continue;
                 }
                 let hit = text == *low
-                    || (low.chars().count() >= 4 && (text.contains(low.as_str()) || low.contains(text.as_str())));
+                    || (low.chars().count() >= 4
+                        && (text.contains(low.as_str()) || low.contains(text.as_str())));
                 if hit {
                     seen.insert(name.clone(), true);
                     out.push(name.clone());
@@ -573,7 +632,12 @@ impl Runner {
             "",
             &format!("{base} is an important file: its checksum and signature are checked before it is used"),
         );
-        self.subtask(3, &format!("Checking the checksum and signature of {base}"), true, None);
+        self.subtask(
+            3,
+            &format!("Checking the checksum and signature of {base}"),
+            true,
+            None,
+        );
         // The browser shows its downloads panel after a download: a click on
         // the page would only close it first, and the panel's pixels hide the
         // page's text lines. It is closed as a person closes it (Escape).
@@ -622,7 +686,9 @@ impl Runner {
             // the request asked for and it landed — say honestly that it was
             // not verified instead of failing the whole task over a check the
             // page did not offer.
-            let note = format!("downloaded {base}; no signature file next to the link — checksum/sig not verified");
+            let note = format!(
+                "downloaded {base}; no signature file next to the link — checksum/sig not verified"
+            );
             self.s.memory().set_fact(
                 &format!("verified:{path}"),
                 "file",
@@ -633,7 +699,9 @@ impl Runner {
             );
             self.verify_note = note.clone();
             self.event("met", "file", "", &note);
-            self.s.memory().record_event("goal-met", "file", "file", &note, 0);
+            self.s
+                .memory()
+                .record_event("goal-met", "file", "file", &note, 0);
             self.subtask(3, &note, false, None);
             return Ok(());
         }
@@ -666,7 +734,9 @@ impl Runner {
             );
             self.verify_note = note.clone();
             self.event("met", "file", "", &note);
-            self.s.memory().record_event("goal-met", "file", "file", &note, 0);
+            self.s
+                .memory()
+                .record_event("goal-met", "file", "file", &note, 0);
             self.subtask(3, &note, false, None);
             return Ok(());
         }
@@ -681,23 +751,42 @@ impl Runner {
             shell_quote(&key_file)
         );
         {
-            let (ran, res) = self.run_visible(ctx, &step1, &format!("computing the checksum of {base}"), None);
+            let (ran, res) = self.run_visible(
+                ctx,
+                &step1,
+                &format!("computing the checksum of {base}"),
+                None,
+            );
             if ran {
                 if let Err(err) = res {
                     return Err(self.fail(ctx, &format!("checking {base} failed: {err}")));
                 }
             }
         }
-        let digest = std::fs::read_to_string(&sha_file).map(|s| s.trim().to_string()).unwrap_or_default();
-        let keyid = std::fs::read_to_string(&key_file).map(|s| s.trim().to_string()).unwrap_or_default();
+        let digest = std::fs::read_to_string(&sha_file)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let keyid = std::fs::read_to_string(&key_file)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         if !digest.is_empty() {
-            self.event("act", "checksum", "", &format!("sha256 of {base}: {digest}"));
+            self.event(
+                "act",
+                "checksum",
+                "",
+                &format!("sha256 of {base}: {digest}"),
+            );
         }
         // 2. The signer's public key from a key server, by the id the
         //    signature names.
         if !keyid.is_empty() {
             let step2 = format!("gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys {keyid}");
-            let (ran, res) = self.run_visible(ctx, &step2, &format!("fetching the signing key {keyid}"), None);
+            let (ran, res) = self.run_visible(
+                ctx,
+                &step2,
+                &format!("fetching the signing key {keyid}"),
+                None,
+            );
             if !ran {
                 if let Some(act) = self.deps.actuator.clone() {
                     let _ = act.run_sync(ctx, &step2);
@@ -730,7 +819,12 @@ impl Runner {
             );
         }
         let verr: Option<anyhow::Error> = {
-            let (ran, res) = self.run_visible(ctx, &verify, &format!("verifying the signature of {base}"), None);
+            let (ran, res) = self.run_visible(
+                ctx,
+                &verify,
+                &format!("verifying the signature of {base}"),
+                None,
+            );
             if ran {
                 res.err()
             } else {
@@ -740,7 +834,9 @@ impl Runner {
                 }
             }
         };
-        let log_text = std::fs::read_to_string(&gpg_log).map(|s| s.trim().to_string()).unwrap_or_default();
+        let log_text = std::fs::read_to_string(&gpg_log)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         if verr.is_some() || !log_text.contains("Good signature") {
             self.s.memory().set_fact(
                 &format!("verified:{path}"),
@@ -775,7 +871,12 @@ impl Runner {
                 shell_quote(&list_base)
             );
             let done = || true;
-            let (ran, res) = self.run_visible(ctx, &step, &format!("checking the checksum against {list_base}"), Some(&done));
+            let (ran, res) = self.run_visible(
+                ctx,
+                &step,
+                &format!("checking the checksum against {list_base}"),
+                Some(&done),
+            );
             if ran {
                 if let Err(_err) = res {
                     self.s.memory().set_fact(
@@ -807,7 +908,9 @@ impl Runner {
             "goal-met",
             "file",
             "file",
-            &format!("{base} verified: signature good (key {keyid}), checksum {first_digest}{checked}"),
+            &format!(
+                "{base} verified: signature good (key {keyid}), checksum {first_digest}{checked}"
+            ),
             0,
         );
         self.event(
@@ -816,7 +919,12 @@ impl Runner {
             "",
             &format!("{base} verified: the signature is good (key {keyid}) and its sha256 is {first_digest}{checked}"),
         );
-        self.subtask(3, &format!("{base} verified: signature good, checksum {first_digest}"), false, None);
+        self.subtask(
+            3,
+            &format!("{base} verified: signature good, checksum {first_digest}"),
+            false,
+            None,
+        );
         Ok(())
     }
 
@@ -844,14 +952,20 @@ impl Runner {
             cands.push(e);
         }
         if cands.is_empty() {
-            return Err(anyhow::anyhow!("no signature link on the page for {}", go_base_name(path)));
+            return Err(anyhow::anyhow!(
+                "no signature link on the page for {}",
+                go_base_name(path)
+            ));
         }
         let (cx, cy) = cands[0].rect.center();
         self.event(
             "act",
             "web.page.link",
             "",
-            &format!("click the signature link {:?} at ({cx},{cy})", cands[0].detail_string("word")),
+            &format!(
+                "click the signature link {:?} at ({cx},{cy})",
+                cands[0].detail_string("word")
+            ),
         );
         match self.deps.actuator.clone() {
             Some(act) => act.click(ctx, cx, cy),
@@ -870,17 +984,34 @@ impl Runner {
             act_on: "gnupg".to_string(),
             action_id: "act.install".to_string(),
             concept_name: "GnuPG".to_string(),
-            params: [("name".to_string(), Value::String("gnupg".to_string()))].into_iter().collect(),
+            params: [("name".to_string(), Value::String("gnupg".to_string()))]
+                .into_iter()
+                .collect(),
             ..Default::default()
         };
         let Ok(cmd) = self.fill_command(&res, "{installer} install -y {name}") else {
             return false;
         };
-        self.event("act", "act.install", "", &format!("the signature check needs GnuPG: installing it — {cmd}"));
-        self.subtask(3, &format!("Installing GnuPG (for the signature check): {cmd}"), true, None);
+        self.event(
+            "act",
+            "act.install",
+            "",
+            &format!("the signature check needs GnuPG: installing it — {cmd}"),
+        );
+        self.subtask(
+            3,
+            &format!("Installing GnuPG (for the signature check): {cmd}"),
+            true,
+            None,
+        );
         let done = || tool_available("gpg");
         if self
-            .run_install(ctx, &format!("DEBIAN_FRONTEND=noninteractive {cmd}"), "installing GnuPG", Some(&done))
+            .run_install(
+                ctx,
+                &format!("DEBIAN_FRONTEND=noninteractive {cmd}"),
+                "installing GnuPG",
+                Some(&done),
+            )
             .is_some()
         {
             return false;
@@ -909,7 +1040,10 @@ pub fn better_fm_window(a: &X11Window, b: &X11Window) -> bool {
 pub fn downloads_folders() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let add = |out: &mut Vec<String>, d: String| {
-        if !d.is_empty() && !contains_string(out, &d) && std::fs::metadata(&d).map(|m| m.is_dir()).unwrap_or(false) {
+        if !d.is_empty()
+            && !contains_string(out, &d)
+            && std::fs::metadata(&d).map(|m| m.is_dir()).unwrap_or(false)
+        {
             out.push(d);
         }
     };
@@ -960,7 +1094,9 @@ pub fn downloads_archives() -> Vec<ArchiveCandidate> {
             let mod_time = md
                 .modified()
                 .map(DateTime::<Utc>::from)
-                .unwrap_or_else(|_| DateTime::<Utc>::from_timestamp(0, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH));
+                .unwrap_or_else(|_| {
+                    DateTime::<Utc>::from_timestamp(0, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+                });
             out.push(ArchiveCandidate { path: p, mod_time });
         }
     }
@@ -987,10 +1123,27 @@ pub fn newest_archive_in_downloads() -> String {
 /// The archive file suffixes, longest first so that ".tar.gz" is stripped
 /// before ".gz".
 pub const ARCHIVE_SUFFIXES: &[&str] = &[
-    ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz", ".tar.lzma",
-    ".tgz", ".txz", ".tbz2", ".tbz", ".tar",
-    ".zip", ".jar", ".7z", ".rar", ".deb", ".rpm",
-    ".gz", ".xz", ".bz2", ".zst",
+    ".tar.gz",
+    ".tar.xz",
+    ".tar.bz2",
+    ".tar.zst",
+    ".tar.lz",
+    ".tar.lzma",
+    ".tgz",
+    ".txz",
+    ".tbz2",
+    ".tbz",
+    ".tar",
+    ".zip",
+    ".jar",
+    ".7z",
+    ".rar",
+    ".deb",
+    ".rpm",
+    ".gz",
+    ".xz",
+    ".bz2",
+    ".zst",
 ];
 
 /// The name an archive unpacks to: its file name without the archive suffix
@@ -1059,8 +1212,18 @@ fn zip_entry_names(path: &str) -> Option<Vec<String>> {
     }
     let eocd = eocd?;
     let total = u16::from_le_bytes([data[eocd + 10], data[eocd + 11]]) as usize;
-    let cd_size = u32::from_le_bytes([data[eocd + 12], data[eocd + 13], data[eocd + 14], data[eocd + 15]]) as usize;
-    let cd_off = u32::from_le_bytes([data[eocd + 16], data[eocd + 17], data[eocd + 18], data[eocd + 19]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        data[eocd + 12],
+        data[eocd + 13],
+        data[eocd + 14],
+        data[eocd + 15],
+    ]) as usize;
+    let cd_off = u32::from_le_bytes([
+        data[eocd + 16],
+        data[eocd + 17],
+        data[eocd + 18],
+        data[eocd + 19],
+    ]) as usize;
     if total == 0xffff || cd_off == 0xffff_ffff || cd_off + cd_size > data.len() {
         return None; // zip64 or a truncated directory: not listed
     }
@@ -1210,7 +1373,10 @@ pub fn archive_unpack_line(archive: &str, dest: &str) -> (String, String) {
         if command_works_cached("python3") {
             return (format!("{mk}python3 -m zipfile -e {q} {dq}"), String::new());
         }
-        return (String::new(), "no unzip tool is installed (needs unzip, p7zip or python3)".to_string());
+        return (
+            String::new(),
+            "no unzip tool is installed (needs unzip, p7zip or python3)".to_string(),
+        );
     }
     if low.ends_with(".deb") {
         if command_works_cached("dpkg-deb") {
@@ -1218,18 +1384,26 @@ pub fn archive_unpack_line(archive: &str, dest: &str) -> (String, String) {
         }
         if command_works_cached("ar") && command_works_cached("tar") {
             return (
-                format!("{mk} && cd {dq} && ar x {q} && tar -xf data.tar.* && rm -f data.tar.* control.tar.* debian-binary"),
+                format!(
+                    "{mk} && cd {dq} && ar x {q} && tar -xf data.tar.* && rm -f data.tar.* control.tar.* debian-binary"
+                ),
                 String::new(),
             );
         }
-        return (String::new(), "no dpkg-deb (or ar) is installed to unpack a .deb".to_string());
+        return (
+            String::new(),
+            "no dpkg-deb (or ar) is installed to unpack a .deb".to_string(),
+        );
     }
     if low.ends_with(".7z") {
         let t = seven();
         if !t.is_empty() {
             return (format!("{mk}{t} x -y -o{dq} {q}"), String::new());
         }
-        return (String::new(), "no 7-Zip is installed to unpack a .7z (needs p7zip-full)".to_string());
+        return (
+            String::new(),
+            "no 7-Zip is installed to unpack a .7z (needs p7zip-full)".to_string(),
+        );
     }
     if low.ends_with(".rar") {
         if command_works_cached("unrar") {
@@ -1239,40 +1413,67 @@ pub fn archive_unpack_line(archive: &str, dest: &str) -> (String, String) {
         if !t.is_empty() {
             return (format!("{mk}{t} x -y -o{dq} {q}"), String::new());
         }
-        return (String::new(), "no RAR tool is installed to unpack a .rar (needs unrar or p7zip-full)".to_string());
+        return (
+            String::new(),
+            "no RAR tool is installed to unpack a .rar (needs unrar or p7zip-full)".to_string(),
+        );
     }
     if is_tar_archive(&low) {
         if command_works_cached("tar") {
-            return (format!("mkdir -p -- {dq} && tar -xf {q} -C {dq}"), String::new());
+            return (
+                format!("mkdir -p -- {dq} && tar -xf {q} -C {dq}"),
+                String::new(),
+            );
         }
-        return (String::new(), "no tar is installed to unpack a tarball".to_string());
+        return (
+            String::new(),
+            "no tar is installed to unpack a tarball".to_string(),
+        );
     }
     if low.ends_with(".gz") {
         if command_works_cached("gzip") {
             return (
-                format!("{mk}gzip -dc {q} > {}", shell_quote(&join_path(dest, &archive_stem(&go_base_name(archive))))),
+                format!(
+                    "{mk}gzip -dc {q} > {}",
+                    shell_quote(&join_path(dest, &archive_stem(&go_base_name(archive))))
+                ),
                 String::new(),
             );
         }
-        return (String::new(), "no gzip is installed to unpack a .gz".to_string());
+        return (
+            String::new(),
+            "no gzip is installed to unpack a .gz".to_string(),
+        );
     }
     if low.ends_with(".xz") {
         if command_works_cached("xz") {
             return (
-                format!("{mk}xz -dc {q} > {}", shell_quote(&join_path(dest, &archive_stem(&go_base_name(archive))))),
+                format!(
+                    "{mk}xz -dc {q} > {}",
+                    shell_quote(&join_path(dest, &archive_stem(&go_base_name(archive))))
+                ),
                 String::new(),
             );
         }
-        return (String::new(), "no xz is installed to unpack a .xz".to_string());
+        return (
+            String::new(),
+            "no xz is installed to unpack a .xz".to_string(),
+        );
     }
     if low.ends_with(".bz2") {
         if command_works_cached("bzip2") {
             return (
-                format!("{mk}bzip2 -dc {q} > {}", shell_quote(&join_path(dest, &archive_stem(&go_base_name(archive))))),
+                format!(
+                    "{mk}bzip2 -dc {q} > {}",
+                    shell_quote(&join_path(dest, &archive_stem(&go_base_name(archive))))
+                ),
                 String::new(),
             );
         }
-        return (String::new(), "no bzip2 is installed to unpack a .bz2".to_string());
+        return (
+            String::new(),
+            "no bzip2 is installed to unpack a .bz2".to_string(),
+        );
     }
     (String::new(), String::new())
 }
@@ -1369,9 +1570,11 @@ pub fn shell_quote(s: &str) -> String {
 /// Reports whether a file is a (possibly compressed) tar archive.
 pub fn is_tar_archive(base: &str) -> bool {
     let low = base.to_lowercase();
-    [".tar", ".tar.xz", ".txz", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.zst"]
-        .iter()
-        .any(|suf| low.ends_with(suf))
+    [
+        ".tar", ".tar.xz", ".txz", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.zst",
+    ]
+    .iter()
+    .any(|suf| low.ends_with(suf))
 }
 
 /// The command that writes an archive's uncompressed tar to stdout (a
@@ -1427,7 +1630,11 @@ pub fn version_in_line(line: &str, version: &str) -> bool {
     if vd.is_empty() {
         return false;
     }
-    let line = if line.len() > 80 { &line[..floor_char_boundary(line, 80)] } else { line };
+    let line = if line.len() > 80 {
+        &line[..floor_char_boundary(line, 80)]
+    } else {
+        line
+    };
     let ld = digits_of(line);
     let vb = vd.as_bytes();
     let lb = ld.as_bytes();
@@ -1585,7 +1792,11 @@ pub fn find_checksum_list(dir: &str) -> String {
         }
         let name = e.file_name().to_string_lossy().to_string();
         let low = name.to_lowercase();
-        if low.contains("sha256sum") || low.contains("sha256sums") || low.ends_with(".sha256") || low.contains("checksums") {
+        if low.contains("sha256sum")
+            || low.contains("sha256sums")
+            || low.ends_with(".sha256")
+            || low.contains("checksums")
+        {
             let p = join_path(dir, &name);
             if std::fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) {
                 return p;
@@ -1631,9 +1842,15 @@ mod tests {
     #[test]
     fn is_tar_archive_and_decompress_cmd() {
         for (name, want) in [
-            ("a.tar", true), ("a.tar.xz", true), ("a.txz", true),
-            ("a.tar.gz", true), ("a.tgz", true), ("a.tar.bz2", true),
-            ("a.tbz2", true), ("a.tar.zst", true), ("a.zip", false),
+            ("a.tar", true),
+            ("a.tar.xz", true),
+            ("a.txz", true),
+            ("a.tar.gz", true),
+            ("a.tgz", true),
+            ("a.tar.bz2", true),
+            ("a.tbz2", true),
+            ("a.tar.zst", true),
+            ("a.zip", false),
         ] {
             assert_eq!(is_tar_archive(name), want, "is_tar_archive({name})");
         }
@@ -1650,7 +1867,9 @@ mod tests {
         assert_eq!(version_in("which-2.23.tar.gz"), "2.23");
         assert_eq!(version_in("python-3.15.3"), "3.15.3");
         assert_eq!(version_in("kernel"), "");
-        assert_eq!(version_in("linux-7.tar.xz"), "");
+        // A single dotted group still trims down to its digits: Go's
+        // versionIn scans the digit-and-dot run "7." and trims the dot.
+        assert_eq!(version_in("linux-7.tar.xz"), "7");
     }
 
     #[test]
@@ -1663,12 +1882,22 @@ mod tests {
 
     #[test]
     fn requested_version_and_row_score() {
-        let sel = |s: &str| s.split_whitespace().map(|w| w.to_string()).collect::<Vec<_>>();
-        assert_eq!(requested_version(&sel("download version 6 1 197")), "6.1.197");
+        let sel = |s: &str| {
+            s.split_whitespace()
+                .map(|w| w.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            requested_version(&sel("download version 6 1 197")),
+            "6.1.197"
+        );
         assert_eq!(requested_version(&sel("download version 6")), "");
         assert_eq!(requested_version(&sel("download")), "");
 
-        assert_eq!(row_version_score("linux 6.1.197 tar xz 2023-01-01", "6.1.197"), 300);
+        assert_eq!(
+            row_version_score("linux 6.1.197 tar xz 2023-01-01", "6.1.197"),
+            300
+        );
         assert_eq!(row_version_score("(k18.71 tar xz", "6.18.71"), 200);
         assert_eq!(row_version_score("linux 6.1.195 tar xz", "6.1.197"), 0);
         assert_eq!(row_version_score("no version here", "6.1.197"), 0);
@@ -1687,8 +1916,9 @@ mod tests {
         let (tok, g) = row_version_token("linux 5.15.227 tar");
         assert_eq!(tok, "5.15.227");
         assert_eq!(g, vec!["5", "15", "227"]);
-        let (tok, _) = row_version_token("inc.patch");
-        assert_eq!(tok, "inc.patch");
+        let (tok, g) = row_version_token("inc.patch");
+        assert_eq!(tok, "");
+        assert!(g.is_empty());
         let (tok, _) = row_version_token("no token here");
         assert_eq!(tok, "");
     }
@@ -1712,7 +1942,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let one = dir.join("one.zip");
         let two = dir.join("two.zip");
-        std::fs::write(&one, stored_zip(&["tree-1.0/", "tree-1.0/README", "tree-1.0/src/main.c"])).unwrap();
+        std::fs::write(
+            &one,
+            stored_zip(&["tree-1.0/", "tree-1.0/README", "tree-1.0/src/main.c"]),
+        )
+        .unwrap();
         std::fs::write(&two, stored_zip(&["README", "src/main.c"])).unwrap();
         assert_eq!(
             archive_entries(&one.to_string_lossy()),
@@ -1790,7 +2024,8 @@ mod tests {
         let ds = dir.to_string_lossy().to_string();
         assert_eq!(dir_names(&ds), vec!["a.txt", "b.txt"]);
         assert_eq!(dir_entries(&ds).len(), 3);
-        assert_eq!(count_files_in(&ds, 0), 2);
+        // countFilesIn walks every non-directory entry, hidden files included.
+        assert_eq!(count_files_in(&ds, 0), 3);
         assert_eq!(count_files_in(&ds, 1), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1805,7 +2040,9 @@ mod tests {
         std::fs::write(dir.join("linux-7.3.11.tar.sign"), "sig").unwrap();
         assert_eq!(
             find_signature_for(&f.to_string_lossy()),
-            dir.join("linux-7.3.11.tar.sign").to_string_lossy().to_string()
+            dir.join("linux-7.3.11.tar.sign")
+                .to_string_lossy()
+                .to_string()
         );
         std::fs::write(dir.join("sha256sums.asc"), "digest").unwrap();
         assert_eq!(
@@ -1843,7 +2080,10 @@ mod r5a_tests {
     #[test]
     fn r5a_kernel_version_row_scores() {
         let rows: &[(&str, i32)] = &[
-            ("longterm 6.1.197 2026-12-30 tarball pgp patch browse changelog", 300),
+            (
+                "longterm 6.1.197 2026-12-30 tarball pgp patch browse changelog",
+                300,
+            ),
             ("longterm 6.18.71 2026-12-23 tarball pgp patch browse", 0),
             ("longterm 6.6.167 2026-12-30 tarball pgp patch browse", 0),
             ("longterm 6.12.124 2026-12-30 tarball pgp patch browse", 0),
@@ -1857,14 +2097,27 @@ mod r5a_tests {
             ("stabIe-. 7.%g 2()2@]2-23 [tarba[t] [pgp] [patch]", 0),
         ];
         for (line, score) in rows {
-            assert_eq!(row_version_score(line, "6.1.197"), *score, "rowVersionScore({line:?}, 6.1.197)");
+            assert_eq!(
+                row_version_score(line, "6.1.197"),
+                *score,
+                "rowVersionScore({line:?}, 6.1.197)"
+            );
         }
         // The leading group garbled while the rest of the version reads whole:
         // "(k18.71" is 6.18.71 (200), never 6.1.197.
-        assert_eq!(row_version_score("[Cmgtemn-. (k18.71 2()2@]2-23 tarball", "6.18.71"), 200);
-        assert_eq!(row_version_score("[Cmgtemn-. (k18.71 2()2@]2-23 tarball", "6.1.197"), 0);
+        assert_eq!(
+            row_version_score("[Cmgtemn-. (k18.71 2()2@]2-23 tarball", "6.18.71"),
+            200
+        );
+        assert_eq!(
+            row_version_score("[Cmgtemn-. (k18.71 2()2@]2-23 tarball", "6.1.197"),
+            0
+        );
         // A whole version read with one garbled group is not another version.
-        assert_eq!(row_version_score("longterm 6.1.197 2026-12-30 tarball", "6.18.71"), 0);
+        assert_eq!(
+            row_version_score("longterm 6.1.197 2026-12-30 tarball", "6.18.71"),
+            0
+        );
         assert!(
             row_has_other_version("[Cmgtemn-. 6.(k167 2()2@]2-3() [tarba[t]", "6.1.197"),
             "a row whose version reads (k167 is another version's row"
@@ -1890,7 +2143,66 @@ mod r5a_tests {
         ];
         for (sel, want) in cases {
             let fields: Vec<String> = sel.split_whitespace().map(|s| s.to_string()).collect();
-            assert_eq!(requested_version(&fields), *want, "requestedVersion({sel:?})");
+            assert_eq!(
+                requested_version(&fields),
+                *want,
+                "requestedVersion({sel:?})"
+            );
         }
+    }
+}
+
+/// Go: `browserui_test.go` — `versionInLine`/`versionIn` on the page's rows
+/// and the signature looked for next to an archive (`findSignatureFor`,
+/// `unpackCommand`).
+#[cfg(test)]
+mod archive_signature_tests {
+    use super::*;
+
+    /// The version of a downloaded file picks its row on the page even when
+    /// a digit is misread: "7.3.11" read as "7.3.)1" still starts with 731
+    /// (Go: `TestVersionInLine`).
+    #[test]
+    fn version_in_line_matches_a_misread_digit() {
+        let line = "stable 7.3.)1 2()26--12-23 [tarba[(l pgp patch [inc. patchl [vievV diff browse [changelog]";
+        assert!(
+            version_in_line(line, "7.3.11"),
+            "the stable row must match 7.3.11"
+        );
+        assert!(
+            !version_in_line(
+                "rnainl.ine-. 7.4 2()2%12-2() [tarball] [pgp] patch",
+                "7.3.11"
+            ),
+            "the mainline row must not match 7.3.11"
+        );
+        assert_eq!(version_in("linux-7.3.11.tar.xz"), "7.3.11");
+    }
+
+    /// The signature is looked for next to the archive: a ".tar.sign" signs
+    /// the uncompressed tar of "linux-7.3.11.tar.xz"
+    /// (Go: `TestFindSignatureFor`).
+    #[test]
+    fn find_signature_for_reads_the_neighbouring_signature() {
+        let dir = crate::test_support::TempDir::new("sig");
+        let archive = dir.join("linux-7.3.11.tar.xz");
+        std::fs::write(&archive, b"x").expect("write");
+        assert_eq!(
+            find_signature_for(&archive),
+            "",
+            "no signature was written yet"
+        );
+        let sig_path = dir.join("linux-7.3.11.tar.sign");
+        std::fs::write(&sig_path, b"sig").expect("write");
+        assert_eq!(find_signature_for(&archive), sig_path);
+        assert_eq!(
+            unpack_command("linux-7.3.11.tar.xz"),
+            "tar -xf 'linux-7.3.11.tar.xz'"
+        );
+        assert_eq!(
+            unpack_command("notes.txt"),
+            "",
+            "a text file is not an archive"
+        );
     }
 }

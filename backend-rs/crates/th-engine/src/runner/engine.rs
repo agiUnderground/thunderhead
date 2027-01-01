@@ -417,16 +417,14 @@ impl Engine {
                 // "nothing to take back" is an answer to the undo, not a
                 // failure.
                 if err.to_string().starts_with("nothing to take back") {
-                    chain.reporter().update_task_status(
+                    chain.report_status(
                         &task.id,
                         STATUS_COMPLETED,
                         &err.to_string(),
                     );
                     return Ok(());
                 }
-                chain
-                    .reporter()
-                    .update_task_status(&task.id, STATUS_BROKEN, &err.to_string());
+                chain.report_status(&task.id, STATUS_BROKEN, &err.to_string());
                 return Err(err);
             }
             return Ok(());
@@ -734,9 +732,7 @@ impl Engine {
                             fail_goal_if(Some(s.memory()), task_goal.as_ref(), &err.to_string());
                             results.push(format!("{}. {} — {}", i + 1, clause, err));
                             let joined = results.join("; ");
-                            chain
-                                .reporter()
-                                .update_task_status(&task.id, STATUS_BROKEN, &joined);
+                            chain.report_status(&task.id, STATUS_BROKEN, &joined);
                             anyhow::bail!("{joined}");
                         }
                         Ok(res) => {
@@ -788,7 +784,7 @@ impl Engine {
                                     );
                                     results.push(format!("{}. {} — {}", i + 1, clause, err));
                                     let joined = results.join("; ");
-                                    chain.reporter().update_task_status(
+                                    chain.report_status(
                                         &task.id,
                                         STATUS_BROKEN,
                                         &joined,
@@ -822,7 +818,7 @@ impl Engine {
                     results.push(format!("{}. {} — {}", i + 1, clause, answer));
                     answer_calc(ctx, &s, &cdeps, &answer);
                     complete_goal_if(Some(s.memory()), task_goal.as_ref(), &answer);
-                    chain.reporter().update_task_status(
+                    chain.report_status(
                         &task.id,
                         STATUS_COMPLETED,
                         &results.join("; "),
@@ -1045,9 +1041,7 @@ impl Engine {
                         ));
                     }
                     let joined = results.join("; ");
-                    chain
-                        .reporter()
-                        .update_task_status(&task.id, STATUS_BROKEN, &joined);
+                    chain.report_status(&task.id, STATUS_BROKEN, &joined);
                     anyhow::bail!("{joined}");
                 }
                 if chain.ended() {
@@ -1066,7 +1060,7 @@ impl Engine {
                         i + 1,
                         clause
                     ));
-                    chain.reporter().update_task_status(
+                    chain.report_status(
                         &task.id,
                         &chain.last_status(),
                         &results.join("; "),
@@ -1088,9 +1082,7 @@ impl Engine {
                 }
             }
             complete_goal_if(Some(s.memory()), task_goal.as_ref(), &results.join("; "));
-            chain
-                .reporter()
-                .update_task_status(&task.id, STATUS_COMPLETED, &results.join("; "));
+            chain.report_status(&task.id, STATUS_COMPLETED, &results.join("; "));
             return Ok(());
         }
         let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &request, Some(&frame));
@@ -1328,6 +1320,15 @@ impl ChainReporter {
     /// The detail the user assist ended the task with.
     pub fn last_detail(&self) -> String {
         self.state().last_detail.clone()
+    }
+
+    /// Reports a terminal task status to the underlying reporter (Go's
+    /// `chain.Reporter.UpdateTaskStatus`: the embedded reporter, not the
+    /// chain wrapper, which holds clause statuses back).
+    pub fn report_status(&self, task_id: &str, status: &str, detail: &str) {
+        if let Some(r) = &self.0.reporter {
+            r.update_task_status(task_id, status, detail);
+        }
     }
 
     /// Records that a user assist ended the task during a clause.
@@ -3949,24 +3950,44 @@ impl Runner {
         // Environment statistics come from frames whose probers actually ran.
         self.s.observe_env(obs);
         self.s.tune_from_x11(obs);
-        // Instances seen before keep their identity and history.
+        // Instances seen before keep their identity and history. Go mutates
+        // the shared instances in place, so `seen` and `ep.OnScreen` hold the
+        // same instances for the ones both carry: the updated copies are
+        // shared here too.
         let prev_on_screen = self.ep_ref().on_screen.clone();
+        let update = |inst: &Arc<Instance>| -> Arc<Instance> {
+            let mut i = (**inst).clone();
+            i.first_seen = obs.at;
+            i.last_seen = obs.at;
+            i.confirmations = 1;
+            for prev in &prev_on_screen {
+                if prev.concept_id == i.concept_id && prev.rect.iou(&i.rect) >= 0.7 {
+                    i.first_seen = prev.first_seen;
+                    i.confirmations = prev.confirmations + 1;
+                }
+            }
+            Arc::new(i)
+        };
+        let mut updated: HashMap<usize, Arc<Instance>> = HashMap::new();
+        let seen_updated: Vec<Arc<Instance>> = self
+            .seen
+            .iter()
+            .map(|i| {
+                let u = update(i);
+                updated.insert(Arc::as_ptr(i) as usize, u.clone());
+                u
+            })
+            .collect();
         let mut on_screen: Vec<Arc<Instance>> = on_screen
             .into_iter()
             .map(|inst| {
-                let mut i = (*inst).clone();
-                i.first_seen = obs.at;
-                i.last_seen = obs.at;
-                i.confirmations = 1;
-                for prev in &prev_on_screen {
-                    if prev.concept_id == i.concept_id && prev.rect.iou(&i.rect) >= 0.7 {
-                        i.first_seen = prev.first_seen;
-                        i.confirmations = prev.confirmations + 1;
-                    }
+                match updated.get(&(Arc::as_ptr(&inst) as usize)) {
+                    Some(u) => u.clone(),
+                    None => update(&inst),
                 }
-                Arc::new(i)
             })
             .collect();
+        self.seen = seen_updated;
         on_screen.sort_by(|a, b| {
             b.posterior
                 .partial_cmp(&a.posterior)
@@ -4507,6 +4528,11 @@ impl Runner {
             duration: Duration::from_millis(dur_ms.max(0) as u64),
             detail: Some(detail),
         };
+        if std::env::var("TH_DEBUG_EVENTS").is_ok() {
+            for ev in &self.ep_ref().timeline {
+                eprintln!("[ev] {:5} {:10} {:28} {:30} {}", ev.offset_ms, ev.kind, ev.concept, ev.prober, ev.note);
+            }
+        }
         self.s.push_episode(rec.clone());
         if let Some(store) = self.s.store() {
             if let Err(e) = store.append_episode(&rec) {

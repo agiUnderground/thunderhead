@@ -2378,6 +2378,9 @@ impl Prober for RegionsProber {
                 r = refined;
             }
             let cf = px.uniform_rect(r, c.color, 28, 24);
+            if std::env::var("TH_DEBUG_REGIONS").is_ok() {
+                eprintln!("[dbg] cand k={k} r={r:?} color={:?} cf={:?}", c.color, cf);
+            }
             if cf.inside < 0.6 || cf.border < 0.7 || cf.outside > 0.3 {
                 continue;
             }
@@ -7088,7 +7091,7 @@ mod kde_panel_tests {
             Rect::new(term.x0, term.y0, term.x1, term.y0 + 28),
             WINDOW_HEADER,
         );
-        let _ = draw_page_text(
+        let _ = draw_page_text_embedded(
             &mut img,
             "12:34 Terminal",
             14.0,
@@ -7098,7 +7101,7 @@ mod kde_panel_tests {
         );
         // The real bottom panel with its clock.
         fill(&mut img, Rect::new(0, 1032, 1920, 1080), PANEL_COLOR);
-        let _ = draw_page_text(&mut img, "16:09", 14.0, [20, 20, 20, 255], 1740, 1038);
+        let _ = draw_page_text_embedded(&mut img, "16:09", 14.0, [20, 20, 20, 255], 1740, 1038);
 
         // With the window manager list: the window covers the top strip.
         let wj = format!(
@@ -7173,7 +7176,7 @@ mod kde_panel_tests {
             Rect::new(term.x0, term.y0, term.x1, term.y0 + 28),
             WINDOW_HEADER,
         );
-        let _ = draw_page_text(
+        let _ = draw_page_text_embedded(
             &mut img,
             "12:34 Terminal",
             14.0,
@@ -7182,7 +7185,7 @@ mod kde_panel_tests {
             term.y0 + 4,
         );
         fill(&mut img, Rect::new(0, 1032, 1920, 1080), PANEL_COLOR);
-        let _ = draw_page_text(&mut img, "16:09", 14.0, [20, 20, 20, 255], 1740, 1038);
+        let _ = draw_page_text_embedded(&mut img, "16:09", 14.0, [20, 20, 20, 255], 1740, 1038);
 
         let wj = format!(
             r#"{{"windows":[{}]}}"#,
@@ -7452,7 +7455,6 @@ mod kde_panel_tests {
             menu.rect
         );
     }
-
 }
 
 #[cfg(test)]
@@ -7465,17 +7467,73 @@ mod probe_menu_tests {
     #[test]
     fn menu_prober_finds_the_open_applications_menu() {
         use crate::test_support::new_synth_screen;
-        let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
-        let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().with_menu().img;
+        let before = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .with_systray()
+            .img;
+        let after = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .with_systray()
+            .with_menu()
+            .img;
         let o1 = Observation::new_shared(1, Some(Arc::new(before)), None);
         let o2 = Observation::new_shared(2, Some(Arc::new(after)), Some(o1));
         let px = Pixels::new(o2.clone(), MenuProber.id());
-        let evs = MenuProber.probe(&Ctx::background(), &o2, &px, &Scope::default()).unwrap();
+        let evs = MenuProber
+            .probe(&Ctx::background(), &o2, &px, &Scope::default())
+            .unwrap();
         let menu = evs
             .iter()
             .find(|e| e.concept_id == "desktop.menu")
             .unwrap_or_else(|| panic!("no menu found: {evs:?}"));
-        assert!(menu.rect.w() >= 400 && menu.rect.h() >= 400, "menu rect = {:?}", menu.rect);
+        assert!(
+            menu.rect.w() >= 400 && menu.rect.h() >= 400,
+            "menu rect = {:?}",
+            menu.rect
+        );
         assert!(menu.conf >= 0.9, "menu conf = {}", menu.conf);
+    }
+}
+
+#[cfg(test)]
+mod window_button_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// The window buttons are named on the glyphs of the header: the maximize
+    /// slot is centred on the maximize glyph, not on the close one (a click
+    /// on it maximised nothing and closed the window instead).
+    ///
+    /// Go: `TestWindowButtonSlotsOnTheGlyphs` (browserui_test.go).
+    #[test]
+    fn test_window_button_slots_on_the_glyphs() {
+        let s = new_test_space();
+        let win = Rect::new(400, 200, 1200, 800);
+        let img = new_synth_screen(1920, 1080).with_window(win).img;
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, std::time::Duration::ZERO);
+        let ctx = Ctx::background();
+        // The synthesised header has three buttons: minimize, maximize, close
+        // (rightmost), each 28 wide at X1-96, X1-64, X1-32, with its glyph at
+        // bx+9..bx+19, Y0+9..Y0+19.
+        for (concept, cx, cy) in [
+            ("desktop.window-button.maximize", win.x1 - 50, win.y0 + 14),
+            ("desktop.window-button.close", win.x1 - 18, win.y0 + 14),
+            ("desktop.window-button.minimize", win.x1 - 82, win.y0 + 14),
+        ] {
+            let mut best: Option<Arc<Instance>> = None;
+            for inst in s.new_evaluator(&obs).evaluate(&ctx, concept, 8) {
+                if inst.identified && best.as_ref().is_none_or(|b| inst.posterior > b.posterior) {
+                    best = Some(inst);
+                }
+            }
+            let Some(best) = best else { panic!("{concept} not identified") };
+            let (gx, gy) = best.rect.center();
+            assert!(
+                (gx - cx).abs() <= 4 && (gy - cy).abs() <= 4,
+                "{concept} at ({gx},{gy}), want the glyph centre ({cx},{cy})"
+            );
+        }
     }
 }

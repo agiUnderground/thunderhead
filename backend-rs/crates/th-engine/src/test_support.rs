@@ -385,10 +385,12 @@ pub fn draw_text_at(img: &mut Frame, text: &str, size: f32, x: i32, baseline: i3
     }
 }
 
-/// Draws `text` at (`x`, `y`) the way Go's `drawPageText` does: `y` is the
-/// top of the line, the baseline sits one ascent below it, the ink is
-/// `color`, and the box around the line is returned.
-pub fn draw_page_text(
+/// Draws `text` at (`x`, `y`) with the embedded monospace font, the way Go's
+/// `drawPageText` does: `y` is the top of the line, the baseline sits one
+/// ascent below it, the ink is `color`, and the box around the line is
+/// returned. (The other agents' `draw_page_text(img, raw, px, col, text, x, y)`
+/// draws with a given font's bytes.)
+pub fn draw_page_text_embedded(
     img: &mut Frame,
     text: &str,
     size: f32,
@@ -461,6 +463,27 @@ pub fn draw_page_text_font(
         .map(|c| scaled.h_advance(font.glyph_id(c)))
         .sum();
     draw_text_at_with(img, &font, scale, text, x, y + ascent, color);
+    Rect::new(x, y, x + width.ceil() as i32, y + ascent + 4)
+}
+
+/// Draws `text` at (`x`, `y`) with the given font bytes (Go's
+/// `drawPageText(t, raw, img, px, col, text, x, y)` from wide_page_test.go):
+/// `y` is the top of the line, the baseline sits one ascent below it, the ink
+/// is `color`, and the box around the line is returned.
+pub fn draw_page_text(img: &mut Frame, raw: &[u8], px: i32, col: [u8; 4], text: &str, x: i32, y: i32) -> Rect {
+    let Ok(font) = FontArc::try_from_vec(raw.to_vec()) else {
+        return Rect::default();
+    };
+    let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    let height = {
+        let h = font.height_unscaled();
+        if h > 0.0 { h } else { 1.0 }
+    };
+    let scale = PxScale::from(px as f32 * height / em);
+    let scaled = font.as_scaled(scale);
+    let ascent = scaled.ascent().ceil() as i32;
+    let width: f32 = text.chars().map(|c| scaled.h_advance(font.glyph_id(c))).sum();
+    draw_text_at_with(img, &font, scale, text, x, y + ascent, col);
     Rect::new(x, y, x + width.ceil() as i32, y + ascent + 4)
 }
 
@@ -2228,6 +2251,11 @@ fn test_runner_closes_menu() {
     assert_eq!(ep.plans.len(), 2, "plans = {:?}", ep.plans);
 }
 
+/// Serialises the tests that replace process environment variables (`PATH`,
+/// `HOME`): Go's `t.Setenv` is safe because the package's tests run one at a
+/// time, while Rust's test threads share the process environment.
+pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A fresh scratch directory under the system temp dir, removed on drop
 /// (Go's `t.TempDir()`).
 pub struct TempDir {
@@ -3502,6 +3530,14 @@ impl WdDesktop {
     pub fn set_cur_desktop(&self, d: i32) {
         self.lock().cur_desktop = d;
     }
+    /// Puts up the program's close-confirmation dialog for the window `id`
+    /// (Go: `(d *wdDesktop) openCloseDialog`).
+    pub fn open_close_dialog(&self, id: u32) {
+        let mut st = self.lock();
+        if let Some(w) = st.wins.iter().find(|w| w.id == id).cloned() {
+            wd_open_close_dialog(&mut st, &w);
+        }
+    }
     fn desktop_count(&self) -> i32 {
         if self.ndesktops > 0 {
             self.ndesktops
@@ -3513,6 +3549,10 @@ impl WdDesktop {
         if let Some(i) = st.wins.iter().position(|w| w.id == id) {
             st.wins.remove(i);
         }
+    }
+    /// Removes the window with `id` (Go: `(d *wdDesktop) remove`).
+    pub fn remove(&self, id: u32) {
+        WdDesktop::remove_locked(&mut self.lock(), id);
     }
     /// The desktop's docks (panel/dock windows the window manager lists).
     pub fn set_docks(&self, docks: Vec<Rect>) {
@@ -4527,4 +4567,387 @@ impl TextDrawer {
         }
         pen.ceil() as i32
     }
+}
+
+// ---------------------------------------------------------------------------
+// The wd-desktop task runner and terminal actuator
+// (Go: compound_test.go `runTask`/`wdTerminalRunning`,
+// constraint_undo_test.go `wdTermActuator`, memory_recall_test.go `wdSession`)
+// ---------------------------------------------------------------------------
+
+/// The session of a wd-desktop task: the fake desktop's screen and windows and
+/// the actuator given (Go's `wdSession`).
+struct WdSession {
+    d: Arc<WdDesktop>,
+    act: Arc<dyn Actuator>,
+}
+
+impl Session for WdSession {
+    fn capture_screenshot(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
+        Ok(self.d.screen())
+    }
+    fn windows_json(&self, _ctx: &Ctx) -> anyhow::Result<String> {
+        Ok(self.d.windows_json())
+    }
+    fn cursor_position(&self) -> (i32, i32) {
+        (0, 0)
+    }
+    fn task_actuator(&self) -> Option<Arc<dyn Actuator>> {
+        Some(self.act.clone())
+    }
+}
+
+/// Runs one task through `Engine::run` on a fake desktop, with `s` set as the
+/// default space while it runs (Go: `runTask`). Panics when the task returns an
+/// error (Go's `t.Fatalf`); the outcome is read from the returned reporter.
+pub fn run_task(
+    s: &Arc<Space>,
+    d: &Arc<WdDesktop>,
+    act: Arc<dyn Actuator>,
+    task: &mut Task,
+) -> Arc<FakeReporter> {
+    init_test_scale();
+    let rep = FakeReporter::new();
+    let sess = WdSession { d: d.clone(), act };
+    set_default(Some(s.clone()));
+    let deps = Dependencies {
+        reporter: Some(rep.clone()),
+        session: Some(Arc::new(sess)),
+        ..Default::default()
+    };
+    let res = Engine::new().run(&Ctx::background(), task, &deps);
+    set_default(None);
+    s.stop_crash_watch();
+    if let Err(err) = res {
+        panic!("{}: {err}", task.message);
+    }
+    rep
+}
+
+/// The wd actuator plus what an "open a terminal" command does: a terminal
+/// window appears (Go: `wdTermActuator`).
+pub struct WdTermActuator {
+    inner: Arc<WdActuator>,
+    d: Arc<WdDesktop>,
+}
+
+impl WdTermActuator {
+    /// A terminal-capable actuator over `d`.
+    pub fn new(d: Arc<WdDesktop>) -> Arc<WdTermActuator> {
+        let inner = WdActuator::new(d.clone());
+        Arc::new(WdTermActuator { inner, d })
+    }
+
+    /// Adds one terminal window unless a terminal is already open.
+    pub fn add_terminal(&self) {
+        for id in self.d.ids() {
+            if let Some(w) = self.d.by_id(id) {
+                let hay = format!("{}{}", w.class, w.title).to_lowercase();
+                if hay.contains("terminal") {
+                    return;
+                }
+            }
+        }
+        self.d.add(WdWin {
+            id: 501,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(120, 110, 820, 610),
+            active: true,
+            ..Default::default()
+        });
+    }
+}
+
+impl Actuator for WdTermActuator {
+    fn click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.click(ctx, x, y)
+    }
+    fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.double_click(ctx, x, y)
+    }
+    fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.right_click(ctx, x, y)
+    }
+    fn move_to(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.move_to(ctx, x, y)
+    }
+    fn type_text(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+        self.inner.type_text(ctx, text)?;
+        if text.contains("terminal") {
+            self.add_terminal();
+        }
+        Ok(())
+    }
+    fn tap_key(&self, ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+        self.inner.tap_key(ctx, key, mods)
+    }
+    fn scroll(&self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+        self.inner.scroll(ctx, x, y, amount)
+    }
+    fn drag_to(&self, ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+        self.inner.drag_to(ctx, x, y, to_x, to_y)
+    }
+    fn run(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        self.inner.run(ctx, command)?;
+        if command.contains("terminal") {
+            self.add_terminal();
+        }
+        Ok(())
+    }
+    fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        self.inner.run_sync(ctx, command)?;
+        if command.contains("terminal") {
+            self.add_terminal();
+        }
+        Ok(())
+    }
+}
+
+/// A desktop with one terminal window already running, and the actuator that
+/// opens more (Go: `wdTerminalRunning`).
+pub fn wd_terminal_running(_s: &Arc<Space>, d: &Arc<WdDesktop>) -> (u32, Arc<WdTermActuator>) {
+    let act = WdTermActuator::new(d.clone());
+    act.add_terminal();
+    (501, act)
+}
+
+// ---------------------------------------------------------------------------
+// Test helpers from the browser/page test files (Go: browseropen_test.go
+// `openBrowserRunner`, wide_page_test.go `drawPageText`/`widePageFont`/
+// `widePageScreen`, look_test.go `fillCircle`/`fillX`/`lookImage`/
+// `changedCopy`, overlay_text_test.go `countColor`, pagebar_test.go
+// `drawPageWord`/`navBarPage`, browserchrome_test.go `labelEv`,
+// browserui_test.go `archiveAliasesForTest`, browser_install_test.go
+// `freshToolsOnPath`, heap_growth_test.go `growthScreen`)
+// ---------------------------------------------------------------------------
+
+/// The window-list closure type of `RunnerDeps`.
+pub type TestWindowsFn = Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync>;
+
+/// Builds a runner for "open a browser" on a synthetic desktop where the
+/// browser window appears once its command has run (Go: `openBrowserRunner`).
+pub fn open_browser_runner(
+    request: &str,
+    windows: TestWindowsFn,
+) -> (
+    Runner,
+    Arc<FakeActuator>,
+    Arc<FakeReporter>,
+    Arc<FrameSource>,
+) {
+    init_test_scale();
+    let s = new_test_space();
+    let before = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
+    let after = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_window(Rect::new(100, 100, 1100, 800))
+        .img;
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "openbrowser".to_string(),
+        request: request.to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        windows: Some(windows),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(5),
+        retry_delay: Duration::from_millis(1),
+        max_time: Duration::from_secs(10),
+        ..Default::default()
+    });
+    (r, act, rep, src)
+}
+
+/// Fills a circle of radius `r` centred at (`cx`, `cy`) (Go: `fillCircle`).
+pub fn fill_circle(img: &mut Frame, cx: i32, cy: i32, r: i32, c: [u8; 4]) {
+    for y in (cy - r).max(0)..=(cy + r).min(img.h as i32 - 1) {
+        for x in (cx - r).max(0)..=(cx + r).min(img.w as i32 - 1) {
+            let (dx, dy) = (x - cx, y - cy);
+            if dx * dx + dy * dy <= r * r {
+                img.set(x, y, c);
+            }
+        }
+    }
+}
+
+/// Draws an "X" in `box_` with strokes `thick` pixels wide (Go: `fillX`).
+pub fn fill_x(img: &mut Frame, box_: Rect, thick: i32, c: [u8; 4]) {
+    let w = box_.w().max(1);
+    let h = box_.h().max(1);
+    for i in 0..w.max(h) {
+        let x1 = box_.x0 + i * w / w.max(h);
+        let y1 = box_.y0 + i * h / w.max(h);
+        let x2 = box_.x1 - 1 - i * w / w.max(h);
+        let y2 = box_.y0 + i * h / w.max(h);
+        for dy in 0..thick {
+            for dx in 0..thick {
+                for (x, y) in [(x1 + dx, y1 + dy), (x2 - dx, y2 + dy)] {
+                    if img.contains(x, y) {
+                        img.set(x, y, c);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Counts the pixels of exactly colour `c` (Go: `countColor`).
+pub fn count_color(img: &Frame, c: [u8; 4]) -> i32 {
+    let mut n = 0;
+    for y in 0..img.h as i32 {
+        for x in 0..img.w as i32 {
+            let p = img.at(x, y);
+            if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// A deep copy of the frame (Go: `changedCopy`).
+pub fn changed_copy(img: &Frame) -> Frame {
+    img.clone()
+}
+
+/// An evidence labelled with `text` (Go: `labelEv` from browserchrome_test.go).
+pub fn label_ev(r: Rect, text: &str) -> Evidence {
+    let mut e = Evidence::new(C_LABEL, "pixel.letters", 0.8, r);
+    e.set_detail("text", text);
+    e
+}
+
+/// Puts only `sh` and the named tools (plus `name=binary` links) on `PATH`:
+/// a computer without any browser installed (Go: `freshToolsOnPath`). The
+/// machine's own desktop entries are hidden by pointing `TH_XDG_APP_DIRS` at
+/// an empty directory. The environment is restored when the guard is dropped.
+pub struct FreshPath {
+    path_dir: TempDir,
+    _home: TempDir,
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+static FRESH_PATH_LOCK: Mutex<()> = Mutex::new(());
+
+impl FreshPath {
+    /// Creates the fresh PATH with `sh` and `keep` (`"firefox=/bin/true"`).
+    /// Returns `None` when a kept tool is not on this machine (Go: `t.Skip`).
+    pub fn new(keep: &[&str]) -> Option<FreshPath> {
+        let guard = FRESH_PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TempDir::new("fresh-path");
+        let old_path = std::env::var_os("PATH");
+        for name in std::iter::once("sh").chain(keep.iter().copied()) {
+            let (name, src) = match name.split_once('=') {
+                Some((n, s)) => (n, s),
+                None => (name, name),
+            };
+            let found: Option<std::path::PathBuf> = if src.contains('/') {
+                let p = std::path::PathBuf::from(src);
+                if p.exists() { Some(p) } else { None }
+            } else {
+                std::env::var_os("PATH").and_then(|p| {
+                    std::env::split_paths(&p).map(|d| d.join(src)).find(|c| c.is_file())
+                })
+            };
+            let Some(found) = found else {
+                // Go: t.Skipf("no %s on this machine to put on the fresh PATH")
+                return None;
+            };
+            if std::os::unix::fs::symlink(&found, dir.join(name)).is_err() {
+                return None;
+            }
+        }
+        let home = TempDir::new("fresh-home");
+        let xdg = home.join("applications");
+        let _ = std::fs::create_dir_all(&xdg);
+        let saved = vec![
+            ("PATH", old_path),
+            ("HOME", std::env::var_os("HOME")),
+            ("TH_XDG_APP_DIRS", std::env::var_os("TH_XDG_APP_DIRS")),
+        ];
+        // SAFETY: only the env-mutating tests run in this process, and they
+        // are serialised by FRESH_PATH_LOCK; the values are restored on drop.
+        unsafe {
+            std::env::set_var("PATH", dir.str());
+            std::env::set_var("HOME", home.str());
+            std::env::set_var("TH_XDG_APP_DIRS", &xdg);
+        }
+        forget_command_works();
+        Some(FreshPath { path_dir: dir, _home: home, saved, _guard: guard })
+    }
+    /// The fresh PATH directory.
+    pub fn dir(&self) -> String {
+        self.path_dir.str()
+    }
+}
+
+impl Drop for FreshPath {
+    fn drop(&mut self) {
+        for (k, v) in &self.saved {
+            match v {
+                Some(v) => unsafe { std::env::set_var(k, v) },
+                None => unsafe { std::env::remove_var(k) },
+            }
+        }
+        forget_command_works();
+    }
+}
+
+/// Creates a directory holding symlinks to `sh` and the named tools only
+/// (Go: `freshToolsOnPath`) and returns its path; the directory is kept for
+/// the rest of the process. A tool that is not on this machine is skipped.
+pub fn fresh_tools_on_path(keep: &[&str]) -> String {
+    let dir = TempDir::new("fresh-path");
+    for name in std::iter::once("sh").chain(keep.iter().copied()) {
+        let (name, src) = match name.split_once('=') {
+            Some((n, s)) => (n, s),
+            None => (name, name),
+        };
+        let found: Option<std::path::PathBuf> = if src.contains('/') {
+            let p = std::path::PathBuf::from(src);
+            if p.exists() { Some(p) } else { None }
+        } else {
+            std::env::var_os("PATH").and_then(|p| {
+                std::env::split_paths(&p).map(|d| d.join(src)).find(|c| c.is_file())
+            })
+        };
+        if let Some(found) = found {
+            let _ = std::os::unix::fs::symlink(&found, dir.join(name));
+        }
+    }
+    let path = dir.str();
+    std::mem::forget(dir);
+    path
+}
+
+/// The window manager's list JSON for the layer tests: desktop defaulted to
+/// -2 (Go: `layerTestX11`).
+pub fn layer_test_x11(ws: &[X11Window]) -> String {
+    let ws: Vec<X11Window> = ws
+        .iter()
+        .map(|w| {
+            let mut w = w.clone();
+            if w.desktop == 0 {
+                w.desktop = -2;
+            }
+            w
+        })
+        .collect();
+    serde_json::json!({"windows": ws, "desktop": 0, "desktops": 1}).to_string()
 }

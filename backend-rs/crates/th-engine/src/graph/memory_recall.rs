@@ -716,7 +716,6 @@ mod tests {
     #[test]
     fn remember_statement_is_not_a_followup() {
         let s = new_test_space();
-        set_default(Some(s.clone()));
         let rep = FakeReporter::new();
         let mut task = Task {
             id: "t-rem".into(),
@@ -725,8 +724,10 @@ mod tests {
             ..Default::default()
         };
         let deps = Dependencies { reporter: Some(rep.clone()), session: Some(Arc::new(BlankSession)), ..Default::default() };
-        let res = Engine::new().run(&Ctx::background(), &mut task, &deps);
-        set_default(None);
+        // Go's test installs the space with SetDefault and runs alone; here
+        // the tests of the binary run in parallel threads, so the space is
+        // installed for this thread only (`Engine::run` reads `default()`).
+        let res = with_thread_space(&s, || Engine::new().run(&Ctx::background(), &mut task, &deps));
         if let Err(err) = res {
             panic!("Run: {err}");
         }

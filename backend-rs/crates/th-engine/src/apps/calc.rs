@@ -2799,6 +2799,74 @@ mod calc_work_tests {
         }
     }
 
+    /// "move calculators side by side" with two already-open, maximized
+    /// calculators: both are unmaximized and tiled to un-maximized halves (the
+    /// human-observer stage never maximizes a calculator) (Go:
+    /// `TestMoveCalculatorsSideBySideUnmaximizes`).
+    #[test]
+    fn move_calculators_side_by_side_unmaximizes() {
+        let desk = CalcDesktop::new(vec![
+            CalcWin::new(
+                1,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(0, 27, 1920, 1080),
+            ),
+            CalcWin::new(
+                2,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(0, 27, 1920, 1080),
+            ),
+        ]);
+        let inner = calc_launch_actuator(desk.clone());
+        let act: Arc<dyn Actuator> = Arc::new(GeomActuator { inner });
+        let s = new_test_space();
+        let (rep, mut r) =
+            calc_desk_runner(&s, desk.clone(), act, "move calculators side by side", None);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("move calculators side by side: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("left half") && rep.detail().contains("right half"),
+            "detail = {:?}, want both halves reported",
+            rep.detail()
+        );
+        let d = desk.lock().unwrap();
+        let mut left = None;
+        let mut right = None;
+        for w in &d.wins {
+            if w.rect.x0 == 0 && w.rect.w() == 960 {
+                left = Some(w.clone());
+            }
+            if w.rect.x0 == 960 && w.rect.w() == 960 {
+                right = Some(w.clone());
+            }
+        }
+        assert!(
+            left.is_some() && right.is_some(),
+            "windows not tiled left/right: {:?}",
+            d.wins.iter().map(|w| w.rect).collect::<Vec<_>>()
+        );
+        drop(d);
+        for ev in &r.episode().timeline {
+            let n = ev.note.to_lowercase();
+            assert!(
+                !(n.contains("human-observer") && n.contains("maximiz")),
+                "a calculator was maximized: {ev:?}"
+            );
+        }
+    }
+
     /// With the two calculators tiled side by side, "close the right
     /// calculator" closes the one in the right half and leaves the left one
     /// (Go: TestCloseRightCalculatorClosesTheRightOne).
@@ -3506,5 +3574,237 @@ mod r3ah_calc_tests {
                 panic!("calcValue({expr:?}) = {got}; want None");
             }
         }
+    }
+}
+
+/// Go: `calc_work_test.go` — a number pressed on the calculator is a press
+/// sequence; an expression pressed on it is a calculation.
+#[cfg(test)]
+mod calc_press_sequence_tests {
+    use super::*;
+
+    /// Go: `TestCalcPressSequenceAndExpressionOnCalculator`.
+    #[test]
+    fn calc_press_sequence_and_expression_on_calculator() {
+        for (input, want) in [
+            ("press 77832 on the calculator", "77832"),
+            ("press 5 on the calculator", "5"),
+            ("type 123 on the calc", "123"),
+            ("enter 42.5 on the calculator", "42.5"),
+            ("press 77832", "77832"),
+        ] {
+            assert_eq!(
+                calc_press_sequence(input).as_deref(),
+                Some(want),
+                "calc_press_sequence({input:?})"
+            );
+        }
+        for input in [
+            "press 12 plus 34 on the calculator",
+            "press 4 + 4",
+            "clear the calculator",
+            "press escape",
+        ] {
+            assert_eq!(
+                calc_press_sequence(input),
+                None,
+                "calc_press_sequence({input:?}) should be None (not a number pressed)"
+            );
+        }
+        // An expression pressed on the calculator is a calculation, the
+        // calculator being where the keys are pressed, not part of it.
+        for (input, want) in [
+            ("press 12 plus 34 on the calculator", "12+34"),
+            ("press 4 + 4 on the calculator", "4+4"),
+        ] {
+            assert_eq!(
+                calc_expr(input).as_deref(),
+                Some(want),
+                "calc_expr({input:?})"
+            );
+        }
+    }
+}
+
+/// Go: `r4c_fixes_test.go` — the calculator's display vs its menu bar row,
+/// and calculators side by side are tiled, never maximized.
+#[cfg(test)]
+mod r4c_calc_tests {
+    use super::*;
+    use crate::test_support::{draw_text_at, fill, new_synth_screen, new_test_space};
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    /// The galculator window: the menu bar row ("File Edit View Calculator
+    /// Help") sits right under the header and the display box with the number
+    /// is below it. A display box that reaches up over the menu row must read
+    /// the number, never the menu names (Go:
+    /// `TestCalcDisplayIgnoresMenuRowOverNumber`).
+    #[test]
+    fn calc_display_ignores_menu_row_over_number() {
+        let win = Rect::new(700, 300, 1100, 700);
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(win)
+            .img;
+        // The window's light body, the menu row text, the white display box
+        // and the number 96 in it.
+        fill(
+            &mut img,
+            Rect::new(win.x0 + 2, win.y0 + 30, win.x1 - 2, win.y1 - 2),
+            [0xf6, 0xf5, 0xf4, 255],
+        );
+        let menu_row = Rect::new(win.x0 + 8, win.y0 + 34, win.x1 - 8, win.y0 + 56);
+        draw_text_at(
+            &mut img,
+            "File Edit View Calculator Help",
+            12.0,
+            win.x0 + 13,
+            win.y0 + 50,
+            [20, 20, 20, 255],
+        );
+        let disp = Rect::new(win.x0 + 10, win.y0 + 60, win.x1 - 10, win.y0 + 110);
+        fill(&mut img, disp, [255, 255, 255, 255]);
+        draw_text_at(
+            &mut img,
+            "96",
+            30.0,
+            disp.x1 - 70,
+            disp.y0 + 38,
+            [0, 0, 0, 255],
+        );
+        // Keys below so the parts prober sees the number pad.
+        for row in 0..4 {
+            for col in 0..4 {
+                let x0 = win.x0 + 12 + col * 95;
+                let y0 = win.y0 + 140 + row * 70;
+                fill(
+                    &mut img,
+                    Rect::new(x0, y0, x0 + 84, y0 + 60),
+                    [0xe9, 0xe9, 0xe9, 255],
+                );
+            }
+        }
+        let s = new_test_space();
+        let wins = format!(
+            r#"{{"windows":[{{"id":42,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":{},"y":{},"width":{},"height":{}}}]}}"#,
+            win.x0,
+            win.y0,
+            win.w(),
+            win.h()
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wins,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        // The parts prober placed the display box on the menu row (the menu
+        // was not read as a label); the letter reader's own display area read
+        // 96.
+        let box_ = Rect::new(menu_row.x0, menu_row.y0, menu_row.x1, menu_row.y1 + 60);
+        obs.add(Evidence {
+            concept_id: "calc.display".into(),
+            prober_id: "test".into(),
+            conf: 0.7,
+            rect: menu_row,
+            details: HashMap::from([
+                ("static".to_string(), json!(true)),
+                ("shape".to_string(), json!("rectangle")),
+            ]),
+            ..Default::default()
+        });
+        obs.add(Evidence {
+            concept_id: "desktop.display-area".into(),
+            prober_id: "pixel.letters".into(),
+            conf: 0.9,
+            rect: disp,
+            details: HashMap::from([
+                ("text".to_string(), json!("96")),
+                ("static".to_string(), json!(true)),
+            ]),
+            ..Default::default()
+        });
+        // A box spanning the menu row and the display reads the number, not
+        // the menu names.
+        assert_eq!(
+            read_digits_in(&obs, box_),
+            "96",
+            "ReadDigitsIn over menu row + display"
+        );
+        // A box over the menu row alone never gives the menu names as a
+        // reading.
+        let got = read_digits_in(&obs, menu_row);
+        assert!(
+            !(!got.is_empty() && !is_numeric_reading(&got) && got.to_lowercase().contains("file")),
+            "ReadDigitsIn on the menu row = {got:?}, want no menu-row reading"
+        );
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let got = r.calc_display(&obs);
+        assert!(
+            got.y0 >= disp.y0 - 6,
+            "calc_display = {got:?}, still the menu row (display box is {disp:?})"
+        );
+        let (display, val, ok) = r.read_result(&obs, 96.0);
+        assert!(
+            ok && display == "96" && val == 96.0,
+            "read_result = ({display:?}, {val}, {ok}); want 96"
+        );
+    }
+
+    /// A display box that is on the menu bar and whose band only reads the
+    /// menu words still yields the number the letters read on the display
+    /// area: the menu-row reading never overrides it (Go:
+    /// `TestMenuRowReadingNeverOverridesNumericDisplayArea`).
+    #[test]
+    fn menu_row_reading_never_overrides_numeric_display_area() {
+        assert!(
+            menu_row_reading("FileEditVewCalculatorHelp") || menu_row_reading("FileEditVew"),
+            "menu_row_reading did not recognize a menu-row reading"
+        );
+        assert!(
+            !menu_row_reading("96") && !menu_row_reading("-3.5"),
+            "menu_row_reading took a number for the menu row"
+        );
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(new_synth_screen(1920, 1080).with_panel().img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.add(Evidence {
+            concept_id: "calc.display".into(),
+            prober_id: "test".into(),
+            conf: 0.8,
+            rect: Rect::new(700, 340, 1100, 360),
+            ..Default::default()
+        });
+        obs.add(Evidence {
+            concept_id: "desktop.display-area".into(),
+            prober_id: "pixel.letters".into(),
+            conf: 0.85,
+            rect: Rect::new(710, 360, 1090, 410),
+            details: HashMap::from([
+                ("text".to_string(), json!("96")),
+                ("static".to_string(), json!(true)),
+            ]),
+            ..Default::default()
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let (display, val, ok) = r.read_result(&obs, 96.0);
+        assert!(
+            ok && display == "96" && val == 96.0,
+            "read_result = ({display:?}, {val}, {ok}); want the display area's 96"
+        );
     }
 }

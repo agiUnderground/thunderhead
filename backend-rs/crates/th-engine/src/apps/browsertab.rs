@@ -782,7 +782,7 @@ mod tests {
 mod browsertab_tests {
     use super::*;
     use crate::test_support::{
-        FakeActuator, FakeReporter, FrameSource, crash_page_test_font, draw_page_text,
+        FakeActuator, FakeReporter, FrameSource, crash_page_test_font, draw_page_text_embedded,
         draw_page_text_font, fill, frame_capture, new_synth_screen, new_test_space,
     };
     use std::time::Duration;
@@ -808,7 +808,7 @@ mod browsertab_tests {
             let color = [20, 20, 20, 255];
             match &raw {
                 Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
-                None => draw_page_text(img, text, size, color, x, y),
+                None => draw_page_text_embedded(img, text, size, color, x, y),
             }
         };
         let mut img = new_synth_screen(1920, 1080).img;
@@ -819,7 +819,7 @@ mod browsertab_tests {
             Rect::new(win.x0, win.y0, win.x1, win.y0 + 28),
             [0xc8, 0xc8, 0xc8, 255],
         );
-        draw_page_text(
+        draw_page_text_embedded(
             &mut img,
             title,
             16.0,
@@ -834,7 +834,7 @@ mod browsertab_tests {
             draw(&mut img, "x", 12.0, x, win.y0 + 40);
             x += 90;
         }
-        draw_page_text(
+        draw_page_text_embedded(
             &mut img,
             url,
             14.0,

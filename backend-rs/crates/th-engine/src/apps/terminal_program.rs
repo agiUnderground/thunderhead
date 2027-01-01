@@ -1505,3 +1505,240 @@ mod tests_program_runtime {
         );
     }
 }
+
+// ---- open_slowstart_test.go + lockscreen_test.go (unlock then continue) -----
+
+#[cfg(test)]
+mod tests_engine_scenarios {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{fill_frame, set_env, test_scale};
+    use crate::test_support::{
+        FakeActuator, FakeReporter, FrameSource, FreshPath, WaitScaleGuard, new_synth_screen,
+        new_test_space,
+    };
+
+    /// The one program whose process is reported running by [`ProcGuard`].
+    static PROC_BIN: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+    fn proc_running(bin: &str) -> bool {
+        let g = PROC_BIN.lock().unwrap_or_else(|e| e.into_inner());
+        (*g).map(|n| n == bin).unwrap_or(false)
+    }
+
+    /// Makes the program's process check answer `bin == <name>` until dropped
+    /// (Go: `terminalProgramProcessRunning = func(bin string) bool { return bin == "firefox" }`).
+    struct ProcGuard;
+
+    impl ProcGuard {
+        fn only(bin: &'static str) -> ProcGuard {
+            *PROC_BIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(bin);
+            set_terminal_program_process_running_fn(Some(proc_running));
+            ProcGuard
+        }
+    }
+
+    impl Drop for ProcGuard {
+        fn drop(&mut self) {
+            *PROC_BIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            set_terminal_program_process_running_fn(None);
+        }
+    }
+
+    /// Go: `TestSlowStartingProgramIsWaitedFor` (open_slowstart_test.go) — a
+    /// program that is slow to put up its window (a cold start after its
+    /// install) is waited for while its process is running: the open is not
+    /// counted a miss and the next way is not tried while it starts.
+    #[test]
+    fn slow_starting_program_is_waited_for() {
+        test_scale();
+        let _scale = WaitScaleGuard::new(0.15);
+        // A fresh computer with only sh, apt-get and firefox on its PATH, no
+        // desktop entries and an empty home (Go: freshToolsOnPath(t,
+        // "apt-get", "firefox=/bin/true")).
+        let Some(_fresh) = FreshPath::new(&["apt-get", "firefox=/bin/true"]) else {
+            eprintln!("skipped: no firefox on this machine to put on the fresh PATH");
+            return;
+        };
+        let _proc = ProcGuard::only("firefox");
+
+        let s = new_test_space();
+        let before = Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_applications_button()
+                .img,
+        );
+        let after = Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_applications_button()
+                .with_window(Rect::new(100, 100, 1100, 800))
+                .img,
+        );
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        const WIN_JSON: &str = r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","state":["_NET_WM_STATE_MAXIMIZED_VERT","_NET_WM_STATE_MAXIMIZED_HORZ"],"x":100,"y":100,"width":1920,"height":1053}]}"#;
+        let start = Instant::now();
+        // The window comes up long after the usual look (8 s, scaled): the
+        // program is slow to start, not failing.
+        let up: Arc<dyn Fn() -> bool + Send + Sync> = {
+            let act = act.clone();
+            Arc::new(move || !act.commands().is_empty() && start.elapsed() >= Duration::from_millis(3500))
+        };
+        let capture = {
+            let up = up.clone();
+            Arc::new(move |_ctx: &Ctx| -> anyhow::Result<Arc<Frame>> {
+                Ok(if up() { after.clone() } else { before.clone() })
+            })
+        };
+        let windows = {
+            let up = up.clone();
+            Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+                Ok(if !up() {
+                    r#"{"windows":[]}"#.to_string()
+                } else {
+                    WIN_JSON.to_string()
+                })
+            })
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "slow-start".to_string(),
+            request: "open a browser".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(capture),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(50),
+            poll_max: Duration::from_millis(100),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(30),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("open a browser: {e}");
+        }
+        if rep.status() != STATUS_COMPLETED {
+            let mut notes: Vec<String> = Vec::new();
+            for ev in &r.episode().timeline {
+                if ev.kind != "observe" {
+                    notes.push(format!("{} {}: {}", ev.kind, ev.concept, ev.note));
+                }
+            }
+            panic!(
+                "status = {} ({}), want completed after the slow start\n{}",
+                rep.status(),
+                rep.detail(),
+                notes.join("\n")
+            );
+        }
+        assert_eq!(
+            act.commands().len(),
+            1,
+            "commands = {:?}, want the browser's command run once (no second launch while it starts)",
+            act.commands()
+        );
+        let waited = r.episode().timeline.iter().any(|ev| {
+            ev.kind == "explore" && ev.note.contains("process is running but its window is not up yet")
+        });
+        assert!(
+            waited,
+            "the slow start was not waited for: {:?}",
+            r.episode().timeline
+        );
+    }
+
+    fn locked_screen_image() -> Frame {
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill_frame(&mut img, Rect::new(0, 0, 1920, 1080), [0x2c, 0x4a, 0x3a, 255]);
+        img
+    }
+
+    fn locked_x11_json() -> &'static str {
+        r#"{"windows":[{"id":9,"title":"kscreenlocker_greet","class":"kscreenlocker_greet","instance":"kscreenlocker_greet","type":"normal","x":0,"y":0,"width":1920,"height":1080,"active":true,"state":[]}]}"#
+    }
+
+    fn unlocked_x11_json() -> &'static str {
+        r#"{"windows":[{"id":3,"title":"Desktop","class":"plasmashell","instance":"plasmashell","type":"desktop","x":0,"y":0,"width":1920,"height":1080,"active":false,"state":[]}]}"#
+    }
+
+    /// Go: `TestUnlockScreenThenContinuesTask` (lockscreen_test.go) — the
+    /// engine unlocks a locked screen (password + Enter), verifies it is gone,
+    /// and CONTINUES the task that was asked for.
+    #[test]
+    fn unlock_screen_then_continues_task() {
+        let _lock = crate::test_support::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        test_scale();
+        let _pw = set_env("DESKTOP_PASSWORD", "secret");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let locked = Arc::new(locked_screen_image());
+        let unlocked = Arc::new(new_synth_screen(1920, 1080).with_panel().img);
+        let src = FrameSource::new(vec![locked, unlocked]);
+        {
+            let src = src.clone();
+            let act_for_advance = act.clone();
+            act.set_advance(move || {
+                if act_for_advance.keys().iter().any(|k| k == "enter") {
+                    src.advance();
+                }
+            });
+        }
+        let windows = {
+            let src = src.clone();
+            Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+                Ok(if src.acted_count() == 0 {
+                    locked_x11_json().to_string()
+                } else {
+                    unlocked_x11_json().to_string()
+                })
+            })
+        };
+        let capture = {
+            let src = src.clone();
+            Arc::new(move |ctx: &Ctx| src.capture(ctx))
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "lock1".to_string(),
+            request: "show time".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(capture),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("show time on a locked screen: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed after unlocking",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            act.typed().iter().any(|t| t == "secret"),
+            "typed = {:?}, want the desktop password typed into the greeter",
+            act.typed()
+        );
+        assert!(
+            rep.detail().contains("current time"),
+            "detail = {:?}, want the task to continue after unlocking",
+            rep.detail()
+        );
+    }
+}

@@ -661,3 +661,52 @@ mod tests {
         assert!(f.has_thing(&g, ""), "an empty concept is always there");
     }
 }
+
+#[cfg(test)]
+mod browser_page_nav_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A browser window on screen shows a web page: the page (and its links)
+    /// are facts of the current state even when the frame carries no evidence
+    /// of them (an unchanged screen is not re-read), so a request about the
+    /// page's content is executed directly.
+    ///
+    /// Go: `TestPlanFactsBrowserWindowShowsAPage` (browser_page_nav_test.go).
+    #[test]
+    fn test_plan_facts_browser_window_shows_a_page() {
+        let s = new_test_space();
+        let r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        let wj = layer_test_x11(&[X11Window {
+            id: 30,
+            title: "The FreeBSD Project - Chromium".to_string(),
+            class: "Chromium-browser".to_string(),
+            instance: "chromium".to_string(),
+            type_: "normal".to_string(),
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            stack_rank: 1,
+            ..Default::default()
+        }]);
+        let obs = ObsHelper::new(&wj);
+        let f = r.plan_facts(Some(&obs));
+        assert!(f.has(s.graph(), "web.page.link"), "a browser window on screen does not put the page's links in the current state");
+        // Without a browser window the page facts are not assumed.
+        let obs2 = ObsHelper::new(r#"{"windows":[]}"#);
+        let empty = r.plan_facts(Some(&obs2));
+        assert!(!empty.has(s.graph(), "web.page.link"), "page links claimed on screen with no browser window open");
+    }
+
+    /// Builds an observation with a window list and the default 1920×1080
+    /// frame size (Go's `&Observation{Windows: wj, W: 1920, H: 1080}`).
+    struct ObsHelper;
+    impl ObsHelper {
+        fn new(windows: &str) -> Arc<Observation> {
+            let o = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+            o.set_windows(windows);
+            Arc::new(o)
+        }
+    }
+}
