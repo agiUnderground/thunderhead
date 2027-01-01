@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	executionengine "thunderhead/internal/execution-engine"
 )
@@ -414,5 +415,87 @@ func TestArchiveListingQuestionAnswersEntries(t *testing.T) {
 	got = r.fileContentsAnswer(nil, &Question{Kind: "file", About: "file", Query: zp})
 	if !strings.Contains(got, "docs/readme.txt") || !strings.Contains(got, "run.sh") {
 		t.Errorf("zip answer = %q, want its entries listed", got)
+	}
+}
+
+// An archive named by its path ("unpack /root/Downloads/test.tar.gz") with no
+// destination named unpacks into a folder named after it (loose files) or
+// next to the archive into its own top folder — never loose into Downloads.
+func TestUnpackNamedArchivePathDefaultsItsFolder(t *testing.T) {
+	dir := t.TempDir()
+	loose := filepath.Join(dir, "test.tar.gz")
+	writeTarGz(t, loose, map[string]string{"hello.txt": "hi\n"})
+	req := "unpack " + loose
+	op, why := extractOp(req, strings.ToLower(req), pathsIn(req))
+	if op == nil || why != "" {
+		t.Fatalf("extractOp = %v, %q", op, why)
+	}
+	wantDest := filepath.Join(dir, "test")
+	if !strings.Contains(op.cmd, wantDest) {
+		t.Fatalf("loose tarball command = %q, want it unpacked into %s", op.cmd, wantDest)
+	}
+	// A tarball with its own top folder unpacks next to the archive.
+	top := filepath.Join(dir, "mytool-1.0.tar.gz")
+	writeTarGz(t, top, map[string]string{"mytool-1.0/README.md": "x\n"})
+	req = "unpack " + top
+	op, why = extractOp(req, strings.ToLower(req), pathsIn(req))
+	if op == nil || why != "" {
+		t.Fatalf("extractOp(top folder) = %v, %q", op, why)
+	}
+	if strings.Contains(op.cmd, "mytool-1.0/mytool-1.0") || !strings.Contains(op.cmd, "-C "+shellQuote(dir)) {
+		t.Fatalf("top-folder tarball command = %q, want it unpacked next to the archive into %s", op.cmd, dir)
+	}
+}
+
+// "unpack test.tar.gz" names the file without a folder: it is looked for in
+// Downloads.
+func TestUnpackNamedArchiveInDownloads(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	dl := filepath.Join(home, "Downloads")
+	writeTarGz(t, filepath.Join(dl, "test.tar.gz"), map[string]string{"hello.txt": "hi\n"})
+	writeTarGz(t, filepath.Join(dl, "zzz-newer.tar.gz"), map[string]string{"other.txt": "x\n"})
+	// Make the named archive the older one: the name decides, not the time.
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(filepath.Join(dl, "test.tar.gz"), old, old)
+
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	r, rep := d.runner(s, "unpack test.tar.gz", false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if _, err := os.Stat(filepath.Join(dl, "test", "hello.txt")); err != nil {
+		t.Fatalf("test.tar.gz was not unpacked into %s: %v (detail %q)", filepath.Join(dl, "test"), err, rep.detail)
+	}
+}
+
+// "extract the downloaded zip to DIR" unpacks into the folder the request
+// names.
+func TestUnpackIntoNamedDestination(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	dl := filepath.Join(home, "Downloads")
+	writeZip(t, filepath.Join(dl, "bundle.zip"), map[string]string{"run.sh": "echo hi\n"})
+	out := filepath.Join(home, "out")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSpace(t)
+	d := newFakeFSDesktop(t, home)
+	d.openTerminal(home)
+	r, rep := d.runner(s, "extract the downloaded zip to "+out, false)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if ep := r.Episode(); ep == nil || ep.Outcome != executionengine.StatusCompleted {
+		t.Fatalf("outcome = %+v (%s)", r.Episode(), rep.detail)
+	}
+	if _, err := os.Stat(filepath.Join(out, "run.sh")); err != nil {
+		t.Fatalf("run.sh was not unpacked into %s: %v (detail %q)", out, err, rep.detail)
 	}
 }

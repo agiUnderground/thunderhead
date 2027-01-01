@@ -108,7 +108,15 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 			file = r.archiveForUnpackRequest(path)
 		}
 		if file != "" {
-			return true, r.extractArchive(ctx, file)
+			// A folder the request names as the place to unpack into
+			// ("extract the downloaded zip to /root/out").
+			dest := ""
+			if path != "" && (strings.Contains(low, " into ") || strings.Contains(low, " to ")) {
+				if st, err := os.Stat(path); err == nil && st.IsDir() {
+					dest = path
+				}
+			}
+			return true, r.extractArchive(ctx, file, dest)
 		}
 		// Still an unpacking request with no archive to unpack: say what is
 		// missing instead of falling through to a way that cannot work ("no
@@ -148,7 +156,8 @@ func (r *Runner) archiveForUnpackRequest(pathParam string) string {
 	if pathParam != "" {
 		candidates = append(candidates, pathParam)
 	}
-	candidates = append(candidates, pathsIn(r.deps.Request)...)
+	named := pathsIn(r.deps.Request)
+	candidates = append(candidates, named...)
 	if p := r.artifactPath("last.downloaded"); p != "" {
 		candidates = append(candidates, p)
 	}
@@ -160,6 +169,27 @@ func (r *Runner) archiveForUnpackRequest(pathParam string) string {
 		}
 		if isArchiveFile(p) || c == pathParam {
 			return p
+		}
+	}
+	// A file name written without a folder ("unpack test.tar.gz"): look for
+	// it in the working folder and the Downloads folders before taking
+	// whatever archive is newest.
+	for _, f := range strings.Fields(strings.ToLower(r.deps.Request)) {
+		name := strings.Trim(f, "\"'`.,;:!?()[]{}")
+		if name == "" || !isArchiveFile(name) {
+			continue
+		}
+		if st, err := os.Stat(name); err == nil && !st.IsDir() {
+			if abs, aerr := filepath.Abs(name); aerr == nil {
+				return abs
+			}
+			return name
+		}
+		for _, d := range downloadsFolders() {
+			p := filepath.Join(d, filepath.Base(name))
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
 		}
 	}
 	return newestArchiveInDownloads()
@@ -399,7 +429,7 @@ func archiveUnpackLine(archive, dest string) (line, why string) {
 // archive into that folder; anything else (loose files, a zip, a .deb) into
 // a folder named after the archive. The files on disk are the proof it
 // unpacked, and what is there is reported.
-func (r *Runner) extractArchive(ctx context.Context, file string) error {
+func (r *Runner) extractArchive(ctx context.Context, file string, destDir ...string) error {
 	file = filepath.Clean(expandPath(file))
 	st, err := os.Stat(file)
 	if err != nil {
@@ -418,12 +448,22 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 	if dir == "" {
 		dir = "."
 	}
-	// Where it unpacks: its own top-level folder when the archive carries
-	// exactly one (a source tarball), else a folder named after the archive
-	// next to it (a zip of loose files, a .deb).
+	// Where it unpacks: the folder the request named ("… to /root/out");
+	// else the folder its own top-level directory names when the archive
+	// carries exactly one (a source tarball unpacks next to the archive);
+	// else a folder named after the archive next to it (a zip of loose
+	// files, a .deb).
+	top := archiveTopDir(file)
 	dest := filepath.Join(dir, archiveStem(base))
-	if top := archiveTopDir(file); top != "" {
+	if top != "" {
 		dest = dir
+	}
+	if len(destDir) > 0 && strings.TrimSpace(destDir[0]) != "" {
+		dest = filepath.Clean(expandPath(destDir[0]))
+	}
+	folder := dest
+	if top != "" {
+		folder = filepath.Join(dest, top)
 	}
 	line, why := archiveUnpackLine(file, dest)
 	if line == "" {
@@ -433,13 +473,7 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 		return r.fail(ctx, fmt.Sprintf("%s cannot be unpacked: %s", base, why))
 	}
 	r.event("act", "file.archive", "", "unpack the downloaded archive in the terminal: "+line)
-	done := func() bool {
-		folder := dest
-		if top := archiveTopDir(file); top != "" {
-			folder = filepath.Join(dest, top)
-		}
-		return countFilesIn(folder, 1) > 0
-	}
+	done := func() bool { return countFilesIn(folder, 1) > 0 }
 	ran, err := r.runVisible(ctx, line, "unpacking "+base, done)
 	if !ran {
 		// No terminal to be had: the command runs on the host.
@@ -448,10 +482,6 @@ func (r *Runner) extractArchive(ctx context.Context, file string) error {
 		}
 	} else if err != nil {
 		return r.fail(ctx, err.Error())
-	}
-	folder := dest
-	if top := archiveTopDir(file); top != "" {
-		folder = filepath.Join(dest, top)
 	}
 	n := countFilesIn(folder, 0)
 	if n == 0 {
