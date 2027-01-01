@@ -3779,14 +3779,30 @@ impl Runner {
                 self.seen = self.ep_ref().on_screen.clone();
             }
             let seen_now = obs.at;
-            let mut all: Vec<Arc<Instance>> = self.seen.clone();
-            all.extend(self.ep_ref().instances.iter().cloned());
-            for inst in &all {
+            // The instances are shared as `Arc`s (Go mutates the pointed
+            // structs in place): the updated copies replace them in the lists
+            // below. An instance that is both seen and an episode instance is
+            // bumped once per list, as in Go.
+            let mut bumps: HashMap<usize, i32> = HashMap::new();
+            for inst in self.seen.iter().chain(self.ep_ref().instances.iter()) {
+                *bumps.entry(Arc::as_ptr(inst) as usize).or_insert(0) += 1;
+            }
+            let apply = |inst: &Arc<Instance>| -> Arc<Instance> {
+                let n = bumps.get(&(Arc::as_ptr(inst) as usize)).copied().unwrap_or(0);
+                if n == 0 {
+                    return inst.clone();
+                }
                 let mut updated = (**inst).clone();
                 updated.last_seen = seen_now;
-                updated.confirmations += 1;
+                updated.confirmations += n;
                 let secs = (seen_now - updated.first_seen).num_milliseconds() as f64 / 1000.0;
                 updated.posterior = round_to(updated.posterior * 0.995f64.powf(secs), 3);
+                Arc::new(updated)
+            };
+            self.seen = self.seen.iter().map(&apply).collect();
+            {
+                let instances: Vec<Arc<Instance>> = self.ep_ref().instances.iter().map(&apply).collect();
+                self.ep_mut().instances = instances;
             }
             // What the environment is (probed, not seen in pixels) is re-read:
             // the X connection may not have answered on the first frame.
@@ -3800,7 +3816,7 @@ impl Runner {
             };
             for inst in &self.ep_ref().on_screen {
                 if pixel_seen(inst) {
-                    kept.push(inst.clone());
+                    kept.push(apply(inst));
                 }
             }
             for inst in &self.seen {
@@ -4491,7 +4507,12 @@ impl Runner {
             duration: Duration::from_millis(dur_ms.max(0) as u64),
             detail: Some(detail),
         };
-        self.s.push_episode(rec);
+        self.s.push_episode(rec.clone());
+        if let Some(store) = self.s.store() {
+            if let Err(e) = store.append_episode(&rec) {
+                logf(format!("append episode: {e}"));
+            }
+        }
         self.s
             .set_current_episode(Some(Arc::new(self.ep_ref().clone())));
         self.emit(true);
@@ -11349,21 +11370,13 @@ mod tests {
             status: "waiting".to_string(),
             ..Default::default()
         });
-        assert!(min_ms_crossed(
-            &[e.clone()],
-            Duration::from_millis(100),
-            Duration::from_millis(600)
-        ));
-        assert!(!min_ms_crossed(
-            &[e.clone()],
-            Duration::from_millis(600),
-            Duration::from_millis(700)
-        ));
-        assert!(!min_ms_crossed(
-            &[e],
-            Duration::from_millis(0),
-            Duration::from_millis(50)
-        ));
+        // The gate is scaled by the wait scale (a process-wide knob the tests
+        // set): ask for the scaled gate rather than assuming 1.
+        let gate = scaled_wait(500);
+        let before = gate.saturating_sub(Duration::from_millis(1));
+        assert!(min_ms_crossed(&[e.clone()], before, gate));
+        assert!(!min_ms_crossed(&[e.clone()], gate, gate + Duration::from_millis(1)));
+        assert!(!min_ms_crossed(&[e], Duration::ZERO, before));
     }
 
     #[test]

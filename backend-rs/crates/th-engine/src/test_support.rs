@@ -3068,7 +3068,6 @@ fn test_sentinel_entropy_report_and_tuning() {
         stable.expect("stable report"),
     );
     unsub();
-    s.stop_sentinel();
     assert_eq!(
         spiked.cells.len(),
         96,
@@ -3107,6 +3106,7 @@ fn test_sentinel_entropy_report_and_tuning() {
     );
     let foci = sent.foci();
     assert_eq!(foci.len(), 1, "foci = {foci:?}");
+    s.stop_sentinel();
 }
 
 // ---------------------------------------------------------------------------
