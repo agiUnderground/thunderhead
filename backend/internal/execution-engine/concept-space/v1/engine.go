@@ -1130,6 +1130,10 @@ type Runner struct {
 	fsStepRes              *Resolution     // the file-system step running now (finish records its effect)
 	fsStepWinsBefore       []uint32        // application windows before that step
 	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
+	saveDialogNote         string          // why a close stopped at a "Save changes?" dialog (untitled: not closed, nothing discarded)
+	lastSaveChoice         string          // how the last "Save changes?" dialog was answered: save / discard / cancel
+	savedBeforeClose       bool            // the document was saved before its window closed
+	discardedBeforeClose   bool            // the changes were discarded (as asked) before the window closed
 	hostX11                bool            // the window list is the real X display's (tests give a complete fake one)
 	hostActuator           bool            // the actuator drives the real desktop (tests give a fake one)
 	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)

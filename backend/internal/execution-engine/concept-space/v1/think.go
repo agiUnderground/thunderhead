@@ -288,6 +288,19 @@ func inScreenRegion(r Rect, where string, screen Rect) bool {
 	return true
 }
 
+// saveDialogSuffix says in a close report how a "Save changes?" dialog was
+// answered before the window closed (saved / discarded; "" for an ordinary
+// close confirmation).
+func saveDialogSuffix(r *Runner) string {
+	switch {
+	case r.savedBeforeClose:
+		return " (its unsaved changes were saved first)"
+	case r.discardedBeforeClose:
+		return " (its unsaved changes were discarded, as asked)"
+	}
+	return ""
+}
+
 func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, minimize bool, others bool) error {
 	var deadline time.Time
 	if r.deps.MaxTime > 0 {
@@ -362,13 +375,16 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 					d.title, clipText(d.text, 120), clipText(d.caption, 30)))
 				if r.confirmCloseDialog(ctx, d, cid) {
 					closed++
-					report = append(report, fmt.Sprintf("the %q close dialog was confirmed and the window closed", d.title))
+					report = append(report, fmt.Sprintf("the %q close dialog was confirmed and the window closed%s", d.title, saveDialogSuffix(r)))
 					if next := r.observe(ctx, true); next != nil {
 						obs = next
 					}
 					if count > 0 && closed >= count {
 						break
 					}
+				} else if r.saveDialogNote != "" {
+					// a "Save changes?" dialog on an untitled document: Cancel was clicked, nothing is lost
+					return r.fail(ctx, r.saveDialogNote)
 				}
 			}
 		}
@@ -718,8 +734,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						t.ConceptName, d.title, clipText(d.text, 120), clipText(d.caption, 30)))
 					if r.confirmCloseDialog(ctx, d, tid) {
 						closed++
-						report = append(report, fmt.Sprintf("%s at (%d,%d) closed after confirming its %q dialog", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title))
+						report = append(report, fmt.Sprintf("%s at (%d,%d) closed after answering its %q dialog%s", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title, saveDialogSuffix(r)))
 						done = true
+					} else if r.saveDialogNote != "" {
+						return r.fail(ctx, r.saveDialogNote)
 					}
 				}
 			}
@@ -921,8 +939,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						}
 						if r.confirmCloseDialog(ctx, d, tid) {
 							closed++
-							report = append(report, fmt.Sprintf("%s at (%d,%d) closed after confirming its %q dialog", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title))
+							report = append(report, fmt.Sprintf("%s at (%d,%d) closed after answering its %q dialog%s", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title, saveDialogSuffix(r)))
 							done = true
+						} else if r.saveDialogNote != "" {
+							return r.fail(ctx, r.saveDialogNote)
 						}
 					}
 				}

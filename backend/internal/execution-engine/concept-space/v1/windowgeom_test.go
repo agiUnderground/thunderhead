@@ -34,6 +34,7 @@ type wdWin struct {
 	stackRank    int
 	noButtons    bool       // the header is drawn without window buttons (unfocused theme)
 	confirmClose bool       // closing it raises the program's own confirmation dialog first
+	saveDialog   string     // closing it raises the editor's "Save changes?" dialog (the document's name as shown: "Untitled 1", "notes.txt")
 	crashDialog  bool       // a crash reporter: its Close button closes it, Restart/Send do not
 	kind         string     // the window manager's type ("normal" when empty; "dialog" for a dialog)
 	dialogOf     uint32     // for a dialog window: the id of the window it asks about
@@ -429,7 +430,48 @@ func (d *wdDesktop) closeRequested(id uint32) {
 		d.openCloseDialog(w)
 		return
 	}
+	if w.saveDialog != "" {
+		d.openSaveDialog(w)
+		return
+	}
 	d.remove(id)
+}
+
+// openSaveDialog puts up the editor's "Save changes?" dialog for w, as
+// Mousepad does for a modified document: Cancel / Discard Changes / Save.
+// Cancel only closes the dialog (the editor stays open with its changes);
+// Discard closes the editor; Save writes the file (a named document) and
+// closes the editor — for an untitled document the fake has no Save As, so
+// Save on an untitled document leaves the dialog up (as a real editor's
+// Save As would, waiting for a name).
+func (d *wdDesktop) openSaveDialog(w *wdWin) {
+	for _, o := range d.wins {
+		if o.dialogOf == w.id {
+			return
+		}
+	}
+	dlg := Rect{X0: w.rect.X0 + 150, Y0: w.rect.Y0 + 120, X1: w.rect.X0 + 640, Y1: w.rect.Y0 + 330}
+	cancel := Rect{X0: dlg.X0 + 60, Y0: dlg.Y1 - 56, X1: dlg.X0 + 160, Y1: dlg.Y1 - 16}
+	discard := Rect{X0: dlg.X0 + 180, Y0: dlg.Y1 - 56, X1: dlg.X0 + 340, Y1: dlg.Y1 - 16}
+	save := Rect{X0: dlg.X0 + 360, Y0: dlg.Y1 - 56, X1: dlg.X0 + 470, Y1: dlg.Y1 - 16}
+	untitled := strings.HasPrefix(strings.ToLower(w.saveDialog), "untitled")
+	dw := &wdWin{
+		id: 900 + w.id, title: "Save changes?", class: w.class, instance: w.instance, kind: "dialog",
+		rect: dlg, dialogOf: w.id, active: true, stackRank: 40,
+		texts: []wdText{
+			{"Save changes to document \"" + w.saveDialog + "\" before closing?", dlg.X0 + 24, dlg.Y0 + 44},
+			{"If you don't save, changes will be permanently lost.", dlg.X0 + 24, dlg.Y0 + 82},
+		},
+		buttons: []wdButton{
+			{label: "Cancel", rect: cancel, positive: false},
+			{label: "Discard Changes", rect: discard, positive: true},
+			{label: "_Save", rect: save, positive: !untitled},
+		},
+	}
+	d.wins = append(d.wins, dw)
+	for _, o := range d.wins {
+		o.active = o.id == dw.id
+	}
 }
 
 // openCloseDialog puts up the program's close-confirmation dialog for w: the
