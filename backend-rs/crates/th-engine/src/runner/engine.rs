@@ -505,7 +505,7 @@ impl Engine {
                     frame = parse_semantics(s.graph(), &request);
                 }
                 None => {
-                    return finish_semantic_task(&s, &task.id, &request, Some(frame.clone()), &msg);
+                    return finish_semantic_task(&s, &task.id, &request, Some(frame.clone()), &msg, deps.reporter.clone());
                 }
             }
         }
@@ -528,7 +528,7 @@ impl Engine {
         // A message that only states something to keep is applied to semantic
         // memory and answered: there is no desktop action in it.
         if semantic_only_kind(&frame) {
-            return finish_semantic_task(&s, &task.id, &request, Some(frame.clone()), "");
+            return finish_semantic_task(&s, &task.id, &request, Some(frame.clone()), "", deps.reporter.clone());
         }
         // A remembered name or place is put into the request before it is read.
         if frame.kind != SEM_QUESTION {

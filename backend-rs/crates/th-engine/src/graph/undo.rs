@@ -391,7 +391,7 @@ pub fn undo_previous(ctx: &Ctx, task: &Task, deps: &Dependencies, s: &Arc<Space>
             continue;
         }
         if let Err(err) = run_one_undo(ctx, task, &cdeps, s, &st.request, i + 1, total, &st.request) {
-            chain.reporter().update_task_status(
+            chain.report_status(
                 &task.id,
                 STATUS_BROKEN,
                 &format!("undid {}; then could not {} ({}): {}", done.join(", "), st.request, st.why, err),
@@ -405,7 +405,7 @@ pub fn undo_previous(ctx: &Ctx, task: &Task, deps: &Dependencies, s: &Arc<Space>
     if !skipped.is_empty() {
         msg.push_str(&format!("; could not undo: {}", skipped.join("; ")));
     }
-    chain.reporter().update_task_status(&task.id, STATUS_COMPLETED, &msg);
+    chain.report_status(&task.id, STATUS_COMPLETED, &msg);
     Ok(())
 }
 

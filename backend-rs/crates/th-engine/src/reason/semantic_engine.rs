@@ -82,14 +82,22 @@ pub fn semantic_confirmation(f: Option<&SemanticFrame>, created: &[Goal]) -> Str
 /// The Go function takes the task manager's `*executionengine.Task` and
 /// `*Dependencies` (for the task id and the reporter). `th-engine` cannot see
 /// the task crate (that crate depends on this one), so the task is named by
-/// its id here and the task's own reporter is not attached to the runner;
-/// the caller on the task side wraps the runner if it needs the report.
-pub fn finish_semantic_task(s: &Arc<Space>, task_id: &str, request: &str, frame: Option<SemanticFrame>, msg: &str) -> anyhow::Result<()> {
+/// its id here and the task's reporter is passed in by the caller (Go:
+/// `RunnerDeps{Reporter: deps.Reporter}`).
+pub fn finish_semantic_task(
+    s: &Arc<Space>,
+    task_id: &str,
+    request: &str,
+    frame: Option<SemanticFrame>,
+    msg: &str,
+    reporter: Option<Arc<dyn Reporter>>,
+) -> anyhow::Result<()> {
     let mut r = Runner::new(RunnerDeps {
         space: Some(s.clone()),
         task_id: task_id.to_string(),
         request: request.to_string(),
         context: request.to_string(),
+        reporter,
         no_sentinel: true,
         ..Default::default()
     });

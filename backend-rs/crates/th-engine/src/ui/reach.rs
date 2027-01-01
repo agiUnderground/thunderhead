@@ -823,7 +823,7 @@ impl Runner {
                     // A random color is picked once and remembered on the
                     // request: the command that checks a tool and the command
                     // that runs (and a retry) all use the same color.
-                    hex = str_param(&res.params, "valueHex");
+                    hex = remembered_value_hex(res);
                     if hex.is_empty() {
                         hex = random_hex_color();
                         remember_value_hex(res, &hex);
@@ -1679,23 +1679,37 @@ pub fn random_hex_color() -> String {
     format!("#{:02x}{:02x}{:02x}", b[0], b[1], b[2])
 }
 
-/// Remembers the random color picked for a request (Go stores it in
-/// `res.Params["valueHex"]`, which a borrowed `Resolution` cannot carry here):
-/// the same request gets the same color on its next fill.
-fn remember_value_hex(res: &Resolution, hex: &str) {
+/// The random colors picked per request (Go keeps them in
+/// `res.Params["valueHex"]`, which a borrowed `Resolution` cannot carry here).
+fn value_hex_colors() -> &'static Mutex<HashMap<String, String>> {
     static COLORS: LazyLock<Mutex<HashMap<String, String>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
-    let key = format!(
-        "{}|{}|{}",
-        res.concept_id,
-        res.action_id,
-        res.tokens.join(" ")
-    );
-    if let Ok(mut g) = COLORS.lock() {
+    &COLORS
+}
+
+/// The key a request's picked random color is remembered under: the same
+/// concept, action and request words get the same color on the next fill.
+fn value_hex_key(res: &Resolution) -> String {
+    format!("{}|{}|{}", res.concept_id, res.action_id, res.tokens.join(" "))
+}
+
+/// The random color already picked for this request ("" when none yet).
+/// Go: `hex, _ = res.Params["valueHex"].(string)`.
+fn remembered_value_hex(res: &Resolution) -> String {
+    match value_hex_colors().lock() {
+        Ok(g) => g.get(&value_hex_key(res)).cloned().unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+/// Remembers the random color picked for a request: the same request gets the
+/// same color on its next fill (Go: `res.Params["valueHex"] = hex`).
+fn remember_value_hex(res: &Resolution, hex: &str) {
+    if let Ok(mut g) = value_hex_colors().lock() {
         if g.len() > 64 {
             g.clear();
         }
-        g.insert(key, hex.to_string());
+        g.insert(value_hex_key(res), hex.to_string());
     }
 }
 
