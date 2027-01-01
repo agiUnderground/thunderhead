@@ -1411,7 +1411,7 @@ impl Runner {
         let mut missing: Vec<String> = Vec::new();
         {
             let graph = Arc::clone(self.s.graph());
-            let mut add_program = |pid: &str, side: &str, slots: &mut Vec<Slot>, missing: &mut Vec<String>| {
+            let add_program = |pid: &str, side: &str, slots: &mut Vec<Slot>, missing: &mut Vec<String>| {
                 let w = self.window_for_program(&obs, pid);
                 let mut name = pid.to_string();
                 if let Some(c) = graph.get(pid) {

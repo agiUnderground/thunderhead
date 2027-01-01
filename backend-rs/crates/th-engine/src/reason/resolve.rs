@@ -5568,4 +5568,67 @@ mod fix_tests {
             assert!(res.params.get("officialOf").is_none(), "go to my website -> {res:?}, want a plain site request");
         }
     }
+
+    /// "exit repl" / "quit python" closes the running Python REPL: the close
+    /// action on the python program.
+    ///
+    /// Go: `TestReplExitResolutionIsCloseOnPython` (r4f_fixes_test.go).
+    #[test]
+    fn repl_exit_resolution_is_close_on_python() {
+        let g = seed_graph();
+        for req in ["exit repl", "close repl", "quit python", "exit python", "close the python repl"] {
+            let res = resolve_local_ctx(&g, req, &ResolveContext::default())
+                .unwrap_or_else(|| panic!("{req:?} resolved to nothing"));
+            assert!(
+                res.action_id == "act.close" && res.concept_id == "app.python",
+                "{req:?} -> {res:?}, want act.close on app.python"
+            );
+        }
+    }
+
+    /// A banner's "Dismiss for 7 days" button is a page element clicked with its
+    /// words as the selector; the digit anchors the page row and a word beside
+    /// it is found by its length, even when the reader misreads the word.
+    ///
+    /// Go: `TestR5dDismissBannerSelectorAndAnchors` (r5d_fixes_test.go).
+    #[test]
+    fn r5d_dismiss_banner_selector_and_anchors() {
+        let g = seed_graph();
+        let browser = ResolveContext {
+            site: "banner.test".into(),
+            on_screen: on_screen_of(&["desktop.web-browser", "web.page", "browser.viewport", "browser.tab"]),
+            ..Default::default()
+        };
+        let banner = "We use cookies. Dismiss for 7 days";
+        for text in ["click Dismiss for 7 days", "click 'Dismiss for 7 days'", "click \"Dismiss for 7 days\""] {
+            let res = resolve_local_ctx(&g, text, &browser).unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
+            assert!(
+                res.concept_id == "web.page.element" && res.action_id == "act.click",
+                "{text:?} -> {res:?}, want web.page.element/act.click"
+            );
+            let sel = str_param(&res.params, "select");
+            assert!(
+                sel.contains("dismiss") && sel.contains("7"),
+                "{text:?} select = {sel:?}, want the banner words"
+            );
+            let sel_words: Vec<String> = sel.split_whitespace().map(String::from).collect();
+            let hw: Vec<String> = reader_norm(banner).split_whitespace().map(String::from).collect();
+            let got = anchored_tokens(&sel_words, &hw);
+            // The digit 7 anchors the row and a word beside it is found by its
+            // length ("day" beside "7" is the 3-letter "for").
+            assert!(
+                got.get(&1).copied().unwrap_or(false),
+                "{text:?}: the digit 7 is not anchored: anchoredTokens({sel_words:?}, {banner:?}) = {got:?}"
+            );
+            assert!(got.len() >= 2, "{text:?}: anchoredTokens({sel_words:?}, {banner:?}) = {got:?}, want the banner row matched");
+        }
+        // The same row read by a flaky letter reader (Dismiss misread as
+        // "Dlsniss", same length): the anchor 7 and the word lengths still find
+        // it.
+        let read = "We use cookies. Dlsniss for 7 days";
+        let sel: Vec<String> = ["dismiss", "7", "days"].iter().map(|s| s.to_string()).collect();
+        let hw: Vec<String> = reader_norm(read).split_whitespace().map(String::from).collect();
+        let got = anchored_tokens(&sel, &hw);
+        assert!(got.len() >= 2, "anchoredTokens({sel:?}, {read:?}) = {got:?}, want the misread banner matched");
+    }
 }

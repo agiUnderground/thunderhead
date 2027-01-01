@@ -96,7 +96,7 @@ impl Runner {
         if self.ep.is_none() {
             return;
         }
-        let folder_fact = |r: &Runner, ctx: &Ctx| -> String {
+        let folder_fact = |r: &mut Runner, ctx: &Ctx| -> String {
             if let Some(f) = r.s.memory().get_fact("last.folder") {
                 if let Some(p) = f.value.as_str() {
                     if !p.is_empty() {
@@ -638,6 +638,12 @@ pub fn clean_entry_name(s: impl AsRef<str>) -> String {
 
 /// The home folder (Go's `homeDir`).
 pub fn home_dir() -> String {
+    // Tests set the home folder on their own thread (see
+    // `test_harness::set_home`) instead of mutating the process environment.
+    #[cfg(test)]
+    if let Some(h) = test_harness::home_override() {
+        return h;
+    }
     if let Ok(h) = std::env::var("HOME") {
         if !h.is_empty() {
             return h;
@@ -6973,6 +6979,33 @@ pub(crate) mod test_harness {
         (Runner::new(deps), rep)
     }
 
+    thread_local! {
+        static HOME_OVERRIDE: std::cell::RefCell<Option<String>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The home folder pinned for the current test thread, if any.
+    pub(crate) fn home_override() -> Option<String> {
+        HOME_OVERRIDE.with(|c| c.borrow().clone())
+    }
+
+    /// Removes the thread's pinned home folder when dropped.
+    pub(crate) struct HomeGuard;
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            HOME_OVERRIDE.with(|c| *c.borrow_mut() = None);
+        }
+    }
+
+    /// Pins the home folder for the current test thread until the guard drops
+    /// (Go's `t.Setenv("HOME", home)`, without touching the process
+    /// environment so parallel tests never see each other's home).
+    pub(crate) fn set_home(home: &str) -> HomeGuard {
+        HOME_OVERRIDE.with(|c| *c.borrow_mut() = Some(home.to_string()));
+        HomeGuard
+    }
+
     /// Reports whether the episode's timeline has an event of `typ` about
     /// `concept` (Go's `timelineHas`).
     pub(crate) fn timeline_has(ep: &Episode, typ: &str, concept: &str) -> bool {
@@ -7068,5 +7101,717 @@ mod wd2_fm_label_tests {
         let (l, ok) = fm_pick_label_for(&labels, &ds, "report.txt");
         assert!(!ok, "fmPickLabelFor(report.txt) took garbage {:?}", l.text);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ---- End-to-end tests on the fake desktop (port of terminalfs_test.go) -----
+
+#[cfg(test)]
+mod tests_integration {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::test_harness::*;
+    use super::*;
+
+    /// A fake desktop with a monospace test font (Go's `newFakeFSDesktop`).
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    /// Locks the fake desktop for one short access.
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Joins a folder and an entry name (Go's `filepath.Join` for a plain
+    /// name).
+    fn pj(dir: &str, name: &str) -> String {
+        format!("{}/{}", dir.trim_end_matches('/'), name)
+    }
+
+    /// Runs one request and asserts the episode completed.
+    fn run_ok(r: &mut Runner, rep: &FakeReporter) {
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+    }
+
+    /// Runs one request and asserts the episode was reported broken.
+    fn run_broken(r: &mut Runner, rep: &FakeReporter) {
+        let _ = r.run(&Ctx::background());
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_BROKEN,
+            "outcome = {:?}, want broken ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+    }
+
+    // ---- Resolver: which folder, which action, which program ----------------
+
+    /// Port of `TestFilesystemResolution`.
+    #[test]
+    fn filesystem_resolution() {
+        let g = seed_graph();
+        let cases: &[(&str, bool, &str, &str, &str, &str)] = &[
+            ("go to download dir", true, "desktop.terminal", "act.cd", "place.downloads", "~/Downloads"),
+            ("go to download dir", false, "desktop.file-manager", "act.open", "place.downloads", "~/Downloads"),
+            ("go to the downloads folder", false, "desktop.file-manager", "act.open", "place.downloads", "~/Downloads"),
+            ("list all directories", true, "desktop.terminal", "act.list", "folder", ""),
+            ("list all directories", false, "desktop.file-manager", "act.list", "folder", ""),
+            ("list directories in downloads", false, "desktop.file-manager", "act.list", "place.downloads", "~/Downloads"),
+            ("list directories in downloads", true, "desktop.terminal", "act.list", "place.downloads", "~/Downloads"),
+            ("go to /etc in terminal", false, "desktop.terminal", "act.cd", "dir.etc", "/etc"),
+            ("cd ~/Downloads", false, "desktop.terminal", "act.cd", "place.downloads", "~/Downloads"),
+            ("create dir wassup in /etc", true, "desktop.terminal", "act.create", "dir.etc", "/etc"),
+            ("create dir wassup in /etc", false, "folder", "act.create", "dir.etc", "/etc"),
+            ("go to the /etc dir", false, "desktop.file-manager", "act.open", "dir.etc", "/etc"),
+        ];
+        for &(text, in_term, concept, action, act_on, path) in cases {
+            let rc = ResolveContext { in_terminal: in_term, ..Default::default() };
+            let Some(res) = resolve_local_ctx(&g, text, &rc) else {
+                panic!("{text:?} (terminal={in_term}) → nil");
+            };
+            assert_eq!(
+                (res.concept_id.as_str(), res.action_id.as_str(), res.act_on.as_str()),
+                (concept, action, act_on),
+                "{text:?} (terminal={in_term})"
+            );
+            let p = res.params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            assert_eq!(p, path, "{text:?} (terminal={in_term}) path");
+        }
+        // "create dir wassup in /etc" keeps the name to create.
+        let res = resolve_local_ctx(
+            &g,
+            "create dir wassup in /etc",
+            &ResolveContext { in_terminal: true, ..Default::default() },
+        )
+        .expect("create dir wassup in /etc resolves");
+        assert_eq!(
+            res.params.get("name").and_then(|v| v.as_str()),
+            Some("wassup"),
+            "create name"
+        );
+        // "open terminal" still just opens the terminal (it is not a folder).
+        let res = resolve_local(&g, "open terminal").expect("open terminal resolves");
+        assert_eq!(
+            (res.concept_id.as_str(), res.action_id.as_str()),
+            ("desktop.terminal", "act.open"),
+            "open terminal"
+        );
+        // "open my home folder" keeps the file manager's act.open shape.
+        let res = resolve_local(&g, "open my home folder").expect("open my home folder resolves");
+        assert_eq!(
+            (res.concept_id.as_str(), res.action_id.as_str()),
+            ("desktop.file-manager", "act.open"),
+            "open my home folder"
+        );
+    }
+
+    /// Port of `TestPythonReplResolution`.
+    #[test]
+    fn python_repl_resolution() {
+        let g = seed_graph();
+        for text in ["open python repl", "open a python shell", "start python", "open python"] {
+            let res = resolve_local(&g, text);
+            let got = res.as_ref().map(|r| (r.concept_id.as_str(), r.action_id.as_str()));
+            assert_eq!(got, Some(("app.python", "act.open")), "{text:?}");
+        }
+        // The REPL prompt is a concept of its own, and python is an interpreter.
+        assert!(g.get("python.repl").is_some(), "python.repl concept missing");
+        assert!(g.is_a("app.python", "program"), "app.python must be a program");
+        let s = new_test_space();
+        let r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        assert!(r.is_interpreter("app.python"), "app.python must be known as an interpreter");
+        // The folder concepts carry the path they stand for.
+        for (id, want) in [("dir.etc", "/etc"), ("place.downloads", "~/Downloads"), ("dir.home", "~")] {
+            assert_eq!(folder_path_for(s.graph(), id), want, "folder_path_for({id})");
+        }
+    }
+
+    // ---- The terminal's side -------------------------------------------------
+
+    /// Port of `TestTerminalChangeDir`.
+    #[test]
+    fn terminal_change_dir() {
+        let home = TempDir::short();
+        let target = home.join("Downloads");
+        std::fs::create_dir_all(&target).expect("mkdir Downloads");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("go to {target} in terminal");
+        let (mut r, rep) = runner(&d, &s, &req, false);
+        run_ok(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains(&format!("cd {}", shell_quote(&target))) && typed.contains("pwd"),
+            "the terminal did not get cd + pwd: {typed:?}"
+        );
+        let f = s.memory().get_fact("terminal.cwd").expect("terminal.cwd");
+        assert_eq!(f.value, json!(target), "terminal.cwd");
+        assert!(
+            rep.detail().contains(&format!("the terminal is in {target}")),
+            "detail = {:?}",
+            rep.detail()
+        );
+    }
+
+    /// Port of `TestTerminalChangeDirMissingFolderFails`.
+    #[test]
+    fn terminal_change_dir_missing_folder_fails() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let missing = home.join("not-there");
+        let req = format!("go to {missing} in terminal");
+        let (mut r, rep) = runner(&d, &s, &req, false);
+        run_broken(&mut r, &rep);
+        assert!(
+            rep.detail().contains("is not there"),
+            "detail = {:?}, want a clear reason",
+            rep.detail()
+        );
+        let typed = with_d(&d, |d| d.typed.clone());
+        assert!(typed.is_empty(), "nothing should be typed into the terminal: {typed:?}");
+    }
+
+    /// Port of `TestTerminalListDirectories`.
+    #[test]
+    fn terminal_list_directories() {
+        let home = TempDir::short();
+        let target = home.join("Downloads");
+        for n in ["alpha", "beta"] {
+            std::fs::create_dir_all(pj(&target, n)).expect("mkdir");
+        }
+        std::fs::write(pj(&target, "notes.txt"), b"x").expect("write notes.txt");
+        let s = new_test_space();
+        s.memory().set_fact(
+            "terminal.cwd",
+            "folder",
+            json!(target),
+            0.95,
+            "action",
+            Duration::from_secs(60),
+        );
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&target));
+        let (mut r, rep) = runner(&d, &s, "list all directories", true);
+        run_ok(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains("ls -d */"),
+            "the terminal did not get a directory listing: {typed:?}"
+        );
+        for want in ["alpha", "beta"] {
+            assert!(rep.detail().contains(want), "detail {:?} lacks {want}", rep.detail());
+        }
+        assert!(
+            !rep.detail().contains("notes.txt"),
+            "detail {:?} should list only the directories",
+            rep.detail()
+        );
+    }
+
+    /// Port of `TestTerminalCreateFolder`.
+    #[test]
+    fn terminal_create_folder() {
+        let home = TempDir::short();
+        let target = home.join("etc");
+        std::fs::create_dir_all(&target).expect("mkdir etc");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("create dir wassup in {target} in terminal");
+        let (mut r, rep) = runner(&d, &s, &req, false);
+        run_ok(&mut r, &rep);
+        let made = pj(&target, "wassup");
+        assert!(
+            Path::new(&made).is_dir(),
+            "the folder was not made by the terminal: {}",
+            rep.detail()
+        );
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains(&format!("mkdir -p -- {}", shell_quote(&made))),
+            "the terminal did not get mkdir: {typed:?}"
+        );
+    }
+
+    // ---- The file manager's side --------------------------------------------
+
+    /// Port of `TestFileManagerGoToVerifiesFolder`.
+    #[test]
+    fn file_manager_go_to_verifies_folder() {
+        let home = TempDir::short();
+        let target = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, &format!("go to {}", target.s()), false);
+        run_ok(&mut r, &rep);
+        let folder = with_d(&d, |d| d.fm.as_ref().map(|f| f.folder.clone()).unwrap_or_default());
+        assert_eq!(folder, target.s(), "the file manager is at the wrong folder");
+        let keys = with_d(&d, |d| d.keys.join(","));
+        assert!(
+            keys.contains("ctrl+l"),
+            "navigation did not use the location bar (Ctrl+L): {keys:?}"
+        );
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains(&target.s()),
+            "the path was not typed into the location bar: {typed:?}"
+        );
+        let f = s.memory().get_fact("fm.folder").expect("fm.folder");
+        assert_eq!(f.value, json!(target.s()), "fm.folder");
+    }
+
+    /// Port of `TestFileManagerGoToFailsWhenNotShown`.
+    #[test]
+    fn file_manager_go_to_fails_when_not_shown() {
+        let home = TempDir::short();
+        let target = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        // Ctrl+L + Enter leaves it where it was.
+        with_d(&d, |d| {
+            if let Some(fm) = d.fm.as_mut() {
+                fm.frozen = true;
+            }
+        });
+        let (mut r, rep) = runner(&d, &s, &format!("go to {}", target.s()), false);
+        run_broken(&mut r, &rep);
+        assert!(
+            rep.detail().contains(&format!("did not go to {}", target.s())),
+            "detail = {:?}, want a clear reason the folder is not shown",
+            rep.detail()
+        );
+    }
+
+    /// Port of `TestFileManagerCreateFolderAfterGoTo`.
+    #[test]
+    fn file_manager_create_folder_after_go_to() {
+        let home = TempDir::short();
+        let target = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        // Clause 1: go to the folder (verified, remembered).
+        let (mut r1, rep1) = runner(&d, &s, &format!("go to {}", target.s()), false);
+        if let Err(e) = r1.run(&Ctx::background()) {
+            panic!("go to: {e}");
+        }
+        assert_eq!(
+            r1.episode().outcome,
+            STATUS_COMPLETED,
+            "go to failed: {:?} ({})",
+            r1.episode().outcome,
+            rep1.detail()
+        );
+        // Clause 2: create a folder there, as a new episode on the same space.
+        let (mut r2, rep2) = runner(&d, &s, "create new dir wassup", false);
+        run_ok(&mut r2, &rep2);
+        let made = pj(&target.s(), "wassup");
+        assert!(
+            Path::new(&made).is_dir(),
+            "wassup was not made in {}: {}",
+            target.s(),
+            rep2.detail()
+        );
+        assert!(
+            !Path::new(&pj(&home.s(), "wassup")).exists(),
+            "wassup was made in the home folder instead of {}",
+            target.s()
+        );
+        let keys = with_d(&d, |d| d.keys.join(","));
+        assert!(
+            keys.contains("ctrl+shift+n"),
+            "the folder was not made with Ctrl+Shift+N: {keys:?}"
+        );
+        // A follow-up ("open the folder I created") knows what was made.
+        let f = s.memory().get_fact("last.created").expect("last.created");
+        assert_eq!(f.value, json!("wassup"), "last.created");
+    }
+
+    /// Port of `TestFileManagerCreateRefusesUnverifiedFolder`.
+    #[test]
+    fn file_manager_create_refuses_unverified_folder() {
+        let home = TempDir::short();
+        let other = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        // What an earlier step claims, while the window shows another folder.
+        s.memory().set_fact(
+            "fm.folder",
+            "folder",
+            json!(other.s()),
+            0.95,
+            "action",
+            Duration::from_secs(60),
+        );
+        let (mut r, rep) = runner(&d, &s, "create new dir wassup", false);
+        run_broken(&mut r, &rep);
+        assert!(rep.detail().contains("not showing"), "detail = {:?}", rep.detail());
+        for dir in [home.s(), other.s()] {
+            assert!(
+                !Path::new(&pj(&dir, "wassup")).exists(),
+                "wassup was created in {dir} despite the file manager not showing it"
+            );
+        }
+    }
+
+    /// Port of `TestFileManagerCreateWithPathNavigatesFirst`.
+    #[test]
+    fn file_manager_create_with_path_navigates_first() {
+        let home = TempDir::short();
+        let target = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, &format!("create dir wassup in {}", target.s()), false);
+        run_ok(&mut r, &rep);
+        let folder = with_d(&d, |d| d.fm.as_ref().map(|f| f.folder.clone()).unwrap_or_default());
+        assert_eq!(folder, target.s(), "the file manager is at the wrong folder");
+        assert!(
+            Path::new(&pj(&target.s(), "wassup")).is_dir(),
+            "wassup was not made in {}: {}",
+            target.s(),
+            rep.detail()
+        );
+        assert!(
+            !Path::new(&pj(&home.s(), "wassup")).exists(),
+            "wassup was made in home instead of {}",
+            target.s()
+        );
+    }
+
+    // ---- The REPL ------------------------------------------------------------
+
+    /// Port of `TestOpenPythonReplInTerminal`.
+    #[test]
+    fn open_python_repl_in_terminal() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "open python repl", false);
+        run_ok(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("python3"), "python3 was not typed in the terminal: {typed:?}");
+        assert!(
+            rep.detail().contains(">>>"),
+            "detail = {:?}, want the >>> prompt reported",
+            rep.detail()
+        );
+        let f = s.memory().get_fact("last.opened").expect("last.opened");
+        assert_eq!(f.concept_id, "app.python", "last.opened");
+    }
+
+    /// Port of `TestOpenPythonReplOpensTerminal`.
+    #[test]
+    fn open_python_repl_opens_terminal() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        let (mut r, rep) = runner(&d, &s, "open a python shell", false);
+        run_ok(&mut r, &rep);
+        assert!(with_d(&d, |d| d.term.is_some()), "a terminal was not opened");
+        let commands = with_d(&d, |d| d.commands.join("|"));
+        assert!(commands.contains("terminal"), "no terminal command was run: {commands:?}");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("python3"), "python3 was not typed: {typed:?}");
+    }
+
+    /// Port of `TestOpenPythonReplFailsWithoutPrompt`.
+    #[test]
+    fn open_python_repl_fails_without_prompt() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            d.no_python = true;
+            d.open_terminal(&home.s());
+        });
+        let (mut r, rep) = runner(&d, &s, "open python repl", false);
+        run_broken(&mut r, &rep);
+        assert!(
+            rep.detail().contains("could not be started"),
+            "detail = {:?}",
+            rep.detail()
+        );
+    }
+
+    /// Port of `TestTerminalTypeCommand`.
+    #[test]
+    fn terminal_type_command() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "type ls in the terminal", false);
+        run_ok(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("ls"), "ls was not typed in the terminal: {typed:?}");
+        let keys = with_d(&d, |d| d.keys.join(","));
+        assert!(keys.contains("enter"), "ls was typed but not run (no Enter): {keys:?}");
+        assert!(
+            rep.detail().contains("typed \"ls\""),
+            "detail = {:?}",
+            rep.detail()
+        );
+    }
+
+    // ---- The file manager's everyday changes ---------------------------------
+
+    /// Port of `TestFileManagerRenameFolder`.
+    #[test]
+    fn file_manager_rename_folder() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        std::fs::create_dir_all(home.join("drafts")).expect("mkdir drafts");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "rename the folder drafts to finals", false);
+        run_ok(&mut r, &rep);
+        assert!(
+            Path::new(&home.join("finals")).is_dir(),
+            "finals was not made: {}",
+            rep.detail()
+        );
+        assert!(
+            !Path::new(&home.join("drafts")).exists(),
+            "drafts is still there"
+        );
+        let keys = with_d(&d, |d| d.keys.join(","));
+        assert!(keys.contains("f2"), "F2 was not pressed: {keys:?}");
+        assert!(keys.contains("ctrl+a"), "the old name was not selected before typing: {keys:?}");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("finals"), "the new name was not typed: {typed:?}");
+        // The dialog the way opens is expected and met, never an interruption.
+        assert!(
+            timeline_has(r.episode(), "expect", "fm.rename-dialog"),
+            "the rename dialog was not expected in the timeline: {:?}",
+            r.episode().timeline
+        );
+        assert!(
+            timeline_has(r.episode(), "met", "fm.rename-dialog"),
+            "the rename dialog was not seen: {:?}",
+            r.episode().timeline
+        );
+        assert!(
+            !timeline_has(r.episode(), "interrupt", "desktop.dialog"),
+            "the rename dialog was treated as an interruption: {:?}",
+            r.episode().timeline
+        );
+        assert!(
+            rep.detail().contains("shown in the file manager window"),
+            "detail = {:?}",
+            rep.detail()
+        );
+    }
+
+    /// Port of `TestFileManagerRenameMissingItemFails`.
+    #[test]
+    fn file_manager_rename_missing_item_fails() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "rename the folder drafts to finals", false);
+        run_broken(&mut r, &rep);
+        assert!(
+            rep.detail().contains("drafts") && rep.detail().contains("not in"),
+            "detail = {:?}",
+            rep.detail()
+        );
+        assert!(
+            !Path::new(&home.join("finals")).exists(),
+            "finals was made although drafts was not there"
+        );
+    }
+
+    /// Port of `TestFileManagerDeleteFile`.
+    #[test]
+    fn file_manager_delete_file() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        std::fs::write(home.join("junk.txt"), b"junk\n").expect("write junk.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "delete the file junk.txt", false);
+        run_ok(&mut r, &rep);
+        assert!(
+            std::fs::symlink_metadata(home.join("junk.txt")).is_err(),
+            "junk.txt is still there"
+        );
+        let keys = with_d(&d, |d| d.keys.join(","));
+        assert!(keys.contains("delete"), "Delete was not pressed: {keys:?}");
+        assert!(
+            timeline_has(r.episode(), "expect", "fm.delete-confirmation"),
+            "the delete confirmation was not expected: {:?}",
+            r.episode().timeline
+        );
+        assert!(
+            timeline_has(r.episode(), "met", "fm.delete-confirmation"),
+            "the delete confirmation was not seen: {:?}",
+            r.episode().timeline
+        );
+        assert!(
+            !timeline_has(r.episode(), "interrupt", "desktop.dialog"),
+            "the delete confirmation was treated as an interruption: {:?}",
+            r.episode().timeline
+        );
+        assert!(rep.detail().contains("gone from disk"), "detail = {:?}", rep.detail());
+    }
+
+    /// Port of `TestFileManagerDeleteMissingFails`.
+    #[test]
+    fn file_manager_delete_missing_fails() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "delete the file junk.txt", false);
+        run_broken(&mut r, &rep);
+        assert!(rep.detail().contains("not in"), "detail = {:?}", rep.detail());
+    }
+
+    /// Port of `TestFileManagerCreateFile`.
+    #[test]
+    fn file_manager_create_file() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "create a new file called todo.txt", false);
+        run_ok(&mut r, &rep);
+        let st = std::fs::metadata(home.join("todo.txt")).expect("todo.txt was not made");
+        assert!(!st.is_dir(), "todo.txt was made as a folder, not a file");
+        assert!(rep.detail().contains("made the file todo.txt"), "detail = {:?}", rep.detail());
+        let keys = with_d(&d, |d| d.keys.join(","));
+        assert!(
+            !keys.contains("ctrl+shift+n"),
+            "the new-folder key was used for a file: {keys:?}"
+        );
+    }
+
+    /// Port of `TestOpenFileManagerStartsAtHome`: "open a file manager" starts
+    /// the file manager at the home folder.
+    #[test]
+    fn open_file_manager_starts_at_home() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let mut r0 = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        if r0.file_manager_launch(&home.s()).is_empty() {
+            eprintln!("skipped: no file manager command installed");
+            return;
+        }
+        let d = desktop(&home.s());
+        let (mut r, rep) = runner(&d, &s, "open a file manager", false);
+        run_ok(&mut r, &rep);
+        let folder = with_d(&d, |d| d.fm.as_ref().map(|f| f.folder.clone()));
+        let Some(folder) = folder else {
+            panic!("no file manager window was opened ({})", rep.detail());
+        };
+        assert_eq!(
+            clean_go_path(&folder),
+            clean_go_path(&home.s()),
+            "file manager opened at the wrong folder"
+        );
+        let commands = with_d(&d, |d| d.commands.join("|"));
+        assert!(
+            commands.contains(&home.s()),
+            "the file manager command did not name the home folder: {commands:?}"
+        );
+    }
+
+    /// Port of `TestOpenFileManagerShowsHomeWhenOpenElsewhere`.
+    #[test]
+    fn open_file_manager_shows_home_when_open_elsewhere() {
+        let home = TempDir::short();
+        let other = TempDir::short();
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&other.s()));
+        let (mut r, rep) = runner(&d, &s, "open a file manager", false);
+        run_ok(&mut r, &rep);
+        let folder = with_d(&d, |d| d.fm.as_ref().map(|f| f.folder.clone()).unwrap_or_default());
+        assert_eq!(
+            clean_go_path(&folder),
+            clean_go_path(&home.s()),
+            "file manager shows the wrong folder (want the home folder)"
+        );
+    }
+
+    /// Port of `TestOpenFileManagerSubfolderIsNotHome`: a folder inside home is
+    /// not home (the path is compared as a whole, never as a prefix).
+    #[test]
+    fn open_file_manager_subfolder_is_not_home() {
+        let home = TempDir::short();
+        let downloads = home.join("Downloads");
+        std::fs::create_dir_all(&downloads).expect("mkdir Downloads");
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&downloads));
+        let (mut r, rep) = runner(&d, &s, "open a file manager", false);
+        run_ok(&mut r, &rep);
+        let folder = with_d(&d, |d| d.fm.as_ref().map(|f| f.folder.clone()).unwrap_or_default());
+        assert_eq!(
+            clean_go_path(&folder),
+            clean_go_path(&home.s()),
+            "file manager shows the wrong folder (a subfolder of home is not home)"
+        );
+    }
+
+    /// Port of `TestOpenFolderInFileManagerExpandsTilde`.
+    #[test]
+    fn open_folder_in_file_manager_expands_tilde() {
+        let home = TempDir::short();
+        let downloads = home.join("Downloads");
+        std::fs::create_dir_all(&downloads).expect("mkdir Downloads");
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "open the Downloads folder in the file manager", false);
+        run_ok(&mut r, &rep);
+        let folder = with_d(&d, |d| d.fm.as_ref().map(|f| f.folder.clone()).unwrap_or_default());
+        assert_eq!(
+            clean_go_path(&folder),
+            clean_go_path(&downloads),
+            "file manager shows the wrong folder"
+        );
+        assert!(
+            !rep.detail().contains('~'),
+            "the literal ~ is in the detail: {:?}",
+            rep.detail()
+        );
     }
 }

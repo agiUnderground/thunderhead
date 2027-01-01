@@ -2889,9 +2889,9 @@ mod tests {
     #[test]
     fn delta_window_suppressed_on_tab_switch() {
         let s = layer_test_space();
-        let win = Rect::new(200, 100, 1400, 900);
+        let win_rect = Rect::new(200, 100, 1400, 900);
         let make_frame = |body: [u8; 3], bar_x: i32| -> Frame {
-            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win);
+            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win_rect);
             fill(&mut sc.img, Rect::new(210, 190, 1390, 890), body);
             for i in 0..8 {
                 let y = 250 + i * 60;
@@ -2902,8 +2902,8 @@ mod tests {
         let ref_img = make_frame([30, 60, 150], 260);
         let cur_img = make_frame([40, 150, 70], 300);
         let wj = layer_test_x11(&[win(30, "Mozilla Firefox", "firefox", "normal", 200, 100, 1200, 800, 1)]);
-        let ref_obs = s.new_observation(Some(Arc::new(ref_img)), &wj, Point::new(10, 10), true, Duration::ZERO);
-        let cur = s.new_observation(Some(Arc::new(cur_img)), &wj, Point::new(10, 10), true, Duration::ZERO);
+        let ref_obs = s.new_observation(Some(Arc::new(ref_img.clone())), &wj, Point::new(10, 10), true, Duration::ZERO);
+        let cur = s.new_observation(Some(Arc::new(cur_img.clone())), &wj, Point::new(10, 10), true, Duration::ZERO);
         if !content_only_change(&cur, &ref_obs, Rect::new(210, 190, 1390, 890)) {
             panic!("contentOnlyChange did not see the tab switch");
         }
@@ -2924,8 +2924,8 @@ mod tests {
             true,
             Duration::ZERO,
         );
-        let fresh = s.new_observation(Some(Arc::new(cur_img)), "", Point::new(10, 10), true, Duration::ZERO);
-        let mut l = Layer { kind: LAYER_WINDOW.to_string(), rect: win, ..Default::default() };
+        let fresh = s.new_observation(Some(Arc::new(cur_img.clone())), "", Point::new(10, 10), true, Duration::ZERO);
+        let mut l = Layer { kind: LAYER_WINDOW.to_string(), rect: win_rect, ..Default::default() };
         ensure_layer_working_area(&fresh, &mut l);
         if content_only_change(&fresh, &empty, Rect::new(210, 190, 1390, 890)) {
             panic!("new window change was misclassified as content-only");
@@ -2934,8 +2934,8 @@ mod tests {
         // Pixel-only fallback: static window evidence exists in both frames.
         let px_ref = layer_test_obs(ref_img, "", (10, 10));
         let px_cur = Arc::new(Observation::new(2, Some(Arc::new(cur_img)), Some(px_ref.clone())));
-        px_ref.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, win));
-        px_cur.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, win));
+        px_ref.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, win_rect));
+        px_cur.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, win_rect));
         if !content_only_change(&px_cur, &px_ref, Rect::new(210, 190, 1390, 890)) {
             panic!("pixel-only contentOnlyChange failed");
         }
@@ -2945,11 +2945,11 @@ mod tests {
     #[test]
     fn menu_prober_over_window_is_window_menu_over_working_area() {
         let s = layer_test_space();
-        let win = Rect::new(200, 100, 1200, 900);
+        let win_rect = Rect::new(200, 100, 1200, 900);
         let draw = |with_menu: bool| -> Frame {
-            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win);
+            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win_rect);
             // Give the body a color clearly different from the menu surface.
-            fill(&mut sc.img, Rect::new(win.x0 + 2, win.y0 + 30, win.x1 - 2, win.y1 - 2), [182, 196, 214]);
+            fill(&mut sc.img, Rect::new(win_rect.x0 + 2, win_rect.y0 + 30, win_rect.x1 - 2, win_rect.y1 - 2), [182, 196, 214]);
             if with_menu {
                 let m = Rect::new(260, 220, 560, 620);
                 fill(&mut sc.img, m, [248, 248, 248]);

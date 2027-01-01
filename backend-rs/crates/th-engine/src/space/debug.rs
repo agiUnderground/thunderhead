@@ -368,7 +368,7 @@ impl Space {
         // in — so the list comes out in the order the probers were first met.
         // The same order is produced here by updating the entries in place.
         let mut by_id: HashMap<String, usize> = HashMap::new();
-        let mut ensure = |v: &mut DebugView, by_id: &mut HashMap<String, usize>, id: &str| -> usize {
+        let ensure = |v: &mut DebugView, by_id: &mut HashMap<String, usize>, id: &str| -> usize {
             if let Some(&idx) = by_id.get(id) {
                 return idx;
             }

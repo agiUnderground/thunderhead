@@ -256,7 +256,7 @@ pub fn x11_popup_menus(obs: &Observation) -> Vec<Rect> {
 ///
 /// Go: `popupMenuRects`.
 pub fn popup_menu_rects(snap: &str, w: i32, h: i32) -> Vec<Rect> {
-    let mut o = Observation::new(0, None, None);
+    let o = Observation::new(0, None, None);
     o.set_windows(snap);
     let mut out: Vec<Rect> = Vec::new();
     for win in x11_windows_of(&o) {
@@ -431,7 +431,7 @@ impl Runner {
             // match grades which of the requested names a line of text says:
             // the literal name the request gave counts highest, then the
             // concept's own name, then its other names (aliases).
-            let mut consider = |txt: &str, rect: Rect, best_inst: &mut Option<Arc<Instance>>, best_score: &mut i32| {
+            let consider = |txt: &str, rect: Rect, best_inst: &mut Option<Arc<Instance>>, best_score: &mut i32| {
                 let mut score = 0i32;
                 let mut best_id = String::new();
                 for id in &ids {

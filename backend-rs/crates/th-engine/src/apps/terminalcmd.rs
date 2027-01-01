@@ -26,7 +26,7 @@ pub(crate) struct ShellOp {
     pub(crate) cmd: String,
     pub(crate) what: String,
     /// `None`: the exit status is the proof.
-    pub(crate) check: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    pub(crate) check: Option<Box<dyn Fn() -> bool>>,
     /// The command's output is the answer.
     pub(crate) read_out: bool,
     pub(crate) message: Option<Box<dyn Fn(&str) -> String + Send + Sync>>,
@@ -137,7 +137,7 @@ impl Runner {
         // "echo hello > /root/greeting.txt" names the file it should leave
         // behind: that file on disk is checked after the command ends.
         let target = redirect_target(cmd);
-        let check: Option<Box<dyn Fn() -> bool + Send + Sync>> = if !target.is_empty() {
+        let check: Option<Box<dyn Fn() -> bool>> = if !target.is_empty() {
             let p = expand_path(&target);
             Some(Box::new(move || Path::new(&p).exists()))
         } else {
@@ -548,7 +548,7 @@ impl Runner {
                     saw_change = true;
                 }
             }
-            let (lines, prompt_back, ech) = terminal_command_result(&obs, &term, cmd);
+            let (lines, prompt_back, ech, _) = terminal_command_result(Some(&obs), &term, cmd);
             let first_word = cmd.split_whitespace().next().unwrap_or("");
             if ech
                 || compact_for_match(&lines.join(" ")).contains(&compact_for_match(first_word))
@@ -576,7 +576,7 @@ impl Runner {
         }
         let mut out = String::new();
         if let Some(obs) = self.observe(ctx, false) {
-            let (lines, _, _) = terminal_command_result(&obs, &term, cmd);
+            let (lines, _, _, _) = terminal_command_result(Some(&obs), &term, cmd);
             out = one_line(&lines.join(" "));
         }
         let mut msg = format!("ran {cmd} in the terminal");
@@ -1822,5 +1822,499 @@ mod wd2_terminalcmd_tests {
         );
         assert!(op.cmd.contains("'ERROR'"), "grep command {:?} does not keep the search term's case", op.cmd);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ---- End-to-end tests on the fake desktop (port of terminalcmd_test.go) -----
+
+#[cfg(test)]
+mod tests_end_to_end {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::apps::terminalfs::test_harness::*;
+    use crate::apps::terminalfs::terminal_text_lines;
+
+    /// A fake desktop with a monospace test font (Go's `newFakeFSDesktop`).
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    /// Locks the fake desktop for one short access.
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Runs one request and asserts the episode completed.
+    fn run_ok(r: &mut Runner, rep: &FakeReporter) {
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+    }
+
+    /// Runs one request and asserts the episode was reported broken.
+    fn run_broken(r: &mut Runner, rep: &FakeReporter) {
+        let _ = r.run(&Ctx::background());
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_BROKEN,
+            "outcome = {:?}, want broken ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+    }
+
+    /// Runs `request` on a terminal already open in `home` and asserts it
+    /// completed.
+    fn run_in_terminal(d: &Arc<Mutex<FakeFsDesktop>>, s: &Arc<Space>, request: &str, prefer: bool) -> String {
+        let (mut r, rep) = runner(d, s, request, prefer);
+        run_ok(&mut r, &rep);
+        rep.detail()
+    }
+
+    /// Port of `TestTerminalRunExplicitCommandWritesFile`.
+    #[test]
+    fn terminal_run_explicit_command_writes_file() {
+        let home = TempDir::short();
+        let greet = home.join("greeting.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("run the command echo hello world > {greet}");
+        let detail = run_in_terminal(&d, &s, &req, false);
+        let b = std::fs::read_to_string(&greet)
+            .unwrap_or_else(|e| panic!("greeting.txt: {e}"));
+        assert!(b.contains("hello world"), "greeting.txt = {b:?}; want hello world");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains(&format!("echo hello world > {greet}")),
+            "the command was not typed in the terminal: {typed:?}"
+        );
+        assert!(detail.contains("ran echo hello world"), "detail = {detail:?}");
+    }
+
+    /// Port of `TestTerminalRunExplicitCommandFailsWhenRedirectionFails`: the
+    /// redirection target is a directory, so the command cannot write it and is
+    /// reported broken — never as done with the file "there".
+    #[test]
+    fn terminal_run_explicit_command_fails_when_redirection_fails() {
+        let home = TempDir::short();
+        let greet = home.join("greeting.txt");
+        std::fs::create_dir_all(&greet).expect("mkdir greeting.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("run the command echo hi > {greet}");
+        let (mut r, rep) = runner(&d, &s, &req, false);
+        run_broken(&mut r, &rep);
+    }
+
+    /// Port of `TestTerminalRenameFile`.
+    #[test]
+    fn terminal_rename_file() {
+        let home = TempDir::short();
+        let oldname = home.join("oldname.txt");
+        let newname = home.join("newname.txt");
+        std::fs::write(&oldname, b"data\n").expect("write oldname.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("rename the file {oldname} to {newname}");
+        let _detail = run_in_terminal(&d, &s, &req, false);
+        assert!(Path::new(&newname).exists(), "newname.txt was not made");
+        assert!(!Path::new(&oldname).exists(), "oldname.txt is still there");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("mv -- "), "mv was not typed in the terminal: {typed:?}");
+    }
+
+    /// Port of `TestTerminalDeleteFile`.
+    #[test]
+    fn terminal_delete_file() {
+        let home = TempDir::short();
+        let junk = home.join("junk.txt");
+        std::fs::write(&junk, b"junk\n").expect("write junk.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("delete the file {junk}");
+        let _detail = run_in_terminal(&d, &s, &req, false);
+        assert!(!Path::new(&junk).exists(), "junk.txt is still there");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("rm -f -- "), "rm was not typed in the terminal: {typed:?}");
+        // Deleting a file that is not there is refused before typing anything.
+        with_d(&d, |d| d.typed.clear());
+        let (mut r2, rep2) = runner(&d, &s, &req, false);
+        run_broken(&mut r2, &rep2);
+        let typed = with_d(&d, |d| d.typed.clone());
+        assert!(typed.is_empty(), "nothing should have been typed: {typed:?}");
+        assert!(rep2.detail().contains("not there"), "detail = {:?}", rep2.detail());
+    }
+
+    /// Port of `TestTerminalDeleteFolderTree`.
+    #[test]
+    fn terminal_delete_folder_tree() {
+        let home = TempDir::short();
+        let drafts = home.join("drafts");
+        std::fs::create_dir_all(&drafts).expect("mkdir drafts");
+        std::fs::write(format!("{drafts}/x.txt"), b"x").expect("write x.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("delete the folder {drafts} and everything in it");
+        let _detail = run_in_terminal(&d, &s, &req, false);
+        assert!(!Path::new(&drafts).exists(), "drafts is still there");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("rm -rf -- "), "rm -rf was not typed in the terminal: {typed:?}");
+    }
+
+    /// Port of `TestTerminalCopyFileCreatesDestination`.
+    #[test]
+    fn terminal_copy_file_creates_destination() {
+        let home = TempDir::short();
+        let keep = home.join("keep.txt");
+        std::fs::write(&keep, b"keep\n").expect("write keep.txt");
+        let backup = home.join("backup");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("copy {keep} to {backup}/");
+        let _detail = run_in_terminal(&d, &s, &req, false);
+        let b = std::fs::read_to_string(format!("{backup}/keep.txt"))
+            .unwrap_or_else(|e| panic!("backup/keep.txt: {e}"));
+        assert!(b.contains("keep"), "backup/keep.txt = {b:?}");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains("mkdir -p -- ") && typed.contains("cp -r -- "),
+            "the copy was not typed in the terminal: {typed:?}"
+        );
+    }
+
+    /// Port of `TestTerminalMoveFile`.
+    #[test]
+    fn terminal_move_file() {
+        let home = TempDir::short();
+        let src = home.join("a.txt");
+        let docs = home.join("docs");
+        std::fs::create_dir_all(&docs).expect("mkdir docs");
+        std::fs::write(&src, b"data\n").expect("write a.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let req = format!("move {src} to {docs}/");
+        let _detail = run_in_terminal(&d, &s, &req, false);
+        assert!(Path::new(&format!("{docs}/a.txt")).exists(), "docs/a.txt was not made");
+        assert!(!Path::new(&src).exists(), "a.txt is still in the home folder");
+    }
+
+    /// Port of `TestTerminalCountTxtFiles`.
+    #[test]
+    fn terminal_count_txt_files() {
+        let home = TempDir::short();
+        let samples = home.join("samples");
+        std::fs::create_dir_all(&samples).expect("mkdir samples");
+        for n in ["a.txt", "b.txt", "c.md"] {
+            std::fs::write(format!("{samples}/{n}"), b"x").expect("write sample");
+        }
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let detail = run_in_terminal(&d, &s, &format!("count the .txt files in {samples}"), true);
+        assert!(detail.contains("2 .txt files"), "detail = {detail:?}, want the count 2 read and reported");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains("-name '*.txt' | wc -l"),
+            "the count command was not typed in the terminal: {typed:?}"
+        );
+    }
+
+    /// Port of `TestTerminalCountLines`.
+    #[test]
+    fn terminal_count_lines() {
+        let home = TempDir::short();
+        let f = home.join("countme.txt");
+        std::fs::write(&f, b"one\ntwo\nthree\nfour\nfive\n").expect("write countme.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let detail = run_in_terminal(&d, &s, &format!("count the lines in {f}"), true);
+        assert!(detail.contains("5 lines"), "detail = {detail:?}, want 5 lines");
+    }
+
+    /// Port of `TestTerminalFindTxtFiles`.
+    #[test]
+    fn terminal_find_txt_files() {
+        let home = TempDir::short();
+        let docs = home.join("docs");
+        std::fs::create_dir_all(&docs).expect("mkdir docs");
+        for n in ["plan.txt", "budget.txt", "photo.png"] {
+            std::fs::write(format!("{docs}/{n}"), b"x").expect("write");
+        }
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let detail = run_in_terminal(&d, &s, &format!("find all .txt files in {docs}"), false);
+        for want in ["plan.txt", "budget.txt"] {
+            assert!(detail.contains(want), "detail {detail:?} lacks {want}");
+        }
+        assert!(!detail.contains("photo.png"), "detail {detail:?} should not list photo.png");
+    }
+
+    /// Port of `TestTerminalGrepFile`.
+    #[test]
+    fn terminal_grep_file() {
+        let home = TempDir::short();
+        let fruits = home.join("fruits.txt");
+        std::fs::write(&fruits, b"apple\nbanana\ncherry\n").expect("write fruits.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let detail = run_in_terminal(&d, &s, &format!("search for banana in {fruits}"), false);
+        assert!(detail.contains("banana"), "detail = {detail:?}, want the match reported");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains("grep -n -- 'banana'") && typed.contains(&fruits),
+            "grep was not typed in the terminal: {typed:?}"
+        );
+    }
+
+    /// Port of `TestTerminalReadFileShowsContents`.
+    #[test]
+    fn terminal_read_file_shows_contents() {
+        let home = TempDir::short();
+        let greet = home.join("greeting.txt");
+        std::fs::write(&greet, b"hello world\n").expect("write greeting.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let detail = run_in_terminal(&d, &s, &format!("show me the contents of {greet}"), false);
+        assert!(detail.contains("hello world"), "detail = {detail:?}, want the file's text read off the terminal");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains(&format!("cat -- {}", shell_quote(&greet))),
+            "cat was not typed in the terminal: {typed:?}"
+        );
+    }
+
+    /// Port of `TestTerminalWriteTextIntoFile`.
+    #[test]
+    fn terminal_write_text_into_file() {
+        let home = TempDir::short();
+        let hello = home.join("hello.txt");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let _detail = run_in_terminal(&d, &s, &format!("write the text hello world into {hello}"), true);
+        let b = std::fs::read_to_string(&hello).unwrap_or_else(|e| panic!("hello.txt: {e}"));
+        assert!(b.contains("hello world"), "hello.txt = {b:?}");
+    }
+
+    /// Port of `TestTerminalCompressFolder`.
+    #[test]
+    fn terminal_compress_folder() {
+        let home = TempDir::short();
+        let samples = home.join("samples");
+        std::fs::create_dir_all(&samples).expect("mkdir samples");
+        std::fs::write(format!("{samples}/f.txt"), b"x").expect("write f.txt");
+        let tgz = home.join("samples.tar.gz");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let _detail = run_in_terminal(&d, &s, &format!("compress the folder {samples} into {tgz}"), false);
+        assert!(Path::new(&tgz).exists(), "samples.tar.gz was not made");
+    }
+
+    /// Port of `TestTerminalPwdAndDiskFree`.
+    #[test]
+    fn terminal_pwd_and_disk_free() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let detail = run_in_terminal(&d, &s, "show the current directory", false);
+        assert!(detail.contains(&home.s()), "detail = {detail:?}, want the terminal's folder");
+    }
+
+    // ---- mkdir in the terminal: the name and the place ------------------------
+
+    /// Port of `TestTerminalCreateFolderNameAndHome`.
+    #[test]
+    fn terminal_create_folder_name_and_home() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        // The terminal runs in a folder the user is not in: the folder is asked
+        // for "in your home folder", so it must land in the home folder.
+        let app_base = TempDir::short();
+        let app_dir = app_base.join("app");
+        std::fs::create_dir_all(&app_dir).expect("mkdir app");
+        with_d(&d, |d| d.open_terminal(&app_dir));
+        let detail = run_in_terminal(&d, &s, "create a folder called work in your home folder", true);
+        assert!(
+            Path::new(&home.join("work")).is_dir(),
+            "the folder work was not made in the home folder {}: {detail}",
+            home.s()
+        );
+        assert!(
+            !Path::new(&app_dir).join("work").exists(),
+            "the folder work was made in the terminal's folder instead of the home folder"
+        );
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            !typed.contains("work in your home folder"),
+            "the whole phrase was used as the folder name: {typed:?}"
+        );
+        assert!(
+            typed.contains(&format!("mkdir -p -- {}", shell_quote(&home.join("work")))),
+            "mkdir did not name the real target: {typed:?}"
+        );
+    }
+
+    /// Port of `TestTerminalCreateFolderNameAndPath`.
+    #[test]
+    fn terminal_create_folder_name_and_path() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let sub = home.join("sub");
+        let _detail = run_in_terminal(&d, &s, &format!("create a folder called work in {sub}"), true);
+        assert!(
+            Path::new(&format!("{sub}/work")).is_dir(),
+            "the folder work was not made in {sub}"
+        );
+    }
+
+    /// Port of `TestTerminalCreateFolderByPath`.
+    #[test]
+    fn terminal_create_folder_by_path() {
+        let home = TempDir::short();
+        let nest = format!("{}/nest/a/b/c", home.s());
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let _detail = run_in_terminal(&d, &s, &format!("create the folder {nest}"), false);
+        assert!(Path::new(&nest).is_dir(), "the nested folder was not made");
+    }
+
+    /// Port of `TestTerminalCreateFolderInShellCwdAsksTheShell`.
+    #[test]
+    fn terminal_create_folder_in_shell_cwd_asks_the_shell() {
+        let home = TempDir::short();
+        let work = home.join("projects");
+        std::fs::create_dir_all(&work).expect("mkdir projects");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        // the shell is in projects, not in home
+        with_d(&d, |d| d.open_terminal(&work));
+        let _detail = run_in_terminal(&d, &s, "create a folder called notes in the terminal", true);
+        assert!(
+            Path::new(&format!("{work}/notes")).is_dir(),
+            "notes was not made in the terminal's folder {work}"
+        );
+    }
+
+    // ---- "list the files there" and "list all directories" --------------------
+
+    /// Port of `TestTerminalListUsesTheShellsFolderNotStaleMemory`.
+    #[test]
+    fn terminal_list_uses_the_shells_folder_not_stale_memory() {
+        let home = TempDir::short();
+        let work = home.join("samples");
+        let other = home.join("downloads");
+        for dir in [&work, &other] {
+            std::fs::create_dir_all(dir).expect("mkdir");
+        }
+        std::fs::write(format!("{work}/note.txt"), b"x").expect("write note.txt");
+        std::fs::write(format!("{other}/alpha.txt"), b"x").expect("write alpha.txt");
+        let s = new_test_space();
+        // What an earlier task left in memory: another folder.
+        s.memory().set_fact(
+            "terminal.cwd",
+            "folder",
+            serde_json::json!(other),
+            0.95,
+            "action",
+            Duration::from_secs(60),
+        );
+        let d = desktop(&home.s());
+        // the shell is really in samples
+        with_d(&d, |d| d.open_terminal(&work));
+        let detail = run_in_terminal(&d, &s, "list the files there", true);
+        assert!(
+            detail.contains("note.txt"),
+            "detail = {detail:?}, want the shell's folder (note.txt), not the stale one"
+        );
+        assert!(
+            !detail.contains("alpha.txt"),
+            "detail = {detail:?} listed the stale memory folder instead of the shell's"
+        );
+    }
+
+    // ---- Reading the terminal's prompt when lines sit close together ----------
+
+    /// Port of `TestTerminalTextLinesAClosePullOfLines`: a terminal's lines can
+    /// be close enough to merge into one band (reading it gives a jumble), and
+    /// its scrollbar runs down the right edge (making every row look inked).
+    /// The lines are still cut apart and the prompt is still recognized.
+    #[test]
+    fn terminal_text_lines_a_close_pull_of_lines() {
+        let Some(drawer) = TextDrawer::new() else {
+            eprintln!("skipped: no monospace test font");
+            return;
+        };
+        let (w, h) = (900, 400);
+        let mut img = Frame::new(w, h);
+        fill_frame(&mut img, Rect::new(0, 0, w, h), [24, 24, 24, 255]);
+        // the scrollbar down the right edge
+        fill_frame(&mut img, Rect::new(w - 12, 0, w, h), [110, 110, 110, 255]);
+        let ink = [232, 232, 232, 255];
+        drawer.draw(&mut img, 8, 40, "root@host:/app# cd '/root/samples' && pwd", ink);
+        drawer.draw(&mut img, 8, 57, "/root/samples", ink); // 17 px below the line above
+        drawer.draw(&mut img, 8, 74, "root@host:/root/samples#", ink); // and 17 px again: lines touch
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            r#"{"windows":[]}"#,
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let r = Rect::new(0, 0, w, h);
+        let px = Pixels::new(Arc::clone(&obs), "desktop.output");
+        let bg = crate::probe::letters::line_background(&px, r);
+        let bands = terminal_text_lines(&px, r, bg);
+        assert_eq!(
+            bands.len(),
+            3,
+            "terminal_text_lines = {} bands, want 3 (one per line): {:?}",
+            bands.len(),
+            bands
+        );
+        let term = X11Window { width: w, height: h, ..Default::default() };
+        let lines = terminal_last_lines(&obs, &term, 3);
+        let last = lines.last().cloned().unwrap_or_default();
+        assert!(
+            !lines.is_empty() && last.to_lowercase().contains("samples"),
+            "last line = {last:?} (all {lines:?}), want the prompt naming the folder"
+        );
+        let (at, ok) = terminal_at_shell_prompt(&obs, &term);
+        assert!(
+            at && ok,
+            "terminal_at_shell_prompt = ({at}, {ok}), want the prompt recognized (lines {lines:?})"
+        );
     }
 }

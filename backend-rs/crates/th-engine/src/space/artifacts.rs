@@ -16,7 +16,6 @@ use crate::*;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -166,10 +165,9 @@ impl Runner {
         }
         let named = paths_in(&self.deps.request);
         candidates.extend(named);
-        if let p = self.artifact_path("last.downloaded") {
-            if !p.is_empty() {
-                candidates.push(p);
-            }
+        let p = self.artifact_path("last.downloaded");
+        if !p.is_empty() {
+            candidates.push(p);
         }
         for c in &candidates {
             let p = clean_go_path(&expand_path(c));
@@ -910,7 +908,7 @@ pub fn better_fm_window(a: &X11Window, b: &X11Window) -> bool {
 /// folder, ~/Downloads).
 pub fn downloads_folders() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut add = |out: &mut Vec<String>, d: String| {
+    let add = |out: &mut Vec<String>, d: String| {
         if !d.is_empty() && !contains_string(out, &d) && std::fs::metadata(&d).map(|m| m.is_dir()).unwrap_or(false) {
             out.push(d);
         }
@@ -1551,7 +1549,7 @@ pub fn find_signature_for(path: &str) -> String {
     let dir = parent_dir(path);
     let base = go_base_name(path);
     let mut cands: Vec<String> = Vec::new();
-    let mut add = |cands: &mut Vec<String>, s: String| {
+    let add = |cands: &mut Vec<String>, s: String| {
         if !s.is_empty() && !contains_string(cands, &s) {
             cands.push(s);
         }

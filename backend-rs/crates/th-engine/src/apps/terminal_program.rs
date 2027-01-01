@@ -569,7 +569,7 @@ impl Runner {
 
     /// Reports whether a terminal window is sitting at a shell prompt (so
     /// nothing is running in it).
-    pub fn terminal_at_prompt(&self, obs: &Observation, term: &X11Window) -> bool {
+    pub fn terminal_at_prompt(&self, obs: &Arc<Observation>, term: &X11Window) -> bool {
         let (at, ok) = terminal_at_shell_prompt(obs, term);
         ok && at
     }
@@ -1063,5 +1063,443 @@ mod tests_program_knowledge {
             }
         }
         assert!(found, "no install way naming the neovim package");
+    }
+}
+
+// ---- End-to-end tests on the fake desktop (port of terminal_program_test.go)
+
+#[cfg(test)]
+mod tests_program_runtime {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::apps::terminalfs::test_harness::*;
+
+    /// Forces the process check of the evidence to "not running" while alive
+    /// (Go's `terminalProgramProcessRunning = func(string) bool { return false }`).
+    struct ProcessRunningGuard;
+
+    impl ProcessRunningGuard {
+        fn off() -> ProcessRunningGuard {
+            set_terminal_program_process_running_fn(Some(|_| false));
+            ProcessRunningGuard
+        }
+    }
+
+    impl Drop for ProcessRunningGuard {
+        fn drop(&mut self) {
+            set_terminal_program_process_running_fn(None);
+        }
+    }
+
+    /// Go's `setHostPrograms` pins what the host probes say about a few
+    /// editors. The engine has no seam for that yet (`command_works_cached` in
+    /// `reason/think.rs` probes the real host), so these tests run only when
+    /// the host's own probe agrees with the pinned set and are skipped (with a
+    /// note) otherwise.
+    fn host_programs_match(binaries: &[(&str, bool)]) -> bool {
+        for &(name, want) in binaries {
+            if command_works_cached(name) != want {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// The window list of a desktop holding one terminal window (id 2, rect
+    /// `r`) (Go's `terminalProgramTestWindows`).
+    fn terminal_program_test_windows(r: Rect) -> String {
+        json!({
+            "windows": [{
+                "id": 2,
+                "title": "Terminal - user@host: /tmp",
+                "class": "Xfce4-terminal",
+                "instance": "xfce4-terminal",
+                "visible": true,
+                "active": true,
+                "type": "NORMAL",
+                "windowType": "NORMAL",
+                "position": {"x": r.x0, "y": r.y0},
+                "size": {"width": r.w(), "height": r.h()}
+            }]
+        })
+        .to_string()
+    }
+
+    /// Paints a terminal window on a synthetic screen: the editor's `~` column
+    /// down the left edge and the program's own text where it draws it (Go's
+    /// `drawTerminalUI`).
+    fn draw_terminal_ui(d: &TextDrawer, r: Rect, tui: &str) -> Arc<Observation> {
+        let mut img = Frame::new(1920, 1080);
+        fill_frame(&mut img, Rect::new(0, 0, 1920, 1080), [30, 34, 40, 255]);
+        fill_frame(&mut img, r, [24, 24, 24, 255]);
+        let white = [232, 232, 232, 255];
+        match tui {
+            "vim" | "nvim" => {
+                for i in 0..9 {
+                    d.draw(&mut img, r.x0 + 8, r.y0 + 60 + i * 46, "~", [90, 110, 200, 255]);
+                }
+                let cx = r.x0 + r.w() / 2;
+                if tui == "nvim" {
+                    d.draw(&mut img, cx - 60, r.y0 + 240, "NVIM v0.11.6", white);
+                    d.draw(
+                        &mut img,
+                        cx - 230,
+                        r.y0 + 280,
+                        "Nvim is open source and freely distributable",
+                        white,
+                    );
+                } else {
+                    d.draw(&mut img, cx - 70, r.y0 + 240, "VIM - Vi IMproved", white);
+                    d.draw(&mut img, cx - 100, r.y0 + 280, "version 9.1.2141", white);
+                    d.draw(
+                        &mut img,
+                        cx - 220,
+                        r.y0 + 320,
+                        "Vim is open source and freely distributable",
+                        white,
+                    );
+                }
+            }
+            "shell" => {
+                d.draw(&mut img, r.x0 + 16, r.y0 + 40, "user@host:/tmp$ vim", white);
+                d.draw(&mut img, r.x0 + 16, r.y0 + 62, "user@host:/tmp$ nvim", white);
+                d.draw(&mut img, r.x0 + 16, r.y0 + 84, "bash: nvim: command not found", white);
+                d.draw(&mut img, r.x0 + 16, r.y0 + 106, "user@host:/tmp$", white);
+            }
+            _ => {}
+        }
+        let obs = Observation::new(1, Some(Arc::new(img)), None);
+        obs.set_windows(terminal_program_test_windows(r));
+        Arc::new(obs)
+    }
+
+    /// Port of `TestTerminalProgramEvidence`.
+    #[test]
+    fn terminal_program_evidence_distinguishes_editors_from_a_shell() {
+        let Some(drawer) = TextDrawer::new() else {
+            eprintln!("skipped: no monospace test font");
+            return;
+        };
+        let s = new_test_space();
+        let r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        let rect = Rect::new(40, 200, 1900, 880);
+        let term = X11Window {
+            id: 2,
+            title: "Terminal - user@host: /tmp".to_string(),
+            class: "Xfce4-terminal".to_string(),
+            instance: "xfce4-terminal".to_string(),
+            x: rect.x0,
+            y: rect.y0,
+            width: rect.w(),
+            height: rect.h(),
+            ..Default::default()
+        };
+        // In the unit test the host may not be running the editor: the
+        // process step of the evidence is stubbed (the screen text is the
+        // proof here).
+        let _proc = ProcessRunningGuard::off();
+
+        let vim_obs = draw_terminal_ui(&drawer, rect, "vim");
+        assert!(
+            r.terminal_program_evidence(&vim_obs, &term, "app.vim").is_some(),
+            "vim's own screen (VIM - Vi IMproved) was not recognized as Vim"
+        );
+        assert!(
+            r.terminal_program_evidence(&vim_obs, &term, "app.neovim").is_none(),
+            "vim's screen was taken for Neovim"
+        );
+        let nvim_obs = draw_terminal_ui(&drawer, rect, "nvim");
+        assert!(
+            r.terminal_program_evidence(&nvim_obs, &term, "app.neovim").is_some(),
+            "neovim's own screen (NVIM v0.11.6) was not recognized as Neovim"
+        );
+        assert!(
+            r.terminal_program_evidence(&nvim_obs, &term, "app.vim").is_none(),
+            "neovim's screen was taken for Vim (nvim is not vim)"
+        );
+        let shell_obs = draw_terminal_ui(&drawer, rect, "shell");
+        for prog in ["app.vim", "app.neovim"] {
+            assert!(
+                r.terminal_program_evidence(&shell_obs, &term, prog).is_none(),
+                "a shell prompt echoing {prog} was taken for the program running"
+            );
+        }
+        // A window title that names the program ("~ - NVIM") is evidence when
+        // the terminal is not at a shell prompt.
+        assert!(
+            tui_program_matches("app.neovim", "~ - NVIM") && !tui_program_matches("app.vim", "~ - NVIM"),
+            "title matching mixes vim and neovim"
+        );
+        assert!(
+            tui_program_matches("app.vim", "VIM - Vi IMproved")
+                && tui_program_matches("app.neovim", "NVIM v0.11.6"),
+            "intro text matching failed"
+        );
+        assert!(
+            !tui_program_matches("app.vim", "Nvim is open source and freely distributable"),
+            "\"nvim\" matched the word \"vim\""
+        );
+    }
+
+    /// Port of `TestBrowserWindowIsNotEditorAlreadySo`: a browser window — even
+    /// one whose title carries "vim" or "neovim" — is not the editor on screen,
+    /// and neither is a terminal sitting at a shell prompt.
+    #[test]
+    fn browser_window_is_not_editor_already_so() {
+        let s = new_test_space();
+        let img = crate::test_support::new_synth_screen(1920, 1080).img;
+        let wj = |title: &str, class: &str| -> String {
+            format!(
+                r#"{{"windows":[{{"id":7,"title":"{title}","class":"{class}","instance":"{class}","type":"NORMAL","windowType":"NORMAL","visible":true,"active":true,"x":0,"y":0,"width":1200,"height":800}}]}}"#
+            )
+        };
+        let mk = |title: &str, class: &str| -> Runner {
+            let img = img.clone();
+            let wj = wj(title, class);
+            Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "t-1".to_string(),
+                request: "open neovim".to_string(),
+                capture: Some(Arc::new(move |_ctx: &Ctx| Ok(Arc::new(img.clone())))),
+                windows: Some(Arc::new(move |_ctx: &Ctx| Ok(wj.clone()))),
+                no_sentinel: true,
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(5),
+                retry_delay: Duration::from_millis(1),
+                ..Default::default()
+            })
+        };
+        for (title, class) in [
+            ("neovim - Google Search", "chromium-browser"),
+            ("vim - Google Search", "chromium-browser"),
+            ("Vim", "Thunar"),
+            ("nvim", "Xfce4-terminal"), // a terminal at a shell prompt whose title has the word
+        ] {
+            let mut r = mk(title, class);
+            for prog in ["app.neovim", "app.vim"] {
+                let mut res = Resolution {
+                    concept_id: prog.to_string(),
+                    concept_name: "Neovim".to_string(),
+                    action_id: "act.open".to_string(),
+                    act_on: prog.to_string(),
+                    ..Default::default()
+                };
+                if prog == "app.vim" {
+                    res.concept_name = "Vim".to_string();
+                }
+                assert!(
+                    !r.already_so(&Ctx::background(), &res, prog),
+                    "window {title:?} ({class}) counted as {prog} on screen already"
+                );
+            }
+        }
+    }
+
+    /// Port of `TestOpenVimInTerminal`: "open vim" on a desktop with a terminal
+    /// already open types vim at its prompt and confirms it from the editor's
+    /// own screen — not from a window titled after it, and never as "already
+    /// so".
+    #[test]
+    fn open_vim_in_terminal() {
+        // Go pins: {"vim": true, "vi": true, "Vim": true, "nvim": false, ...}
+        if !host_programs_match(&[("vim", true), ("vi", true), ("nvim", false), ("neovim", false)]) {
+            eprintln!("skipped: the host's editors differ from the pinned set (needs Go's setHostPrograms seam in reason/think.rs)");
+            return;
+        }
+        let _proc = ProcessRunningGuard::off();
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "open vim", false);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let tui = with_d(&d, |d| d.term.as_ref().map(|t| t.tui.clone()).unwrap_or_default());
+        assert_eq!(
+            tui,
+            "vim",
+            "vim is not running in the terminal (typed {:?})",
+            with_d(&d, |d| d.typed.clone())
+        );
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("vim"), "vim was not typed at the terminal prompt: {typed:?}");
+        let detail = rep.detail();
+        assert!(
+            !detail.to_lowercase().contains("already so"),
+            "detail claims already so: {detail:?}"
+        );
+        let low = detail.to_lowercase();
+        assert!(
+            low.contains("vim") && !low.contains("neovim"),
+            "detail = {detail:?}, want vim (not neovim)"
+        );
+    }
+
+    /// Port of `TestOpenNeovimReusesTerminalThenQuit`.
+    #[test]
+    fn open_neovim_reuses_terminal_then_quit() {
+        // Go pins: {"nvim": true, "vim": false, "vi": false, ...}
+        if !host_programs_match(&[("nvim", true), ("vim", false), ("vi", false)]) {
+            eprintln!("skipped: the host's editors differ from the pinned set (needs Go's setHostPrograms seam in reason/think.rs)");
+            return;
+        }
+        let _proc = ProcessRunningGuard::off();
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "open neovim", false);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let tui = with_d(&d, |d| d.term.as_ref().map(|t| t.tui.clone()).unwrap_or_default());
+        assert_eq!(
+            tui,
+            "nvim",
+            "nvim is not running in the terminal (typed {:?})",
+            with_d(&d, |d| d.typed.clone())
+        );
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("nvim"), "nvim was not typed at the terminal prompt: {typed:?}");
+        let low = rep.detail().to_lowercase();
+        assert!(
+            low.contains("neovim") && !low.contains("already so"),
+            "detail = {:?}, want the Neovim screen as confirmation",
+            rep.detail()
+        );
+        // The terminal already open was reused: no second terminal was started.
+        let n = with_d(&d, |d| d.commands.iter().filter(|c| c.contains("terminal")).count());
+        assert_eq!(
+            n, 0,
+            "a new terminal was opened for open neovim over an idle one: {:?}",
+            with_d(&d, |d| d.commands.clone())
+        );
+
+        // Quitting the editor: :q is typed in its terminal; the terminal stays
+        // open at its shell prompt.
+        let (mut r2, rep2) = runner(&d, &s, "quit neovim", false);
+        if let Err(e) = r2.run(&Ctx::background()) {
+            panic!("quit run: {e}");
+        }
+        assert_eq!(
+            r2.episode().outcome,
+            STATUS_COMPLETED,
+            "quit outcome = {:?} ({})",
+            r2.episode().outcome,
+            rep2.detail()
+        );
+        let tui = with_d(&d, |d| d.term.as_ref().map(|t| t.tui.clone()).unwrap_or_default());
+        assert!(tui.is_empty(), "nvim is still running in the terminal: {tui:?}");
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains(":q"), ":q was not typed to quit nvim: {typed:?}");
+        assert!(
+            rep2.detail().to_lowercase().contains("neovim"),
+            "quit detail = {:?}",
+            rep2.detail()
+        );
+    }
+
+    /// Port of `TestTerminalRunningEditorIsNotAShell`: a terminal running an
+    /// editor is not a shell to type into: "open neovim" with vim open in the
+    /// only terminal opens a second terminal instead of typing into vim.
+    #[test]
+    fn terminal_running_editor_is_not_a_shell() {
+        // Go pins: {"nvim": true, "vim": true, "vi": true, ...}
+        if !host_programs_match(&[("nvim", true), ("vim", true), ("vi", true)]) {
+            eprintln!("skipped: the host's editors differ from the pinned set (needs Go's setHostPrograms seam in reason/think.rs)");
+            return;
+        }
+        let _proc = ProcessRunningGuard::off();
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            d.open_terminal(&home.s());
+            if let Some(t) = d.term.as_mut() {
+                t.tui = "vim".to_string();
+            }
+            d.new_terminal_on_run = true;
+        });
+        let ctx = Ctx::background();
+        let (mut r, _rep) = runner(&d, &s, "open neovim", false);
+        if let Some(term) = r.shell_terminal(&ctx) {
+            panic!("a terminal running vim was taken for a shell: {term:?}");
+        }
+        let (mut r2, rep2) = runner(&d, &s, "open neovim", false);
+        if let Err(e) = r2.run(&ctx) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r2.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r2.episode().outcome,
+            rep2.detail()
+        );
+        let tui = with_d(&d, |d| d.term.as_ref().map(|t| t.tui.clone()).unwrap_or_default());
+        assert_eq!(
+            tui,
+            "nvim",
+            "the new terminal's nvim is not running (typed {:?})",
+            with_d(&d, |d| d.typed.clone())
+        );
+    }
+
+    /// Port of `TestOpenNeovimWithoutBinaryIsLeftToInstall`: "open neovim" when
+    /// nvim is not installed leaves the engine's own path to install it first
+    /// (the neovim package), rather than running a missing binary in a
+    /// terminal.
+    #[test]
+    fn open_neovim_without_binary_is_left_to_install() {
+        // Go pins: {"nvim": false, "neovim": false, "Neovim": false}
+        if !host_programs_match(&[("nvim", false), ("neovim", false)]) {
+            eprintln!("skipped: the host's editors differ from the pinned set (needs Go's setHostPrograms seam in reason/think.rs)");
+            return;
+        }
+        let _proc = ProcessRunningGuard::off();
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        let (mut r, _rep) = runner(&d, &s, "open neovim", false);
+        let res = resolve_local_ctx(s.graph(), "open neovim", &ResolveContext::default())
+            .expect("open neovim resolves");
+        assert_eq!(res.act_on, "app.neovim", "resolve = {res:?}");
+        let (did, err) = r.terminal_program_step(&Ctx::background(), Some(&res));
+        assert!(
+            !did && err.is_ok(),
+            "terminal_program_step = ({did}, {:?}), want (false, Ok) so the install path runs",
+            err.err()
+        );
     }
 }

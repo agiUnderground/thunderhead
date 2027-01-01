@@ -126,7 +126,7 @@ impl Prober for PagerProber {
                 }
             }
             pager_trace(&format!("panel {} bg {} cell columns {} of {}", rect_v(pr), rgb_v(bg), cells_n, n));
-            let mut flush = |a: i32, b: i32, out: &mut Vec<Evidence>| {
+            let flush = |a: i32, b: i32, out: &mut Vec<Evidence>| {
                 pager_trace(&format!("run {}..{} (x {}..{}) width {}", a, b, pr.x0 + a, pr.x0 + b, b - a));
                 if b - a < 28 {
                     return;
