@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use th_server::{AppState, buildinfo, serve};
+use thunderhead::{AppState, buildinfo, serve};
 
 #[tokio::main]
 async fn main() {

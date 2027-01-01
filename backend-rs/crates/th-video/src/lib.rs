@@ -8,7 +8,7 @@
 //! - [`handler`] holds the stream protocol pieces a WebSocket route needs
 //!   ([`VideoStream`], [`ControlMessage`], [`clamp_fps`],
 //!   [`engine_frame_max_age`]). The HTTP route itself, the screen capture and
-//!   the engine-view frame source live in `th-server`.
+//!   the engine-view frame source live in `thunderhead`.
 
 pub mod delta;
 pub mod handler;

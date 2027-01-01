@@ -1,0 +1,17 @@
+# Compose override: run the stack with the Rust backend instead of the Go one.
+#
+#   ./build.sh                         # once: builds thunderhead-backend:latest (the runtime image)
+#   docker build -f backend-rs/Dockerfile -t thunderhead-backend-rust:latest backend-rs
+#   docker compose -f docker-compose.yml -f docker-compose.rust.yml up -d
+#
+# Only the backend's image changes (the Rust binary as /app/main); the
+# frontend and docker-controller are the same services. docker-controller
+# starts the disposable ("KDE") containers from this same backend service, so
+# they run the Rust binary too.
+#
+# Do not combine this file with docker-compose.dev.yml: the dev override runs
+# the Go watcher, which writes /app/bin/main and start.sh prefers it over
+# /app/main.
+services:
+  backend:
+    image: thunderhead-backend-rust:latest

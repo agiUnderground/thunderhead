@@ -1,14 +1,10 @@
 [package]
-name = "th-server"
+name = "thunderhead"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "Thunderhead backend: HTTP + WebSocket API and the server binary"
-
-[[bin]]
-name = "thunderhead"
-path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true

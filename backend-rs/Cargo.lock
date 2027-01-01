@@ -1903,34 +1903,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "th-server"
-version = "0.5.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.23.1",
- "chrono",
- "futures-util",
- "reqwest",
- "serde",
- "serde_json",
- "th-action",
- "th-config",
- "th-core",
- "th-db",
- "th-engine",
- "th-llm",
- "th-storage",
- "th-task",
- "th-video",
- "th-vision",
- "th-whisper",
- "th-x11",
- "thiserror",
- "tokio",
-]
-
-[[package]]
 name = "th-storage"
 version = "0.5.0"
 dependencies = [
@@ -2027,6 +1999,34 @@ dependencies = [
  "quote",
  "syn 3.0.15",
  "unicode-ident",
+]
+
+[[package]]
+name = "thunderhead"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "th-action",
+ "th-config",
+ "th-core",
+ "th-db",
+ "th-engine",
+ "th-llm",
+ "th-storage",
+ "th-task",
+ "th-video",
+ "th-vision",
+ "th-whisper",
+ "th-x11",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

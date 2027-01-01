@@ -23,7 +23,7 @@ impl TempDir {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!("th-server-test-{}-{tag}-{nanos}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("thunderhead-test-{}-{tag}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&path).expect("create temp dir");
         TempDir(path)
     }
@@ -475,7 +475,7 @@ async fn task_cancel_and_user_assist_validate() {
 /// here):
 ///
 /// ```text
-/// TH_LIVE_SAMPLE=5 cargo test -p th-server --lib live_prompts -- --ignored --nocapture
+/// TH_LIVE_SAMPLE=5 cargo test -p thunderhead --lib live_prompts -- --ignored --nocapture
 /// ```
 ///
 /// The corpus (`testdata/prompts/sequences.json` of the Go package) is

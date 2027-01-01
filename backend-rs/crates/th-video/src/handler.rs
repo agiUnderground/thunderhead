@@ -2,7 +2,7 @@
 //! `backend/internal/video/handler.go`).
 //!
 //! The HTTP upgrade, the WebSocket write loop, the screen capture and the
-//! engine-view frame source live in `th-server`; this module provides the
+//! engine-view frame source live in `thunderhead`; this module provides the
 //! state machine and helpers that loop needs so the rate control and the wire
 //! behaviour stay identical to Go.
 

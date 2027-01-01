@@ -30,7 +30,7 @@ backend-rs/
     th-engine/               the concept-space engine            <- internal/execution-engine/concept-space/v1
     th-action/               action registry + executor          <- internal/action
     th-task/                 task manager, task state            <- internal/task, internal/execution-engine, internal/token
-    th-server/               HTTP + WS API + `thunderhead` bin   <- internal/http, websocket, disposable, cmd/server
+    thunderhead/             HTTP + WS API + `thunderhead` bin   <- internal/http, websocket, disposable, cmd/server
 ```
 
 Dependencies are declared once in the workspace `Cargo.toml`; a crate uses
