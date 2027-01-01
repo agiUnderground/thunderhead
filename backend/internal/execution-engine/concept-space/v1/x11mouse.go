@@ -227,9 +227,20 @@ func (r *Runner) quietSpotNear(t Rect, w, h int) (int, int, bool) {
 		return 0, 0, false
 	}
 	px := &Pixels{obs: obs, prober: "cursor"}
+	chrome := browserChromeAreas(obs, r.s.graph)
 	quiet := func(x, y int) bool {
 		if x < 2 || y < 2 || x+w+2 >= obs.W || y+h+2 >= obs.H {
 			return false
+		}
+		// Never on the browser's own toolbar or tab strip: a toolbar icon
+		// opens the browser's menus and notices on a hover alone (a pointer
+		// resting on Chromium's Lens icon opens its image-search notice over
+		// the page).
+		spot := Rect{X0: x, Y0: y, X1: x + w, Y1: y + h}
+		for _, c := range chrome {
+			if c.Overlaps(spot) {
+				return false
+			}
 		}
 		c0 := px.At(x+w/2, y+h/2)
 		// Every pixel, not every fourth: a glyph's stroke is one or two

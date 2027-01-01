@@ -1431,6 +1431,14 @@ func (r *Runner) guardDialog() error {
 			}
 		}
 	}
+	// A cookie/consent banner drawn inside the web page is part of the page,
+	// not a dialog of another program: it is dismissed with its own
+	// Reject/Accept button (a person does the same) or, with no consent
+	// button read on it, ignored — never backed out of with Escape, which
+	// does not close it, and never the reason a task stops.
+	if r.dismissCookieBanner(r.ctx, obs, box) {
+		return nil
+	}
 	r.event("guard", "desktop.dialog", "", fmt.Sprintf("something appeared on screen since the last step (%d of %d sentinel cells changed, at %v): dismissing it with Escape, nothing of it is clicked", changed, total, box))
 	_ = r.raw.TapKey(r.ctx, "esc", nil)
 	sleepCtx(r.ctx, 700*time.Millisecond)

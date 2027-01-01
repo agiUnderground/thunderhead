@@ -735,7 +735,14 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 		}
 		if u := strings.TrimSpace(url); u != "" {
 			if !strings.Contains(u, "://") {
-				u = "https://" + u
+				// A local page or a device on the network (an IP host, a
+				// host with a port: "127.0.0.1:8001", "192.168.1.10") is
+				// served over plain HTTP: a browser would not fail it on TLS.
+				scheme := "https://"
+				if siteIsLocalOrPort(u) {
+					scheme = "http://"
+				}
+				u = scheme + u
 			}
 			if strings.ContainsAny(u, "\"'`$;&|<> \t") {
 				return "", fmt.Errorf("not a usable website address: %q", u)
@@ -779,6 +786,21 @@ func (r *Runner) fillCommand(res *Resolution, cmd string) (string, error) {
 	}
 
 	return cmd, nil
+}
+
+// siteIsLocalOrPort reports whether a written website address is a local
+// page or a device on the network — an IP host, "localhost" or a host with
+// an explicit port — which is served over plain HTTP.
+func siteIsLocalOrPort(u string) bool {
+	host := siteAddressHost(u)
+	if host == "" {
+		return false
+	}
+	h, port := splitHostPort(host)
+	if port != "" || h == "localhost" {
+		return true
+	}
+	return isIPv4Host(h)
 }
 
 // randomHexColor returns a random #rrggbb color (a color chosen for a
