@@ -1,1 +1,1627 @@
-//! th-config (port in progress from the Go backend in `backend/internal/...`).
+//! Configuration and XDG paths for the Thunderhead backend.
+//!
+//! Port of `backend/internal/config/config.go`: the command-line flags, the
+//! optional `config.json`, the built-in provider/model catalog and the XDG
+//! base directories (with the `--data-dir` single-root override).
+//!
+//! The Go package keeps its resolved state in a global (`rt`) guarded by a
+//! mutex and exposes package-level getters (`GetDataDir`, ...). This crate
+//! mirrors that with a `OnceLock<RwLock<Config>>`: [`load_config`] resolves
+//! everything from the process environment and the installed [`CliArgs`], and
+//! the getters read the snapshot back. For tests and embedders that need an
+//! isolated instance, [`Config::load`] returns a fresh snapshot without
+//! touching the global.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::{OnceLock, RwLock};
+
+use serde::{Deserialize, Serialize};
+
+/// Path of the embedded font inside Go's `config.Fonts` embed.FS.
+pub const FONT_ASSET_PATH: &str = "assets/fonts/JetBrainsMono-Regular.ttf";
+
+static FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+
+/// The embedded JetBrains Mono Regular font (Go:
+/// `config.Fonts.ReadFile("assets/fonts/JetBrainsMono-Regular.ttf")`).
+pub fn fonts() -> &'static [u8] {
+    FONT_BYTES
+}
+
+/// The provider order used before a config file extends the catalog.
+pub const DEFAULT_PROVIDER_ORDER: [&str; 9] = [
+    "deepseek", "zai", "gemini", "openai", "anthropic", "qwen", "minimax", "groq", "openrouter",
+];
+
+/// Credentials and model list for a single provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCredentials {
+    #[serde(rename = "apiKey", default)]
+    pub api_key: String,
+    #[serde(rename = "baseUrl", default, skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(rename = "freeModels", default, skip_serializing_if = "Vec::is_empty")]
+    pub free_models: Vec<String>,
+}
+
+/// Controls persistent session logging.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+}
+
+/// Controls persistent artifact storage.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactsConfig {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+}
+
+/// The optional JSON configuration file (`config.json`).
+///
+/// Go tags `logging`/`artifacts` with `omitempty`, which has no effect on
+/// non-pointer structs, so both are always serialized here as well.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileConfig {
+    #[serde(rename = "defaultProvider", default, skip_serializing_if = "String::is_empty")]
+    pub default_provider: String,
+    #[serde(rename = "defaultModel", default, skip_serializing_if = "String::is_empty")]
+    pub default_model: String,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    #[serde(default)]
+    pub artifacts: ArtifactsConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, ProviderCredentials>,
+}
+
+/// Describes a model and whether its provider has credentials configured.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub provider: String,
+    #[serde(rename = "hasCredentials")]
+    pub has_credentials: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free: bool,
+    #[serde(rename = "thinkingLevels", default, skip_serializing_if = "Option::is_none")]
+    pub thinking_levels: Option<Vec<String>>,
+    #[serde(
+        rename = "defaultThinkingLevel",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub default_thinking_level: String,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// The active/default LLM configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LLMConfig {
+    pub provider: String,
+    pub api_key: String,
+    pub model: String,
+    pub base_url: String,
+}
+
+/// Supported thinking/reasoning levels (lowest to highest) for a thinking
+/// model, or `None` if the model is not a thinking model.
+///
+/// The values are the OpenAI-compatible `reasoning_effort` values documented
+/// at <https://ai.google.dev/gemini-api/docs/thinking> (Gemini) and each
+/// provider's own documentation for the rest. Thinking cannot be turned off
+/// for Gemini 3/4 models.
+pub fn thinking_levels_for_model(model: &str) -> Option<Vec<String>> {
+    let levels: &[&str] = match model {
+        "gemini-4-neon" | "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
+        "gemini-4-carbon" | "gemini-3.8-flash" | "gemini-2.5-pro" => &["low", "medium", "high"],
+        "gemini-2.5-flash" => &["none", "low", "medium", "high"],
+        "gemini-3.5-flash-lite" => &["minimal", "low", "medium", "high"],
+        "gpt-6.2-sol" | "o3-mini" => &["low", "medium", "high"],
+        "claude-sonnet-5-5" => &["low", "medium", "high"],
+        "claude-opus-4-6" => &["low", "medium", "high", "max"],
+        "deepseek-reasoner" => &["low", "medium", "high"],
+        "glm-5.3" | "glm-5.3-flash" => &["low", "medium", "high"],
+        "qwen4-max" | "qwen3.8-flash" => &["low", "medium", "high"],
+        "MiniMax-M3.1" => &["low", "medium", "high"],
+        _ => return None,
+    };
+    Some(levels.iter().map(|s| (*s).to_string()).collect())
+}
+
+/// The built-in provider catalog: base URL and models for every provider the
+/// backend knows about.
+pub fn default_provider_catalog() -> BTreeMap<String, ProviderCredentials> {
+    let mut map = BTreeMap::new();
+    let mut add = |name: &str, base_url: &str, models: &[&str], free: &[&str]| {
+        map.insert(
+            name.to_string(),
+            ProviderCredentials {
+                api_key: String::new(),
+                base_url: base_url.to_string(),
+                models: models.iter().map(|s| (*s).to_string()).collect(),
+                free_models: free.iter().map(|s| (*s).to_string()).collect(),
+            },
+        );
+    };
+    add(
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        &["deepseek-flash", "deepseek-chat", "deepseek-reasoner"],
+        &[],
+    );
+    add(
+        "zai",
+        "https://api.z.ai/api/paas/v4",
+        &["glm-5.3", "glm-5.3-flash", "glm-4-flash"],
+        &[],
+    );
+    // OpenAI-compatible endpoint (https://ai.google.dev/gemini-api/docs/openai).
+    // gemini-2.5-flash / gemini-2.5-pro are deprecated and access to them is
+    // limited to projects that used them before, so they return 404 for new
+    // projects and are no longer part of the catalog.
+    add(
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        &["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon"],
+        &[],
+    );
+    add(
+        "openai",
+        "https://api.openai.com/v1",
+        &["gpt-6.2-sol", "gpt-4o", "o3-mini"],
+        &[],
+    );
+    add(
+        "anthropic",
+        "https://api.anthropic.com/v1/",
+        &["claude-sonnet-5-5", "claude-opus-4-6"],
+        &[],
+    );
+    add(
+        "qwen",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        &["qwen4-max", "qwen-vl-max", "qwen3.8-flash"],
+        &[],
+    );
+    add(
+        "minimax",
+        "https://api.minimax.io/v1",
+        &["MiniMax-M3.1-Flash", "MiniMax-M3.1"],
+        &[],
+    );
+    add(
+        "groq",
+        "https://api.groq.com/openai/v1",
+        &[
+            "openai/gpt-oss-120b",
+            "moonshotai/kimi-k2-instruct",
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-20b",
+        ],
+        &[],
+    );
+    let openrouter_models = [
+        "z-ai/glm-5.3:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "meta/muse-ember-1.1:free",
+        "nvidia/nemotron-3.5-lightning:free",
+        "google/gemma-4-31b-it:free",
+    ];
+    add("openrouter", "https://openrouter.ai/api/v1", &openrouter_models, &openrouter_models);
+    map
+}
+
+/// The built-in provider order (before a config file adds custom providers).
+pub fn default_provider_order() -> Vec<String> {
+    DEFAULT_PROVIDER_ORDER.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Errors returned while loading configuration.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to read config file {path}: {source}")]
+    ReadConfigFile {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse config file {path}: {source}")]
+    ParseConfigFile {
+        path: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("unknown flag: -{0}")]
+    UnknownFlag(String),
+    #[error("flag -{name} needs a value")]
+    MissingValue { name: String },
+    #[error("invalid value {value:?} for flag -{name}: {reason}")]
+    InvalidValue { name: String, value: String, reason: String },
+}
+
+/// Command-line flags, mirroring the Go package-level `flag.*` variables and
+/// their defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CliArgs {
+    /// `-ip`: server bind IP address (default `127.0.0.1`).
+    pub bind_ip: String,
+    /// `-port`: server port (default `8080`).
+    pub bind_port: u16,
+    /// `-display`: X11 display to use (default `:0`).
+    pub display: String,
+    /// `-dpi`: screen resolution in dots per inch (default `72`).
+    pub dpi: f64,
+    /// `-fontfile`: filename of the TTF font.
+    pub fontfile: String,
+    /// `-hinting`: `none` | `full` (default `none`).
+    pub hinting: String,
+    /// `-size`: font size in points (default `9`).
+    pub size: f64,
+    /// `-spacing`: line spacing (default `1.5`).
+    pub spacing: f64,
+    /// `-whiteonblack`: white text on a black background (default `false`).
+    pub wonb: bool,
+    /// `-provider`: LLM provider to use.
+    pub provider: String,
+    /// `-key`: LLM API key.
+    pub api_key: String,
+    /// `-model`: LLM model name.
+    pub model: String,
+    /// `-base-url`: LLM base URL (optional).
+    pub base_url: String,
+    /// `-config`: path to the JSON config file.
+    pub config_path: String,
+    /// `-data-dir`: single-root override for config.json, logs/ and artifacts/.
+    pub data_dir: String,
+    /// `-session-logs`: write streamed session logs to persistent storage (default `true`).
+    pub session_logs: bool,
+}
+
+impl Default for CliArgs {
+    fn default() -> Self {
+        CliArgs {
+            bind_ip: "127.0.0.1".to_string(),
+            bind_port: 8080,
+            display: ":0".to_string(),
+            dpi: 72.0,
+            fontfile: "internal/config/assets/fonts/JetBrainsMono-Regular.ttf".to_string(),
+            hinting: "none".to_string(),
+            size: 9.0,
+            spacing: 1.5,
+            wonb: false,
+            provider: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            base_url: String::new(),
+            config_path: String::new(),
+            data_dir: String::new(),
+            session_logs: true,
+        }
+    }
+}
+
+fn flag_value(
+    it: &mut impl Iterator<Item = String>,
+    inline: Option<String>,
+    name: &str,
+) -> Result<String, ConfigError> {
+    match inline {
+        Some(v) => Ok(v),
+        None => it
+            .next()
+            .ok_or_else(|| ConfigError::MissingValue { name: name.to_string() }),
+    }
+}
+
+fn bool_value(inline: Option<String>, name: &str) -> Result<bool, ConfigError> {
+    match inline {
+        None => Ok(true),
+        Some(v) => match v.as_str() {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
+            "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
+            _ => Err(ConfigError::InvalidValue {
+                name: name.to_string(),
+                value: v,
+                reason: "expected bool".to_string(),
+            }),
+        },
+    }
+}
+
+fn parse_float(name: &str, v: &str) -> Result<f64, ConfigError> {
+    v.parse::<f64>().map_err(|e| ConfigError::InvalidValue {
+        name: name.to_string(),
+        value: v.to_string(),
+        reason: e.to_string(),
+    })
+}
+
+/// Parse command-line arguments with Go `flag`-style syntax (`-ip 1.2.3.4`,
+/// `--port=9000`, `-whiteonblack`, `-session-logs=false`). Parsing stops at
+/// `--` or the first non-flag argument, which is ignored like Go's
+/// `flag.Parse` leaves positionals in `flag.Args()`.
+pub fn parse_args<I>(args: I) -> Result<CliArgs, ConfigError>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut out = CliArgs::default();
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        if arg == "--" || arg == "-" || !arg.starts_with('-') {
+            break;
+        }
+        let body = arg.trim_start_matches('-');
+        if body.is_empty() {
+            break;
+        }
+        let (name, inline) = match body.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (body, None),
+        };
+        match name {
+            "ip" => out.bind_ip = flag_value(&mut it, inline, name)?,
+            "port" => {
+                let v = flag_value(&mut it, inline, name)?;
+                out.bind_port = v.parse::<u16>().map_err(|e| ConfigError::InvalidValue {
+                    name: name.to_string(),
+                    value: v.clone(),
+                    reason: e.to_string(),
+                })?;
+            }
+            "display" => out.display = flag_value(&mut it, inline, name)?,
+            "dpi" => {
+                let v = flag_value(&mut it, inline, name)?;
+                out.dpi = parse_float(name, &v)?;
+            }
+            "fontfile" => out.fontfile = flag_value(&mut it, inline, name)?,
+            "hinting" => out.hinting = flag_value(&mut it, inline, name)?,
+            "size" => {
+                let v = flag_value(&mut it, inline, name)?;
+                out.size = parse_float(name, &v)?;
+            }
+            "spacing" => {
+                let v = flag_value(&mut it, inline, name)?;
+                out.spacing = parse_float(name, &v)?;
+            }
+            "whiteonblack" => out.wonb = bool_value(inline, name)?,
+            "provider" => out.provider = flag_value(&mut it, inline, name)?,
+            "key" => out.api_key = flag_value(&mut it, inline, name)?,
+            "model" => out.model = flag_value(&mut it, inline, name)?,
+            "base-url" => out.base_url = flag_value(&mut it, inline, name)?,
+            "config" => out.config_path = flag_value(&mut it, inline, name)?,
+            "data-dir" => out.data_dir = flag_value(&mut it, inline, name)?,
+            "session-logs" => out.session_logs = bool_value(inline, name)?,
+            _ => return Err(ConfigError::UnknownFlag(name.to_string())),
+        }
+    }
+    Ok(out)
+}
+
+/// The resolved runtime configuration (the Go package's `runtimeConfig`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub default_provider: String,
+    pub default_model: String,
+    pub logging_enabled: bool,
+    pub logs_dir: String,
+    pub artifacts_dir: String,
+    pub data_dir: String,
+    pub cache_dir: String,
+    pub config_dir: String,
+    pub state_dir: String,
+    pub config_path: String,
+    pub providers: BTreeMap<String, ProviderCredentials>,
+    pub provider_order: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            default_provider: String::new(),
+            default_model: String::new(),
+            logging_enabled: true,
+            logs_dir: String::new(),
+            artifacts_dir: String::new(),
+            data_dir: String::new(),
+            cache_dir: String::new(),
+            config_dir: String::new(),
+            state_dir: String::new(),
+            config_path: String::new(),
+            providers: BTreeMap::new(),
+            provider_order: default_provider_order(),
+        }
+    }
+}
+
+impl Config {
+    /// Load the optional JSON config file and merge CLI arguments, using the
+    /// process environment for the XDG variables, `DATA_DIR`, `CONFIG_PATH`
+    /// and `HOME`.
+    ///
+    /// Port of Go's `LoadConfig`: resolves the directories, creates them and a
+    /// starter `config.json` when missing, reads the config file and applies
+    /// the CLI overrides.
+    pub fn load(args: &CliArgs) -> Result<Config, ConfigError> {
+        let mut cfg = Config::default();
+        cfg.providers = default_provider_catalog();
+
+        // Directories follow the XDG Base Directory specification:
+        //   config : $XDG_CONFIG_HOME/thunderhead/config.json   (default ~/.config/thunderhead)
+        //   data   : $XDG_DATA_HOME/thunderhead                 (default ~/.local/share/thunderhead)
+        //            SQLite databases, concept-space data, artifacts, models, samples
+        //   state  : $XDG_STATE_HOME/thunderhead/logs           (default ~/.local/state/thunderhead)
+        //            session logs, history, state
+        //   cache  : $XDG_CACHE_HOME/thunderhead                (default ~/.cache/thunderhead)
+        //            regenerable caches
+        let config_dir = join_paths(&[&xdg_home("XDG_CONFIG_HOME", ".config"), "thunderhead"]);
+        let data_home_dir =
+            join_paths(&[&xdg_home("XDG_DATA_HOME", ".local/share"), "thunderhead"]);
+        let state_dir =
+            join_paths(&[&xdg_home("XDG_STATE_HOME", ".local/state"), "thunderhead"]);
+        let cache_dir = join_paths(&[&xdg_home("XDG_CACHE_HOME", ".cache"), "thunderhead"]);
+
+        let mut data_dir = data_home_dir.clone();
+        let mut logs_dir = join_paths(&[&state_dir, "logs"]);
+        let mut artifacts_dir = join_paths(&[&data_home_dir, "artifacts"]);
+        let mut default_cfg_path = join_paths(&[&config_dir, "config.json"]);
+
+        // An explicit single root (-data-dir / DATA_DIR) keeps config.json,
+        // logs/ and artifacts/ under that one directory (tests, custom
+        // deployments).
+        let explicit_data_dir = {
+            let from_arg = args.data_dir.trim();
+            if !from_arg.is_empty() {
+                Some(expand_home(&args.data_dir))
+            } else {
+                env_trimmed("DATA_DIR").map(|d| expand_home(&d))
+            }
+        };
+        if let Some(dir) = explicit_data_dir {
+            data_dir = dir;
+            logs_dir = join_paths(&[&data_dir, "logs"]);
+            artifacts_dir = join_paths(&[&data_dir, "artifacts"]);
+            default_cfg_path = join_paths(&[&data_dir, "config.json"]);
+        }
+        cfg.data_dir = data_dir.clone();
+        cfg.logs_dir = logs_dir.clone();
+        cfg.artifacts_dir = artifacts_dir.clone();
+        cfg.cache_dir = cache_dir.clone();
+        cfg.config_dir = config_dir;
+        cfg.state_dir = state_dir;
+        cfg.logging_enabled = args.session_logs;
+
+        // Determine config file path
+        let cfg_path = if !args.config_path.is_empty() {
+            args.config_path.clone()
+        } else {
+            match std::env::var("CONFIG_PATH") {
+                Ok(v) if !v.is_empty() => v,
+                _ => default_cfg_path.clone(),
+            }
+        };
+
+        bootstrap_data_dir(
+            &data_dir,
+            &cfg.logs_dir,
+            &cfg.artifacts_dir,
+            &cache_dir,
+            &cfg_path,
+            &default_cfg_path,
+        );
+        cfg.config_path = cfg_path.clone();
+
+        // Load optional config file if present
+        if !cfg_path.is_empty() {
+            match std::fs::read(&cfg_path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!(
+                        "Config file {cfg_path} not found; continuing with defaults/CLI flags"
+                    );
+                }
+                Err(e) => {
+                    return Err(ConfigError::ReadConfigFile {
+                        path: cfg_path,
+                        source: e,
+                    });
+                }
+                Ok(data) => {
+                    let fc: FileConfig =
+                        serde_json::from_slice(&data).map_err(|e| ConfigError::ParseConfigFile {
+                            path: cfg_path.clone(),
+                            source: e,
+                        })?;
+                    eprintln!("Loaded config file: {cfg_path}");
+
+                    if !fc.default_provider.is_empty() {
+                        cfg.default_provider = fc.default_provider.clone();
+                    }
+                    if !fc.default_model.is_empty() {
+                        cfg.default_model = fc.default_model.clone();
+                    }
+                    if let Some(enabled) = fc.logging.enabled {
+                        cfg.logging_enabled = enabled;
+                    }
+                    if !fc.logging.dir.is_empty() {
+                        cfg.logs_dir = expand_home(&fc.logging.dir);
+                    }
+                    if !fc.artifacts.dir.is_empty() {
+                        cfg.artifacts_dir = expand_home(&fc.artifacts.dir);
+                    }
+
+                    for (name, pcfg) in &fc.providers {
+                        let existing = cfg.providers.get(name).cloned().unwrap_or_default();
+                        if !cfg.providers.contains_key(name) {
+                            cfg.provider_order.push(name.clone());
+                        }
+                        cfg.providers
+                            .insert(name.clone(), merge_provider_config(&existing, pcfg));
+                    }
+                }
+            }
+        }
+
+        // Merge CLI flags (CLI args take precedence for the specified provider)
+        let mut cli_provider = args.provider.clone();
+        if cli_provider.is_empty()
+            && (!args.api_key.is_empty() || !args.model.is_empty() || !args.base_url.is_empty())
+        {
+            cli_provider = "deepseek".to_string();
+        }
+        if !cli_provider.is_empty() {
+            if !cfg.providers.contains_key(&cli_provider) {
+                cfg.provider_order.push(cli_provider.clone());
+            }
+            let mut existing = cfg.providers.get(&cli_provider).cloned().unwrap_or_default();
+            if !args.api_key.is_empty() {
+                existing.api_key = args.api_key.clone();
+            }
+            if !args.base_url.is_empty() {
+                existing.base_url = args.base_url.clone();
+            }
+            if !args.model.is_empty() {
+                if !existing.models.iter().any(|m| m == &args.model) {
+                    existing.models.insert(0, args.model.clone());
+                }
+                cfg.default_model = args.model.clone();
+            }
+            cfg.providers.insert(cli_provider.clone(), existing);
+            cfg.default_provider = cli_provider;
+        }
+
+        // Pick sensible default provider/model if still unset
+        if cfg.default_provider.is_empty() {
+            for name in &cfg.provider_order {
+                if cfg
+                    .providers
+                    .get(name)
+                    .map(|p| !p.api_key.is_empty())
+                    .unwrap_or(false)
+                {
+                    cfg.default_provider = name.clone();
+                    break;
+                }
+            }
+            if cfg.default_provider.is_empty() {
+                cfg.default_provider = "deepseek".to_string();
+            }
+        }
+
+        if cfg.default_model.is_empty() {
+            if let Some(p) = cfg.providers.get(&cfg.default_provider) {
+                if let Some(first) = p.models.first() {
+                    cfg.default_model = first.clone();
+                }
+            }
+        }
+
+        Ok(cfg)
+    }
+
+    /// The current default LLM configuration.
+    pub fn llm_config(&self) -> LLMConfig {
+        let p = self.providers.get(&self.default_provider).cloned().unwrap_or_default();
+        LLMConfig {
+            provider: self.default_provider.clone(),
+            api_key: p.api_key,
+            model: self.default_model.clone(),
+            base_url: p.base_url,
+        }
+    }
+
+    /// Credentials/config for a specific provider.
+    pub fn provider_config(&self, provider: &str) -> Option<ProviderCredentials> {
+        self.providers.get(provider).cloned()
+    }
+
+    /// Find the provider name for a given model ID.
+    pub fn resolve_provider_for_model(&self, model: &str) -> Option<String> {
+        for name in &self.provider_order {
+            if let Some(p) = self.providers.get(name) {
+                if p.models.iter().any(|m| m == model) {
+                    return Some(name.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// The default provider and model.
+    pub fn default_provider_and_model(&self) -> (String, String) {
+        (self.default_provider.clone(), self.default_model.clone())
+    }
+
+    /// All known models with their credential status, models that have
+    /// credentials listed first.
+    pub fn available_models(&self) -> Vec<ModelInfo> {
+        let mut with_creds: Vec<ModelInfo> = Vec::new();
+        let mut without_creds: Vec<ModelInfo> = Vec::new();
+        for name in &self.provider_order {
+            let Some(p) = self.providers.get(name) else {
+                continue;
+            };
+            let has_creds = !p.api_key.is_empty();
+            for m in &p.models {
+                let levels = thinking_levels_for_model(m);
+                let default_level = levels.as_ref().map(|l| l[0].clone()).unwrap_or_default();
+                let info = ModelInfo {
+                    id: m.clone(),
+                    provider: name.clone(),
+                    has_credentials: has_creds,
+                    free: is_free_model(&p.free_models, m),
+                    thinking_levels: levels,
+                    default_thinking_level: default_level,
+                };
+                if has_creds {
+                    with_creds.push(info);
+                } else {
+                    without_creds.push(info);
+                }
+            }
+        }
+        with_creds.append(&mut without_creds);
+        with_creds
+    }
+}
+
+/// Merges a provider entry from `config.json` into its built-in catalog entry.
+/// The API key and base URL override the catalog. Models and free models are
+/// ADDED to the catalog lists (configured models first, then catalog models
+/// that are missing) instead of replacing them, so an older `config.json` can
+/// never hide models a catalog update added later (for example a new free
+/// Gemini model). `config.json` can only extend the list.
+pub fn merge_provider_config(
+    catalog: &ProviderCredentials,
+    cfg: &ProviderCredentials,
+) -> ProviderCredentials {
+    let mut merged = catalog.clone();
+    if !cfg.api_key.is_empty() {
+        merged.api_key = cfg.api_key.clone();
+    }
+    if !cfg.base_url.is_empty() {
+        merged.base_url = cfg.base_url.clone();
+    }
+    if !cfg.models.is_empty() {
+        merged.models = union_strings(&cfg.models, &catalog.models);
+    }
+    if !cfg.free_models.is_empty() {
+        merged.free_models = union_strings(&cfg.free_models, &catalog.free_models);
+    }
+    merged
+}
+
+/// The elements of `first` followed by the elements of `extra` that are not
+/// already present (exact match, order preserved).
+pub fn union_strings(first: &[String], extra: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(first.len() + extra.len());
+    for list in [first, extra] {
+        for s in list {
+            if !out.iter().any(|e| e == s) {
+                out.push(s.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Reports whether `model` is listed as free for a provider.
+pub fn is_free_model(free_models: &[String], model: &str) -> bool {
+    let model = model.trim();
+    free_models
+        .iter()
+        .any(|fm| fm.trim().to_lowercase() == model.to_lowercase())
+}
+
+/// The provider entries written to a new starter `config.json`: an empty
+/// `apiKey` slot for every catalog provider.
+pub fn starter_providers() -> BTreeMap<String, ProviderCredentials> {
+    default_provider_catalog()
+        .into_keys()
+        .map(|name| (name, ProviderCredentials::default()))
+        .collect()
+}
+
+/// Returns `$ENV` when non-empty (trimmed) and absolute, else
+/// `<home>/<fallback>`; a relative value is ignored, as the XDG specification
+/// requires.
+pub fn xdg_home(env: &str, fallback: &str) -> String {
+    if let Ok(v) = std::env::var(env) {
+        let v = v.trim();
+        if !v.is_empty() && v.starts_with('/') {
+            return v.to_string();
+        }
+    }
+    if let Some(home) = user_home_dir() {
+        return join_paths(&[&home, fallback]);
+    }
+    fallback.to_string()
+}
+
+/// Replaces a leading `~` with the user's home directory.
+pub fn expand_home(p: &str) -> String {
+    let t = p.trim();
+    if t == "~" || t.starts_with("~/") {
+        if let Some(home) = user_home_dir() {
+            let rest = t.strip_prefix('~').unwrap_or("");
+            return join_paths(&[&home, rest.trim_start_matches('/')]);
+        }
+    }
+    p.to_string()
+}
+
+fn user_home_dir() -> Option<String> {
+    std::env::var("HOME").ok().filter(|h| !h.is_empty())
+}
+
+fn env_trimmed(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Lexical path cleaning matching Go's `filepath.Clean` for Unix paths.
+pub fn clean_path(p: &str) -> String {
+    if p.is_empty() {
+        return ".".to_string();
+    }
+    let rooted = p.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                match parts.last() {
+                    Some(&last) if last != ".." => {
+                        parts.pop();
+                    }
+                    Some(_) => {
+                        if !rooted {
+                            parts.push("..");
+                        }
+                    }
+                    None => {
+                        if !rooted {
+                            parts.push("..");
+                        }
+                    }
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    let joined = parts.join("/");
+    if rooted {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
+    }
+}
+
+/// Joins path elements like Go's `filepath.Join` (empty elements ignored,
+/// result cleaned, all-empty returns "").
+pub fn join_paths(parts: &[&str]) -> String {
+    let non_empty: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+    if non_empty.is_empty() {
+        return String::new();
+    }
+    clean_path(&non_empty.join("/"))
+}
+
+/// The directory part of a path, matching Go's `filepath.Dir`.
+fn parent_dir(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut i = bytes.len() as isize - 1;
+    while i >= 0 && bytes[i as usize] != b'/' {
+        i -= 1;
+    }
+    if i < 0 {
+        return ".".to_string();
+    }
+    clean_path(&path[..(i + 1) as usize])
+}
+
+fn mkdir_all_755(path: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o755).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
+fn create_exclusive_600(path: &str) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+/// Ensures the data directory, logs/, artifacts/, the cache directory, the
+/// config directory and a starter `config.json` exist without ever overwriting
+/// or destroying existing files.
+pub fn bootstrap_data_dir(
+    data_dir: &str,
+    logs_dir: &str,
+    artifacts_dir: &str,
+    cache_dir: &str,
+    cfg_path: &str,
+    default_cfg_path: &str,
+) {
+    let cfg_dir = if cfg_path.is_empty() { String::new() } else { parent_dir(cfg_path) };
+    let mut dirs: Vec<&str> = vec![data_dir, logs_dir, artifacts_dir];
+    if !cache_dir.is_empty() {
+        dirs.push(cache_dir);
+    }
+    if !cfg_path.is_empty() && !cfg_dir.is_empty() {
+        dirs.push(&cfg_dir);
+    }
+    for dir in dirs {
+        if let Err(e) = mkdir_all_755(dir) {
+            eprintln!("Warning: failed to create directory {dir}: {e}");
+            return;
+        }
+    }
+
+    if clean_path(cfg_path) != clean_path(default_cfg_path) {
+        return;
+    }
+
+    let mut f = match create_exclusive_600(cfg_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return,
+        Err(e) => {
+            eprintln!("Warning: failed to create starter config {cfg_path}: {e}");
+            return;
+        }
+    };
+
+    let starter = FileConfig {
+        default_provider: "deepseek".to_string(),
+        default_model: "deepseek-flash".to_string(),
+        logging: LoggingConfig { enabled: Some(true), dir: logs_dir.to_string() },
+        artifacts: ArtifactsConfig { dir: artifacts_dir.to_string() },
+        // Only an API key slot per provider. Model lists and base URLs are
+        // deliberately not written: they come from the built-in catalog, which
+        // stays the single source of truth (a copy here would keep pinning old
+        // models and hide later catalog updates such as new free models).
+        providers: starter_providers(),
+    };
+
+    let mut json = String::new();
+    match serde_json::to_string_pretty(&starter) {
+        Ok(s) => {
+            let _ = writeln!(json, "{s}");
+        }
+        Err(e) => {
+            eprintln!("Warning: failed to write starter config {cfg_path}: {e}");
+            return;
+        }
+    }
+    if let Err(e) = std::io::Write::write_all(&mut f, json.as_bytes()) {
+        eprintln!("Warning: failed to write starter config {cfg_path}: {e}");
+        return;
+    }
+    eprintln!(
+        "Created starter config at {cfg_path} — add your provider API keys there or pass --provider/--key"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Global state (Go's package-level `rt` + flag variables)
+// ---------------------------------------------------------------------------
+
+static STATE: OnceLock<RwLock<Config>> = OnceLock::new();
+static CLI: OnceLock<RwLock<CliArgs>> = OnceLock::new();
+/// Serialises configuration tests that mutate the process environment/state.
+#[cfg(test)]
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn state() -> &'static RwLock<Config> {
+    STATE.get_or_init(|| RwLock::new(Config::default()))
+}
+
+fn cli() -> &'static RwLock<CliArgs> {
+    CLI.get_or_init(|| RwLock::new(CliArgs::default()))
+}
+
+fn read_state<T>(f: impl FnOnce(&Config) -> T) -> T {
+    let guard = state().read().unwrap_or_else(|e| e.into_inner());
+    f(&guard)
+}
+
+fn write_state<T>(f: impl FnOnce(&mut Config) -> T) -> T {
+    let mut guard = state().write().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+/// Install the CLI args used by [`load_config`] and the CLI setters/getters.
+pub fn set_cli_args(args: CliArgs) {
+    let mut guard = cli().write().unwrap_or_else(|e| e.into_inner());
+    *guard = args;
+}
+
+/// A copy of the currently installed CLI args.
+pub fn cli_args() -> CliArgs {
+    let guard = cli().read().unwrap_or_else(|e| e.into_inner());
+    guard.clone()
+}
+
+/// Load the config using the installed [`CliArgs`] and publish it globally.
+pub fn load_config() -> Result<(), ConfigError> {
+    let args = cli_args();
+    load_config_with(&args)
+}
+
+/// Load the config from `args` and publish it globally.
+pub fn load_config_with(args: &CliArgs) -> Result<(), ConfigError> {
+    let cfg = Config::load(args)?;
+    write_state(|s| *s = cfg);
+    Ok(())
+}
+
+/// Returns whether persistent session log files are enabled.
+pub fn is_session_logging_enabled() -> bool {
+    read_state(|c| c.logging_enabled)
+}
+
+/// The directory for persistent session logs.
+pub fn get_logs_dir() -> String {
+    read_state(|c| c.logs_dir.clone())
+}
+
+/// The persistent data directory.
+pub fn get_data_dir() -> String {
+    read_state(|c| c.data_dir.clone())
+}
+
+/// The resolved path of the JSON config file ("" if none).
+pub fn get_config_path() -> String {
+    read_state(|c| c.config_path.clone())
+}
+
+/// The directory for persistent task artifacts.
+pub fn get_artifacts_dir() -> String {
+    read_state(|c| c.artifacts_dir.clone())
+}
+
+/// The directory for regenerable caches (`$XDG_CACHE_HOME/thunderhead`).
+pub fn get_cache_dir() -> String {
+    read_state(|c| c.cache_dir.clone())
+}
+
+/// The configuration directory (`$XDG_CONFIG_HOME/thunderhead`).
+pub fn get_config_dir() -> String {
+    read_state(|c| c.config_dir.clone())
+}
+
+/// The state directory (`$XDG_STATE_HOME/thunderhead`).
+pub fn get_state_dir() -> String {
+    read_state(|c| c.state_dir.clone())
+}
+
+/// The current default LLM configuration.
+pub fn get_llm_config() -> LLMConfig {
+    read_state(|c| c.llm_config())
+}
+
+/// Credentials/config for a specific provider.
+pub fn get_provider_config(provider: &str) -> Option<ProviderCredentials> {
+    read_state(|c| c.provider_config(provider))
+}
+
+/// Find the provider name for a given model ID.
+pub fn resolve_provider_for_model(model: &str) -> Option<String> {
+    read_state(|c| c.resolve_provider_for_model(model))
+}
+
+/// The default provider and model.
+pub fn get_default_provider_and_model() -> (String, String) {
+    read_state(|c| c.default_provider_and_model())
+}
+
+/// All known models with their credential status, models that have
+/// credentials listed first.
+pub fn get_available_models() -> Vec<ModelInfo> {
+    read_state(|c| c.available_models())
+}
+
+// --- CLI flag values (Go: dereferencing *config.Display, *config.DPI, ...) ---
+
+/// The configured X11 display (`-display`, default `:0`).
+pub fn display() -> String {
+    cli_args().display
+}
+
+/// Override the X11 display (Go: `*config.Display = ...`).
+pub fn set_display(display: &str) {
+    let mut guard = cli().write().unwrap_or_else(|e| e.into_inner());
+    guard.display = display.to_string();
+}
+
+/// The configured server bind IP (`-ip`).
+pub fn bind_ip() -> String {
+    cli_args().bind_ip
+}
+
+/// The configured server port (`-port`).
+pub fn bind_port() -> u16 {
+    cli_args().bind_port
+}
+
+/// The configured DPI (`-dpi`).
+pub fn dpi() -> f64 {
+    cli_args().dpi
+}
+
+/// The configured font file (`-fontfile`).
+pub fn fontfile() -> String {
+    cli_args().fontfile
+}
+
+/// The configured font hinting (`-hinting`).
+pub fn hinting() -> String {
+    cli_args().hinting
+}
+
+/// The configured font size (`-size`).
+pub fn size() -> f64 {
+    cli_args().size
+}
+
+/// The configured line spacing (`-spacing`).
+pub fn spacing() -> f64 {
+    cli_args().spacing
+}
+
+/// The configured white-on-black flag (`-whiteonblack`).
+pub fn wonb() -> bool {
+    cli_args().wonb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn install_state(cfg: Config) {
+        write_state(|s| *s = cfg);
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "th-config-test-{}-{}-{}-{}",
+            std::process::id(),
+            tag,
+            n,
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Sets environment variables for the duration of a test and restores the
+    /// previous values on drop.
+    struct EnvGuard {
+        saved: Vec<(String, Option<String>)>,
+    }
+
+    impl EnvGuard {
+        fn new() -> EnvGuard {
+            EnvGuard { saved: Vec::new() }
+        }
+
+        fn set(&mut self, key: &str, value: &str) {
+            if !self.saved.iter().any(|(k, _)| k == key) {
+                self.saved.push((key.to_string(), std::env::var(key).ok()));
+            }
+            // SAFETY: all tests that touch the environment hold `TEST_LOCK`.
+            unsafe { std::env::set_var(key, value) };
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.drain(..) {
+                unsafe {
+                    match v {
+                        Some(v) => std::env::set_var(&k, v),
+                        None => std::env::remove_var(&k),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn get_available_models_marks_free_models() {
+        let _g = lock();
+        let mut cfg = Config::default();
+        cfg.providers = default_provider_catalog();
+        cfg.provider_order = [
+            "deepseek", "zai", "gemini", "openai", "anthropic", "qwen", "minimax", "groq",
+            "openrouter",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        install_state(cfg);
+        set_cli_args(CliArgs::default());
+
+        let models = get_available_models();
+        let mut free = std::collections::BTreeSet::new();
+        for m in &models {
+            if m.free {
+                free.insert(format!("{}/{}", m.provider, m.id));
+            }
+        }
+
+        for want in [
+            "openrouter/z-ai/glm-5.3:free",
+            "openrouter/nvidia/nemotron-3.5-super-vl:free",
+        ] {
+            assert!(free.contains(want), "expected {want} to be marked free; free set: {free:?}");
+        }
+
+        // A model whose free tier only depends on the account's billing/plan
+        // is billed under the same ID on the paid tier: it is a paid model,
+        // not FREE.
+        for paid in [
+            "deepseek-chat",
+            "gpt-4o",
+            "glm-5.3",
+            "zai/glm-5.3-flash",
+            "zai/glm-4-flash",
+            "gemini/gemini-4-hydrogen",
+            "gemini/gemini-3.8-flash",
+            "qwen/qwen3.8-flash",
+            "groq/openai/gpt-oss-120b",
+            "groq/moonshotai/kimi-k2-instruct",
+        ] {
+            for m in &models {
+                let qualified = format!("{}/{}", m.provider, m.id);
+                if paid != m.id && paid != qualified {
+                    continue;
+                }
+                assert!(!m.free, "did not expect paid model {paid} to be marked free");
+            }
+        }
+    }
+
+    #[test]
+    fn gemini_catalog_uses_current_models() {
+        let gemini = &default_provider_catalog()["gemini"];
+        assert_eq!(
+            gemini.base_url, "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "unexpected Gemini base URL"
+        );
+        // Deprecated 2.5 models return 404 for projects without legacy access.
+        for m in &gemini.models {
+            assert!(
+                m != "gemini-2.5-flash" && m != "gemini-2.5-pro",
+                "deprecated model {m} must not be in the default catalog"
+            );
+        }
+        for m in &gemini.free_models {
+            assert!(gemini.models.contains(m), "free model {m} is not in the Gemini model list");
+        }
+        // Gemini's free tier depends on the project's billing status: same ID
+        // on the paid tier, so no Gemini model is FREE.
+        assert!(gemini.free_models.is_empty(), "did not expect free Gemini models");
+        for want in ["gemini-4-hydrogen", "gemini-3.8-flash"] {
+            assert!(gemini.models.iter().any(|m| m == want), "expected {want} in Gemini models");
+        }
+        // Thinking levels per https://ai.google.dev/gemini-api/docs/thinking.
+        assert_eq!(
+            thinking_levels_for_model("gemini-4-hydrogen"),
+            Some(
+                ["low", "medium", "high", "xhigh"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            )
+        );
+        assert_eq!(
+            thinking_levels_for_model("gemini-3.8-flash"),
+            Some(["low", "medium", "high"].iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        );
+    }
+
+    #[test]
+    fn merge_provider_config_extends_catalog() {
+        let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let catalog = ProviderCredentials {
+            api_key: String::new(),
+            base_url: "https://catalog.example/v1".to_string(),
+            models: strings(&["catalog-a", "catalog-free"]),
+            free_models: strings(&["catalog-free"]),
+        };
+
+        // An older config.json that pins its own model list must not hide the
+        // catalog models (e.g. a free model added by a catalog update).
+        let merged = merge_provider_config(
+            &catalog,
+            &ProviderCredentials {
+                api_key: "k".to_string(),
+                base_url: "https://custom.example/v1".to_string(),
+                models: strings(&["mine", "catalog-a"]),
+                free_models: strings(&["mine"]),
+            },
+        );
+        assert_eq!(merged.models, strings(&["mine", "catalog-a", "catalog-free"]));
+        assert_eq!(merged.free_models, strings(&["mine", "catalog-free"]));
+        assert_eq!(merged.api_key, "k");
+        assert_eq!(merged.base_url, "https://custom.example/v1");
+
+        // An empty entry leaves the catalog untouched.
+        let untouched = merge_provider_config(&catalog, &ProviderCredentials::default());
+        assert_eq!(untouched.api_key, "");
+        assert_eq!(untouched.base_url, catalog.base_url);
+        assert_eq!(untouched.models, catalog.models);
+        assert_eq!(untouched.free_models, catalog.free_models);
+
+        // A provider unknown to the catalog keeps exactly its configured models.
+        let custom = merge_provider_config(
+            &ProviderCredentials::default(),
+            &ProviderCredentials {
+                api_key: String::new(),
+                base_url: "https://custom.example/v1".to_string(),
+                models: strings(&["x", "x", "y"]),
+                free_models: Vec::new(),
+            },
+        );
+        assert_eq!(custom.models, strings(&["x", "y"]));
+    }
+
+    #[test]
+    fn starter_providers_do_not_pin_catalog_contents() {
+        let providers = starter_providers();
+        assert_eq!(providers.len(), default_provider_catalog().len());
+        for (name, p) in &providers {
+            assert!(
+                p.api_key.is_empty()
+                    && p.base_url.is_empty()
+                    && p.models.is_empty()
+                    && p.free_models.is_empty(),
+                "starter provider {name} must only carry an API key slot: {p:?}"
+            );
+        }
+    }
+
+    // Development-time check (never run by the app): it verifies the built-in
+    // catalog, and every model list in a config file, against the providers'
+    // live GET /models endpoints. Opt in with UA_CHECK_LIVE_MODELS=1;
+    // optionally point UA_CONFIG at a config.json to check its (keyed)
+    // providers too. Not ported here: it needs an HTTP client that th-config
+    // deliberately does not carry.
+
+    // The default directories follow the XDG Base Directory Specification:
+    // config in $XDG_CONFIG_HOME/thunderhead, data in $XDG_DATA_HOME/thunderhead,
+    // state (logs) in $XDG_STATE_HOME/thunderhead, cache in $XDG_CACHE_HOME/thunderhead.
+    #[test]
+    fn xdg_directories_are_the_defaults() {
+        let _g = lock();
+        let base = temp_dir("xdg");
+        let mut env = EnvGuard::new();
+        env.set("XDG_CONFIG_HOME", &join_paths(&[&base.to_string_lossy(), "config"]));
+        env.set("XDG_DATA_HOME", &join_paths(&[&base.to_string_lossy(), "share"]));
+        env.set("XDG_STATE_HOME", &join_paths(&[&base.to_string_lossy(), "state"]));
+        env.set("XDG_CACHE_HOME", &join_paths(&[&base.to_string_lossy(), "cache"]));
+        env.set("DATA_DIR", "");
+        env.set("CONFIG_PATH", "");
+        set_cli_args(CliArgs::default());
+
+        load_config().expect("load_config");
+
+        let checks = [
+            ("data", get_data_dir(), join_paths(&[&base.to_string_lossy(), "share", "thunderhead"])),
+            (
+                "logs (state)",
+                get_logs_dir(),
+                join_paths(&[&base.to_string_lossy(), "state", "thunderhead", "logs"]),
+            ),
+            (
+                "artifacts",
+                get_artifacts_dir(),
+                join_paths(&[&base.to_string_lossy(), "share", "thunderhead", "artifacts"]),
+            ),
+            (
+                "config",
+                get_config_path(),
+                join_paths(&[&base.to_string_lossy(), "config", "thunderhead", "config.json"]),
+            ),
+            ("cache", get_cache_dir(), join_paths(&[&base.to_string_lossy(), "cache", "thunderhead"])),
+        ];
+        for (name, got, want) in &checks {
+            assert_eq!(got, want, "{name} dir");
+        }
+        assert_eq!(
+            get_config_dir(),
+            join_paths(&[&base.to_string_lossy(), "config", "thunderhead"])
+        );
+        assert_eq!(get_state_dir(), join_paths(&[&base.to_string_lossy(), "state", "thunderhead"]));
+
+        // The starter config is written to the XDG config dir, the data/state
+        // directories are created.
+        assert!(
+            std::path::Path::new(&get_config_path()).exists(),
+            "starter config not created at {}",
+            get_config_path()
+        );
+        for dir in [get_data_dir(), get_logs_dir(), get_artifacts_dir(), get_cache_dir()] {
+            let meta = std::fs::metadata(&dir);
+            assert!(matches!(meta, Ok(ref m) if m.is_dir()), "directory {dir} was not created");
+        }
+
+        // The starter config writes exactly the Go starter fields.
+        let raw = std::fs::read_to_string(get_config_path()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["defaultProvider"], "deepseek");
+        assert_eq!(parsed["defaultModel"], "deepseek-flash");
+        assert_eq!(parsed["logging"]["enabled"], true);
+        assert_eq!(parsed["logging"]["dir"], get_logs_dir());
+        assert_eq!(parsed["artifacts"]["dir"], get_artifacts_dir());
+        for (name, p) in parsed["providers"].as_object().unwrap() {
+            assert_eq!(p.as_object().unwrap().len(), 1, "provider {name} must only have apiKey");
+            assert_eq!(p["apiKey"], "");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // An explicit -data-dir / DATA_DIR keeps the single-root layout:
+    // config.json, logs/ and artifacts/ inside that directory.
+    #[test]
+    fn explicit_data_dir_keeps_single_root() {
+        let _g = lock();
+        let root = temp_dir("explicit");
+        let root_s = root.to_string_lossy().to_string();
+        let mut env = EnvGuard::new();
+        env.set("DATA_DIR", &root_s);
+        env.set("CONFIG_PATH", "");
+        env.set("XDG_CONFIG_HOME", &join_paths(&[&root_s, "xdg-config"]));
+        env.set("XDG_DATA_HOME", &join_paths(&[&root_s, "xdg-data"]));
+        env.set("XDG_STATE_HOME", &join_paths(&[&root_s, "xdg-state"]));
+        env.set("XDG_CACHE_HOME", &join_paths(&[&root_s, "xdg-cache"]));
+        set_cli_args(CliArgs::default());
+
+        load_config().expect("load_config");
+
+        assert_eq!(get_data_dir(), root_s);
+        assert_eq!(get_logs_dir(), join_paths(&[&root_s, "logs"]));
+        assert_eq!(get_artifacts_dir(), join_paths(&[&root_s, "artifacts"]));
+        assert_eq!(get_config_path(), join_paths(&[&root_s, "config.json"]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn existing_config_is_not_overwritten() {
+        let _g = lock();
+        let root = temp_dir("existing");
+        let root_s = root.to_string_lossy().to_string();
+        let cfg_path = join_paths(&[&root_s, "config.json"]);
+        std::fs::write(&cfg_path, r#"{"defaultProvider":"zai","defaultModel":"glm-5.3"}"#).unwrap();
+        let args = CliArgs { data_dir: root_s.clone(), ..CliArgs::default() };
+        // data_dir makes default_cfg_path == <root>/config.json.
+        let cfg = Config::load(&args).expect("load");
+        assert_eq!(cfg.default_provider, "zai");
+        assert_eq!(cfg.default_model, "glm-5.3");
+        assert_eq!(cfg.providers["zai"].base_url, "https://api.z.ai/api/paas/v4");
+        // The file we wrote is untouched (create_new fails silently).
+        let raw = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw.contains("zai"), "existing config must not be overwritten");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cli_flags_override_config_file() {
+        let _g = lock();
+        let root = temp_dir("cli");
+        let root_s = root.to_string_lossy().to_string();
+        let cfg_path = join_paths(&[&root_s, "config.json"]);
+        std::fs::write(
+            &cfg_path,
+            r#"{"defaultProvider":"zai","providers":{"openai":{"apiKey":"filekey"}}}"#,
+        )
+        .unwrap();
+        let args = CliArgs {
+            data_dir: root_s.clone(),
+            config_path: cfg_path.clone(),
+            provider: "openai".to_string(),
+            api_key: "clikey".to_string(),
+            model: "gpt-4o".to_string(),
+            session_logs: false,
+            ..CliArgs::default()
+        };
+        load_config_with(&args).expect("load_config_with");
+        assert_eq!(get_default_provider_and_model(), ("openai".to_string(), "gpt-4o".to_string()));
+        let p = get_provider_config("openai").unwrap();
+        assert_eq!(p.api_key, "clikey");
+        // gpt-4o is already in the catalog, so the list is unchanged (no duplicate).
+        assert_eq!(p.models, vec!["gpt-6.2-sol", "gpt-4o", "o3-mini"]);
+        let llm = get_llm_config();
+        assert_eq!(llm.provider, "openai");
+        assert_eq!(llm.api_key, "clikey");
+        assert_eq!(llm.model, "gpt-4o");
+        assert_eq!(llm.base_url, "https://api.openai.com/v1");
+        assert!(!is_session_logging_enabled());
+
+        // A CLI model unknown to the catalog is prepended to its provider's list.
+        let args2 = CliArgs {
+            data_dir: root_s.clone(),
+            config_path: cfg_path.clone(),
+            provider: "openai".to_string(),
+            model: "my-model".to_string(),
+            ..CliArgs::default()
+        };
+        load_config_with(&args2).expect("load_config_with");
+        let p = get_provider_config("openai").unwrap();
+        assert_eq!(p.models, vec!["my-model", "gpt-6.2-sol", "gpt-4o", "o3-mini"]);
+        assert_eq!(get_default_provider_and_model(), ("openai".to_string(), "my-model".to_string()));
+        set_cli_args(CliArgs::default());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn defaults_without_config_file_select_provider_with_credentials() {
+        let _g = lock();
+        let root = temp_dir("defaults");
+        let root_s = root.to_string_lossy().to_string();
+        let cfg_path = join_paths(&[&root_s, "config.json"]);
+        std::fs::write(&cfg_path, r#"{"providers":{"zai":{"apiKey":"k"}}}"#).unwrap();
+        let args = CliArgs { data_dir: root_s.clone(), ..CliArgs::default() };
+        let cfg = Config::load(&args).expect("load");
+        assert_eq!(cfg.default_provider, "zai");
+        assert_eq!(cfg.default_model, "glm-5.3");
+        assert_eq!(cfg.resolve_provider_for_model("glm-5.3"), Some("zai".to_string()));
+        assert_eq!(cfg.resolve_provider_for_model("nope"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_args_reads_go_style_flags() {
+        let args = parse_args(
+            [
+                "-ip", "0.0.0.0", "--port=9090", "-display=:1", "-dpi", "96", "-size=10.5",
+                "-spacing", "2", "-whiteonblack", "-provider", "openai", "-key=k", "-model",
+                "gpt-4o", "-base-url", "http://x/v1", "-config", "/tmp/c.json", "-data-dir",
+                "/tmp/d", "-session-logs=false", "positional", "-ignored",
+            ]
+            .iter()
+            .map(|s| s.to_string()),
+        )
+        .expect("parse");
+        assert_eq!(args.bind_ip, "0.0.0.0");
+        assert_eq!(args.bind_port, 9090);
+        assert_eq!(args.display, ":1");
+        assert_eq!(args.dpi, 96.0);
+        assert_eq!(args.size, 10.5);
+        assert_eq!(args.spacing, 2.0);
+        assert!(args.wonb);
+        assert_eq!(args.provider, "openai");
+        assert_eq!(args.api_key, "k");
+        assert_eq!(args.model, "gpt-4o");
+        assert_eq!(args.base_url, "http://x/v1");
+        assert_eq!(args.config_path, "/tmp/c.json");
+        assert_eq!(args.data_dir, "/tmp/d");
+        assert!(!args.session_logs);
+
+        let defaults = parse_args(Vec::<String>::new()).expect("parse empty");
+        assert_eq!(defaults, CliArgs::default());
+        assert!(defaults.session_logs);
+        assert_eq!(defaults.bind_ip, "127.0.0.1");
+        assert_eq!(defaults.bind_port, 8080);
+        assert_eq!(defaults.display, ":0");
+        assert_eq!(defaults.dpi, 72.0);
+        assert_eq!(defaults.size, 9.0);
+        assert_eq!(defaults.spacing, 1.5);
+        assert_eq!(defaults.hinting, "none");
+        assert_eq!(defaults.fontfile, "internal/config/assets/fonts/JetBrainsMono-Regular.ttf");
+
+        assert!(matches!(parse_args(["-bogus".to_string()]), Err(ConfigError::UnknownFlag(_))));
+        assert!(matches!(parse_args(["-port".to_string()]), Err(ConfigError::MissingValue { .. })));
+        assert!(matches!(
+            parse_args(["-port=notanumber".to_string()]),
+            Err(ConfigError::InvalidValue { .. })
+        ));
+    }
+
+    #[test]
+    fn path_helpers_match_go_filepath() {
+        assert_eq!(clean_path(""), ".");
+        assert_eq!(clean_path("/"), "/");
+        assert_eq!(clean_path("a//b/"), "a/b");
+        assert_eq!(clean_path("./a/./b"), "a/b");
+        assert_eq!(clean_path("a/b/.."), "a");
+        assert_eq!(clean_path("/.."), "/");
+        assert_eq!(clean_path("../a"), "../a");
+        assert_eq!(join_paths(&["/a", "b"]), "/a/b");
+        assert_eq!(join_paths(&["/a", "/b"]), "/a/b");
+        assert_eq!(join_paths(&[""]), "");
+        assert_eq!(parent_dir("config.json"), ".");
+        assert_eq!(parent_dir("/a/b"), "/a");
+        assert_eq!(parent_dir("/"), "/");
+        assert_eq!(parent_dir("a/"), "a");
+    }
+
+    #[test]
+    fn thinking_levels_cover_every_thinking_model() {
+        assert_eq!(thinking_levels_for_model("gpt-4o"), None);
+        assert_eq!(thinking_levels_for_model("deepseek-flash"), None);
+        assert_eq!(
+            thinking_levels_for_model("claude-opus-4-6"),
+            Some(["low", "medium", "high", "max"].iter().map(|s| s.to_string()).collect())
+        );
+        assert_eq!(
+            thinking_levels_for_model("gemini-2.5-flash"),
+            Some(["none", "low", "medium", "high"].iter().map(|s| s.to_string()).collect())
+        );
+        assert_eq!(
+            thinking_levels_for_model("gemini-3.5-flash-lite"),
+            Some(["minimal", "low", "medium", "high"].iter().map(|s| s.to_string()).collect())
+        );
+    }
+
+    #[test]
+    fn is_free_model_is_case_insensitive_and_trims() {
+        let free = vec![" z-ai/glm-5.3:free ".to_string()];
+        assert!(is_free_model(&free, "Z-AI/GLM-5.3:FREE"));
+        assert!(!is_free_model(&free, "z-ai/glm-5.3"));
+        assert!(!is_free_model(&[], "anything"));
+    }
+
+    #[test]
+    fn fonts_contains_the_embedded_ttf() {
+        let font = fonts();
+        assert!(font.len() > 1000);
+        assert_eq!(&font[..4], &[0x00, 0x01, 0x00, 0x00], "TTF magic");
+    }
+}

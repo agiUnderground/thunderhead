@@ -2030,6 +2030,8 @@ version = "0.5.0"
 dependencies = [
  "bcrypt",
  "chrono",
+ "hex",
+ "rand 0.10.5",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2062,7 +2064,6 @@ dependencies = [
 name = "th-llm"
 version = "0.5.0"
 dependencies = [
- "chrono",
  "reqwest",
  "serde",
  "serde_json",
@@ -2108,6 +2109,7 @@ name = "th-storage"
 version = "0.5.0"
 dependencies = [
  "chrono",
+ "libc",
  "serde",
  "serde_json",
  "th-config",
