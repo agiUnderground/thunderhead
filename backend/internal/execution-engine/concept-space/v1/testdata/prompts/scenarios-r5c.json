@@ -1,0 +1,81 @@
+{
+  "scenarios": [
+    {
+      "id": "r5c-python-hero-download-button",
+      "title": "python.org/downloads: the hero band's big yellow \"Download Python 3.15.3\" button is read as a page button (hero band, not a bar: a large coloured block with a picture) and \"click the Download Python button\" clicks it by its words, opening the release page",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* /root/.config/chromium/Default/History* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to python.org/downloads",
+        "click the Download Python button"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "Download Python 3.15.3"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "Download Python 3.15.3",
+          "not_text": "no "
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Python 3.15.3"
+        }
+      ]
+    },
+    {
+      "id": "r5c-ip-host-local-page",
+      "title": "\"go to http://127.0.0.1:8001/\" is the site 127.0.0.1:8001 opened in the browser (an IP host with a port is a website address, never \"open localhost\") and the page shown there is confirmed by the site in the address bar",
+      "setup": [
+        "mkdir -p /tmp/testpage && printf '<!doctype html><html><head><title>Local test page</title></head><body style=\"font-family:sans-serif;padding:60px\"><h1>Local test page</h1><p>served by python3 -m http.server 8001</p><a class=\"button\" style=\"display:inline-block;background:#ffdf6b;color:#101820;font-size:22px;padding:16px 30px;text-decoration:none\" href=\"/thanks.html\">Download Python 3.15.3</a></body></html>' > /tmp/testpage/index.html; printf '<!doctype html><html><head><title>Thanks</title></head><body style=\"font-family:sans-serif;padding:60px\"><h1>Thanks for downloading</h1></body></html>' > /tmp/testpage/thanks.html; (cd /tmp/testpage && nohup python3 -m http.server 8001 >/tmp/httpserver.log 2>&1 &); sleep 1; pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; true"
+      ],
+      "steps": [
+        "open a browser and go to http://127.0.0.1:8001/",
+        "click the Download Python button"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "127.0.0.1:8001",
+          "not_text": "local machine"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "website confirmed"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "Download Python 3.15.3"
+        }
+      ]
+    },
+    {
+      "id": "r5c-cookie-banner-guard",
+      "title": "a local page whose cookie consent banner (a bar inside the page with Reject all / Accept all) shows on first load: the banner is part of the page, not an untouchable dialog — the dialog guard dismisses it with its own Reject all button (never Escape and never \"a dialog or popup is open\") and the request goes on",
+      "setup": [
+        "mkdir -p /tmp/testpage && printf '<!doctype html><html><head><title>Cookie test</title><style>body{margin:0;font-family:sans-serif}#cookie{position:fixed;left:0;right:0;bottom:0;background:#2a2f38;color:#f0f0f0;padding:22px 80px;display:flex;gap:24px;font-size:17px}#cookie button{font-size:16px;padding:10px 22px;border:0}#reject{background:#e2e2e2}#accept{background:#2a6fd6;color:#fff}</style></head><body style=\"padding:60px\"><h1>Cookie test page</h1><a class=\"button\" style=\"display:inline-block;background:#ffdf6b;color:#101820;font-size:22px;padding:16px 30px;text-decoration:none\" href=\"/thanks.html\">Download Python 3.15.3</a><div id=\"cookie\"><span>We use cookies to improve your experience on this site.</span><button id=\"reject\" onclick=\"document.getElementById(\\'cookie\\').style.display=\\'none\\'\">Reject all</button><button id=\"accept\" onclick=\"document.getElementById(\\'cookie\\').style.display=\\'none\\'\">Accept all</button></div></body></html>' > /tmp/testpage/index.html; printf '<!doctype html><html><head><title>Thanks</title></head><body style=\"padding:60px\"><h1>Thanks for downloading</h1></body></html>' > /tmp/testpage/thanks.html; (cd /tmp/testpage && nohup python3 -m http.server 8001 >/tmp/httpserver.log 2>&1 &); sleep 1; pkill -x chrome 2>/dev/null; sleep 2; true"
+      ],
+      "steps": [
+        "open a browser and go to http://127.0.0.1:8001/",
+        "click the Download Python button"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "Download Python 3.15.3",
+          "not_text": "a dialog or popup is open"
+        }
+      ]
+    }
+  ]
+}

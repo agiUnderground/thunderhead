@@ -297,12 +297,23 @@ func (r *Runner) quietSpot(w, h int) (int, int) {
 	const cell = 24
 	cols, rows := max(1, obs.W/cell), max(1, obs.H/cell)
 	cost := make([]float64, cols*rows)
+	chrome := browserChromeAreas(obs, r.s.graph)
 	for cy := 0; cy < rows; cy++ {
 		for cx := 0; cx < cols; cx++ {
 			rect := Rect{X0: cx * cell, Y0: cy * cell, X1: min(obs.W, (cx+1)*cell), Y1: min(obs.H, (cy+1)*cell)}
 			c := RegionEntropy(obs, rect, 4)
 			if obs.underX11Window(rect) {
 				c += 6
+			}
+			// The browser's own toolbar and tab strip are no resting place
+			// either: an icon there opens the browser's menus and notices on
+			// a hover alone (Chromium's Lens icon opens its image-search
+			// notice over the page).
+			for _, ch := range chrome {
+				if ch.Overlaps(rect) {
+					c += 12
+					break
+				}
 			}
 			cost[cy*cols+cx] = c
 		}

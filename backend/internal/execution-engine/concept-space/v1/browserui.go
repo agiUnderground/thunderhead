@@ -830,7 +830,7 @@ func hostInToken(tok string) (string, bool) {
 	}
 	hostChars := func(s string) string {
 		return strings.Map(func(r rune) rune {
-			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' || r == ':' {
 				return r
 			}
 			return -1
@@ -853,12 +853,37 @@ func hostInToken(tok string) (string, bool) {
 	return "", false
 }
 
-// hostLike reports whether a token is a domain name ("kernel.org", "www.example.co.uk").
+// hostLike reports whether a token read off an address bar names a site
+// host: a domain name ("kernel.org", "www.example.co.uk"), an IP address or
+// "localhost" ("127.0.0.1", "localhost"), or any of those with an explicit
+// port ("127.0.0.1:8001", "localhost:8000", "r4a.test:8001"). The host is
+// returned as read, port included: the port is part of the site's address.
 func hostLike(tok string) (string, bool) {
-	if len(tok) < 4 || !strings.Contains(tok, ".") {
+	if len(tok) < 4 {
 		return "", false
 	}
-	parts := strings.Split(tok, ".")
+	host, port := tok, ""
+	if i := strings.LastIndexByte(tok, ':'); i >= 0 {
+		host, port = tok[:i], tok[i+1:]
+		if port == "" || len(port) > 5 {
+			return "", false
+		}
+		for _, r := range port {
+			if r < '0' || r > '9' {
+				return "", false
+			}
+		}
+	}
+	// An IP host or "localhost": no top-level domain is looked for (127.0.0.1
+	// ends in a digit), with or without a port.
+	if isIPv4Host(host) || host == "localhost" {
+		return tok, true
+	}
+	// A domain name, with an optional port.
+	if !strings.Contains(host, ".") {
+		return "", false
+	}
+	parts := strings.Split(host, ".")
 	if len(parts) < 2 {
 		return "", false
 	}
@@ -1437,6 +1462,42 @@ func pageContentRect(obs *Observation, w x11Window) Rect {
 	return Rect{X0: wr.X0, Y0: top, X1: wr.X1, Y1: wr.Y1}
 }
 
+// browserChromeAreas returns the browser chrome on screen: the tab strip and
+// the toolbar (the address bar, its buttons and icons) at the top of every
+// browser window. The pointer is never parked there — resting on a toolbar
+// icon opens the browser's own menus and notices (Chromium's Lens /
+// image-search icon turns the page over to a search engine on a hover alone),
+// and a park is where the pointer waits between actions, not a place to
+// touch.
+func browserChromeAreas(obs *Observation, g *Graph) []Rect {
+	if obs == nil || g == nil {
+		return nil
+	}
+	var out []Rect
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.OverrideRedirect || w.Width < 200 || w.Height < 120 {
+			continue
+		}
+		name := programNamedBy(g, w)
+		if name == "" || !g.IsA(name, "desktop.web-browser") {
+			continue
+		}
+		wr := w.rect().Clamp(obs.W, obs.H)
+		if wr.Empty() {
+			continue
+		}
+		top := wr.Y0 + min(110, wr.H()/3)
+		if page := pageContentRect(obs, w); !page.Empty() && page.Y0 > wr.Y0 && page.Y0 < wr.Y0+160 {
+			top = page.Y0
+		}
+		if top <= wr.Y0 {
+			continue
+		}
+		out = append(out, Rect{X0: wr.X0, Y0: wr.Y0, X1: wr.X1, Y1: min(top, wr.Y1)})
+	}
+	return out
+}
+
 // pageAreas returns the browser page areas on screen: the page the browser
 // chrome prober measured, and the body under the chrome of every browser
 // window the window manager lists.
@@ -1670,12 +1731,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	// The page's rows are read from the top down within a budget: a long
 	// text page has hundreds of labels, and a request about the page names
 	// what is near the top far more often than what is far down it.
-	deadline := time.Now().Add(pageTextBudget)
-	read := 0
-	readChars := 0
-	linkRows := 0
-	linkRowY := map[int]bool{} // visual lines of links already counted
-	textBlocks := 0
+	bud := &rowBudget{deadline: time.Now().Add(pageTextBudget)}
 	for _, band := range bands {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
@@ -1683,170 +1739,242 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		if band.H() < 6 || inBar(band) {
 			continue
 		}
-		if (read >= pageRowBudget && linkRows >= pageLinkRowBudget) || time.Now().After(deadline) {
+		if (bud.read >= pageRowBudget && bud.linkRows >= pageLinkRowBudget) || time.Now().After(bud.deadline) {
 			break // the page is long: the top rows and the links are what is looked at
 		}
-		rows := pageBandRows(px, band, bg, vocab)
-		var rowTexts []string
-		type wordBox struct {
-			rect Rect
-			text string
-		}
-		var wordBoxes []wordBox
-		var blockRect Rect
-		for _, row := range rows {
-			if ctx.Err() != nil {
-				return out, ctx.Err()
-			}
-			if row.Box {
-				// A filled box of the page (a button): its label is written on
-				// the box's own fill colour, not on the page's paper, so it is
-				// read against that fill and the box is what is clicked.
-				if row.Label == "" {
-					continue
-				}
-				if read >= pageRowBudget || readChars >= pageTextCharBudget {
-					continue
-				}
-				read++
-				readChars += len([]rune(row.Label))
-				cc := nearestColorFamily(row.BG)
-				out = append(out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: row.Rect, At: time.Now(),
-					Details: map[string]any{"text": row.Label, "word": row.Label, "line": row.Label, "row": row.Label,
-						"color": cc, "fill": []int{int(row.BG.R), int(row.BG.G), int(row.BG.B)},
-						"contentRect": rectDetails(row.Rect), "note": "a button on the page (a filled box with a label)"}})
-				rowTexts = append(rowTexts, row.Label)
-				blockRect = unionRect(blockRect, row.Rect)
-				continue
-			}
-			// A row without link-coloured ink is read while the top text
-			// budget lasts; a row that carries link-coloured ink is read
-			// wherever it lies on the page (a search engine's results start
-			// below its search box, tabs and banners).
-			hasLink := rowHasLinkInk(px, row.Rect, bg)
-			if hasLink {
-				// One visual line of the page is one row of links: a table
-				// row carries many link cells ("[tarball] [pgp] [patch]
-				// [view diff] [browse] [changelog]") and the budget counts
-				// rows of the page, not cells — the rows are read column by
-				// column, so the line's other cells may come later.
-				_, cy := row.Rect.Center()
-				known := false
-				for y := range linkRowY {
-					if abs64(y-cy) <= max(6, row.Rect.H()/2) {
-						known = true
-						break
-					}
-				}
-				if !known {
-					if linkRows >= pageLinkRowBudget {
-						continue
-					}
-					linkRows++
-					linkRowY[cy] = true
-				}
-			} else {
-				if read >= pageRowBudget || readChars >= pageTextCharBudget {
-					continue
-				}
-				read++
-			}
-			rd := readLine(px, row.Rect, vocab)
-			if !hasLink {
-				readChars += len([]rune(rd.Text))
-			}
-			txt := strings.TrimSpace(rd.Text)
-			if txt == "" {
-				continue
-			}
-			rowTexts = append(rowTexts, txt)
-			blockRect = unionRect(blockRect, row.Rect)
-			for _, w := range rd.Words {
-				r := wordRect(w)
-				if r.Area() == 0 {
-					continue
-				}
-				var sb strings.Builder
-				for _, it := range w {
-					sb.WriteRune(it.s.best)
-				}
-				wordBoxes = append(wordBoxes, wordBox{rect: r, text: sb.String()})
-			}
-		}
-		if len(rowTexts) == 0 {
-			continue
-		}
-		rowText := strings.Join(rowTexts, " ")
-		// The row as a block of page text: where it is and what it says (the
-		// top rows of the page are what is looked at: a page has hundreds).
-		if rowRect := blockRect.Pad(2); rowRect.Area() > 0 && textBlocks < 8 {
-			textBlocks++
-			out = append(out, &Evidence{ConceptID: "web.page.text-block", ProberID: p.ID(), Conf: 0.62, Rect: rowRect, At: time.Now(),
-				Details: map[string]any{"text": rowText, "line": rowText, "words": len(wordBoxes),
-					"contentRect": rectDetails(rowRect), "note": "a row of text on the page"}})
-		}
-		// One visual row of the band: the words on the same line (a table's
-		// row, one line of a list) are what a link's neighbours name — not
-		// every row the band holds ("6.1.197" names the link on ITS row, not
-		// the tarball of the row above).
-		rowOf := func(wb wordBox) string {
-			_, cy := wb.rect.Center()
-			var parts []string
-			for _, o := range wordBoxes {
-				_, oy := o.rect.Center()
-				if abs64(oy-cy) <= max(6, wb.rect.H()/2) {
-					parts = append(parts, o.text)
-				}
-			}
-			return strings.Join(parts, " ")
-		}
-		for _, wb := range wordBoxes {
-			word := strings.Trim(wb.text, "()[]{}<>.,;:!?'\"")
-			if len([]rune(word)) < 3 {
-				continue
-			}
-			lineText := rowOf(wb)
-			if strings.TrimSpace(lineText) == "" {
-				lineText = rowText
-			}
-			// A word written on a filled box of its own colour is a button of
-			// the page: the box is what is clicked, and its label names it.
-			if box, fill, ok := buttonAround(px, wb.rect, bg, page); ok {
-				cc := nearestColorFamily(fill)
-				label := readButtonLabel(px, box, fill, vocab)
-				if label == "" {
-					label = word
-				}
-				out = append(out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: box, At: time.Now(),
-					Details: map[string]any{"text": label, "word": label, "line": lineText, "row": lineText,
-						"color": cc, "fill": []int{int(fill.R), int(fill.G), int(fill.B)},
-						"contentRect": rectDetails(box), "note": "a button on the page (a filled box with a label)"}})
-				continue
-			}
-			if !linkColoured(px, wb.rect, bg) {
-				continue
-			}
-			rect := wb.rect.Pad(3).Clamp(obs.W, obs.H)
-			// A link that names a file (an archive: "tarball", "tar.xz", "zip")
-			// is a download link: it is the more credible candidate to act on.
-			isfile := wordNamesFile(s.graph, word)
-			conf := 0.82
-			if isfile {
-				conf = 0.87
-			}
-			// A heading-sized link is a result title (a search engine's
-			// results, a page's headings): the tall ink tells it from the
-			// navigation and the small links beside a paragraph (a 12-13 px
-			// UI font with its descenders is 13 px of ink at most; a result
-			// title's ink is 15 px or more).
-			heading := wb.rect.H() >= 14
-			out = append(out, &Evidence{ConceptID: "web.page.link", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
-				Details: map[string]any{"text": wb.text, "word": word, "line": lineText, "row": lineText,
-					"file": isfile, "heading": heading, "contentRect": rectDetails(wb.rect),
-					"note": "a link on the page (a word coloured like a link)"}})
+		if err := p.readBandRows(ctx, obs, px, page, band, bg, false, vocab, bud, &out); err != nil {
+			return out, err
 		}
 	}
+	// The page's hero bands — a large coloured block (a hero banner: a big
+	// coloured section with the page's heading, a paragraph and its
+	// prominent button inside it, often beside a picture) are read the way
+	// the page's own rows are, against the block's fill: the button drawn
+	// inside it is a page button named by the words written on it.
+	for _, hb := range heroBlocks(px, page, bg) {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		p.probeHero(ctx, obs, px, page, hb, vocab, &out)
+	}
 	return out, nil
+}
+
+// rowBudget is how much of a page's rows one pass reads and how many
+// elements it has made: the top rows and the links are what is looked at,
+// and a long page (a search engine's results, a release list) has hundreds.
+type rowBudget struct {
+	read, readChars, linkRows, textBlocks int
+	linkRowY                              map[int]bool // visual lines of links already counted
+	deadline                              time.Time
+}
+
+// readBandRows reads one band of a page's rows — a run of rows carrying ink:
+// the filled boxes that are its buttons, the words coloured like a link, and
+// the row of text as a block. bg is the colour the band is written on: the
+// page's paper, or the fill of the coloured block the band lies in (a bar, a
+// hero).
+func (p pageTextProber) readBandRows(ctx context.Context, obs *Observation, px *Pixels, page Rect, band Rect, bg rgb, onFill bool, vocab map[string]bool, bud *rowBudget, out *[]*Evidence) error {
+	rows := pageBandRows(px, band, bg, vocab)
+	if onFill {
+		rows = pageBandRowsOn(px, band, bg, vocab)
+	}
+	var graph *Graph
+	if obs.space != nil {
+		graph = obs.space.graph
+	}
+	var rowTexts []string
+	type wordBox struct {
+		rect Rect
+		text string
+	}
+	var wordBoxes []wordBox
+	var blockRect Rect
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if row.Box {
+			// A filled box of the page (a button): its label is written on
+			// the box's own fill colour, not on the page's paper, so it is
+			// read against that fill and the box is what is clicked.
+			if row.Label == "" {
+				continue
+			}
+			if bud.read >= pageRowBudget || bud.readChars >= pageTextCharBudget {
+				continue
+			}
+			bud.read++
+			bud.readChars += len([]rune(row.Label))
+			cc := nearestColorFamily(row.BG)
+			*out = append(*out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: row.Rect, At: time.Now(),
+				Details: map[string]any{"text": row.Label, "word": row.Label, "line": row.Label, "row": row.Label,
+					"color": cc, "fill": []int{int(row.BG.R), int(row.BG.G), int(row.BG.B)},
+					"contentRect": rectDetails(row.Rect), "note": "a button on the page (a filled box with a label)"}})
+			rowTexts = append(rowTexts, row.Label)
+			blockRect = unionRect(blockRect, row.Rect)
+			continue
+		}
+		// A row without link-coloured ink is read while the top text
+		// budget lasts; a row that carries link-coloured ink is read
+		// wherever it lies on the page (a search engine's results start
+		// below its search box, tabs and banners).
+		hasLink := rowHasLinkInk(px, row.Rect, bg)
+		if hasLink {
+			// One visual line of the page is one row of links: a table row
+			// carries many link cells ("[tarball] [pgp] [patch] [view diff]
+			// [browse] [changelog]") and the budget counts rows of the page,
+			// not cells — the rows are read column by column, so the line's
+			// other cells may come later.
+			_, cy := row.Rect.Center()
+			known := false
+			for y := range bud.linkRowY {
+				if abs64(y-cy) <= max(6, row.Rect.H()/2) {
+					known = true
+					break
+				}
+			}
+			if !known {
+				if bud.linkRows >= pageLinkRowBudget {
+					continue
+				}
+				bud.linkRows++
+				if bud.linkRowY == nil {
+					bud.linkRowY = map[int]bool{}
+				}
+				bud.linkRowY[cy] = true
+			}
+		} else {
+			if bud.read >= pageRowBudget || bud.readChars >= pageTextCharBudget {
+				continue
+			}
+			bud.read++
+		}
+		rd := readLine(px, row.Rect, vocab)
+		if !hasLink {
+			bud.readChars += len([]rune(rd.Text))
+		}
+		txt := strings.TrimSpace(rd.Text)
+		if txt == "" {
+			continue
+		}
+		rowTexts = append(rowTexts, txt)
+		blockRect = unionRect(blockRect, row.Rect)
+		for _, w := range rd.Words {
+			r := wordRect(w)
+			if r.Area() == 0 {
+				continue
+			}
+			var sb strings.Builder
+			for _, it := range w {
+				sb.WriteRune(it.s.best)
+			}
+			wordBoxes = append(wordBoxes, wordBox{rect: r, text: sb.String()})
+		}
+	}
+	if len(rowTexts) == 0 {
+		return nil
+	}
+	rowText := strings.Join(rowTexts, " ")
+	// The row as a block of page text: where it is and what it says (the
+	// top rows of the page are what is looked at: a page has hundreds).
+	if rowRect := blockRect.Pad(2); rowRect.Area() > 0 && bud.textBlocks < 8 {
+		bud.textBlocks++
+		*out = append(*out, &Evidence{ConceptID: "web.page.text-block", ProberID: p.ID(), Conf: 0.62, Rect: rowRect, At: time.Now(),
+			Details: map[string]any{"text": rowText, "line": rowText, "words": len(wordBoxes),
+				"contentRect": rectDetails(rowRect), "note": "a row of text on the page"}})
+	}
+	// One visual row of the band: the words on the same line (a table's
+	// row, one line of a list) are what a link's neighbours name — not
+	// every row the band holds ("6.1.197" names the link on ITS row, not
+	// the tarball of the row above).
+	rowOf := func(wb wordBox) string {
+		_, cy := wb.rect.Center()
+		var parts []string
+		for _, o := range wordBoxes {
+			_, oy := o.rect.Center()
+			if abs64(oy-cy) <= max(6, wb.rect.H()/2) {
+				parts = append(parts, o.text)
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+	for _, wb := range wordBoxes {
+		word := strings.Trim(wb.text, "()[]{}<>.,;:!?'\"")
+		if len([]rune(word)) < 3 {
+			continue
+		}
+		lineText := rowOf(wb)
+		if strings.TrimSpace(lineText) == "" {
+			lineText = rowText
+		}
+		// A word written on a filled box of its own colour is a button of
+		// the page: the box is what is clicked, and its label names it.
+		if box, fill, ok := buttonAround(px, wb.rect, bg, page); ok {
+			cc := nearestColorFamily(fill)
+			label := readButtonLabel(px, box, fill, vocab)
+			if label == "" {
+				label = word
+			}
+			*out = append(*out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: box, At: time.Now(),
+				Details: map[string]any{"text": label, "word": label, "line": lineText, "row": lineText,
+					"color": cc, "fill": []int{int(fill.R), int(fill.G), int(fill.B)},
+					"contentRect": rectDetails(box), "note": "a button on the page (a filled box with a label)"}})
+			continue
+		}
+		if !linkColoured(px, wb.rect, bg) {
+			continue
+		}
+		rect := wb.rect.Pad(3).Clamp(obs.W, obs.H)
+		// A link that names a file (an archive: "tarball", "tar.xz", "zip")
+		// is a download link: it is the more credible candidate to act on.
+		isfile := wordNamesFile(graph, word)
+		conf := 0.82
+		if isfile {
+			conf = 0.87
+		}
+		// A heading-sized link is a result title (a search engine's
+		// results, a page's headings): the tall ink tells it from the
+		// navigation and the small links beside a paragraph (a 12-13 px
+		// UI font with its descenders is 13 px of ink at most; a result
+		// title's ink is 15 px or more).
+		heading := wb.rect.H() >= 14
+		*out = append(*out, &Evidence{ConceptID: "web.page.link", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
+			Details: map[string]any{"text": wb.text, "word": word, "line": lineText, "row": lineText,
+				"file": isfile, "heading": heading, "contentRect": rectDetails(wb.rect),
+				"note": "a link on the page (a word coloured like a link)"}})
+	}
+	return nil
+}
+
+// heroTextBudget is how long one hero band's text is read for: a hero holds
+// a heading, a button and a short paragraph; a picture that passed for one
+// is not read whole.
+const heroTextBudget = 12 * time.Second
+
+// probeHero reads one hero band of the page: a large coloured block whose
+// text is written against the block's own fill. The block is read row by row
+// the way the page's own rows are — its pieces (a heading, a paragraph, the
+// prominent button drawn inside it) are cut by its columns and rows — so a
+// button is a filled box of its own colour with its label read against that
+// fill, whatever the block holds beside it (a picture, a logo, a column of
+// text).
+func (p pageTextProber) probeHero(ctx context.Context, obs *Observation, px *Pixels, page Rect, hb heroBlock, vocab map[string]bool, out *[]*Evidence) {
+	if hb.Rect.Empty() || hb.Rect.H() < 6 {
+		return
+	}
+	bud := &rowBudget{deadline: time.Now().Add(heroTextBudget)}
+	for _, band := range textBands(px, hb.Rect, hb.Fill) {
+		if ctx.Err() != nil || time.Now().After(bud.deadline) {
+			return
+		}
+		if band.H() < 6 {
+			continue
+		}
+		if err := p.readBandRows(ctx, obs, px, page, band, hb.Fill, true, vocab, bud, out); err != nil {
+			return
+		}
+	}
 }
 
 // pageTextBudget is how long the page's own rows are read for on one frame;
@@ -1874,7 +2002,19 @@ func pageBandRows(px *Pixels, band Rect, pageBg rgb, vocab map[string]bool) []pa
 	if band.W() < 4 || band.H() < 4 {
 		return nil
 	}
-	bg := bandBackground(px, band, pageBg)
+	return pageBandRowsOn(px, band, bandBackground(px, band, pageBg), vocab)
+}
+
+// pageBandRowsOn cuts one band of rows into its pieces on a known background:
+// the page's paper, or the fill of the coloured block the band lies in (a
+// hero band). The background is never switched to the band's own dominant
+// colour here: a band that is one big button on a hero would otherwise be
+// read on the button's own fill and its box lost.
+func pageBandRowsOn(px *Pixels, band Rect, bg rgb, vocab map[string]bool) []pageRow {
+	band = band.Clamp(px.obs.W, px.obs.H)
+	if band.W() < 4 || band.H() < 4 {
+		return nil
+	}
 	sp := px.bandProfile(band, bg, 60)
 	segs := px.segments(sp, 0)
 	var out []pageRow
@@ -1912,6 +2052,16 @@ func pageBandRows(px *Pixels, band Rect, pageBg rgb, vocab map[string]bool) []pa
 			x0, x1 = min(x0, sg.X0), max(x1, sg.X1)
 		}
 		for _, line := range pageRunLines(px, x0, x1, band.Y0, band.Y1, bg, lh, rule, band.X0) {
+			// A line that is a filled box of its own colour with a label
+			// written on it is a button of the page — a hero band's
+			// prominent button, which stands taller than the text around it
+			// and is no segment of its own in a band that holds a whole
+			// column of text: its label is read against the box's fill, not
+			// against the band (the box is ink to the band).
+			if fill, ok := lineFilledBox(px, line, bg); ok {
+				out = append(out, pageRow{Rect: line, BG: fill, Box: true, Label: readButtonLabel(px, line, fill, vocab)})
+				continue
+			}
 			out = append(out, pageRow{Rect: line, BG: bg})
 		}
 	}
@@ -2215,6 +2365,50 @@ func pageLineChunks(px *Pixels, line Rect, bg rgb, lh int, rule []bool, ruleX0 i
 	return out
 }
 
+// lineFilledBox reports whether one line of a band is a filled box of its own
+// colour — a button drawn on the page's paper or on a coloured block (a
+// hero's "Download Python 3.15.3" button): the box's fill covers most of the
+// line's rectangle and its corners are the fill too (a rounded corner is a
+// blend of the fill and the background, looked at a little inside the box).
+// Its label is then read against the box's own fill, not against the band.
+func lineFilledBox(px *Pixels, r Rect, bg rgb) (rgb, bool) {
+	r = r.Clamp(px.obs.W, px.obs.H)
+	if r.W() < 16 || r.H() < 12 || r.H() > 96 || r.W() > 520 {
+		return rgb{}, false
+	}
+	var samples []rgb
+	for j := 0; j < 4; j++ {
+		y := r.Y0 + (2*j+1)*r.H()/8
+		for i := 0; i < 6; i++ {
+			x := r.X0 + (2*i+1)*r.W()/12
+			if c := px.At(x, y); dist(c, bg) > 30 {
+				samples = append(samples, c)
+			}
+		}
+	}
+	if len(samples) < 4 {
+		return rgb{}, false
+	}
+	fill := dominantOf(samples, 26).Color
+	if dist(fill, bg) <= 30 {
+		return rgb{}, false
+	}
+	if fillShare(px, r, func(c rgb) bool { return dist(c, fill) <= 26 }) < 0.6 {
+		return rgb{}, false
+	}
+	inset := max(3, min(r.W(), r.H())/8)
+	ok := 0
+	for _, q := range [][2]int{
+		{r.X0 + inset, r.Y0 + inset}, {r.X1 - 1 - inset, r.Y0 + inset},
+		{r.X0 + inset, r.Y1 - 1 - inset}, {r.X1 - 1 - inset, r.Y1 - 1 - inset},
+	} {
+		if dist(px.At(q[0], q[1]), fill) <= 60 {
+			ok++
+		}
+	}
+	return fill, ok >= 3
+}
+
 // buttonSegment reports whether one segment of a band is a filled box of the
 // page — a button: a solid rectangle of a colour that is not the band's
 // background (the page's paper or a coloured bar), of button size, whose
@@ -2252,9 +2446,17 @@ func buttonSegment(px *Pixels, sg segment, bg rgb, area Rect) (Rect, rgb, bool) 
 	if fillShare(px, r, same) < 0.6 {
 		return Rect{}, rgb{}, false
 	}
+	// The corners are looked at a little inside the box (a rounded corner is
+	// a blend of the fill and the background) and within a wider tolerance:
+	// a square and a rounded filled box both pass, paper between letters does
+	// not (the fill share above has already said the box is filled).
+	inset := max(2, min(r.W(), r.H())/8)
 	ok := 0
-	for _, q := range [][2]int{{r.X0 + 2, r.Y0 + 2}, {r.X1 - 3, r.Y0 + 2}, {r.X0 + 2, r.Y1 - 3}, {r.X1 - 3, r.Y1 - 3}} {
-		if same(px.At(q[0], q[1])) {
+	for _, q := range [][2]int{
+		{r.X0 + inset, r.Y0 + inset}, {r.X1 - 1 - inset, r.Y0 + inset},
+		{r.X0 + inset, r.Y1 - 1 - inset}, {r.X1 - 1 - inset, r.Y1 - 1 - inset},
+	} {
+		if dist(px.At(q[0], q[1]), fill) <= 60 {
 			ok++
 		}
 	}
@@ -2330,7 +2532,16 @@ func readButtonLabel(px *Pixels, box Rect, fill rgb, vocab map[string]bool) stri
 	if tbox.Empty() {
 		return ""
 	}
-	rd := readLine(px, tbox.Pad(3), vocab)
+	// The label's own ink box and that box with a margin around it are both
+	// read: the margin gives a small label the background around its
+	// glyphs, but a box's own edge inside the margin (a rounded corner, a
+	// shaded fill) can mislead the reader — the label is the surer reading
+	// of the two ("Download Python 3.15.3" on the yellow button of a hero is
+	// read right on the ink box and garbled with the margin).
+	rd := readLine(px, tbox, vocab)
+	if padded := readLine(px, tbox.Pad(3), vocab); padded.Text != "" && (strings.TrimSpace(rd.Text) == "" || padded.Score > rd.Score) {
+		rd = padded
+	}
 	return strings.TrimSpace(rd.Text)
 }
 
@@ -3145,8 +3356,15 @@ func newDownloadSince(t time.Time) (string, bool) {
 // "kerneI.org").
 // siteShownMatches reports whether the site read off the browser's address
 // bar is the site that was asked for: the same host (a leading "www." is
-// ignored), tolerating the letter reader's confusions ("exampIe.com").
+// ignored), tolerating the letter reader's confusions ("exampIe.com"). A
+// site named by an IP address or a local host ("127.0.0.1:8001",
+// "localhost:8000", "r4a.test:8001") is matched on its own host and port —
+// the reader's l→i/1→i rule would turn an IP address into nonsense.
 func siteShownMatches(shown, want string) bool {
+	sa, sb := siteHostOf(shown), siteHostOf(want)
+	if sa != "" && sb != "" && (isIPOrLocalSite(sa) || isIPOrLocalSite(sb)) {
+		return sameIPHost(sa, sb)
+	}
 	host := func(s string) string {
 		s = strings.ToLower(strings.TrimSpace(s))
 		if i := strings.Index(s, "://"); i >= 0 {
@@ -3180,6 +3398,83 @@ func siteShownMatches(shown, want string) bool {
 		}
 	}
 	return false
+}
+
+// siteHostOf is the host an address reading names: lower-cased, without
+// scheme or path, a leading "www." dropped and no trailing dot. A port stays
+// ("127.0.0.1:8001", "r4a.test:8001").
+func siteHostOf(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.TrimPrefix(s, "www.")
+	return strings.Trim(s, ".")
+}
+
+// isIPOrLocalSite reports whether a host is an IP address, "localhost", or
+// one of those with a port: a site whose name is its host, not a domain
+// name a person spells ("127.0.0.1:8001", "192.168.1.10", "localhost:8000").
+func isIPOrLocalSite(host string) bool {
+	h := host
+	if i := strings.LastIndexByte(h, ':'); i >= 0 {
+		h = h[:i]
+	}
+	return isIPv4Host(h) || h == "localhost"
+}
+
+// splitHostPort splits "host:port" (the port is "" when none is written).
+func splitHostPort(host string) (string, string) {
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		return host[:i], host[i+1:]
+	}
+	return host, ""
+}
+
+// sameIPHost reports whether two IP/local hosts name the same site: the same
+// host and, when both name a port, the same port (the address bar shows
+// "127.0.0.1:8001" for http://127.0.0.1:8001/). An IP host is matched as a
+// whole — "192.168.1.1" is not "192.168.1.10" — with only the letter
+// reader's digit lookalikes forgiven ("l"/"I" for "1", "O" for "0").
+func sameIPHost(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ha, pa := splitHostPort(a)
+	hb, pb := splitHostPort(b)
+	if siteDigits(ha) != siteDigits(hb) {
+		return false
+	}
+	// A port is part of the site: a host on another port is another server.
+	if pa != "" && pb != "" && siteDigits(pa) != siteDigits(pb) {
+		return false
+	}
+	return true
+}
+
+// siteDigits folds the letters the letter reader mistakes for digits at the
+// small size of an address bar ("l"/"I" for "1", "O" for "0").
+func siteDigits(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case 'o':
+			return '0'
+		case 'i', 'l':
+			return '1'
+		case 'z':
+			return '2'
+		case 's':
+			return '5'
+		case 'b':
+			return '8'
+		case 'g':
+			return '9'
+		}
+		return r
+	}, strings.ToLower(s))
 }
 
 // sameSiteHost reports whether two host names (already lower-cased by

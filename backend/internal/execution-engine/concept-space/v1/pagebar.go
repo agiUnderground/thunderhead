@@ -24,12 +24,20 @@ import (
 // measure of the line ("About" is read "Atmm" in the band's height and read
 // right in the text's own rows).
 
-// colorBars finds the coloured bars of a page: runs of rows (every other row
-// is looked at) where at least 60% of the sampled columns are off the paper,
-// at least 12 rows tall, split where the fill changes. A photo or a hero
-// image is a run of such rows too; it is told from a bar by its fill (one
-// colour covers most of a bar) by the reader.
-func colorBars(px *Pixels, page Rect, bg rgb) []Rect {
+// barMaxH is the tallest strip the bar reader reads as a bar: a navigation
+// bar, a header, a footer. A coloured block taller than this is a hero band
+// (heroBlocks), read row by row like the page's own rows.
+const barMaxH = 320
+
+// heroMaxH is the tallest coloured block read as a hero band: a whole
+// coloured page background is not a hero.
+const heroMaxH = 760
+
+// offPaperRuns returns the runs of rows of the page that are mostly off the
+// paper (every other row is sampled; at least 60% of the sampled columns
+// differ from the page's paper, at least 12 rows tall). A coloured bar, a
+// hero band and a photo across the page are such runs.
+func offPaperRuns(px *Pixels, page Rect, bg rgb) []Rect {
 	page = page.Clamp(px.obs.W, px.obs.H)
 	if page.W() < 40 || page.H() < 12 {
 		return nil
@@ -54,7 +62,7 @@ func colorBars(px *Pixels, page Rect, bg rgb) []Rect {
 			}
 			continue
 		}
-		if run >= 0 && y-run >= 12 && y-run <= 320 {
+		if run >= 0 && y-run >= 12 {
 			// Only the rows that are off the paper: the scan looks at every
 			// other row, so the run's first or last row may be the paper's.
 			for run < y && offPaper(run)*10 < cols*6 {
@@ -64,10 +72,51 @@ func colorBars(px *Pixels, page Rect, bg rgb) []Rect {
 				y--
 			}
 			if y-run >= 12 {
-				out = append(out, splitBarByFill(px, page, bg, Rect{X0: page.X0, Y0: run, X1: page.X1, Y1: y})...)
+				out = append(out, Rect{X0: page.X0, Y0: run, X1: page.X1, Y1: y})
 			}
 		}
 		run = -1
+	}
+	return out
+}
+
+// colorBars finds the coloured bars of a page: runs of rows where at least
+// 60% of the sampled columns are off the paper, a bar's height tall, split
+// where the fill changes. A hero band (a big coloured block with a picture
+// in it) is taller than a bar and is read by heroBlocks instead.
+func colorBars(px *Pixels, page Rect, bg rgb) []Rect {
+	var out []Rect
+	for _, run := range offPaperRuns(px, page, bg) {
+		if run.H() > barMaxH {
+			continue // a hero band, not a bar
+		}
+		out = append(out, splitBarByFill(px, page, bg, run)...)
+	}
+	return out
+}
+
+// heroBlock is a page's hero band: a large coloured block across the page
+// (a hero banner) and the fill its text is written against.
+type heroBlock struct {
+	Rect Rect
+	Fill rgb
+}
+
+// heroBlocks finds the page's hero bands: runs of rows off the paper taller
+// than a bar (barMaxH..heroMaxH) of which one dominant colour covers most of
+// the block — a big coloured section, gradient and picture included. A photo
+// or a collage with no dominant colour is not a hero band.
+func heroBlocks(px *Pixels, page Rect, bg rgb) []heroBlock {
+	var out []heroBlock
+	for _, run := range offPaperRuns(px, page, bg) {
+		if run.H() <= barMaxH || run.H() > heroMaxH {
+			continue
+		}
+		fill, share := regionColorShare(px, run)
+		if share < 0.5 || dist(fill, bg) < 48 {
+			continue // not one coloured block: a photo, a page of pictures
+		}
+		out = append(out, heroBlock{Rect: run, Fill: fill})
 	}
 	return out
 }

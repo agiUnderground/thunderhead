@@ -820,7 +820,9 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// "kernel" not the kernel) and read as the tab's selector from the
 	// request's own text (browserTabRequest).
 	if _, _, ok := siteDomainIn(text); ok && tabDomainRequest(text) {
-		matchText = reSiteDomain.ReplaceAllString(matchText, " ")
+		for _, re := range []*regexp.Regexp{reSiteIP, reSiteHostPort, reSiteDomain} {
+			matchText = re.ReplaceAllString(matchText, " ")
+		}
 	}
 	tokens := Tokenize(matchText)
 	if len(tokens) == 0 {
@@ -3425,6 +3427,65 @@ func isAlphaWord(w string) bool {
 // "https://example.com").
 var reSiteDomain = regexp.MustCompile(`(?i)(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?:/[^\s,;]*)?`)
 
+// reSiteIP matches a website address whose host is an IP address: a local
+// test page or a device on the network ("http://127.0.0.1:8001/",
+// "192.168.1.10:8080/x", "10.0.0.5"). Four dotted numbers are no domain name
+// (the domain pattern needs a letter top-level domain), so an address of an
+// IP host is read on its own.
+var reSiteIP = regexp.MustCompile(`(?i)(?:https?://)?\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?:/[^\s,;]*)?`)
+
+// reSiteHostPort matches a website address with an explicit port: a host
+// name or "localhost" followed by ":port" ("localhost:8000",
+// "r4a.test:8001/", "http://example.com:8080/x"). The bare host and port are
+// the site ("localhost:8001"); a time ("10:30") has no dotted host and is no
+// address.
+var reSiteHostPort = regexp.MustCompile(`(?i)(?:https?://)?(?:localhost|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?):\d{1,5}(?:/[^\s,;]*)?`)
+
+// siteAddressRes are the patterns a website address is written in, in the
+// order an address is read: an IP host or a host with a port before a plain
+// domain (a domain with a port is the host and its port, never the bare
+// domain with the port dropped).
+var siteAddressRes = []*regexp.Regexp{reSiteIP, reSiteHostPort, reSiteDomain}
+
+// siteAddressHost is the host of a written address: no scheme, no path, no
+// trailing dot. "127.0.0.1:8001" stays "127.0.0.1:8001" (the port names the
+// site as much as the host does).
+func siteAddressHost(raw string) string {
+	host := raw
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+// isIPv4Host reports whether s is four decimal numbers separated by dots
+// ("127.0.0.1", "192.168.1.10"): an IP host, not a domain name.
+func isIPv4Host(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" || len(p) > 3 {
+			return false
+		}
+		n := 0
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				return false
+			}
+			n = n*10 + int(r-'0')
+		}
+		if n > 255 {
+			return false
+		}
+	}
+	return true
+}
+
 // domainFileExt are endings that look like a top-level domain but name a
 // file ("notes.md", "config.json", "image.png"): the word before them is a
 // file name, not a website address.
@@ -3439,19 +3500,35 @@ var domainFileExt = map[string]bool{
 }
 
 // siteDomainIn returns the first website address in the text: its host (the
-// domain, "kernel.org") and the address as written ("https://kernel.org/x").
-// A word before a file ending ("notes.md") is a file name, not a site.
+// domain "kernel.org", or an IP or host with a port "127.0.0.1:8001") and
+// the address as written ("https://kernel.org/x"). A word before a file
+// ending ("notes.md") is a file name, not a site.
 func siteDomainIn(text string) (domain, url string, ok bool) {
+	// An address whose host is an IP address or that carries a port comes
+	// first: the domain pattern would read "example.com:8080/x" as the bare
+	// "example.com" and loses the port, and reads no IP host at all.
+	for _, re := range []*regexp.Regexp{reSiteIP, reSiteHostPort} {
+		for _, loc := range re.FindAllStringIndex(text, -1) {
+			raw := text[loc[0]:loc[1]]
+			host := siteAddressHost(raw)
+			if host == "" {
+				continue
+			}
+			if re == reSiteIP {
+				h := host
+				if i := strings.IndexByte(h, ':'); i >= 0 {
+					h = h[:i]
+				}
+				if !isIPv4Host(h) {
+					continue // not an IP address (a version number: 1.2.3.4.5 read as 1.2.3.4)
+				}
+			}
+			return host, raw, true
+		}
+	}
 	for _, loc := range reSiteDomain.FindAllStringIndex(text, -1) {
 		raw := text[loc[0]:loc[1]]
-		host := raw
-		if i := strings.Index(host, "://"); i >= 0 {
-			host = host[i+3:]
-		}
-		if i := strings.IndexAny(host, "/?#"); i >= 0 {
-			host = host[:i]
-		}
-		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		host := siteAddressHost(raw)
 		labels := strings.Split(host, ".")
 		if len(labels) < 2 {
 			continue

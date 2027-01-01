@@ -532,15 +532,28 @@ func semTokens(g *Graph, text string) []SemToken {
 		literals = append(literals, span{s, e})
 		lits = append(lits, litToken{SemToken{Text: text[s:e], Start: s, End: e, Kind: TokPath}})
 	}
-	// A website address ("kernel.org", "https://example.com/x") is one token:
-	// the words its address is made of are not words of the sentence.
-	for _, loc := range reSiteDomain.FindAllStringIndex(text, -1) {
-		raw := text[loc[0]:loc[1]]
-		if _, _, ok := siteDomainIn(raw); !ok {
-			continue
+	// A website address ("kernel.org", "https://example.com/x",
+	// "http://127.0.0.1:8001/") is one token: the words (and numbers) its
+	// address is made of are not words of the sentence.
+	for _, re := range []*regexp.Regexp{reSiteIP, reSiteHostPort, reSiteDomain} {
+		for _, loc := range re.FindAllStringIndex(text, -1) {
+			raw := text[loc[0]:loc[1]]
+			if _, _, ok := siteDomainIn(raw); !ok {
+				continue
+			}
+			covered := false
+			for _, l := range literals {
+				if loc[0] < l.end && loc[1] > l.start {
+					covered = true
+					break
+				}
+			}
+			if covered {
+				continue
+			}
+			literals = append(literals, span{loc[0], loc[1]})
+			lits = append(lits, litToken{SemToken{Text: raw, Start: loc[0], End: loc[1], Kind: TokDomain}})
 		}
-		literals = append(literals, span{loc[0], loc[1]})
-		lits = append(lits, litToken{SemToken{Text: raw, Start: loc[0], End: loc[1], Kind: TokDomain}})
 	}
 	inside := func(s, e int) bool {
 		for _, l := range literals {
