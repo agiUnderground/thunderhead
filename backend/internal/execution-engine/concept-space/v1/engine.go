@@ -1535,6 +1535,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		// Closing a tab of a browser: the tab strip is read from the
 		// browser's pixels and the tab is really gone before reporting it.
 		if r.closingBrowserTab(res, actOn) {
+			if newTab, _ := res.Params["newTab"].(bool); newTab {
+				// "close new tabs", "close all new tabs", "close the new tab
+				// on the right": the new-tab (blank) pages of the strip, each
+				// shown and confirmed to be a new-tab page before it closes.
+				return r.closeNewBrowserTabs(ctx, res)
+			}
 			if others, _ := res.Params["others"].(bool); others {
 				// "close all tabs except the active one", "close other
 				// tabs": every tab but the one shown goes, one at a time.
@@ -1552,6 +1558,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			return r.closeBrowserTab(ctx, res)
 		}
+	case "act.new-tab":
+		// "open a new tab", "open 2 new tabs": Ctrl+T once per tab, the tab
+		// strip's count read before and after to confirm as many tabs were
+		// added — the new tabs are verified on the strip, never by the key.
+		if r.s.graph.IsA(actOn, "desktop.web-browser") || actOn == "desktop.web-browser" {
+			if obs := r.actionObservation(); obs != nil && len(r.browserWindows(obs)) > 0 {
+				return r.openBrowserTabs(ctx, res)
+			}
+		}
 	case "act.reopen-closed-tab":
 		// "reopen the closed tab": the browser's own way (Ctrl+Shift+T), the
 		// strip read again afterwards.
@@ -1563,6 +1578,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		// named: another window of the browser (Ctrl+N).
 		if (actOn == "display" || actOn == "" || actOn == "desktop.web-browser" || r.s.graph.IsA(actOn, "desktop.web-browser")) && len(r.browserWindows(r.actionObservation())) > 0 {
 			return r.newBrowserWindow(ctx, res)
+		}
+	case "act.move", "act.drag":
+		// "move the python tab all the way to the right": the tab is carried
+		// in the browser's strip by its label (not the window's frame).
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && res.Params["tabPlace"] != nil {
+			return r.moveBrowserTab(ctx, res)
 		}
 	case "act.click", "act.enable", "act.select":
 		// "switch to the tab with wikipedia", "go to the next tab": the tab

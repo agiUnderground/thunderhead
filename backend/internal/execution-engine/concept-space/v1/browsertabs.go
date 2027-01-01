@@ -33,6 +33,9 @@ func tabSelector(text string) (sel string, pos string) {
 		"close": true, "closed": true, "closing": true, "kill": true, "shut": true, "reopen": true, "restore": true, "back": true,
 		"all": true, "every": true, "each": true, "other": true, "others": true, "another": true, "except": true, "excepting": true, "but": true, "apart": true, "aside": true, "from": true, "than": true, "keep": true, "keeping": true, "leaving": true, "leave": true, "one": true, "ones": true,
 		"right": true, "left": true, "window": true, "windows": true, "page": true, "site": true, "website": true,
+		"new": true, "fresh": true, "blank": true, "empty": true, "me": true, "us": true,
+		"far": true, "way": true, "most": true, "position": true, "place": true, "spot": true, "side": true, "edge": true,
+		"towards": true, "toward": true, "across": true, "over": true, "step": true, "steps": true,
 	}
 	posWords := map[string]string{
 		"last": "last", "rightmost": "last", "end": "last", "final": "last",
@@ -170,6 +173,44 @@ func browserTabRequest(g *Graph, res *Resolution, text string, rc ResolveContext
 			res.Params["others"] = true
 		}
 	}
+	count := 0
+	if n, ok := res.Params["count"].(int); ok {
+		count = n
+	}
+	closeVerb := has("close", "closing", "closed", "shut", "kill", "delete")
+	// "close new tabs", "close all new tabs", "close the new tab on the
+	// right": a new-tab (blank) page is a tab of the strip like any other —
+	// the request names the new-tab pages to close, not a new tab to open
+	// (the phrase "new tab" matches the new-tab action's alias first).
+	if closeVerb && has("new", "blank", "empty") && (has("tab", "tabs") || onTabs) {
+		allNew := has("all", "every", "each") || (has("tabs") && !has("one", "single"))
+		what := "a new-tab page tab of the browser's strip"
+		side := ""
+		switch {
+		case allNew:
+			what = "every new-tab page tab of the browser's strip"
+		case has("left", "leftmost"):
+			side = "left"
+			what = "the new-tab page tab on the left of the browser's strip"
+		case has("right", "rightmost"):
+			side = "right"
+			what = "the new-tab page tab on the right of the browser's strip"
+		}
+		setTab("act.close-tab", what)
+		delete(res.Params, "count")
+		delete(res.Params, "previous")
+		delete(res.Params, "where")
+		res.Params["newTab"] = true
+		if allNew {
+			res.Params["allNew"] = true
+			delete(res.Params, "select")
+			delete(res.Params, "tabPos")
+		} else if side != "" {
+			res.Params["newTabSide"] = side
+			delete(res.Params, "select")
+		}
+		return res
+	}
 	// "show the python.org tab", "switch to the kernel.org tab": a site
 	// named with "tab" is the tab showing that site, not a page to open.
 	if res.ConceptID == "web.site" && !has("new", "another", "fresh") &&
@@ -179,10 +220,6 @@ func browserTabRequest(g *Graph, res *Resolution, text string, rc ResolveContext
 			setTab("act.click", fmt.Sprintf("the tab showing %s on the browser's strip (a click on its label shows it)", domain))
 			return res
 		}
-	}
-	count := 0
-	if n, ok := res.Params["count"].(int); ok {
-		count = n
 	}
 	switch res.ActionID {
 	case "act.close", "act.close-tab":
@@ -207,6 +244,22 @@ func browserTabRequest(g *Graph, res *Resolution, text string, rc ResolveContext
 			}
 			setTab("act.close-tab", fmt.Sprintf("the %s tab of the browser's strip", what))
 			return res
+		}
+		// "close the tab on the left", "close the tab to the left of this
+		// one": the tab before the active one (not the active tab itself).
+		if where, _ := res.Params["where"].(string); where != "" && pos == "" {
+			switch where {
+			case "left":
+				setTab("act.close-tab", "the tab before the active one of the browser's strip")
+				delete(res.Params, "where")
+				res.Params["tabPos"] = "previous"
+				return res
+			case "right":
+				setTab("act.close-tab", "the tab after the active one of the browser's strip")
+				delete(res.Params, "where")
+				res.Params["tabPos"] = "next"
+				return res
+			}
 		}
 		// "close the active tab", "close this tab": the tab shown now.
 		if has("active", "current", "this", "shown") && pos == "" {
@@ -240,6 +293,28 @@ func browserTabRequest(g *Graph, res *Resolution, text string, rc ResolveContext
 			}
 		}
 		return nil
+	case "act.move", "act.drag":
+		// "move the python tab all the way to the right", "drag the last tab
+		// to the left end": the tab is carried in the strip by its label, not
+		// the window (a tab is not a window's frame).
+		if (onTabs || has("tab", "tabs")) && (sel != "" || pos != "") {
+			place := tabMovePlace(text, pos)
+			if place == "" {
+				return nil
+			}
+			what := sel
+			if what == "" {
+				what = pos
+			}
+			setTab("act.move", fmt.Sprintf("drag the %s tab to the %s place on the browser's strip", what, tabPlaceName(place)))
+			delete(res.Params, "tabPos")
+			delete(res.Params, "where")
+			delete(res.Params, "corner")
+			delete(res.Params, "dx")
+			delete(res.Params, "dy")
+			res.Params["tabPlace"] = place
+			return res
+		}
 	case "act.enable", "act.select", "act.click", "act.switch-window", "act.open", "act.show", "act.focus":
 		if !onTabs && !has("switch", "go", "show", "activate", "select", "choose", "focus", "bring", "click", "jump") {
 			return nil
@@ -281,5 +356,87 @@ func tabQuestion(q *Question, text string) *Question {
 	q.Kind = "tabs"
 	q.Active = strings.Contains(t, "active") || strings.Contains(t, "current") || strings.Contains(t, "shown") || strings.Contains(t, "which tab")
 	q.Count = q.Kind == "count" || strings.Contains(t, "how many")
+	q.NewTabs = strings.Contains(t, "new tab") || strings.Contains(t, "new tabs") || strings.Contains(t, "blank tab") || strings.Contains(t, "empty tab")
 	return q
+}
+
+// tabMovePlace is where a move request carries a tab: "last" (all the way to
+// the right, the far right, the right end), "first" (the left end), "next" /
+// "previous" (one step), or the position tabSelector already read ("last",
+// "first", "nth:N").
+func tabMovePlace(text, pos string) string {
+	low := strings.ToLower(text)
+	has := func(ps ...string) bool {
+		for _, p := range ps {
+			if strings.Contains(low, p) {
+				return true
+			}
+		}
+		return false
+	}
+	right, left := has("right"), has("left")
+	// The bare word "end" is read as "last" by tabSelector: the side the
+	// request names ("the left end", "the right end") says which end it is.
+	switch {
+	case has("far left", "left end", "left-hand end", "left end of", "first position", "beginning", "front of the strip"):
+		return "first"
+	case has("far right", "right end", "right-hand end", "right end of", "last position"):
+		return "last"
+	case has("all the way", "rightmost", "leftmost"):
+		if left && !right {
+			return "first"
+		}
+		if right && !left {
+			return "last"
+		}
+		return pos
+	case has("one step", "one place", "one position", "by one", "a step", "slightly", "one spot"):
+		if left && !right {
+			return "previous"
+		}
+		return "next"
+	case has("to the right", "rightwards"):
+		return "last"
+	case has("to the left", "leftwards"):
+		return "first"
+	}
+	if pos == "first" || pos == "last" || pos == "next" || pos == "previous" || strings.HasPrefix(pos, "nth:") {
+		return pos
+	}
+	switch {
+	case right && !left:
+		return "last"
+	case left && !right:
+		return "first"
+	}
+	return ""
+}
+
+// tabPlaceName names a tab place for the report.
+func tabPlaceName(place string) string {
+	switch place {
+	case "last":
+		return "last (far right)"
+	case "first":
+		return "first (far left)"
+	case "next":
+		return "next"
+	case "previous":
+		return "previous"
+	}
+	if strings.HasPrefix(place, "nth:") {
+		return ordinalName(mustAtoi(place[4:]))
+	}
+	return place
+}
+
+func mustAtoi(s string) int {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return n
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
 }

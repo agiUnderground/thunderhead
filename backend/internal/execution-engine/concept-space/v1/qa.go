@@ -27,12 +27,13 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind   string `json:"kind"`             // time | count | exists | where | what | fact | goal | memory | winstate | activewindow | workspace | tabs | site
-	About  string `json:"about"`            // concept the question is about ("" = the desktop)
-	Text   string `json:"text,omitempty"`   // the question as asked
-	Query  string `json:"query,omitempty"`  // what it asks about, when it names something
-	Active bool   `json:"active,omitempty"` // tabs: which tab is active
-	Count  bool   `json:"count,omitempty"`  // tabs: how many
+	Kind    string `json:"kind"`              // time | count | exists | where | what | fact | goal | memory | winstate | activewindow | workspace | tabs | site
+	About   string `json:"about"`             // concept the question is about ("" = the desktop)
+	Text    string `json:"text,omitempty"`    // the question as asked
+	Query   string `json:"query,omitempty"`   // what it asks about, when it names something
+	Active  bool   `json:"active,omitempty"`  // tabs: which tab is active
+	Count   bool   `json:"count,omitempty"`   // tabs: how many
+	NewTabs bool   `json:"newTabs,omitempty"` // tabs: the count is of the new-tab (blank) pages
 }
 
 // factQuestions names the fact a question asks for by its words: a concept of

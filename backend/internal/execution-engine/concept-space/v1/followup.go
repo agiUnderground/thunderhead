@@ -83,6 +83,12 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	if requestNamesOwnFile(request) {
 		return request, false
 	}
+	// A request about the browser's tabs ("close new tabs", "open the python
+	// tab", "move the tab to the right") names its own object — the strip —
+	// so the previous request's subject is never appended to it.
+	if requestNamesOwnTab(request) {
+		return request, false
+	}
 	subject, where := previousSubject(g, previous)
 	if subject == "" {
 		return request, false
@@ -177,6 +183,13 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 // reOwnFileName matches a word that is a file name with an extension
 // ("report.txt", "notes.md", "script.sh", "hello-2.12.1.tar.gz").
 var reOwnFileName = regexp.MustCompile(`^[A-Za-z0-9_~-][A-Za-z0-9_.~-]*\.[A-Za-z][A-Za-z0-9]{0,5}$`)
+
+// requestNamesOwnTab reports whether a request is about the browser's tabs
+// ("tab"/"tabs"): a tab request names its own object (the strip), so it is
+// never completed with the previous request's subject.
+func requestNamesOwnTab(request string) bool {
+	return containsAnyToken(Tokenize(strings.ToLower(request)), "tab", "tabs")
+}
 
 // requestNamesOwnFile reports whether a request names a file or a folder of
 // its own: a written path, or a file name with an extension. Such a request
@@ -350,6 +363,9 @@ func whereOf(res *Resolution) string {
 func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 	request := strings.TrimSpace(msg)
 	if request == "" {
+		return request, false
+	}
+	if requestNamesOwnTab(request) {
 		return request, false
 	}
 	own := ResolveLocal(g, request)
