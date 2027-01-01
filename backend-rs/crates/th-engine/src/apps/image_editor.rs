@@ -906,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn image_editor_window_skips_the_welcome_dialog() {
+    fn image_editor_window_skips_welcome() {
         let r = seeded_runner();
         let img = Frame::filled(1920, 1080, [255, 255, 255, 255]);
         let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
@@ -964,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn canvas_rect_finds_the_light_canvas() {
+    fn canvas_rect_light_area() {
         let win = X11Window {
             x: 0,
             y: 27,
@@ -994,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn edge_marks_finds_a_selection_outline() {
+    fn edge_marks_selection_outline() {
         let r = Rect::new(400, 300, 800, 600);
         let plain = Frame::filled(1920, 1080, [255, 255, 255, 255]);
         let obs = Observation::new(0, Some(Arc::new(plain)), None);

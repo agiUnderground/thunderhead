@@ -7299,3 +7299,1124 @@ mod r5c_fixes_tests {
         );
     }
 }
+
+/// Go: `webpage_test.go` — the colour staircase and look area on a browser
+/// page, and `siteShownMatches` forgiving a garbled TLD.
+#[cfg(test)]
+mod webpage_tests {
+    use super::*;
+    use crate::test_support::{fill, new_synth_screen, new_test_space};
+    use crate::visual_hints::VisualColorHint;
+    use std::time::Duration;
+
+    /// The colour staircase finds the small buttons of a described colour
+    /// family (orange takes yellow and gold) with sparse probes; a colour
+    /// outside the family is not found, and the area is the limit (Go:
+    /// `TestColourStaircaseFindsOrangeButtons`).
+    #[test]
+    fn colour_staircase_finds_orange_buttons() {
+        let mut img = new_synth_screen(1200, 800).img;
+        fill(&mut img, Rect::new(0, 0, 1200, 800), [255, 255, 255, 255]);
+        let gold = [250, 204, 46, 255];
+        let orange = [240, 150, 30, 255];
+        let yellow = [245, 220, 60, 255];
+        fill(&mut img, Rect::new(300, 300, 360, 322), gold);
+        fill(&mut img, Rect::new(380, 300, 440, 322), orange);
+        fill(&mut img, Rect::new(460, 300, 520, 322), yellow);
+        fill(&mut img, Rect::new(300, 500, 360, 522), [60, 180, 70, 255]); // green
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "test");
+        let hint = VisualColorHint {
+            family: "orange".into(),
+            word: "orange".into(),
+            approx: true,
+            ..Default::default()
+        };
+        let boxes = colour_staircase(
+            &Ctx::background(),
+            &px,
+            Rect::new(0, 100, 1200, 800),
+            &hint,
+            None,
+        );
+        assert_eq!(
+            boxes.len(),
+            3,
+            "found {} boxes ({:?}), want the 3 buttons",
+            boxes.len(),
+            boxes
+        );
+        let mut found_xs: Vec<i32> = Vec::new();
+        for b in &boxes {
+            found_xs.push(b.x0);
+            assert!(
+                b.h() >= 18 && b.h() <= 26,
+                "box {b:?} is not a button of the row"
+            );
+        }
+        for x in [300, 380, 460] {
+            assert!(
+                found_xs.contains(&x),
+                "button at x={x} was not found (boxes {boxes:?})"
+            );
+        }
+        // The area bounds the look: a slice of the page without the buttons.
+        let got = colour_staircase(
+            &Ctx::background(),
+            &px,
+            Rect::new(0, 560, 1200, 800),
+            &hint,
+            None,
+        );
+        assert!(got.is_empty(), "the look left its area: {got:?}");
+        // Another family does not find them (a blue look sees no orange button).
+        let blue = VisualColorHint {
+            family: "blue".into(),
+            word: "blue".into(),
+            approx: true,
+            ..Default::default()
+        };
+        let got = colour_staircase(
+            &Ctx::background(),
+            &px,
+            Rect::new(0, 100, 1200, 800),
+            &blue,
+            None,
+        );
+        assert!(got.is_empty(), "blue look = {got:?}, want nothing");
+    }
+
+    /// A described look on a browser page is looked for on the page's content
+    /// only, never over the whole screen (Go:
+    /// `TestLookAreaIsThePageWhenABrowserPageIsShown`).
+    #[test]
+    fn look_area_is_the_page_when_a_browser_page_is_shown() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).img;
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let page = Rect::new(100, 200, 900, 1000);
+        obs.add(Evidence::new("web.page", "pixel.browser", 0.75, page));
+        let got = look_area(
+            &Ctx::background(),
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            abs64(got.x0 - page.x0) <= 4
+                && abs64(got.x1 - page.x1) <= 4
+                && abs64(got.y0 - page.y0) <= 4
+                && abs64(got.y1 - page.y1) <= 4,
+            "look area = {got:?}, want the page {page:?}"
+        );
+        // No page on screen: the whole screen is looked at.
+        let s2 = new_test_space();
+        let obs2 = s2.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let got = look_area(
+            &Ctx::background(),
+            &obs2,
+            Scope {
+                space: Some(s2.clone()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            got.w() == 1920 && got.h() == 1080,
+            "look area without a page = {got:?}, want the screen"
+        );
+    }
+
+    /// An address bar read with one letter wrong in its TLD ("fmebsd.ofg")
+    /// still names the site when what was read is no TLD anyone uses; another
+    /// site is not matched (Go: `TestSiteShownForgivesAGarbledTLD`).
+    #[test]
+    fn site_shown_forgives_a_garbled_tld() {
+        for (shown, want, ok) in [
+            ("fmebsd.ofg", "freebsd.org", true),
+            ("exampie.orh", "example.org", true),
+            ("example.com", "example.org", false),
+            ("exampie.ofg", "example.com", false),
+            ("gmail.ofg", "freebsd.org", false),
+        ] {
+            assert_eq!(
+                site_shown_matches(shown, want),
+                ok,
+                "site_shown_matches({shown:?}, {want:?})"
+            );
+        }
+    }
+}
+
+/// Go: `r3ai_tab_fixes_test.go` — a domain in a tab request names the tab, a
+/// page link never takes a tab request, a merged tab-row label does not
+/// swallow the titles, and the tab menu entry is named and matched.
+#[cfg(test)]
+mod r3ai_tab_tests {
+    use super::*;
+    use crate::test_support::new_test_space;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    fn tab_rc() -> ResolveContext {
+        ResolveContext {
+            site: "example.org".into(),
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(id, "browser.tab" | "web.page" | "desktop.web-browser")
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// A website address in a request about a tab ("right click on the tab
+    /// with example.com", "switch to the tab with python.org", "close the tab
+    /// with kernel.org") names that tab (Go: `TestTabRequestWithDomainNamesTheTab`).
+    #[test]
+    fn tab_request_with_domain_names_the_tab() {
+        let s = new_test_space();
+        let g = s.graph().clone();
+        let rc = tab_rc();
+        for (text, action, sel) in [
+            (
+                "right click on the tab with example.com",
+                "act.right-click",
+                "example.com",
+            ),
+            (
+                "right click on the tab with wikipedia",
+                "act.right-click",
+                "wikipedia",
+            ),
+            (
+                "switch to the tab with python.org",
+                "act.click",
+                "python.org",
+            ),
+            (
+                "close the tab with kernel.org",
+                "act.close-tab",
+                "kernel.org",
+            ),
+            (
+                "close the tab with example.com",
+                "act.close-tab",
+                "example.com",
+            ),
+        ] {
+            let res = resolve_local_ctx(&g, text, &rc)
+                .unwrap_or_else(|| panic!("{text:?} resolved to nil"));
+            assert_eq!(
+                res.concept_id, "browser.tab",
+                "{text:?} -> concept {}",
+                res.concept_id
+            );
+            assert_eq!(
+                res.action_id, action,
+                "{text:?} -> action {}",
+                res.action_id
+            );
+            assert_eq!(
+                res.params.get("select").and_then(|v| v.as_str()),
+                Some(sel),
+                "{text:?} -> select"
+            );
+        }
+        // Navigation to a site is still navigation.
+        for text in [
+            "go to example.com",
+            "open a new tab and go to example.com",
+            "open example.com in a new tab",
+        ] {
+            let res = resolve_local_ctx(&g, text, &rc)
+                .unwrap_or_else(|| panic!("{text:?} -> nil, want the site to open"));
+            assert_eq!(res.concept_id, "web.site", "{text:?} -> {:?}", res);
+            assert_eq!(
+                res.params.get("domain").and_then(|v| v.as_str()),
+                Some("example.com"),
+                "{text:?} -> {:?}",
+                res.params
+            );
+        }
+    }
+
+    /// A page link that happens to share a tab's name is not what "click on
+    /// the tab with wikipedia" wants: the words name a tab of the strip (Go:
+    /// `TestPageLinkNeverTakesATabRequest`).
+    #[test]
+    fn page_link_never_takes_a_tab_request() {
+        let s = new_test_space();
+        let g = s.graph().clone();
+        let rc = ResolveContext {
+            site: "en.wikipedia.org".into(),
+            on_screen: Some(Arc::new(|_| true)),
+            ..Default::default()
+        };
+        let res = resolve_local_ctx(&g, "click on the tab with wikipedia", &rc)
+            .unwrap_or_else(|| panic!("click on the tab with wikipedia -> nil, want browser.tab"));
+        assert_eq!(res.concept_id, "browser.tab");
+    }
+
+    fn label_ev(r: Rect, text: &str) -> Arc<Evidence> {
+        Arc::new(Evidence {
+            concept_id: "desktop.label".into(),
+            prober_id: "pixel.text".into(),
+            conf: 0.7,
+            rect: r,
+            details: HashMap::from([("text".to_string(), json!(text))]),
+            ..Default::default()
+        })
+    }
+
+    /// A tab-row label read whole (it swallowed two tab titles and ends a
+    /// pixel above them) is not a tab of its own — the titles it swallowed
+    /// are the tabs, so a strip of three tabs reads as three (Go:
+    /// `TestMergedTabRowLabelDoesNotSwallowTheTitles`).
+    #[test]
+    fn merged_tab_row_label_does_not_swallow_the_titles() {
+        let labels = vec![
+            label_ev(Rect::new(72, 41, 137, 56), "wikipedia"),
+            label_ev(Rect::new(144, 41, 231, 56), "the free encyclopedia"),
+            label_ev(Rect::new(310, 41, 422, 56), "Example Domain"),
+            label_ev(Rect::new(550, 42, 716, 51), "The Linux Kernel Archives"),
+            // the whole row read as one label, one pixel shorter than the
+            // titles
+            label_ev(
+                Rect::new(11, 39, 422, 55),
+                "wikipedia. the free ency x ( Example Domain",
+            ),
+        ];
+        let read_text = |r: Rect| -> String {
+            for l in &labels {
+                if l.rect == r {
+                    return l.detail_string("text");
+                }
+            }
+            String::new()
+        };
+        let (_title_bottom, tabs, _links, _new_tab) = browser_chrome_rows(
+            &labels,
+            &[],
+            Rect::new(0, 27, 1920, 1080),
+            None,
+            Some(&read_text),
+        );
+        // "wikipedia" and "the free encyclopedia" sit next to each other and
+        // are one tab's title read in two: three tabs, none of them the whole
+        // row.
+        assert_eq!(
+            tabs.len(),
+            3,
+            "tabs = {} ({:?}), want 3",
+            tabs.len(),
+            tabs.iter()
+                .map(|t| t.detail_string("text"))
+                .collect::<Vec<_>>()
+        );
+        for tb in &tabs {
+            assert!(
+                tb.rect.w() <= 200,
+                "a merged label stayed a tab: {:?} {:?}",
+                tb.rect,
+                tb.detail_string("text")
+            );
+        }
+    }
+
+    /// "click on Close other tabs" with the tab's menu open names that menu's
+    /// entry; the entry's line is matched even when the letter reader dropped
+    /// the spaces or misread a letter (Go: `TestTabMenuEntryNamedAndMatched`).
+    #[test]
+    fn tab_menu_entry_named_and_matched() {
+        for (text, want) in [
+            ("click on Close other tabs", "close-others"),
+            ("click on Close", "close"),
+            ("click on Reopen closed tab", "reopen"),
+            ("click on Close tabs to right", "close-right"),
+            ("close the tab with kernel", ""),
+            ("what tabs are open?", ""),
+        ] {
+            assert_eq!(
+                tab_menu_entry_kind(&tokenize(text)),
+                want,
+                "tab_menu_entry_kind({text:?})"
+            );
+        }
+        for (txt, want) in [
+            ("close other tabs", "close-others"),
+            ("closeothertabs", "close-others"),
+            ("Close other tabs", "close-others"),
+            ("close tabs to the right", "close-right"),
+            ("close tabs to the r1ght", "close-right"),
+            ("Close", "close"),
+            ("clos", "close"),
+            ("Reopen closed tab", "reopen"),
+        ] {
+            assert!(
+                tab_menu_line_match(txt, want),
+                "tab_menu_line_match({txt:?}, {want})"
+            );
+        }
+        assert!(
+            !tab_menu_line_match("New tab to the right", "close"),
+            "new tab to the right matched the close entry"
+        );
+    }
+}
+
+/// Go: `r3ac_firefox_test.go` — a Firefox window on the default Xfce desktop:
+/// the title bar, the tab strip under it, the page's boxed table with its
+/// red (#a33) links, the desktop icons and a covered desktop icon.
+#[cfg(test)]
+mod r3ac_firefox_tests {
+    use super::*;
+    use crate::test_support::{
+        FakeActuator, FakeReporter, FrameSource, draw_page_text_font, fill, frame_capture,
+        new_synth_screen, new_test_space, wide_page_font,
+    };
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":{id},"title":{title:?},"class":{class:?},"instance":{class:?},"type":"normal","x":{},"y":{},"width":{},"height":{},"active":{active},"state":[]}}]}}"#,
+            w.x0,
+            w.y0,
+            w.w(),
+            w.h()
+        )
+    }
+
+    /// Paints the default Xfce desktop with a maximised Firefox window showing
+    /// the FreeBSD download page (Go: `firefoxPageScreen`).
+    fn firefox_page_screen(tabs: &[&str], title: &str, url: &str) -> Frame {
+        let raw = wide_page_font();
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        let draw =
+            |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
+                match &raw {
+                    Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+                    None => Rect::default(),
+                }
+            };
+        // The window: 1920x1080 under the panel.
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
+        // The title bar the window manager draws: the window's own icon at the
+        // left, the centred title, the window's buttons at the right.
+        fill(
+            &mut img,
+            Rect::new(0, 27, 1920, 57),
+            [0xcf, 0xcc, 0xc8, 255],
+        );
+        fill(&mut img, Rect::new(4, 33, 24, 49), [0x30, 0x90, 0xd8, 255]);
+        fill(&mut img, Rect::new(8, 37, 20, 41), [0xff, 0xc0, 0x40, 255]);
+        let _ = draw(&mut img, title, 14.0, [0x22, 0x22, 0x22, 255], 720, 31);
+        for (i, bx) in [1835, 1875, 1910].iter().enumerate() {
+            fill(
+                &mut img,
+                Rect::new(*bx, 36, bx + 16, 48),
+                [0x22, 0x22, 0x22, 255],
+            );
+            if i == 0 {
+                fill(
+                    &mut img,
+                    Rect::new(bx + 4, 44, bx + 12, 46),
+                    [0xcf, 0xcc, 0xc8, 255],
+                );
+            }
+        }
+        // Firefox's tab strip under the title bar.
+        fill(
+            &mut img,
+            Rect::new(0, 57, 1920, 93),
+            [0xf6, 0xf5, 0xf4, 255],
+        );
+        let n = tabs.len().max(1) as i32;
+        let tab_w = (1900 - 12) / n;
+        for (i, name) in tabs.iter().enumerate() {
+            let i = i as i32;
+            let x0 = 12 + i * tab_w;
+            let active = i == tabs.len() as i32 - 1;
+            if active {
+                fill(
+                    &mut img,
+                    Rect::new(x0 - 2, 60, x0 + tab_w - 6, 90),
+                    [255, 255, 255, 255],
+                );
+            }
+            fill(
+                &mut img,
+                Rect::new(x0 + 6, 65, x0 + 22, 81),
+                [0xd8, 0x3a, 0x2e, 255],
+            ); // favicon
+            let _ = draw(&mut img, name, 13.0, [0x15, 0x14, 0x1a, 255], x0 + 28, 66);
+            // the tab's close mark at its right end
+            let cx = x0 + tab_w - 22;
+            fill(
+                &mut img,
+                Rect::new(cx, 69, cx + 8, 71),
+                [0x60, 0x60, 0x60, 255],
+            );
+            fill(
+                &mut img,
+                Rect::new(cx, 75, cx + 8, 77),
+                [0x60, 0x60, 0x60, 255],
+            );
+        }
+        // The new-tab "+" at the right end of the strip.
+        let plus_x = 12 + n * tab_w + 8;
+        fill(
+            &mut img,
+            Rect::new(plus_x + 5, 65, plus_x + 7, 81),
+            [0x30, 0x30, 0x30, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(plus_x, 72, plus_x + 12, 74),
+            [0x30, 0x30, 0x30, 255],
+        );
+        // The toolbar: the back/forward marks and the rounded address field.
+        fill(
+            &mut img,
+            Rect::new(0, 93, 1920, 137),
+            [0xf9, 0xf9, 0xfb, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(10, 108, 20, 124),
+            [0x50, 0x50, 0x50, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(44, 108, 54, 124),
+            [0x50, 0x50, 0x50, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(266, 100, 1726, 132),
+            [0xee, 0xee, 0xf2, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(268, 102, 1724, 130),
+            [0xff, 0xff, 0xff, 255],
+        );
+        let _ = draw(&mut img, url, 16.0, [0x15, 0x14, 0x1a, 255], 282, 105);
+        // The page: its heading, then a boxed table of links drawn in #a33.
+        fill(
+            &mut img,
+            Rect::new(0, 137, 1920, 1080),
+            [255, 255, 255, 255],
+        );
+        let _ = draw(
+            &mut img,
+            "Index of /releases/amd64/amd64/ISO-IMAGES/15.2/",
+            20.0,
+            [0x10, 0x10, 0x10, 255],
+            10,
+            158,
+        );
+        let link = [170, 51, 51, 255]; // #a33, the site's own link colour
+        let ink = [0x22, 0x22, 0x22, 255];
+        // The table's frame: its border is a thin vertical rule running through
+        // every row of the table (and a horizontal rule at its top and bottom).
+        let edge = [0xaa, 0xaa, 0xaa, 255];
+        let (top, bottom) = (218i32, 398i32);
+        fill(&mut img, Rect::new(8, top, 10, bottom), edge);
+        fill(&mut img, Rect::new(1910, top, 1912, bottom), edge);
+        fill(&mut img, Rect::new(8, top, 1912, top + 2), edge);
+        fill(&mut img, Rect::new(8, bottom - 2, 1912, bottom), edge);
+        fill(
+            &mut img,
+            Rect::new(10, top + 2, 1910, top + 24),
+            [0xee, 0xee, 0xee, 255],
+        );
+        let _ = draw(&mut img, "File Name", 13.0, link, 14, 222);
+        let _ = draw(&mut img, "File Size", 13.0, ink, 1060, 222);
+        let _ = draw(&mut img, "Date", 13.0, ink, 1440, 222);
+        let rows = [
+            ("Parent directory/", "-", "-"),
+            (
+                "CHECKSUM.SHA256-FreeBSD-15.2-RELEASE-amd64",
+                "1171",
+                "2026-Dec-11 14:51",
+            ),
+            (
+                "CHECKSUM.SHA512-FreeBSD-15.2-RELEASE-amd64",
+                "1811",
+                "2026-Dec-11 14:50",
+            ),
+            (
+                "FreeBSD-15.2-RELEASE-amd64-bootonly.iso",
+                "551546880",
+                "2026-Dec-11 10:29",
+            ),
+            (
+                "FreeBSD-15.2-RELEASE-amd64-bootonly.iso.xz",
+                "117621720",
+                "2026-Dec-11 10:29",
+            ),
+        ];
+        for (i, (name, size, date)) in rows.iter().enumerate() {
+            let y = 248 + i as i32 * 27;
+            if i % 2 == 1 {
+                fill(
+                    &mut img,
+                    Rect::new(10, y - 3, 1910, y + 22),
+                    [0xf4, 0xf4, 0xf4, 255],
+                );
+            }
+            let _ = draw(&mut img, name, 13.0, link, 14, y);
+            let _ = draw(&mut img, size, 13.0, ink, 1060, y);
+            let _ = draw(&mut img, date, 13.0, ink, 1440, y);
+        }
+        img
+    }
+
+    fn label_ev(r: Rect, text: &str) -> Arc<Evidence> {
+        Arc::new(Evidence {
+            concept_id: "desktop.label".into(),
+            prober_id: "pixel.text".into(),
+            conf: 0.7,
+            rect: r,
+            details: HashMap::from([("text".to_string(), json!(text))]),
+            ..Default::default()
+        })
+    }
+
+    /// A Firefox window on the default Xfce desktop is read the way Chromium's
+    /// is: the window manager's title bar is the header, the tab strip is the
+    /// row under it, the address bar's site matches freebsd.org, and the
+    /// page's boxed table rows and its red (#a33) links are read (Go:
+    /// `TestFirefoxPageReadFromPixels`).
+    #[test]
+    fn firefox_page_read_from_pixels() {
+        let tabs = [
+            "The FreeBSD P",
+            "Example Domain",
+            "New Tab",
+            "New Tab",
+            "New Tab",
+            "New Tab",
+        ];
+        let title = "Index of /releases/amd64/amd64/ISO-IMAGES/15.2/ — Mozilla Firefox";
+        let img = firefox_page_screen(&tabs, title, "www.freebsd.org");
+        let s = new_test_space();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "fx-page".into(),
+            request: "show me where you see freeBSD text on the screen".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(FakeActuator::new()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(browser_x11_json(
+                    7,
+                    title,
+                    "firefox",
+                    true,
+                    Rect::new(0, 27, 1920, 1080),
+                ))
+            })),
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let obs = r.observe(&ctx, true).expect("no observation");
+        // The tab strip: one tab per tab, not the title bar's own row.
+        let tab_xs: Vec<i32> = obs
+            .evidence("browser.tab")
+            .iter()
+            .map(|e| e.rect.x0)
+            .collect();
+        assert_eq!(
+            tab_xs.len(),
+            tabs.len(),
+            "tabs read = {} ({tab_xs:?}), want {} (the strip under the title bar)",
+            tab_xs.len(),
+            tabs.len()
+        );
+        assert!(
+            !obs.evidence("browser.tab-new-button").is_empty(),
+            "the new-tab button at the end of the strip was not read"
+        );
+        // The address bar's site: www.freebsd.org (or the reader's
+        // "warw.freebsd.org") is freebsd.org.
+        let mut sites: Vec<String> = Vec::new();
+        let mut ok_site = false;
+        for e in obs.evidence("web.site") {
+            let site = e.detail_string("site");
+            sites.push(site.clone());
+            if site_shown_matches(&site, "freebsd.org") {
+                ok_site = true;
+            }
+        }
+        assert!(
+            ok_site,
+            "the address bar's site {sites:?} does not confirm freebsd.org"
+        );
+        // The page: its rows are read (the boxed table did not swallow them)
+        // and its links are found in the site's red.
+        let mut blocks: Vec<String> = Vec::new();
+        let mut links: Vec<String> = Vec::new();
+        for e in obs.evidence("web.page.text-block") {
+            blocks.push(e.detail_string("text").to_lowercase());
+        }
+        for e in obs.evidence("web.page.link") {
+            links.push(e.detail_string("text").to_lowercase());
+        }
+        let names_freebsd = blocks.iter().any(|b| {
+            split_words(b)
+                .iter()
+                .any(|w| text_word_matches(w, "freebsd"))
+        });
+        assert!(
+            names_freebsd,
+            "the page's rows were not read (blocks: {blocks:?})"
+        );
+        assert!(
+            !links.is_empty(),
+            "no link was found on the page (the site draws its links #a33)"
+        );
+        // "show me where you see freeBSD text on the screen": the word is
+        // found on the page without the letter reader.
+        let (box_, _) = r.find_text_on_screen(&ctx, &obs, "freebsd");
+        assert!(
+            !box_.is_empty(),
+            "find_text_on_screen(freebsd) found nothing (text blocks: {blocks:?}, links: {links:?})"
+        );
+    }
+
+    /// Firefox's tab strip under a window manager's title bar: the title bar's
+    /// own labels are not tabs, and a crowded strip of narrow tabs is one tab
+    /// per label (Go: `TestFirefoxTabStripUnderTitleBar`).
+    #[test]
+    fn firefox_tab_strip_under_title_bar() {
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let labels = vec![
+            label_ev(Rect::new(0, 29, 40, 47), ""), // the window's own icon
+            label_ev(Rect::new(720, 31, 1200, 48), "FreeBSD — Firefox"), // the centred window title
+            label_ev(Rect::new(1835, 38, 1915, 47), ""), // the window's buttons
+            label_ev(Rect::new(9, 65, 167, 81), "The FreeBSD Project"), // tab 1
+            label_ev(Rect::new(234, 65, 392, 81), "The FreeBSD Project"), // tab 2
+            label_ev(Rect::new(459, 65, 617, 81), "The FreeBSD Project"), // tab 3
+            label_ev(Rect::new(684, 65, 842, 81), "Example Domain"), // tab 4
+            label_ev(Rect::new(909, 65, 1067, 81), "New Tab"), // tab 5
+            label_ev(Rect::new(1545, 66, 1565, 80), "+"), // the new-tab button
+            label_ev(Rect::new(300, 108, 520, 124), "www.freebsd.org"), // the address bar's text
+        ];
+        let headers = vec![Arc::new(Evidence {
+            concept_id: "desktop.window-header".into(),
+            prober_id: "x11.windows".into(),
+            conf: 0.85,
+            rect: Rect::new(0, 27, 1920, 61),
+            ..Default::default()
+        })];
+        let own = |r: Rect| -> bool { wr.contains_rect(&r) };
+        let read_text = |r: Rect| -> String {
+            for l in &labels {
+                if l.rect == r {
+                    let s = l.detail_string("text");
+                    if !s.is_empty() {
+                        return s;
+                    }
+                }
+            }
+            String::new()
+        };
+        let (title_bottom, tabs, _links, new_tab) =
+            browser_chrome_rows(&labels, &headers, wr, Some(&own), Some(&read_text));
+        assert_eq!(
+            tabs.len(),
+            5,
+            "tabs = {} ({:?}), want the 5 tabs of the strip under the title bar",
+            tabs.len(),
+            tabs.iter().map(|t| t.rect).collect::<Vec<_>>()
+        );
+        for tb in &tabs {
+            assert!(
+                tb.rect.y0 >= 60,
+                "a label of the title bar ({:?}) was taken for a tab",
+                tb.rect
+            );
+        }
+        assert!(
+            !new_tab.is_empty() && new_tab.x0 >= 1500,
+            "the new-tab + was not read: {new_tab:?}"
+        );
+        assert!(
+            (48..=61).contains(&title_bottom),
+            "title_bottom = {title_bottom}, want the bottom of the title bar (~61)"
+        );
+    }
+
+    /// Paints the default desktop with the Home icon at (hx, hy) (Go:
+    /// `desktopWithHomeAt`).
+    fn desktop_with_home_at(hx: i32, hy: i32) -> Frame {
+        let raw = wide_page_font();
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        let draw = |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| {
+            if let Some(r) = &raw {
+                let _ = draw_page_text_font(img, r, text, size, color, x, y);
+            }
+        };
+        // Home: a blue folder with a picture on it.
+        fill(
+            &mut img,
+            Rect::new(hx, hy, hx + 40, hy + 40),
+            [0x35, 0x8a, 0xd8, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(hx + 6, hy + 6, hx + 34, hy + 14),
+            [0x2a, 0x6f, 0xb0, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(hx + 10, hy + 18, hx + 30, hy + 34),
+            [0xc8, 0xdc, 0xf0, 255],
+        );
+        draw(
+            &mut img,
+            "Home",
+            13.0,
+            [0xf0, 0xf0, 0xf0, 255],
+            hx + 2,
+            hy + 46,
+        );
+        // File System: a white/grey drive.
+        fill(
+            &mut img,
+            Rect::new(44, 146, 84, 186),
+            [0xe0, 0xe0, 0xe0, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(48, 150, 80, 170),
+            [0xf8, 0xf8, 0xf8, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(48, 174, 80, 182),
+            [0xa8, 0xa8, 0xa8, 255],
+        );
+        draw(
+            &mut img,
+            "File System",
+            13.0,
+            [0xf0, 0xf0, 0xf0, 255],
+            14,
+            192,
+        );
+        img
+    }
+
+    /// On the default Xfce desktop the icons are recognised and their names
+    /// read (Go: `TestDesktopIconsOnDefaultXfceDesktop`).
+    #[test]
+    fn desktop_icons_on_default_xfce_desktop() {
+        let img = desktop_with_home_at(44, 44);
+        let s = new_test_space();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "icons".into(),
+            request: "drag Home icon to the center of the screen".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(FakeActuator::new()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(Arc::new(|_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()))),
+            ..Default::default()
+        });
+        let obs = r.observe(&Ctx::background(), true).expect("no observation");
+        let icons = obs.evidence("desktop.icon");
+        assert!(
+            icons.len() >= 2,
+            "desktop icons found = {}, want 2 (Home and File System)",
+            icons.len()
+        );
+        for cid in ["desktop.home-icon", "desktop.fs-icon"] {
+            let ev = obs.evidence(cid);
+            assert!(
+                !ev.is_empty(),
+                "no {cid} on screen: the icon's name was not read under it"
+            );
+            assert!(
+                ev[0].rect.h() <= 160 && ev[0].rect.w() <= 160,
+                "{cid} box = {:?}: not an icon's box",
+                ev[0].rect
+            );
+        }
+    }
+
+    /// A desktop icon hidden behind the windows on the workspace is still
+    /// asked for: the desktop is shown (the covering window minimized) and the
+    /// icon is dragged (Go: `TestCoveredDesktopIconIsUncovered`).
+    #[test]
+    fn covered_desktop_icon_is_uncovered() {
+        let desktop = desktop_with_home_at(44, 44);
+        let moved = desktop_with_home_at(880, 464);
+        let mut covered = new_synth_screen(1920, 1080).with_panel().img;
+        fill(
+            &mut covered,
+            Rect::new(0, 27, 1920, 1080),
+            [0x30, 0x30, 0x34, 255],
+        );
+        fill(
+            &mut covered,
+            Rect::new(0, 27, 1920, 56),
+            [0xcf, 0xcc, 0xc8, 255],
+        );
+        let cover_json = r#"{"windows":[{"id":9,"title":"Terminal - root@box: /app","class":"xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"state":[]}]}"#;
+        let min_json = r#"{"windows":[{"id":9,"title":"Terminal - root@box: /app","class":"xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":false,"state":["_NET_WM_STATE_HIDDEN"]}]}"#;
+        let minimized = Arc::new(AtomicBool::new(false));
+        let src = FrameSource::new(vec![Arc::new(covered), Arc::new(desktop), Arc::new(moved)]);
+        let act = FakeActuator::new();
+        let src_adv = src.clone();
+        let act_c = act.clone();
+        let minimized_adv = minimized.clone();
+        act.set_advance(move || {
+            let cmds = act_c.commands();
+            if let Some(last) = cmds.last()
+                && last.contains("windowminimize")
+            {
+                minimized_adv.store(true, Ordering::SeqCst);
+            }
+            src_adv.advance();
+        });
+        let minimized_w = minimized.clone();
+        let s = new_test_space();
+        let rep = FakeReporter::new();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "icon-cover".into(),
+            request: "drag Home icon to the center of the screen".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(Arc::new(move |_ctx: &Ctx| {
+                if minimized_w.load(Ordering::SeqCst) {
+                    Ok(min_json.to_string())
+                } else {
+                    Ok(cover_json.to_string())
+                }
+            })),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(30),
+            ..Default::default()
+        });
+        r.run(&Ctx::background())
+            .expect("drag Home icon with the desktop covered");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
+        );
+        let commands = act.commands();
+        assert!(
+            commands.iter().any(|c| c.contains("windowminimize")),
+            "the covering window was not minimized to reveal the desktop (commands: {commands:?})"
+        );
+        assert!(
+            !act.drags().is_empty(),
+            "the Home icon was not dragged after the desktop was shown (drags: {:?})",
+            act.drags()
+        );
+    }
+}
+
+/// Go: `r5a_fixes_test.go` (`TestR5aKernelVersionRowPick`) and
+/// `r3q_fixes_test.go` (`TestAddressBarReadingKeepsIconOutOfTheURL`).
+#[cfg(test)]
+mod r5a_r3q_browser_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// On kernel.org's releases table "download version 6.1.197" picks the
+    /// tarball of the row whose version column reads 6.1.197 — never the
+    /// tarball of another version row, whichever row is visually better or
+    /// comes first (Go: `TestR5aKernelVersionRowPick`).
+    #[test]
+    fn r5a_kernel_version_row_pick() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        let res = Resolution {
+            concept_id: "web.page.link".to_string(),
+            act_on: "web.page.link".to_string(),
+            action_id: "act.download".to_string(),
+            params: std::collections::HashMap::from([(
+                "select".to_string(),
+                serde_json::json!("version 6 1 197"),
+            )]),
+            ..Default::default()
+        };
+        r.ep = Some(Episode { target: Some(Box::new(res)), ..Default::default() });
+        let link = |line: &str, word: &str, file: bool| -> Arc<Instance> {
+            let mut ev = Evidence::default();
+            ev.details.insert("text".to_string(), serde_json::json!(word));
+            ev.details.insert("word".to_string(), serde_json::json!(word));
+            ev.details.insert("line".to_string(), serde_json::json!(line));
+            ev.details.insert("file".to_string(), serde_json::json!(file));
+            Arc::new(Instance {
+                concept_id: "web.page.link".to_string(),
+                identified: true,
+                anchor: Some(Arc::new(ev)),
+                ..Default::default()
+            })
+        };
+        let exact = link("[Cmgtemn-. 6.1.197 2()2@]2-3() [tarba[t] [pgp] [patch]", "tarba[t", true);
+        let other = link("[Cmgtemn-. (k18.71 2()2@]2-23 [tarba[t] [pgp] [patch]", "tarba[t", true);
+        let other2 = link("[Cmgtemn-. 6.(k167 2()2@]2-3() [tarba[t] [pgp] [patch]", "tarba[t", true);
+        assert!(
+            r.instance_text_match(&exact) != 0,
+            "the 6.1.197 row's tarball does not match the named version"
+        );
+        assert_eq!(
+            r.instance_text_match(&other),
+            0,
+            "the 6.18.71 row's tarball matched the named 6.1.197"
+        );
+        assert_eq!(
+            r.instance_text_match(&other2),
+            0,
+            "the 6.6.167 row's tarball matched the named 6.1.197"
+        );
+        assert!(r.phrase_match(&exact), "the 6.1.197 row is not a phrase match for the named version");
+        assert!(
+            !r.phrase_match(&other) && !r.phrase_match(&other2),
+            "another version's row was taken for the named version"
+        );
+        // The tarball (a link that names a file) beats the other links on the row.
+        let pgp = link("[Cmgtemn-. 6.1.197 2()2@]2-3() [tarba[t] [pgp] [patch]", "pgp", false);
+        assert!(
+            r.instance_text_match(&exact) > r.instance_text_match(&pgp),
+            "the tarball link on the 6.1.197 row does not beat its pgp link"
+        );
+        // A row with no version reading at all (the 197 blob merged into "m")
+        // is not taken for the named version either.
+        let merged = link("[Cmgtemn-. (k1.m 2()2@]2-3() [tarba[t] [pgp]", "tarba[t", true);
+        assert_eq!(
+            r.instance_text_match(&merged),
+            0,
+            "a row whose version reads (k1.m matched 6.1.197"
+        );
+    }
+
+    /// The address bar of a browser carries its own small glyphs beside the
+    /// address (the tune icon, "Not secure"): the address is read alone
+    /// (Go: `TestAddressBarReadingKeepsIconOutOfTheURL`).
+    #[test]
+    fn address_bar_reading_keeps_icon_out_of_the_url() {
+        let Some(raw) = wide_page_font() else {
+            return; // no sans font to render the address
+        };
+        let mut sc = new_synth_screen(1920, 1080);
+        fill(&mut sc.img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
+        let field = Rect::new(144, 73, 1814, 108);
+        fill(&mut sc.img, field, [232, 234, 237, 255]);
+        // The tune icon at the left of the field.
+        fill(&mut sc.img, Rect::new(158, 83, 172, 97), [95, 99, 104, 255]);
+        draw_page_text(&mut sc.img, &raw, 12, [32, 33, 36, 255], "freebsd.org", 200, 82);
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(sc.img)), "", Point::new(0, 0), false, Duration::ZERO);
+        let px = Pixels::new(obs.clone(), "pixel.browser");
+        let txt = read_address_bar_text(&obs, &px, field, &s.words());
+        assert!(
+            site_shown_matches(&txt, "freebsd.org"),
+            "address bar read {txt:?} (host {:?}), want the site freebsd.org",
+            host_in_reading(&txt)
+        );
+        assert!(
+            !txt.to_lowercase().contains("o ts"),
+            "the icon merged into the address reading: {txt:?}"
+        );
+    }
+}
+
+/// Phase-A port (g-rust-2 — CLAIM: r5a_fixes_test.go KernelVersionRowPick on this test block).
+#[cfg(test)]
+mod r5a_row_pick_tests {
+    use super::*;
+
+    /// The readings of kernel.org's releases table: the 6.1.197 row's tarball
+    /// matches the named version, another version's row never does, and the
+    /// tarball beats the row's other links.
+    ///
+    /// Go: `TestR5aKernelVersionRowPick` (r5a_fixes_test.go).
+    #[test]
+    fn test_r5a_kernel_version_row_pick() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let mut r = Runner::new(RunnerDeps { space: Some(s), no_sentinel: true, ..Default::default() });
+        r.ep_mut().target = Some(Box::new(Resolution {
+            concept_id: "web.page.link".into(),
+            act_on: "web.page.link".into(),
+            action_id: "act.download".into(),
+            params: std::collections::HashMap::from([(
+                "select".to_string(),
+                serde_json::json!("version 6 1 197"),
+            )]),
+            ..Default::default()
+        }));
+        let link = |line: &str, word: &str, file: bool| -> Arc<Instance> {
+            let mut ev = Evidence::new("web.page.link", "pixel.page-text", 0.85, Rect::default());
+            ev.set_detail("text", word);
+            ev.set_detail("word", word);
+            ev.set_detail("line", line);
+            ev.set_detail("file", file);
+            Arc::new(Instance {
+                concept_id: "web.page.link".into(),
+                identified: true,
+                anchor: Some(Arc::new(ev)),
+                ..Default::default()
+            })
+        };
+        let exact = link("[Cmgtemn-. 6.1.197 2()2@]2-3() [tarba[t] [pgp] [patch]", "tarba[t", true);
+        let other = link("[Cmgtemn-. (k18.71 2()2@]2-23 [tarba[t] [pgp] [patch]", "tarba[t", true);
+        let other2 = link("[Cmgtemn-. 6.(k167 2()2@]2-3() [tarba[t] [pgp] [patch]", "tarba[t", true);
+        assert_ne!(r.instance_text_match(&exact), 0, "the 6.1.197 row's tarball does not match the named version");
+        assert_eq!(r.instance_text_match(&other), 0, "the 6.18.71 row's tarball matched the named 6.1.197");
+        assert_eq!(r.instance_text_match(&other2), 0, "the 6.6.167 row's tarball matched the named 6.1.197");
+        assert!(r.phrase_match(&exact), "the 6.1.197 row is not a phrase match for the named version");
+        assert!(!r.phrase_match(&other) && !r.phrase_match(&other2), "another version's row was taken for the named version");
+        // The tarball (a link that names a file) beats the other links on the row.
+        let pgp = link("[Cmgtemn-. 6.1.197 2()2@]2-3() [tarba[t] [pgp] [patch]", "pgp", false);
+        assert!(
+            r.instance_text_match(&exact) > r.instance_text_match(&pgp),
+            "the tarball link on the 6.1.197 row does not beat its pgp link"
+        );
+        // A row with no version reading at all is not taken for the named version either.
+        let merged = link("[Cmgtemn-. (k1.m 2()2@]2-3() [tarba[t] [pgp]", "tarba[t", true);
+        assert_eq!(r.instance_text_match(&merged), 0, "a row whose version reads (k1.m matched 6.1.197");
+    }
+}

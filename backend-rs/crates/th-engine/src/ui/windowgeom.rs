@@ -5470,3 +5470,218 @@ mod restore_stack_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod window_restore_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    fn wd_win(id: u32, title: &str, class: &str, instance: &str, rect: Rect) -> WdWin {
+        WdWin {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            rect,
+            ..WdWin::default()
+        }
+    }
+
+    /// "unmaximize the window": the maximized window is restored through the
+    /// window manager by its id — its own maximized state is removed and read
+    /// back, never a pixel button.
+    ///
+    /// Go: `TestRestoreWindowUnmaximizesThroughTheWM` (window_restore_test.go).
+    #[test]
+    fn test_restore_window_unmaximizes_through_the_wm() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            maximized: true,
+            saved: Rect::new(0, 27, 827, 544),
+            active: true,
+            ..wd_win(61, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(0, 27, 1920, 1056))
+        });
+        let (rep, act, _) = run_wd(&d, "unmaximize the window");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {:?} ({:?})", rep.status(), rep.detail());
+        let w = d.by_id(61).expect("window");
+        assert!(!(w.maximized || w.fullscreen), "the window is still maximized");
+        assert_eq!(w.rect, Rect::new(0, 27, 827, 544), "window = {:?}, want its restored 827x517 at 0,27", w.rect);
+        assert!(act.clicks().is_empty(), "restoring clicked the screen ({:?}): it is a window-manager state change", act.clicks());
+        assert!(
+            rep.detail().to_lowercase().contains("no longer maximized"),
+            "detail = {:?}, want it to say the window is no longer maximized",
+            rep.detail()
+        );
+    }
+
+    /// "maximize the window" on a window that already fills the screen leaves
+    /// it alone.
+    ///
+    /// Go: `TestMaximizeAlreadyMaximizedWindowIsNoOp` (window_restore_test.go).
+    #[test]
+    fn test_maximize_already_maximized_window_is_noop() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            maximized: true,
+            active: true,
+            ..wd_win(62, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(0, 27, 1920, 1056))
+        });
+        let (rep, act, _) = run_wd(&d, "maximize the window");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {:?} ({:?})", rep.status(), rep.detail());
+        let w = d.by_id(62).expect("window");
+        assert!(w.maximized, "the maximized window was toggled back to {:?}", w.rect);
+        assert!(act.clicks().is_empty(), "a window already maximized was clicked ({:?})", act.clicks());
+        assert!(
+            rep.detail().to_lowercase().contains("already maximized"),
+            "detail = {:?}, want it to say the window was already maximized",
+            rep.detail()
+        );
+    }
+
+    /// "maximize the window" on a small window: maximized through the window
+    /// manager by id and confirmed from the window manager's state.
+    ///
+    /// Go: `TestMaximizeSmallWindowThroughTheWM` (window_restore_test.go).
+    #[test]
+    fn test_maximize_small_window_through_the_wm() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            no_buttons: true,
+            active: true,
+            ..wd_win(63, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(10, 85, 827, 568))
+        });
+        let (rep, _, _) = run_wd(&d, "maximize the window");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {:?} ({:?})", rep.status(), rep.detail());
+        let w = d.by_id(63).expect("window");
+        assert!(w.maximized, "the window was not maximized: {:?}", w.rect);
+        assert_eq!(w.rect, Rect::new(0, 27, 1920, 1053), "window = {:?}, want the work area (0,27) 1920x1026", w.rect);
+    }
+
+    /// The "no longer maximized" expectation follows the window by its
+    /// window-manager id.
+    ///
+    /// Go: `TestUnmaximizedExpectationCarriesTheWindowID` (window_restore_test.go).
+    #[test]
+    fn test_unmaximized_expectation_carries_the_window_id() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "unmaximize the window".to_string(),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let w = X11Window {
+            id: 64,
+            title: "Terminal - root@host: ~".to_string(),
+            class: "Xfce4-terminal".to_string(),
+            instance: "xfce4-terminal".to_string(),
+            type_: "normal".to_string(),
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            active: true,
+            ..Default::default()
+        };
+        let inst = x11_instance(&w);
+        let res = Resolution {
+            concept_id: C_WINDOW.to_string(),
+            concept_name: "window".to_string(),
+            action_id: "act.restore".to_string(),
+            action_name: "restore".to_string(),
+            act_on: C_WINDOW.to_string(),
+            ..Default::default()
+        };
+        let plan = Plan {
+            goal: "act.restore".to_string(),
+            primitive: "act.click".to_string(),
+            target: "desktop.window-button.maximize".to_string(),
+            scope: C_WINDOW.to_string(),
+            ..Default::default()
+        };
+        let exps = r.expectations(&res, &plan, &inst);
+        let got = exps.iter().find(|e| e.relation == "unmaximized");
+        let Some(got) = got else { panic!("no unmaximized expectation: {exps:?}") };
+        assert_eq!(got.window_id, 64, "unmaximized expectation window id = {}, want 64 (the restored window is smaller than the old rect)", got.window_id);
+    }
+
+    /// "close the left terminal window" when that window lies wholly under
+    /// the other one: closed through the window manager by its own id.
+    ///
+    /// Go: `TestCloseCoveredNamedWindowClosesItByWMID` (window_restore_test.go).
+    #[test]
+    fn test_close_covered_named_window_closes_it_by_wm_id() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..wd_win(71, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(0, 27, 1920, 1053))
+        });
+        d.add(wd_win(72, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(16, 295, 843, 812)));
+        let (rep, _, _) = run_wd(&d, "close the left terminal window");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {:?} ({:?})", rep.status(), rep.detail());
+        assert!(d.by_id(72).is_none(), "the covered left terminal window was not closed");
+        assert!(d.by_id(71).is_some(), "the covering terminal window was closed instead: only the named window may be closed");
+    }
+
+    /// "close all windows except the terminal": the kept program's windows
+    /// are not counted as ones left to close; every other window is.
+    ///
+    /// Go: `TestCloseAllExceptKeepsTheNamedProgram` (window_restore_test.go).
+    #[test]
+    fn test_close_all_except_keeps_the_named_program() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..wd_win(81, "Terminal - root@host: ~", "Xfce4-terminal", "xfce4-terminal", Rect::new(0, 27, 960, 1053))
+        });
+        d.add(wd_win(82, "root - Thunar", "Thunar", "thunar", Rect::new(960, 27, 1920, 1053)));
+        let s = new_test_space();
+        let act = WdActuator::new(d.clone());
+        let cap: CaptureFn = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+        };
+        let wins: TestWindowsFn = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "except".to_string(),
+            request: "close all windows except the terminal".to_string(),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(cap),
+            windows: Some(wins),
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let obs = r.observe(&ctx, true).expect("observation");
+        let res = Resolution {
+            concept_id: "desktop.terminal".to_string(),
+            concept_name: "terminal".to_string(),
+            action_id: "act.close-all".to_string(),
+            action_name: "close everything".to_string(),
+            act_on: "desktop.terminal".to_string(),
+            ..Default::default()
+        };
+        let n = r.remaining_windows_for(&ctx, &obs, &res, "", "", "act.close-all", &["desktop.terminal"]);
+        assert_eq!(n, 1, "windows left to close with the terminal kept = {n}, want 1 (the file manager only)");
+        let n = r.remaining_windows_for(&ctx, &obs, &res, "", "", "act.close-all", &[]);
+        assert_eq!(n, 2, "windows left to close (plain close-all) = {n}, want 2");
+        assert!(
+            says_except("close all windows except the terminal") && !says_except("close all windows"),
+            "saysExcept misreads the request"
+        );
+    }
+}

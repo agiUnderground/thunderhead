@@ -1458,4 +1458,144 @@ mod tests {
             );
         }
     }
+
+    // ---- the runner clicks the described look (Go: look_test.go) -----------
+
+    /// What a click on a thing does: the screen changes (a panel opens, a
+    /// page reloads its content) — a large area, as a dialog or a page is
+    /// (Go's `changedCopy` in look_test.go).
+    fn changed_copy(img: &Frame) -> Frame {
+        let mut cp = img.clone();
+        fill(&mut cp, Rect::new(0, 300, 1920, 1080), [240, 240, 240, 255]);
+        cp
+    }
+
+    /// Runs a described-look request on a synthetic before/after screen,
+    /// where acting changes the screen (Go's `runLookRequest`).
+    fn run_look_request(
+        request: &str,
+        before: Frame,
+        after: Frame,
+        windows: &str,
+    ) -> (Arc<FakeActuator>, Arc<FakeReporter>, Runner) {
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+            let windows = windows.to_string();
+            Arc::new(move |_ctx: &Ctx| Ok(windows.clone()))
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s),
+            task_id: "look1".to_string(),
+            request: request.to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        if let Err(err) = r.run(&Ctx::background()) {
+            panic!("{request:?}: {err}");
+        }
+        (act, rep, r)
+    }
+
+    /// "click the little blue rectangle": the engine clicks the small blue
+    /// rectangle, not the big one beside it, and waits for the screen to
+    /// change.
+    #[test]
+    fn runner_clicks_the_little_blue_rectangle() {
+        let mut before = look_image(1920, 1080);
+        let big = Rect::new(80, 80, 480, 300);
+        let small = Rect::new(1000, 700, 1070, 732);
+        fill(&mut before, big, LOOK_BLUE);
+        fill(&mut before, small, LOOK_BLUE);
+        let (act, rep, r) =
+            run_look_request("click the little blue rectangle", before.clone(), changed_copy(&before), "");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        assert_eq!(clicks.len(), 1, "clicks = {clicks:?}, want one click");
+        let (cx, cy) = clicks[0];
+        assert!(
+            small.contains_point(cx, cy),
+            "clicked ({cx},{cy}), want the little blue rectangle {small:?}"
+        );
+        let ep = r.episode();
+        let target = ep.target.as_ref();
+        assert!(
+            matches!(
+                target.and_then(|t| t.params.get("look")),
+                Some(serde_json::Value::Bool(true))
+            ),
+            "target = {target:?}, want the described look"
+        );
+    }
+
+    /// "click the green round button": the circle is clicked, not the square.
+    #[test]
+    fn runner_clicks_the_green_round_button() {
+        let mut before = look_image(1920, 1080);
+        let circle = Rect::new(500, 300, 580, 380);
+        fill_circle(&mut before, 540, 340, 40, LOOK_GREEN);
+        let square = Rect::new(900, 300, 980, 380);
+        fill(&mut before, square, LOOK_GREEN);
+        let (act, rep, _r) =
+            run_look_request("click the green round button", before.clone(), changed_copy(&before), "");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        assert_eq!(clicks.len(), 1, "clicks = {clicks:?}, want one click");
+        let (cx, cy) = clicks[0];
+        assert!(
+            !(cx < circle.x0 - 4 || cx > circle.x1 + 4 || cy < circle.y0 - 4 || cy > circle.y1 + 4),
+            "clicked ({cx},{cy}), want the green circle {circle:?} (not the square {square:?})"
+        );
+    }
+
+    /// "click the red X": the X is clicked, not the filled red square.
+    #[test]
+    fn runner_clicks_the_red_x() {
+        let mut before = look_image(1920, 1080);
+        let x_box = Rect::new(800, 400, 880, 480);
+        fill_x(&mut before, x_box, 8, LOOK_RED);
+        fill(&mut before, Rect::new(200, 400, 280, 480), LOOK_RED);
+        let (act, rep, _r) =
+            run_look_request("click the red X", before.clone(), changed_copy(&before), "");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        assert_eq!(clicks.len(), 1, "clicks = {clicks:?}, want one click");
+        let (cx, cy) = clicks[0];
+        assert!(
+            !(cx < x_box.x0 || cx > x_box.x1 || cy < x_box.y0 || cy > x_box.y1),
+            "clicked ({cx},{cy}), want the red X {x_box:?}"
+        );
+    }
 }

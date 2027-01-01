@@ -1822,6 +1822,33 @@ fn go_abs(p: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A folder the request names is the file manager's own step, not an
+    /// unpacked artifact; the folder remembered as the last extraction is
+    /// (Go `TestArtifactStepDoesNotHijackNamedFolder`).
+    #[test]
+    fn artifact_step_does_not_hijack_named_folder() {
+        let s = crate::test_support::new_test_space();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "open the Downloads folder in the file manager".into(),
+            ..Default::default()
+        });
+        assert!(
+            !r.is_artifact_folder("~/Downloads"),
+            "~/Downloads taken for an unpacked artifact: a named folder is the file manager's own step"
+        );
+        s.memory().set_fact(
+            "last.extracted",
+            "folder",
+            serde_json::json!("/root/linux-7.3"),
+            0.95,
+            "action",
+            Duration::from_secs(3600),
+        );
+        assert!(r.is_artifact_folder("/root/linux-7.3"), "the unpacked folder is an artifact");
+        assert!(!r.is_artifact_folder("~/Downloads"), "a named folder is not the unpacked artifact");
+    }
+
     #[test]
     fn shell_quote_wraps_in_single_quotes() {
         assert_eq!(shell_quote(""), "''");
@@ -2203,6 +2230,100 @@ mod archive_signature_tests {
             unpack_command("notes.txt"),
             "",
             "a text file is not an archive"
+        );
+    }
+}
+
+/// Phase-A ports (g-rust-2 — CLAIM: r5a_fixes_test.go, r3i_fixes_test.go on space/artifacts.rs test block).
+#[cfg(test)]
+mod r5a_r3i_tests {
+    use super::*;
+
+    /// A downloaded kernel tarball with no signature next to the link is
+    /// reported as downloaded-but-not-verified, not failed.
+    ///
+    /// Go: `TestR5aNoSignatureIsReportedNotFailed` (r5a_fixes_test.go).
+    #[test]
+    fn r5a_no_signature_is_reported_not_failed() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let mut r = Runner::new(RunnerDeps { space: Some(s), no_sentinel: true, ..Default::default() });
+        let dir = std::env::temp_dir().join(format!("th-r5a-nosig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("linux-6.1.197.tar.xz");
+        std::fs::write(&path, b"xz").expect("write");
+        let ps = path.to_string_lossy().into_owned();
+        assert!(r.needs_verification(&ps), "a kernel tarball is not judged important enough to be verified");
+        r.deps.request = "download version 6.1.197".into();
+        r.deps.context = "kernel.org".into();
+        r.verify_downloaded_file(&Ctx::background(), &ps).expect("a tarball with no signature next to the link failed the task");
+        assert!(
+            !r.verify_note.is_empty() && r.verify_note.contains("linux-6.1.197.tar.xz") && r.verify_note.contains("not verified"),
+            "verifyNote = {:?}, want an honest 'downloaded … not verified' note",
+            r.verify_note
+        );
+        assert!(!r.was_verified(&ps), "the file was marked verified without a signature");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Xfce background command writes the flat colour image to every
+    /// backdrop (so an image wallpaper is replaced) with image-style 5 and the
+    /// colour as the fallback.
+    ///
+    /// Go: `TestBackgroundCommandReplacesImageOnEveryBackdrop` (r3i_fixes_test.go).
+    #[test]
+    fn test_background_command_replaces_image_on_every_backdrop() {
+        let g = seed_graph();
+        let mut found = false;
+        for e in g.out("background", REL_DONE_BY) {
+            let cmd = e.meta_string("cmd");
+            let ok = ["xfce4-desktop", "last-image", "image-style -s 5", "color1", "workspace[0-9]"].iter().all(|s| cmd.contains(s));
+            if ok {
+                found = true;
+            }
+        }
+        assert!(found, "no background way writes the colour image to every backdrop (image-style 5, color1 fallback)");
+    }
+}
+
+/// Go: `r5a_fixes_test.go` (`TestR5aNoSignatureIsReportedNotFailed`).
+#[cfg(test)]
+mod r5a_signature_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A downloaded kernel tarball whose row offers no signature file is
+    /// reported honestly instead of failing the whole task with "no signature
+    /// was found" (Go: `TestR5aNoSignatureIsReportedNotFailed`).
+    #[test]
+    fn r5a_no_signature_is_reported_not_failed() {
+        let s = new_test_space();
+        let dir = TempDir::new("r5a-nosig");
+        let path = dir.path.join("linux-6.1.197.tar.xz");
+        std::fs::write(&path, b"xz").expect("write the tarball");
+        let path = path.to_string_lossy().to_string();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "download version 6.1.197".to_string(),
+            context: "kernel.org".to_string(),
+            ..Default::default()
+        });
+        assert!(
+            r.needs_verification(&path),
+            "a kernel tarball is not judged important enough to be verified"
+        );
+        r.verify_downloaded_file(&Ctx::background(), &path)
+            .expect("a tarball with no signature next to the link failed the task");
+        assert!(
+            !r.verify_note.is_empty()
+                && r.verify_note.contains("linux-6.1.197.tar.xz")
+                && r.verify_note.contains("not verified"),
+            "verifyNote = {:?}, want an honest 'downloaded … not verified' note",
+            r.verify_note
+        );
+        assert!(
+            !r.was_verified(&path),
+            "the file was marked verified without a signature"
         );
     }
 }

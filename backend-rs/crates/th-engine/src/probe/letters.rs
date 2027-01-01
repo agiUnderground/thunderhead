@@ -3366,7 +3366,7 @@ mod tests {
     }
 
     #[test]
-    fn bridged_bold_digits_read_as_digits() {
+    fn r5g_bridged_bold_digits_read_as_digits() {
         // The bold 13 px version column of a releases table renders as
         // connected ink blobs (sub-pixel fringes bridge "197"); the bridged
         // partition reads the digits out of the blob.
@@ -3576,14 +3576,18 @@ mod tests {
     /// Opens the real galculator screenshot used by Go's
     /// `TestGalculatorTextAndDigits` (the Go test's `testdata/galculator.png`,
     /// looked up in the Go package tree); `None` when it is not there.
-    fn load_galculator() -> Option<Frame> {
+    /// A Go testdata PNG (e.g. `galculator.png`, `kernel-org-version-cell.png`):
+    /// looked up under `crates/th-engine/testdata/`, in the Go package tree,
+    /// and in `$TH_GO_TESTDATA`. `None` when it is not there (the Go tests
+    /// skip then).
+    fn load_go_testdata(name: &str) -> Option<Frame> {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut tried = vec![
-            base.join("testdata/galculator.png"),
-            base.join("../../../backend/internal/execution-engine/concept-space/v1/testdata/galculator.png"),
+            base.join("testdata").join(name),
+            base.join("../../../backend/internal/execution-engine/concept-space/v1/testdata").join(name),
         ];
         if let Ok(dir) = std::env::var("TH_GO_TESTDATA") {
-            tried.push(std::path::Path::new(&dir).join("galculator.png"));
+            tried.push(std::path::Path::new(&dir).join(name));
         }
         for path in tried {
             let Ok(img) = image::open(&path) else {
@@ -3594,6 +3598,30 @@ mod tests {
             return Some(Frame::from_rgba(w, h, rgba.into_raw()));
         }
         None
+    }
+
+    fn load_galculator() -> Option<Frame> {
+        load_go_testdata("galculator.png")
+    }
+
+    /// Go `TestR5gKernelOrgVersionCellReads197` (r5g_fixes_test.go): the bold
+    /// 13 px version cell of kernel.org's releases table reads "197" from its
+    /// bridged ink blob. Ignored by default: it needs the Go testdata
+    /// `kernel-org-version-cell.png`.
+    #[test]
+    #[ignore = "needs the Go testdata kernel-org-version-cell.png screenshot"]
+    fn r5g_kernel_org_version_cell_reads_197() {
+        let Some(img) = load_go_testdata("kernel-org-version-cell.png") else {
+            return;
+        };
+        let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs, "test");
+        let cell = Rect::new(46, 12, 92, 33);
+        let got = read_line(&px, cell, None).text;
+        assert!(
+            got.contains("197"),
+            "kernel.org version cell -> {got:?}, want it to read 197"
+        );
     }
 
     /// Go `TestGalculatorTextAndDigits`: the pixel readers over a real

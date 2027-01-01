@@ -440,3 +440,195 @@ mod tests {
         assert_eq!(covering_window_ids(&obs), vec![1]);
     }
 }
+
+/// Go: `r3i_fixes_test.go` — the covered background confirmed from the
+/// desktop's own settings, and the Xfce command that replaces an image
+/// wallpaper.
+#[cfg(test)]
+mod r3i_fixes_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// An actuator that answers a command's output (Go's `fakeReader`).
+    struct FakeReader {
+        out: String,
+    }
+
+    impl Actuator for FakeReader {
+        fn click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn double_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn right_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn type_text(&self, _ctx: &Ctx, _text: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn tap_key(&self, _ctx: &Ctx, _key: &str, _mods: Option<&[String]>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drag_to(&self, _ctx: &Ctx, _x: i32, _y: i32, _to_x: i32, _to_y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run_sync(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn can_read(&self) -> bool {
+            true
+        }
+        fn read(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<String> {
+            Ok(self.out.clone())
+        }
+    }
+
+    /// With the desktop covered by windows the color change is confirmed from
+    /// the desktop's own settings (xfconf / gsettings) and remembered for
+    /// questions (Go: `TestCoveredBackgroundConfirmedFromSetting`).
+    #[test]
+    fn r3i_covered_background_confirmed_from_setting() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let obs = s.new_observation(Some(Arc::new(img.clone())), "", Point::new(960, 540), true, Duration::ZERO);
+        assert_eq!(screen_covered_share(&obs), 0.0, "empty desktop covered share");
+        let full = r#"{"windows":[{"id":7,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"stackRank":3}]}"#;
+        let obs2 = s.new_observation(Some(Arc::new(img)), full, Point::new(960, 975), true, Duration::ZERO);
+        assert!(
+            screen_covered_share(&obs2) >= 0.8,
+            "maximized window covered share = {:.2}, want >= 0.8",
+            screen_covered_share(&obs2)
+        );
+        let rd = FakeReader {
+            out: "/backdrop/screen0/monitorscreen/workspace0/color1 #f08020\n/backdrop/screen0/monitorscreen/workspace0/last-image /tmp/concept-space/colorf08020.png\n".to_string(),
+        };
+        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        r.raw = Some(Arc::new(rd));
+        let ctx = Ctx::background();
+        assert!(r.background_setting_shows(&ctx, "#f08020"), "background_setting_shows(#f08020) = false, want true");
+        assert!(!r.background_setting_shows(&ctx, "#ffc0cb"), "background_setting_shows(#ffc0cb) = true, want false");
+        r.remember_background_color("#f08020");
+        let fact = s.memory().get_fact("background.color").expect("background.color fact");
+        assert_eq!(fact.value.as_str(), Some("#f08020"), "background.color fact");
+    }
+
+    /// The Xfce background command writes the flat color image to every
+    /// backdrop (so an image wallpaper is replaced) with image-style 5 and the
+    /// colour as the fallback — a color1 alone does not repaint over an image
+    /// (Go: `TestBackgroundCommandReplacesImageOnEveryBackdrop`).
+    #[test]
+    fn r3i_background_command_replaces_image_on_every_backdrop() {
+        let g = seed_graph();
+        let mut found = false;
+        for e in g.out("background", REL_DONE_BY) {
+            let cmd = e.meta_string("cmd");
+            let all = ["xfce4-desktop", "last-image", "image-style -s 5", "color1", "workspace[0-9]"]
+                .iter()
+                .all(|sub| cmd.contains(sub));
+            if all {
+                found = true;
+            }
+        }
+        assert!(
+            found,
+            "no Xfce background command sets last-image + image-style 5 + color1 on every backdrop"
+        );
+    }
+}
+
+/// Phase-A port (g-rust-2 — CLAIM: r3i_fixes_test.go on this test block).
+#[cfg(test)]
+mod r3i_background_tests {
+    use super::*;
+    use crate::test_support::{new_synth_screen, TempDir};
+
+    /// A fake reader: an actuator whose `read` returns a fixed shell output.
+    struct FakeReader {
+        out: String,
+    }
+
+    impl Actuator for FakeReader {
+        fn click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn double_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn right_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn type_text(&self, _ctx: &Ctx, _text: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn tap_key(&self, _ctx: &Ctx, _key: &str, _mods: Option<&[String]>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drag_to(&self, _ctx: &Ctx, _x: i32, _y: i32, _to_x: i32, _to_y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run_sync(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn can_read(&self) -> bool {
+            true
+        }
+        fn read(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<String> {
+            Ok(self.out.clone())
+        }
+    }
+
+    /// With the desktop covered by windows the colour change is confirmed from
+    /// the desktop's own settings (xfconf / gsettings) and remembered for
+    /// questions.
+    ///
+    /// Go: `TestCoveredBackgroundConfirmedFromSetting` (r3i_fixes_test.go).
+    #[test]
+    fn test_covered_background_confirmed_from_setting() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let obs = Observation::new_shared(0, Some(Arc::new(img.clone())), None);
+        obs.set_cursor(960, 540, true);
+        assert_eq!(screen_covered_share(&obs), 0.0, "empty desktop covered share");
+        let full = r#"{"windows":[{"id":7,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"stackRank":3}]}"#;
+        let obs2 = Observation::new_shared(0, Some(Arc::new(img)), None);
+        obs2.set_windows(full);
+        obs2.set_cursor(960, 975, true);
+        assert!(screen_covered_share(&obs2) >= 0.8, "maximized window covered share = {}", screen_covered_share(&obs2));
+        let rd = Arc::new(FakeReader {
+            out: "/backdrop/screen0/monitorscreen/workspace0/color1 #f08020\n/backdrop/screen0/monitorscreen/workspace0/last-image /tmp/concept-space/colorf08020.png\n".into(),
+        });
+        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), actuator: Some(rd), no_sentinel: true, ..Default::default() });
+        assert!(r.background_setting_shows(&Ctx::background(), "#f08020"), "backgroundSettingShows(#f08020) = false, want true");
+        assert!(!r.background_setting_shows(&Ctx::background(), "#ffc0cb"), "backgroundSettingShows(#ffc0cb) = true, want false");
+        r.remember_background_color("#f08020");
+        let f = s.memory().get_fact("background.color");
+        assert!(
+            f.as_ref().is_some_and(|f| f.value == serde_json::json!("#f08020")),
+            "background.color fact = {:?}, want #f08020",
+            f.map(|f| f.value)
+        );
+        let _ = TempDir::new("unused-r3i").str();
+    }
+}

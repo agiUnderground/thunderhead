@@ -2223,3 +2223,30 @@ mod r5b_menuentry_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod menu_entry_bounds_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// An open menu hanging from the panel's Applications button covers the
+    /// button in its bounding box; a menu entry lies inside the menu, the
+    /// panel button above it does not.
+    ///
+    /// Go: `TestInsideMenuIgnoresPanelButtonAboveTheMenu` (menu_entry_bounds_test.go).
+    #[test]
+    fn test_inside_menu_ignores_panel_button_above_the_menu() {
+        let menu = Rect::new(12, 12, 805, 541);
+        let button = Rect::new(19, 4, 112, 22); // on the 27px panel, above the menu
+        assert!(
+            !inside_menu(&[menu], button),
+            "the applications panel button was taken for an entry of the menu below it"
+        );
+        let entry = Rect::new(40, 80, 300, 104);
+        assert!(inside_menu(&[menu], entry), "a menu entry inside the menu was not recognized as one");
+        assert!(
+            inside_menu(&[menu], Rect::new(13, 13, 200, 40)),
+            "an entry at the menu's edge was not recognized as one"
+        );
+    }
+}

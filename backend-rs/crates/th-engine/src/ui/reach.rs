@@ -2203,10 +2203,11 @@ mod browser_install_tests {
     /// Go: `TestBrowserCommandPrefersTheBrowserBinary` (browser_install_test.go).
     #[test]
     fn test_browser_command_prefers_the_browser_binary() {
-        if FreshPath::new(&["xdg-open=/bin/true", "chromium=/bin/true"]).is_none() {
+        // The guard must be bound: the fresh PATH is restored when it drops.
+        let Some(_fresh) = FreshPath::new(&["xdg-open=/bin/true", "chromium=/bin/true"]) else {
             eprintln!("skipping: no xdg-open or chromium on this machine to put on the fresh PATH");
             return;
-        }
+        };
         let s = new_test_space();
         let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
         let res = Resolution {
@@ -2225,16 +2226,22 @@ mod browser_install_tests {
             "fillCommand = {got:?}, want the installed chromium opening the address (not xdg-open)"
         );
         assert!(!got.contains("xdg-open"), "fillCommand = {got:?}, want chromium, not the generic xdg-open opener");
+        drop(_fresh);
         // With no browser installed the generic opener is the last resort.
-        if FreshPath::new(&["xdg-open=/bin/true"]).is_some() {
-            let got = r.fill_command(&res, "{browser} {url}").expect("fillCommand with only xdg-open");
-            assert!(got.starts_with("xdg-open "), "fillCommand with only xdg-open = {got:?}; want the generic opener");
-        }
-        if FreshPath::new(&[]).is_some() {
-            assert!(
-                r.fill_command(&res, "{browser} {url}").is_err(),
-                "fillCommand with no browser and no xdg-open must fail honestly"
-            );
-        }
+        let Some(_fresh2) = FreshPath::new(&["xdg-open=/bin/true"]) else {
+            eprintln!("skipping: no xdg-open on this machine to put on the fresh PATH");
+            return;
+        };
+        let got = r.fill_command(&res, "{browser} {url}").expect("fillCommand with only xdg-open");
+        assert!(got.starts_with("xdg-open "), "fillCommand with only xdg-open = {got:?}; want the generic opener");
+        drop(_fresh2);
+        let Some(_fresh3) = FreshPath::new(&[]) else {
+            return;
+        };
+        assert!(
+            r.fill_command(&res, "{browser} {url}").is_err(),
+            "fillCommand with no browser and no xdg-open must fail honestly"
+        );
+        drop(_fresh3);
     }
 }

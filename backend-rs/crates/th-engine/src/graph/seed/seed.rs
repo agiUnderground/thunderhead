@@ -2012,6 +2012,17 @@ mod tests {
         seed_graph()
     }
 
+    /// Go `TestWorldSize`: the seed graph has at least 1000 concepts (the
+    /// counts are printed for the port's record).
+    #[test]
+    fn world_size() {
+        let g = seeded();
+        let n = g.concept_count();
+        let edges = g.edges().len();
+        eprintln!("concepts={n} edges={edges}");
+        assert!(n >= 1000, "concept space has {n} concepts, want at least 1000");
+    }
+
     /// The seed graph has the size the Go seed aims for (Go `TestWorldSize`:
     /// at least 1000 concepts) and every edge joins two concepts that exist.
     #[test]

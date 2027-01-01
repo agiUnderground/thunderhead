@@ -841,4 +841,55 @@ mod tests {
         assert_eq!(short_outcome("  ", "completed"), "");
         assert_eq!(upper_first("hello there"), "Hello there");
     }
+    /// A finished task's goals and what it kept are written before the task
+    /// ends: a restart right after it does not bring the goal back
+    /// "in-progress" nor lose a remembered fact (Go
+    /// `TestTaskMemoryPersistsAcrossRestart`).
+    #[test]
+    fn task_memory_persists_across_restart() {
+        use crate::test_support::{TempDir, WdDesktop, WdTermActuator, run_task};
+        let dir = TempDir::new("mem-recall-restart");
+        let path = dir.join("space.db");
+        let s = open(&path, "1920x1080").expect("open the space");
+        let d = WdDesktop::new();
+        let act: Arc<dyn Actuator> = WdTermActuator::new(d.clone());
+        let mut run = |id: &str, message: &str| {
+            let mut task = Task { id: id.into(), message: message.into(), ..Default::default() };
+            let rep = run_task(&s, &d, act.clone(), &mut task);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "{message}: status={} detail={}",
+                rep.status(),
+                rep.detail()
+            );
+        };
+        run("p1", "never close the terminal window");
+        run("p2", "remember that my favorite color is blue");
+        run("p3", "open a terminal");
+
+        s.close().expect("close the space");
+        let s2 = open(&path, "1920x1080").expect("reopen the space");
+        // The task goal and its subgoal are met, not left in-progress.
+        let goals = s2.memory().goals_list();
+        assert!(!goals.is_empty(), "no goals after restart");
+        for g in &goals {
+            if (g.kind == GOAL_TASK || g.kind == GOAL_SUBGOAL) && g.title == "open a terminal" {
+                assert_eq!(g.status, GOAL_MET, "goal {} {:?} is {} after restart, want met", g.id, g.title, g.status);
+            }
+        }
+        // The constraint and the remembered fact survived and are used.
+        assert!(
+            s2.memory().constraint_blocks("act.close", "desktop.terminal").is_some(),
+            "the constraint was lost across the restart"
+        );
+        let mut r = runner(&s2, "what is my favorite color?");
+        let ans = r.memory_recall_answer();
+        assert!(
+            ans.as_deref().map(|a| a.contains("blue")).unwrap_or(false),
+            "remembered fact after restart = {ans:?}"
+        );
+        let _ = s2.close();
+    }
+
 }

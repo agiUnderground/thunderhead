@@ -2627,3 +2627,76 @@ mod fix_tests {
         }
     }
 }
+
+/// The semantic_test.go cases not covered by the earlier port.
+#[cfg(test)]
+mod semantic_fix_tests {
+    use super::*;
+
+    /// Questions about goals, memory and the time are parsed as questions about
+    /// those; a command is not a question; "what do you know about X" keeps X.
+    ///
+    /// Go: `TestSemanticQuestions` (semantic_test.go).
+    #[test]
+    fn test_semantic_questions() {
+        let cases = [
+            ("what are my goals?", "goal", ""),
+            ("what's next?", "goal", "next"),
+            ("what did I ask you to remember?", "memory", ""),
+            ("what was I doing?", "memory", ""),
+            ("what did I just do?", "memory", ""),
+            ("what do you know about firefox?", "memory", "firefox"),
+            ("what time is it?", "time", ""),
+            ("how many windows are open?", "count", ""),
+            ("do the same for firefox", "", ""), // a command, not a question
+        ];
+        for (text, kind, query) in cases {
+            let q = parse_question(text, "", "");
+            if kind.is_empty() {
+                assert!(q.is_none(), "{text:?} parsed as question {q:?}, want none");
+                continue;
+            }
+            let Some(q) = q else {
+                panic!("{text:?} parsed as no question, want {kind}");
+            };
+            assert_eq!(q.kind, kind, "{text:?} kind");
+            if !query.is_empty() {
+                assert_eq!(q.query, query, "{text:?} query");
+            }
+        }
+    }
+
+    /// Semantic tokens: quoted text, a path, a key chord and a number keep their
+    /// spans and kinds; the roles of a request carry the quoted text and the path.
+    ///
+    /// Go: `TestSemanticTokens` (semantic_test.go).
+    #[test]
+    fn test_semantic_tokens() {
+        let g = seed_graph();
+        let text = "type \"hello world\" in /tmp and press ctrl+shift+n 3 times";
+        let toks = sem_tokens(&g, text);
+        let mut kinds: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for tk in &toks {
+            kinds.insert(tk.text.clone(), tk.kind.clone());
+            assert!(tk.end > tk.start, "token {:?} has no span: {tk:?}", tk.text);
+        }
+        for (t, kind) in [
+            ("hello world", TOK_QUOTED),
+            ("/tmp", TOK_PATH),
+            ("ctrl+shift+n", TOK_KEY),
+            ("3", TOK_NUMBER),
+        ] {
+            assert_eq!(
+                kinds.get(t).map(|s| s.as_str()),
+                Some(kind),
+                "token {t:?} kind (tokens {toks:?})"
+            );
+        }
+        let f = parse_semantics(&g, "type \"hello world\" in /tmp");
+        assert!(
+            f.roles.text == "hello world" && f.roles.path == "/tmp",
+            "quoted text/path roles = {:?}",
+            (f.roles.text.clone(), f.roles.path.clone())
+        );
+    }
+}

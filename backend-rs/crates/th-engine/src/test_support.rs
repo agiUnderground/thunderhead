@@ -4974,3 +4974,18 @@ pub fn layer_test_x11(ws: &[X11Window]) -> String {
         .collect();
     serde_json::json!({"windows": ws, "desktop": 0, "desktops": 1}).to_string()
 }
+
+/// Paints the Firefox tab crash page ("Gah. Your tab just crashed." — We can
+/// help! — Close Tab / Restore This Tab) inside a window on a desktop and
+/// returns the frame and the box of the Restore This Tab label (Go's
+/// `crashPageScreen`). `None` when no sans font is installed.
+pub fn crash_page_screen() -> Option<(Frame, Rect)> {
+    let raw = crash_page_test_font()?;
+    let mut sc = new_synth_screen(1920, 1080).with_panel().with_window(Rect::new(100, 100, 1100, 800));
+    draw_test_line(&mut sc.img, &raw, 28, "Gah. Your tab just crashed.", 160, 300);
+    draw_test_line(&mut sc.img, &raw, 18, "We can help!", 160, 380);
+    draw_test_line(&mut sc.img, &raw, 18, "Choose Restore This Tab to reload the page.", 160, 430);
+    draw_test_line(&mut sc.img, &raw, 20, "Close Tab", 160, 520);
+    let restore = draw_test_line(&mut sc.img, &raw, 20, "Restore This Tab", 360, 520);
+    Some((sc.img, restore))
+}

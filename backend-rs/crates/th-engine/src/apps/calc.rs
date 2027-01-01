@@ -3072,6 +3072,70 @@ mod calc_work_tests {
         assert_eq!(desk.lock().unwrap().calc_wins(), 2, "calculator windows");
     }
 
+    /// "open two calculators side by side" with one calculator already on the
+    /// desktop: the missing instance is opened and both are tiled — one
+    /// window on the left half with its partner never opened is not two
+    /// calculators side by side. (Used to leave the single calculator on the
+    /// left half and report the job done.) (Go:
+    /// `TestOpenTwoCalculatorsSideBySideOpensTheMissingOne`, r5e_fixes_test.go.)
+    #[test]
+    fn open_two_calculators_side_by_side_opens_the_missing_one() {
+        let desk = CalcDesktop::new(vec![CalcWin::xcalc(1, Rect::new(700, 300, 900, 600))]);
+        let inner = calc_launch_actuator(desk.clone());
+        let act: Arc<dyn Actuator> = Arc::new(GeomActuator {
+            inner: inner.clone(),
+        });
+        let s = new_test_space();
+        let (rep, mut r) = calc_desk_runner(
+            &s,
+            desk.clone(),
+            act,
+            "open two calculators side by side",
+            None,
+        );
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
+        );
+        let n = desk.lock().unwrap().calc_wins();
+        assert_eq!(n, 2, "calculator windows = {n}, want 2 (detail {:?})", rep.detail());
+        let commands = inner.commands();
+        let launches = commands
+            .iter()
+            .filter(|c| c.contains("xcalc") || c.contains("galculator"))
+            .count();
+        assert_eq!(
+            launches, 1,
+            "ran {launches} launch command(s) {commands:?}, want 1 (one calculator was already open)"
+        );
+        assert!(
+            rep.detail().contains("left half") && rep.detail().contains("right half"),
+            "detail = {:?}, want both halves reported",
+            rep.detail()
+        );
+        let mut left = None;
+        let mut right = None;
+        for w in &desk.lock().unwrap().wins {
+            if w.rect.x0 == 0 && w.rect.w() == 960 {
+                left = Some(w.clone());
+            }
+            if w.rect.x0 == 960 && w.rect.w() == 960 {
+                right = Some(w.clone());
+            }
+        }
+        assert!(
+            left.is_some() && right.is_some(),
+            "windows not tiled left/right: {:?}",
+            desk.lock().unwrap().wins
+        );
+    }
+
     /// "close 4 instances of calculator" with five open closes exactly four
     /// and leaves one — even when the instances lie exactly on one another
     /// (Go: TestCloseFourOfFiveCalculatorInstancesLeavesOne).

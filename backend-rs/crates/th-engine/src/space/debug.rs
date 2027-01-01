@@ -2220,4 +2220,197 @@ mod tests {
         let c = own.at(1919, 1079);
         assert!(c[0] == 0 && c[1] == 0 && c[2] == 0, "nil base should use the observation frame, got {:?}", c);
     }
+    /// The crash-reporter page the letter reader reads (Go `crashPageScreen`):
+    /// `None` when the machine has no bold sans test font (Go skips there).
+    fn crash_page_screen() -> Option<Frame> {
+        let raw = crate::test_support::crash_page_test_font()?;
+        let mut img = crate::test_support::new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(100, 100, 1100, 800))
+            .img;
+        for (px, text, x, y) in [
+            (28, "Gah. Your tab just crashed.", 160, 300),
+            (18, "We can help!", 160, 380),
+            (18, "Choose Restore This Tab to reload the page.", 160, 430),
+            (20, "Close Tab", 160, 520),
+            (20, "Restore This Tab", 360, 520),
+        ] {
+            crate::test_support::draw_test_line(&mut img, &raw, px, text, x, y);
+        }
+        Some(img)
+    }
+
+    /// The engine view shows which text the engine recognized: the readings of
+    /// the letter reader are collected (the words and the confidence) and
+    /// drawn as a pack of labels of their own (Go
+    /// `TestOverlayShowsRecognizedTextPack`).
+    #[test]
+    fn overlay_shows_recognized_text_pack() {
+        let Some(img) = crash_page_screen() else {
+            eprintln!("no bold sans test font on this machine: skipping the recognized-text pack test");
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img.clone())), "", Point::default(), false, Duration::ZERO);
+        obs.set_read_text(true);
+        s.ensure_prober(&Ctx::background(), &obs, "pixel.letters", "desktop.label", "desktop.label")
+            .expect("ensure the letter prober");
+        let texts = recognized_texts(&obs);
+        assert!(!texts.is_empty(), "no recognized text collected from the read labels");
+        let mut found = false;
+        for tx in &texts {
+            assert!(
+                !tx.text.is_empty() && tx.conf > 0.0 && !tx.rect.is_empty(),
+                "bad reading: {tx:?}"
+            );
+            if tx.text.to_lowercase().contains("your tab just crashed") {
+                found = true;
+            }
+        }
+        assert!(found, "the crash line was not collected: {texts:?}");
+
+        // The overlay draws the pack in the letter prober's colour.
+        let out = s.overlay_image_on(None, false).expect("overlay image");
+        let n = crate::test_support::count_color(&out, prober_color("pixel.letters"));
+        assert!(n >= 20, "the recognized-text pack is not drawn ({n} pixels of its colour)");
+
+        // A later light frame (a verification poll, no text read) still shows
+        // the reading of the last full look.
+        let light = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
+        assert!(
+            !s.recognized_texts_on(&light).is_empty(),
+            "the last reading must stand in for a light frame"
+        );
+    }
+
+    /// The evidence of a text-prober line on a label (Go `textLabelEvidence`).
+    fn text_label_evidence(conf: f64, rect: Rect, details: &[(&str, Value)]) -> Evidence {
+        let mut d = HashMap::new();
+        for (k, v) in details {
+            d.insert((*k).to_string(), v.clone());
+        }
+        Evidence {
+            concept_id: "desktop.label".into(),
+            prober_id: "pixel.text".into(),
+            conf,
+            rect,
+            details: d,
+            ..Default::default()
+        }
+    }
+
+    /// A label whose reading is known (the text prober's line, read by the
+    /// letter reader) gets its pack even when no concept was identified on the
+    /// frame; with no text at all there is no pack (Go
+    /// `TestTextPackDrawnWithoutConcepts`).
+    #[test]
+    fn text_pack_drawn_without_concepts() {
+        let s = new_test_space();
+        let img = crate::test_support::new_synth_screen(1920, 1080).img;
+        let obs = s.new_observation(Some(Arc::new(img.clone())), "", Point::default(), false, Duration::ZERO);
+        obs.add(text_label_evidence(
+            0.9,
+            Rect::new(100, 100, 320, 122),
+            &[("line", serde_json::json!(true)), ("text", serde_json::json!("hello world")), ("textConf", serde_json::json!(0.95))],
+        ));
+        let out = s.overlay_image_on(None, false).expect("overlay image");
+        let n = crate::test_support::count_color(&out, prober_color("pixel.letters"));
+        assert!(n >= 20, "no text pack drawn ({n} pixels of its colour)");
+
+        // A single glyph is not a line of text: no pack for it.
+        let s2 = new_test_space();
+        let obs2 = s2.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
+        obs2.add(text_label_evidence(
+            0.6,
+            Rect::new(100, 100, 112, 120),
+            &[("single", serde_json::json!(true)), ("text", serde_json::json!("7")), ("textConf", serde_json::json!(0.9))],
+        ));
+        let got = recognized_texts(&obs2);
+        assert!(got.is_empty(), "a lone glyph must not be listed as recognized text: {got:?}");
+        let out2 = s2.overlay_image_on(None, false).expect("overlay image");
+        let n = crate::test_support::count_color(&out2, prober_color("pixel.letters"));
+        assert_eq!(n, 0, "a text pack was drawn with no text read ({n} px)");
+    }
+
+}
+
+#[cfg(test)]
+mod overlay_text_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// The engine view shows which text the engine recognized: the readings
+    /// of the letter reader are collected (the words and the confidence) and
+    /// drawn as a pack of labels of their own.
+    ///
+    /// Go: `TestOverlayShowsRecognizedTextPack` (overlay_text_test.go).
+    #[test]
+    fn test_overlay_shows_recognized_text_pack() {
+        let Some((img, _)) = crash_page_screen() else {
+            eprintln!("skipping: no sans font to render the crash page");
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, std::time::Duration::ZERO);
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        s.ensure_prober(&ctx, &obs, "pixel.letters", "desktop.label", "desktop.label")
+            .expect("pixel.letters");
+        let texts = recognized_texts(&obs);
+        assert!(!texts.is_empty(), "no recognized text collected from the read labels");
+        let mut found = false;
+        for tx in &texts {
+            assert!(
+                !tx.text.is_empty() && tx.conf > 0.0 && !tx.rect.is_empty(),
+                "bad reading: {tx:?}"
+            );
+            if tx.text.to_lowercase().contains("your tab just crashed") {
+                found = true;
+            }
+        }
+        assert!(found, "the crash line was not collected: {texts:?}");
+        // The overlay draws the pack in the letter prober's colour.
+        let out = s.overlay_image_on(None, false).expect("overlay");
+        let n = count_color(&out, prober_color("pixel.letters"));
+        assert!(n >= 20, "the recognized-text pack is not drawn ({n} pixels of its colour)");
+        // A later light frame (a verification poll, no text read) still shows
+        // the reading of the last full look.
+        let light = s.new_observation(None, "", Point::default(), false, std::time::Duration::ZERO);
+        let got = s.recognized_texts_on(&light);
+        assert!(!got.is_empty(), "the last reading must stand in for a light frame");
+    }
+
+    /// A label whose reading is known (the text prober's line, read by the
+    /// letter reader) gets its pack even when no concept was identified on
+    /// the frame; with no text at all there is no pack.
+    ///
+    /// Go: `TestTextPackDrawnWithoutConcepts` (overlay_text_test.go).
+    #[test]
+    fn test_text_pack_drawn_without_concepts() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).img;
+        let obs = s.new_observation(Some(Arc::new(img.clone())), "", Point::default(), false, std::time::Duration::ZERO);
+        let mut e = Evidence::new("desktop.label", "pixel.text", 0.9, Rect::new(100, 100, 320, 122));
+        e.set_detail("line", true);
+        e.set_detail("text", "hello world");
+        e.set_detail("textConf", 0.95);
+        obs.add(e);
+        let out = s.overlay_image_on(None, false).expect("overlay");
+        let n = count_color(&out, prober_color("pixel.letters"));
+        assert!(n >= 20, "no text pack drawn ({n} pixels of its colour)");
+
+        // A single glyph is not a line of text: no pack for it.
+        let s2 = new_test_space();
+        let obs2 = s2.new_observation(Some(Arc::new(img)), "", Point::default(), false, std::time::Duration::ZERO);
+        let mut e2 = Evidence::new("desktop.label", "pixel.text", 0.6, Rect::new(100, 100, 112, 120));
+        e2.set_detail("single", true);
+        e2.set_detail("text", "7");
+        e2.set_detail("textConf", 0.9);
+        obs2.add(e2);
+        let got = recognized_texts(&obs2);
+        assert!(got.is_empty(), "a lone glyph must not be listed as recognized text: {got:?}");
+        let out2 = s2.overlay_image_on(None, false).expect("overlay 2");
+        let n = count_color(&out2, prober_color("pixel.letters"));
+        assert_eq!(n, 0, "a text pack was drawn with no text read ({n} px)");
+    }
 }

@@ -764,3 +764,259 @@ mod compound_tests {
         }
     }
 }
+
+/// Go: compound_test.go — conditional steps, the semantic reading and the
+/// file-manager window choice.
+#[cfg(test)]
+mod compound_runner_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+
+    /// "if the terminal is open, close it" (Go: TestConditionalClosesTerminalOnlyWhenOpen).
+    #[test]
+    fn conditional_closes_terminal_only_when_open() {
+        // Open: closes it.
+        {
+            let d = WdDesktop::new();
+            let s = new_test_space();
+            let (_id, act) = wd_terminal_running(&s, &d);
+            let mut task = Task {
+                id: "c-open".into(),
+                message: "if the terminal is open, close it".into(),
+                ..Default::default()
+            };
+            let rep = run_task(&s, &d, act, &mut task);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                d.ids().is_empty(),
+                "the terminal should be closed: windows = {:?}",
+                d.ids()
+            );
+            assert!(
+                rep.detail().contains("done") || rep.detail().contains("closed 1 window"),
+                "detail = {:?}, want it to report the step done",
+                rep.detail()
+            );
+        }
+        // Closed: nothing is done, no error.
+        {
+            let d = WdDesktop::new();
+            let s = new_test_space();
+            let act: Arc<dyn Actuator> = WdTermActuator::new(d.clone());
+            let mut task = Task {
+                id: "c-closed".into(),
+                message: "if the terminal is open, close it".into(),
+                ..Default::default()
+            };
+            let rep = run_task(&s, &d, act, &mut task);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                d.ids().is_empty(),
+                "no terminal should have been opened: windows = {:?}",
+                d.ids()
+            );
+            assert!(
+                rep.detail().contains("not open"),
+                "detail = {:?}, want it to say the terminal is not open",
+                rep.detail()
+            );
+        }
+    }
+
+    /// "close the terminal if it is open" (Go: TestConditionalSuffixForm).
+    #[test]
+    fn conditional_suffix_form() {
+        // Open: closes it.
+        {
+            let d = WdDesktop::new();
+            let s = new_test_space();
+            let (_id, act) = wd_terminal_running(&s, &d);
+            let mut task = Task {
+                id: "cs-open".into(),
+                message: "close the terminal if it is open".into(),
+                ..Default::default()
+            };
+            let rep = run_task(&s, &d, act, &mut task);
+            assert!(
+                rep.status() == STATUS_COMPLETED && d.ids().is_empty(),
+                "status={:?} detail={:?} windows={:?}",
+                rep.status(),
+                rep.detail(),
+                d.ids()
+            );
+        }
+        // Closed: completes, says not open, does not open one.
+        {
+            let d = WdDesktop::new();
+            let s = new_test_space();
+            let act: Arc<dyn Actuator> = WdTermActuator::new(d.clone());
+            let mut task = Task {
+                id: "cs-closed".into(),
+                message: "close the terminal if it is open".into(),
+                ..Default::default()
+            };
+            let rep = run_task(&s, &d, act, &mut task);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                d.ids().is_empty() && rep.detail().contains("not open"),
+                "detail = {:?} windows = {:?}",
+                rep.detail(),
+                d.ids()
+            );
+        }
+    }
+
+    /// "if no terminal is open, open one" (Go: TestConditionalOpensTerminalOnlyWhenClosed).
+    #[test]
+    fn conditional_opens_terminal_only_when_closed() {
+        // Closed: opens one.
+        {
+            let d = WdDesktop::new();
+            let s = new_test_space();
+            let act: Arc<dyn Actuator> = WdTermActuator::new(d.clone());
+            let mut task = Task {
+                id: "co-closed".into(),
+                message: "if no terminal is open, open one".into(),
+                ..Default::default()
+            };
+            let rep = run_task(&s, &d, act, &mut task);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                !d.ids().is_empty(),
+                "a terminal should have been opened: {:?}",
+                rep.detail()
+            );
+        }
+        // Open: leaves it be (still one terminal).
+        {
+            let d = WdDesktop::new();
+            let s = new_test_space();
+            let (_id, act) = wd_terminal_running(&s, &d);
+            let mut task = Task {
+                id: "co-open".into(),
+                message: "if no terminal is open, open one".into(),
+                ..Default::default()
+            };
+            let rep = run_task(&s, &d, act, &mut task);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            assert_eq!(
+                d.ids().len(),
+                1,
+                "windows = {:?}, want the one terminal untouched",
+                d.ids()
+            );
+            assert!(
+                rep.detail().contains("not done"),
+                "detail = {:?}, want it to say the step was not done",
+                rep.detail()
+            );
+        }
+    }
+
+    /// The semantic reading of a conditional clause is the step it guards
+    /// (Go: TestConditionalSemanticsReadsTheGuardedStep).
+    #[test]
+    fn conditional_semantics_reads_the_guarded_step() {
+        let g = seed_graph();
+        for (text, action) in [
+            ("if the terminal is open, close it", "act.close"),
+            ("if no terminal is open, open one", "act.open"),
+            ("close the terminal if it is open", "act.close"),
+        ] {
+            let f = parse_semantics(&g, text);
+            let intent_action = f
+                .intent
+                .as_ref()
+                .map(|i| i.action_id.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                intent_action, action,
+                "{text:?}: intent = {:?}, want action {action}",
+                f.intent
+            );
+            assert!(
+                f.clauses.len() == 1
+                    && f.clauses[0].intent.as_ref().map(|i| i.action_id.as_str()) == Some(action),
+                "{text:?}: clause intent = {:?}, want action {action}",
+                f.clauses
+            );
+            assert_eq!(f.clauses[0].kind, SEM_COMMAND, "{text:?}: clause kind");
+            assert!(f.clauses[0].conditional, "{text:?}: clause conditional");
+        }
+    }
+
+    /// With two file manager windows open, the active/topmost one is worked in
+    /// (Go: TestFileManagerWindowPrefersActiveAndTopmost).
+    #[test]
+    fn file_manager_window_prefers_active_and_topmost() {
+        let d = WdDesktop::new();
+        let old = d.add(WdWin {
+            id: 11,
+            title: "root - Thunar".into(),
+            class: "Thunar".into(),
+            instance: "Thunar".into(),
+            rect: Rect::new(100, 100, 1000, 800),
+            stack_rank: 2,
+            ..Default::default()
+        });
+        let cur = d.add(WdWin {
+            id: 12,
+            title: "projects - Thunar".into(),
+            class: "Thunar".into(),
+            instance: "thunar".into(),
+            rect: Rect::new(100, 100, 800, 600),
+            active: true,
+            stack_rank: 3,
+            ..Default::default()
+        });
+        let s = new_test_space();
+        let d_cap = d.clone();
+        let d_win = d.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(d_cap.screen()))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(d_win.windows_json()))),
+            ..Default::default()
+        });
+        let fm = r
+            .file_manager_window(&Ctx::background())
+            .expect("file manager window");
+        assert_eq!(
+            fm.id, cur,
+            "fileManagerWindow = {fm:?}, want the active/topmost window {cur} (not {old})"
+        );
+    }
+}

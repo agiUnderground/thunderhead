@@ -1134,3 +1134,26 @@ mod tests {
         assert_eq!(same[0], boxes[0], "no hints must keep the order: {same:?}");
     }
 }
+
+/// The visual_hints_test.go round-trip case of the space's stored hints.
+#[cfg(test)]
+mod visual_hints_space_tests {
+    use super::*;
+
+    /// Hints set on the space read back; an empty or nil set clears them.
+    ///
+    /// Go: `TestSpaceVisualHintsRoundTrip` (visual_hints_test.go).
+    #[test]
+    fn test_space_visual_hints_round_trip() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let h = parse_visual_hints("the blue rectangle").expect("visual hints");
+        s.set_visual_hints(Some(h.clone()));
+        let got = s.visual_hints().expect("visual hints not stored");
+        assert_eq!(got.colors.first().map(|c| c.family.clone()).unwrap_or_default(), "blue");
+        s.set_visual_hints(Some(VisualHints::default()));
+        assert!(s.visual_hints().is_none(), "empty hints should clear: {:?}", s.visual_hints());
+        s.set_visual_hints(Some(h));
+        s.set_visual_hints(None);
+        assert!(s.visual_hints().is_none(), "nil hints should clear");
+    }
+}

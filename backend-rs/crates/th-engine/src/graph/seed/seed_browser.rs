@@ -1400,3 +1400,30 @@ pub fn seed_browser_and_web(g: &Graph) {
 pub fn meta_gone<A: AsF64, B: AsF64>(after: &str, min_ms: A, max_ms: B) -> Value {
     json!({"after": [after], "minMs": json_num(min_ms.as_f64()), "maxMs": json_num(max_ms.as_f64()), "gone": true})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page told about by the seed knows the elements a page can have, and
+    /// they are page elements that afford a click (Go `TestSeedKnowsPageElements`).
+    #[test]
+    fn seed_knows_page_elements() {
+        let g = seed_graph();
+        for id in [
+            "web.page.element",
+            "web.page.button",
+            "web.page.input",
+            "web.page.text-block",
+            "web.page.link",
+            "web.page.image",
+        ] {
+            assert!(has(&g, id), "concept {id:?} missing");
+        }
+        for id in ["web.page.button", "web.page.input", "web.page.text-block", "web.page.link"] {
+            assert!(g.is_a(id, "web.page.element"), "{id:?} is not a page element");
+            assert!(!g.out(id, REL_AFFORDS).is_empty(), "{id:?} affords nothing");
+        }
+        assert!(g.is_a("web.page.button", "desktop.button"), "a page button is not a button");
+    }
+}

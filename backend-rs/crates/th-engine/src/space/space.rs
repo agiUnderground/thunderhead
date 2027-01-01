@@ -1890,4 +1890,24 @@ mod tests {
     fn score_key_format() {
         assert_eq!(score_key("p", "c", "runtime"), "p|c|runtime");
     }
+
+    /// The appearance a request described round-trips through the space, and
+    /// empty (or no) hints clear it (Go `TestSpaceVisualHintsRoundTrip`).
+    #[test]
+    fn space_visual_hints_round_trip() {
+        let s = crate::test_support::new_test_space();
+        let h = crate::parse_visual_hints("the blue rectangle").expect("hints for the blue rectangle");
+        s.set_visual_hints(Some(h.clone()));
+        let got = s.visual_hints().expect("visual hints not stored");
+        assert_eq!(
+            got.colors.first().map(|c| c.family.as_str()),
+            Some("blue"),
+            "visual hints not stored: {got:?}"
+        );
+        s.set_visual_hints(Some(VisualHints::default()));
+        assert!(s.visual_hints().is_none(), "empty hints should clear: {:?}", s.visual_hints());
+        s.set_visual_hints(Some(h));
+        s.set_visual_hints(None);
+        assert!(s.visual_hints().is_none(), "no hints should clear");
+    }
 }

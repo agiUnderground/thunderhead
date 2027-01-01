@@ -3487,3 +3487,236 @@ mod browserstrip_e2e_tests {
         }
     }
 }
+
+/// Go: `r3v_fixes_test.go` — the Chromium tab strip drawn on a gradient (light
+/// blue, lighter at the bottom rows) reads every tab.
+#[cfg(test)]
+mod r3v_gradient_tests {
+    use super::*;
+    use crate::test_support::{
+        crash_page_test_font, draw_page_text_embedded, draw_page_text_font, fill, new_synth_screen,
+        new_test_space,
+    };
+    use std::time::Duration;
+
+    fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":{id},"title":{title:?},"class":{class:?},"instance":{class:?},"type":"normal","x":{},"y":{},"width":{},"height":{},"active":{active},"state":[]}}]}}"#,
+            w.x0,
+            w.y0,
+            w.w(),
+            w.h()
+        )
+    }
+
+    /// Go: `TestBrowserTabStripOnGradientReadsEveryTab`.
+    #[test]
+    fn browser_tab_strip_on_gradient_reads_every_tab() {
+        let raw = crash_page_test_font();
+        let draw = |img: &mut Frame, text: &str, size: f32, x: i32, y: i32| match &raw {
+            Some(r) => {
+                let _ = draw_page_text_font(img, r, text, size, [20, 20, 20, 255], x, y);
+            }
+            None => {
+                let _ = draw_page_text_embedded(img, text, size, [20, 20, 20, 255], x, y);
+            }
+        };
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let strip = Rect::new(0, 27, 1920, 60);
+        // The Chromium strip: light blue, lighter at the bottom rows.
+        for y in strip.y0..strip.y1 {
+            let f = (y - strip.y0) as f64 / strip.h() as f64;
+            let c = [
+                (174.0 + f * 37.0) as u8,
+                (187.0 + f * 40.0) as u8,
+                (208.0 + f * 45.0) as u8,
+                255,
+            ];
+            fill(&mut img, Rect::new(0, y, 1920, y + 1), c);
+        }
+        // Inactive tab 1: title far left; its close x at the right end; a thin
+        // tall separator between the tabs.
+        draw(&mut img, "Example Domain", 14.0, 74, 40);
+        draw(&mut img, "x", 12.0, 250, 41);
+        fill(&mut img, Rect::new(274, 40, 277, 54), [160, 178, 205, 255]);
+        // The active tab is a lighter block with its own title and close x.
+        fill(&mut img, Rect::new(282, 33, 514, 60), [237, 242, 250, 255]);
+        draw(&mut img, "Wikipedia", 14.0, 312, 40);
+        draw(&mut img, "x", 12.0, 490, 41);
+        // The new-tab "+", then the toolbar with the address bar, then the page.
+        draw(&mut img, "+", 12.0, 526, 41);
+        fill(&mut img, Rect::new(60, 70, 1820, 100), [255, 255, 255, 255]);
+        draw(&mut img, "wikipedia.org", 14.0, 160, 78);
+        fill(
+            &mut img,
+            Rect::new(0, 109, 1920, 1080),
+            [250, 250, 250, 255],
+        );
+
+        let s = new_test_space();
+        let wj = browser_x11_json(7, "Wikipedia - Chromium", "chromium", true, wr);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(1600, 900),
+            true,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        for cid in ["desktop.panel", "desktop.label", "browser.tab"] {
+            let _ = s.ensure_evidence(&ctx, &obs, cid, 0);
+        }
+        let tabs = obs.evidence("browser.tab");
+        assert_eq!(
+            tabs.len(),
+            2,
+            "tabs read on the gradient strip = {} ({:?}), want 2 (the inactive tab and the active one)",
+            tabs.len(),
+            tabs.iter().map(|t| t.rect).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod r3ai_tab_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A website address in a request about a tab ("right click on the tab
+    /// with example.com", ...) names that tab — the strip's tab, not a page
+    /// to open.
+    ///
+    /// Go: `TestTabRequestWithDomainNamesTheTab` (r3ai_tab_fixes_test.go).
+    #[test]
+    fn test_tab_request_with_domain_names_the_tab() {
+        let s = new_test_space();
+        let g = s.graph();
+        let rc = ResolveContext {
+            site: "example.org".to_string(),
+            on_screen: Some(Arc::new(|id: &str| {
+                id == "browser.tab" || id == "web.page" || id == "desktop.web-browser"
+            })),
+            ..Default::default()
+        };
+        for (text, action, sel) in [
+            ("right click on the tab with example.com", "act.right-click", "example.com"),
+            ("right click on the tab with wikipedia", "act.right-click", "wikipedia"),
+            ("switch to the tab with python.org", "act.click", "python.org"),
+            ("close the tab with kernel.org", "act.close-tab", "kernel.org"),
+            ("close the tab with example.com", "act.close-tab", "example.com"),
+        ] {
+            let Some(res) = resolve_local_ctx(g, text, &rc) else {
+                panic!("{text:?} resolved to nil");
+            };
+            assert_eq!(res.concept_id, "browser.tab", "{text:?} -> concept {}, want browser.tab", res.concept_id);
+            assert_eq!(res.action_id, action, "{text:?} -> action {}, want {action}", res.action_id);
+            let got = param_str(&res, "select");
+            assert_eq!(got, sel, "{text:?} -> select {got:?}, want {sel:?}");
+        }
+        // Navigation to a site is still navigation.
+        for text in ["go to example.com", "open a new tab and go to example.com", "open example.com in a new tab"] {
+            match resolve_local_ctx(g, text, &rc) {
+                Some(res) if res.concept_id == "web.site" && param_str(&res, "domain") == "example.com" => {}
+                other => panic!("{text:?} -> {other:?}, want the site to open"),
+            }
+        }
+    }
+
+    /// A page link that happens to share a tab's name is not what "click on
+    /// the tab with wikipedia" wants: the words name a tab of the strip.
+    ///
+    /// Go: `TestPageLinkNeverTakesATabRequest` (r3ai_tab_fixes_test.go).
+    #[test]
+    fn test_page_link_never_takes_a_tab_request() {
+        let s = new_test_space();
+        let g = s.graph();
+        let rc = ResolveContext {
+            site: "en.wikipedia.org".to_string(),
+            on_screen: Some(Arc::new(|_id: &str| true)),
+            ..Default::default()
+        };
+        match resolve_local_ctx(g, "click on the tab with wikipedia", &rc) {
+            Some(res) if res.concept_id == "browser.tab" => {}
+            other => panic!("click on the tab with wikipedia -> {other:?}, want browser.tab"),
+        }
+    }
+
+    /// A tab-row label read whole (it swallowed two tab titles) is not a tab
+    /// of its own — the titles it swallowed are the tabs, so a strip of three
+    /// tabs reads as three.
+    ///
+    /// Go: `TestMergedTabRowLabelDoesNotSwallowTheTitles` (r3ai_tab_fixes_test.rs).
+    #[test]
+    fn test_merged_tab_row_label_does_not_swallow_the_titles() {
+        let mk = |r: Rect, text: &str| -> Arc<Evidence> {
+            let mut e = Evidence::new("desktop.label", "pixel.text", 0.7, r);
+            e.set_detail("text", text);
+            Arc::new(e)
+        };
+        let labels: Vec<Arc<Evidence>> = vec![
+            mk(Rect::new(72, 41, 137, 56), "wikipedia"),
+            mk(Rect::new(144, 41, 231, 56), "the free encyclopedia"),
+            mk(Rect::new(310, 41, 422, 56), "Example Domain"),
+            mk(Rect::new(550, 42, 716, 51), "The Linux Kernel Archives"),
+            // the whole row read as one label, one pixel shorter than the titles
+            mk(Rect::new(11, 39, 422, 55), "wikipedia. the free ency x ( Example Domain"),
+        ];
+        let labels_for_read = labels.clone();
+        let read_text = move |r: Rect| -> String {
+            for l in &labels_for_read {
+                if l.rect == r {
+                    return l.detail_string("text");
+                }
+            }
+            String::new()
+        };
+        let (_, tabs, _, _) = browser_chrome_rows(
+            &labels,
+            &[],
+            Rect::new(0, 27, 1920, 1080),
+            None,
+            Some(&read_text),
+        );
+        // "wikipedia" and "the free encyclopedia" sit next to each other and
+        // are one tab's title read in two: three tabs, none of them the whole row.
+        assert_eq!(tabs.len(), 3, "tabs = {} ({:?}), want 3", tabs.len(), tabs.iter().map(|t| t.detail_string("text")).collect::<Vec<_>>());
+        for tb in &tabs {
+            assert!(tb.rect.w() <= 200, "a merged label stayed a tab: {:?} {:?}", tb.rect, tb.detail_string("text"));
+        }
+    }
+
+    /// "click on Close other tabs" with the tab's menu open names that menu's
+    /// entry; the entry's line is matched even when the letter reader dropped
+    /// the spaces ("closeothertabs") or misread a letter.
+    ///
+    /// Go: `TestTabMenuEntryNamedAndMatched` (r3ai_tab_fixes_test.go).
+    #[test]
+    fn test_tab_menu_entry_named_and_matched() {
+        for (text, want) in [
+            ("click on Close other tabs", "close-others"),
+            ("click on Close", "close"),
+            ("click on Reopen closed tab", "reopen"),
+            ("click on Close tabs to right", "close-right"),
+            ("close the tab with kernel", ""), // no click: the strip's own tab
+            ("what tabs are open?", ""),
+        ] {
+            let got = tab_menu_entry_kind(&tokenize(text));
+            assert_eq!(got, want, "tabMenuEntryKind({text:?}) = {got:?}, want {want:?}");
+        }
+        for (txt, want) in [
+            ("close other tabs", "close-others"),
+            ("closeothertabs", "close-others"),
+            ("Close other tabs", "close-others"),
+            ("close tabs to the right", "close-right"),
+            ("close tabs to the r1ght", "close-right"),
+            ("Close", "close"),
+            ("clos", "close"),
+            ("Reopen closed tab", "reopen"),
+        ] {
+            assert!(tab_menu_line_match(txt, want), "tabMenuLineMatch({txt:?}, {want}) = false");
+        }
+        assert!(!tab_menu_line_match("New tab to the right", "close"), "new tab to the right matched the close entry");
+    }
+}

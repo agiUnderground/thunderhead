@@ -1581,7 +1581,225 @@ mod r3an_fmops_tests {
             ("Zoom Out", "zoom in", false),
         ] {
             let got = label_names_text(read, want);
-            assert_eq!(got, ok, "labelNamesText({read:?}, {want:?}) = {got}, want {ok}");
+            assert_eq!(
+                got, ok,
+                "labelNamesText({read:?}, {want:?}) = {got}, want {ok}"
+            );
         }
+    }
+}
+
+/// Go: `r4d_fixes_test.go` — folders made in a written-out path (the
+/// intermediate dirs too), a folder deleted on the desktop through the visible
+/// file manager, a folder created on the desktop through the file manager's
+/// Ctrl+Shift+N flow, and a program used as a verb typed in the terminal.
+#[cfg(test)]
+mod r4d_fm_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsDesktop, TempDir as HarnessTemp, TextDrawer, runner,
+    };
+    use crate::test_support::ENV_LOCK;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    struct HomeGuard(Option<std::ffi::OsString>);
+
+    impl HomeGuard {
+        fn set(dir: &str) -> HomeGuard {
+            let old = std::env::var_os("HOME");
+            // SAFETY: the test holds ENV_LOCK while HOME is replaced.
+            unsafe { std::env::set_var("HOME", dir) };
+            HomeGuard(old)
+        }
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            // SAFETY: see HomeGuard::set.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
+    /// Go: `TestR4dCreateIntermediateDirs`.
+    #[test]
+    fn r4d_create_intermediate_dirs() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let outer = HarnessTemp::short();
+        let target = outer.join("a/b");
+        let s = crate::test_support::new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_file_manager(&home.s()));
+        let (mut r, rep) = runner(&d, &s, &format!("create dir wasssup in {target}"), false);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let made = Path::new(&target).join("wasssup");
+        assert!(
+            made.is_dir(),
+            "wasssup was not made in {target} (intermediate dirs missing): {:?} ({})",
+            std::fs::metadata(&made).err(),
+            rep.detail()
+        );
+        assert!(
+            is_system_dir("/etc/foo") && !is_system_dir(&target),
+            "is_system_dir wrong: /etc/foo={} target={}",
+            is_system_dir("/etc/foo"),
+            is_system_dir(&target)
+        );
+    }
+
+    /// Go: `TestR4dDeleteFooDirFindsDesktopFolder`.
+    #[test]
+    fn r4d_delete_foo_dir_finds_desktop_folder() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let desk = home.join("Desktop");
+        std::fs::create_dir_all(Path::new(&desk).join("foo")).expect("mkdir Desktop/foo");
+        let s = crate::test_support::new_test_space();
+        let d = desktop(&home.s());
+        let (mut r, rep) = runner(&d, &s, "delete foo dir", false);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        assert!(
+            !Path::new(&desk).join("foo").exists(),
+            "the desktop folder foo is still there"
+        );
+        assert!(
+            with_d(&d, |d| d.fm.is_some()),
+            "the delete was done invisibly on disk: no file manager window was opened"
+        );
+    }
+
+    /// Go: `TestR4dCreateFolderOnDesktopUsesVisibleFileManager`.
+    #[test]
+    fn r4d_create_folder_on_desktop_uses_visible_file_manager() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let desk = home.join("Desktop");
+        std::fs::create_dir_all(&desk).expect("mkdir Desktop");
+        let s = crate::test_support::new_test_space();
+        let d = desktop(&home.s());
+        let (mut r, rep) = runner(&d, &s, "create new dir on desktop named foo", false);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let made = Path::new(&desk).join("foo");
+        assert!(
+            made.is_dir(),
+            "foo was not made in {desk}: {:?}",
+            std::fs::metadata(&made).err()
+        );
+        assert!(
+            with_d(&d, |d| d.fm.is_some()),
+            "the folder was made invisibly on disk: no file manager window was opened"
+        );
+        let keys = with_d(&d, |d| d.keys.join(","));
+        assert!(
+            keys.contains("ctrl+shift+n"),
+            "keys = {keys:?}, want Ctrl+Shift+N (the visible new-folder flow)"
+        );
+    }
+
+    /// Go: `TestR4dTerminalVerbPrograms`.
+    #[test]
+    fn r4d_terminal_verb_programs() {
+        for (text, want) in [
+            ("ping 9.9.9.9", "ping -c 4 9.9.9.9"),
+            ("grep asdf", "grep asdf"),
+            ("git status", "git status"),
+            ("df -h", "df -h"),
+            ("kill 1234", "kill 1234"),
+        ] {
+            assert_eq!(verb_command_line(text), want, "verb_command_line({text:?})");
+        }
+        assert_eq!(
+            verb_command_line("open firefox"),
+            "",
+            "verb_command_line(open firefox) should be empty"
+        );
+        // The compound request splits into opening the terminal and the verb
+        // clause (never "open ping 9.9.9.9").
+        for req in [
+            "open terminal and ping 9.9.9.9",
+            "open terminal and grep asdf",
+        ] {
+            let cl = clauses(req);
+            assert_eq!(cl.len(), 2, "clauses({req:?}) = {cl:?}, want two clauses");
+            assert!(
+                !cl[1].starts_with("open "),
+                "clauses({req:?}) = {cl:?}: the verb clause got the open verb"
+            );
+            assert!(
+                !verb_command_line(&cl[1]).is_empty(),
+                "verb_command_line({:?}) is empty",
+                cl[1]
+            );
+        }
+        // Trace the run on the fake desktop (a terminal is the context): the
+        // command is typed in the terminal.
+        let home = HarnessTemp::short();
+        let s = crate::test_support::new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "ping 9.9.9.9", true);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let typed = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            typed.contains("ping") && typed.contains("9.9.9.9") && typed.contains("-c 4"),
+            "typed = {typed:?}, want ping -c 4 9.9.9.9 in the terminal"
+        );
     }
 }

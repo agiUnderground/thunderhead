@@ -7534,3 +7534,251 @@ mod window_button_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fix_probe_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// The window manager's window list in Go's `layerTestX11` shape: the
+    /// windows on the current desktop (0 → -2 is "all desktops").
+    fn x11_json(ws: &[X11Window]) -> String {
+        let ws: Vec<X11Window> = ws
+            .iter()
+            .map(|w| {
+                let mut w = w.clone();
+                if w.desktop == 0 {
+                    w.desktop = -2;
+                }
+                w
+            })
+            .collect();
+        json!({"windows": ws, "desktop": 0, "desktops": 1}).to_string()
+    }
+
+    /// Go's `browserX11JSON`: one normal window with instance = class.
+    fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+        json!({
+            "windows": [{
+                "id": id,
+                "title": title,
+                "class": class,
+                "instance": class,
+                "type": "normal",
+                "x": w.x0,
+                "y": w.y0,
+                "width": w.w(),
+                "height": w.h(),
+                "active": active,
+                "state": [],
+            }]
+        })
+        .to_string()
+    }
+
+    /// Go `TestMaximizedWindowKeepsItsWMWindowEvidence` (r3q_fixes_test.go): a
+    /// maximized window covers the screen and is a window still — the window
+    /// manager's own evidence must not be pruned.
+    #[test]
+    fn maximized_window_keeps_its_wm_window_evidence() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let browser = X11Window {
+            id: 21,
+            title: "The FreeBSD Project - Chromium".to_string(),
+            class: "Chromium-browser".to_string(),
+            instance: "chromium".to_string(),
+            type_: "normal".to_string(),
+            active: true,
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            stack_rank: 1,
+            maximized: true,
+            ..Default::default()
+        };
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &x11_json(&[browser]),
+            Point::new(0, 0),
+            false,
+            std::time::Duration::ZERO,
+        );
+        s.ensure_evidence(&Ctx::background(), &obs, C_WINDOW, 0).expect("ensure window");
+        let found = obs
+            .evidence(C_WINDOW)
+            .iter()
+            .any(|e| e.prober_id == "x11.windows" && e.rect.w() == 1920 && e.rect.h() >= 1000);
+        assert!(
+            found,
+            "the maximized browser's x11.windows window evidence was pruned: {:?}",
+            obs.evidence(C_WINDOW).iter().map(|e| (e.prober_id.clone(), e.rect)).collect::<Vec<_>>()
+        );
+    }
+
+    /// Go `TestMaximizedWindowManagersWindowSurvivesTheTitlebarCleanup`
+    /// (r3v_fixes_test.go): the title bar prober's clean-up of pixel
+    /// candidates must not throw the window manager's word away.
+    #[test]
+    fn maximized_window_managers_window_survives_the_titlebar_cleanup() {
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let sc = new_synth_screen(1920, 1080).with_panel().with_window(wr);
+        let s = new_test_space();
+        let wj = browser_x11_json(7, "Example Domain - Chromium", "chromium", true, wr);
+        let obs = s.new_observation(Some(Arc::new(sc.img)), &wj, Point::new(960, 540), false, std::time::Duration::ZERO);
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        for cid in ["desktop.panel", "desktop.label", C_WINDOW] {
+            s.ensure_evidence(&ctx, &obs, cid, 0).unwrap_or_else(|e| panic!("ensure {cid}: {e}"));
+        }
+        let wm = obs.evidence(C_WINDOW).iter().any(|e| e.prober_id == "x11.windows" && e.rect == wr);
+        assert!(
+            wm,
+            "the window manager's window {wr:?} was dropped from the windows on screen: {:?}",
+            obs.evidence(C_WINDOW).iter().map(|e| (e.prober_id.clone(), e.rect)).collect::<Vec<_>>()
+        );
+    }
+
+    /// Go `TestLockScreenCoversIgnoresLabelTextInAppWindow` (wd2_fixes_test.go):
+    /// a fuzzy "greeter" label inside an application window is not a lock
+    /// screen; the lock surface prober covering the screen and a locker
+    /// program's window are.
+    #[test]
+    fn lock_screen_covers_ignores_label_text_in_app_window() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        // A Chromium window covering half the screen.
+        let x11 = r#"{"windows":[{"id":35651590,"title":"Example Domain - Chromium","class":"Chromium-browser","instance":"chromium-browser","type":"normal","x":-6,"y":27,"width":977,"height":1075,"active":true,"state":[]}]}"#;
+        let obs = s.new_observation(Some(Arc::new(img.clone())), x11, Point::new(500, 500), true, std::time::Duration::ZERO);
+        // The letters prober's fuzzy reading of a page line as "greeter".
+        let mut e = Evidence::new("de.lock-screen", "pixel.letters", 0.87, Rect::new(634, 403, 1148, 417));
+        e.set_detail("text", json!("vlwl xdotool"));
+        e.set_detail("alias", json!("greeter"));
+        e.set_detail("match", json!(0.643));
+        obs.add(e);
+        assert!(
+            !lock_screen_covers(&obs),
+            "lockScreenCovers = true for a 514x14 text label inside an application window"
+        );
+        // The lock surface prober covering the screen IS a lock screen.
+        let obs2 = s.new_observation(Some(Arc::new(img.clone())), x11, Point::new(500, 500), true, std::time::Duration::ZERO);
+        obs2.add(Evidence::new("de.lock-screen", "pixel.lock-screen", 0.88, Rect::new(0, 0, 1920, 1080)));
+        assert!(
+            lock_screen_covers(&obs2),
+            "lockScreenCovers = false for the lock surface prober over the whole screen"
+        );
+        // A locker window covering the screen IS a lock screen.
+        let locked_x11 = r#"{"windows":[{"id":9,"title":"kscreenlocker_greet","class":"kscreenlocker_greet","instance":"kscreenlocker_greet","type":"normal","x":0,"y":0,"width":1920,"height":1080,"active":true,"state":[]}]}"#;
+        let obs3 = s.new_observation(Some(Arc::new(img)), locked_x11, Point::new(960, 540), true, std::time::Duration::ZERO);
+        assert!(
+            lock_screen_covers(&obs3),
+            "lockScreenCovers = false for a locker program's window"
+        );
+    }
+
+    /// A Go testdata PNG (`galculator.png`, …) looked up under
+    /// `crates/th-engine/testdata/`, the Go package tree and `$TH_GO_TESTDATA`.
+    fn load_go_testdata(name: &str) -> Option<Frame> {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut tried = vec![
+            base.join("testdata").join(name),
+            base.join("../../../backend/internal/execution-engine/concept-space/v1/testdata").join(name),
+        ];
+        if let Ok(dir) = std::env::var("TH_GO_TESTDATA") {
+            tried.push(std::path::Path::new(&dir).join(name));
+        }
+        for path in tried {
+            let Ok(img) = image::open(&path) else {
+                continue;
+            };
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            return Some(Frame::from_rgba(w, h, rgba.into_raw()));
+        }
+        None
+    }
+
+    /// Go `TestTextProberFindsButtonGlyphs` (text_buttons_test.go): on a real
+    /// galculator frame the text prober reads a window's content band by band
+    /// and finds the lone glyphs on its buttons (the digits), which the letter
+    /// reader then reads and names as the digit keys. Ignored by default: it
+    /// needs the Go testdata `galculator.png` screenshot.
+    #[test]
+    #[ignore = "needs the Go testdata galculator.png screenshot (renders and reads pixels)"]
+    fn text_prober_finds_button_glyphs() {
+        let Some(img) = load_go_testdata("galculator.png") else {
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(0, 0), false, std::time::Duration::ZERO);
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        s.ensure_evidence(&ctx, &obs, "desktop.label", 0).expect("ensure desktop.label");
+        s.ensure_evidence(&ctx, &obs, C_WINDOW, 0).expect("ensure window");
+        s.ensure_prober(&ctx, &obs, "pixel.letters", "desktop.label", "desktop.label").expect("ensure letters");
+        // The "4" button's glyph lies around (826..834, 628..638) on this frame.
+        let four = obs.evidence("desktop.label").into_iter().find(|l| {
+            l.rect.x0 >= 800 && l.rect.x1 <= 860 && l.rect.y0 >= 620 && l.rect.y1 <= 650
+        });
+        let Some(four) = four else {
+            panic!(
+                "no label on the 4 button; labels: {:?}",
+                obs.evidence("desktop.label").iter().map(|e| e.rect).collect::<Vec<_>>()
+            );
+        };
+        assert_eq!(four.detail_string("text"), "4", "4 button reads {:?}", four.detail_string("text"));
+        assert!(four.detail_bool("named"), "4 button not named");
+    }
+}
+
+#[cfg(test)]
+mod text_button_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A real galculator frame: the text prober reads a window's content band
+    /// by band and finds the lone glyphs on its buttons (the digits), which
+    /// the letter reader then reads and names as the digit keys.
+    ///
+    /// Go: `TestTextProberFindsButtonGlyphs` (text_buttons_test.go).
+    #[test]
+    fn test_text_prober_finds_button_glyphs() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../backend/internal/execution-engine/concept-space/v1/testdata/galculator.png"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("skipping: galculator sample not present");
+            return;
+        };
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            panic!("galculator.png is not an image");
+        };
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width(), rgba.height());
+        let frame = Frame::from_rgba(w, h, rgba.into_raw());
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(frame)), "", Point::default(), false, std::time::Duration::ZERO);
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        s.ensure_evidence(&ctx, &obs, "desktop.label", 0).expect("desktop.label");
+        s.ensure_evidence(&ctx, &obs, C_WINDOW, 0).expect("desktop.window");
+        s.ensure_prober(&ctx, &obs, "pixel.letters", "desktop.label", "desktop.label")
+            .expect("pixel.letters");
+        // The "4" button's glyph lies around (826..834, 628..638) on this frame.
+        let mut four: Option<Arc<Evidence>> = None;
+        for l in obs.evidence("desktop.label") {
+            if l.rect.x0 >= 800 && l.rect.x1 <= 860 && l.rect.y0 >= 620 && l.rect.y1 <= 650 {
+                four = Some(l);
+            }
+        }
+        let Some(four) = four else {
+            let labels: Vec<Rect> = obs.evidence("desktop.label").iter().map(|e| e.rect).collect();
+            panic!("no label on the 4 button; labels: {labels:?}");
+        };
+        let got = four.detail_string("text");
+        assert_eq!(got, "4", "4 button reads {got:?}");
+        assert!(four.detail_bool("named"), "4 button not named");
+    }
+}

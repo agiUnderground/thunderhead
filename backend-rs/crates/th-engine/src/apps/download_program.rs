@@ -2484,3 +2484,166 @@ mod download_e2e_tests {
         let _ = Path::new(&dl);
     }
 }
+
+/// Go: `download_program_test.go` — downloading with a terminal that runs
+/// python3 (not a shell) and no fresh terminal to be had: the command runs on
+/// the host instead, and nothing is typed into the python REPL.
+#[cfg(test)]
+mod download_repl_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsActuator, FakeFsDesktop, TempDir as HarnessTemp, TextDrawer,
+    };
+    use crate::test_support::{ENV_LOCK, FakeReporter, new_test_space};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Puts the fake terminal into a python3 REPL (Go: `pythonReplTerminal`).
+    fn python_repl_terminal(d: &mut FakeFsDesktop) {
+        let cwd = d.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+        if let Some(t) = d.term.as_mut() {
+            t.lines = vec![
+                format!("user@host:{cwd}$ python3"),
+                "Python 3.14.3 (main, Aug 20 2026, 10:41:58) [GCC 15.2.0] on linux".to_string(),
+                "Type \"help\", \"copyright\", \"credits\" or \"license\" for more information."
+                    .to_string(),
+                ">>> ".to_string(),
+            ];
+            t.repl = true;
+        }
+    }
+
+    struct HomeGuard(Option<std::ffi::OsString>);
+
+    impl HomeGuard {
+        fn set(dir: &str) -> HomeGuard {
+            let old = std::env::var_os("HOME");
+            // SAFETY: the test holds ENV_LOCK while HOME is replaced.
+            unsafe { std::env::set_var("HOME", dir) };
+            HomeGuard(old)
+        }
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            // SAFETY: see HomeGuard::set.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
+    /// Go: `TestDownloadProgramFallsBackToHostWithReplTerminal`.
+    #[test]
+    fn download_program_falls_back_to_host_with_repl_terminal() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !tool_available("apt-get") {
+            eprintln!("skip: apt-get not installed");
+            return;
+        }
+        let has_gimp = std::process::Command::new("apt-cache")
+            .args(["show", "gimp"])
+            .output()
+            .map(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Package: gimp")
+            })
+            .unwrap_or(false);
+        if !has_gimp {
+            eprintln!("skip: apt index does not know gimp");
+            return;
+        }
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let dl = home.join("Downloads");
+        std::fs::create_dir_all(&dl).expect("mkdir Downloads");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        let dl_w = dl.clone();
+        with_d(&d, |d| {
+            d.open_terminal(&home.s());
+            python_repl_terminal(d);
+            d.fail_terminal_run = true; // no fresh shell terminal can be opened
+            d.on_run_sync = Some(Box::new(move |cmd: &str, _ctx: &Ctx| {
+                if cmd.contains("apt-get download 'gimp'") {
+                    std::fs::write(join_path(&dl_w, "gimp_3.2.2-1_amd64.deb"), b"!<arch>\ndeb")?;
+                }
+                Ok(())
+            }));
+        });
+        let old_term = with_d(&d, |d| d.term.clone());
+        let rep = FakeReporter::new();
+        let d_cap = d.clone();
+        let d_win = d.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "dl-repl".into(),
+            request: "download gimp installer".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(Arc::new(FakeFsActuator { d: d.clone() })),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(Arc::new(
+                    d_cap.lock().unwrap_or_else(|e| e.into_inner()).screen(),
+                ))
+            })),
+            windows: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(d_win
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .windows_json())
+            })),
+            cursor: Some(Arc::new(|| Some(Point::new(960, 540)))),
+            max_time: Duration::from_secs(120),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("run");
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        if let Some(t) = old_term {
+            assert!(
+                t.typed.is_empty(),
+                "the command was typed into the python3 terminal: {:?}",
+                t.typed
+            );
+        }
+        let commands = with_d(&d, |d| d.commands.clone());
+        assert!(
+            commands
+                .iter()
+                .any(|c| c.contains("apt-get download 'gimp'")),
+            "the download was not run on the host: {commands:?}"
+        );
+        let fact = s
+            .memory()
+            .get_fact("last.downloaded")
+            .map(|f| f.value.as_str().map(str::to_string).unwrap_or_default())
+            .unwrap_or_default();
+        assert!(
+            fact.ends_with("gimp_3.2.2-1_amd64.deb"),
+            "last.downloaded = {fact:?}"
+        );
+    }
+}

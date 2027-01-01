@@ -1492,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn docker_docs_repository_steps_plan() {
+    fn r5d_docker_docs_repository_steps_plan() {
         // Go: `TestR5dDockerDocsRepositoryStepsPlan` (r5d_fixes_test.go).
         let page = r#"<h2>Install using the repository</h2>
 <p>1. Set up Docker's apt repository.</p>

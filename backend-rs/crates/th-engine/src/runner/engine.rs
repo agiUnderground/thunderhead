@@ -12087,3 +12087,96 @@ mod snapshot_and_fix_tests {
         );
     }
 }
+
+/// Go: `r3q_fixes_test.go` (`TestSiteOnScreenWalksBackToTheLastReading`) and
+/// `think_test.go` (`TestStaticScreenRefreshesWorkingMemory`).
+#[cfg(test)]
+mod r5a_r3q_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// The site a browser shows is the page context of a request. The frame of
+    /// the task before can be covered by the engine's own answer box (or be a
+    /// poll taken before the page loaded): the site is read from the frames a
+    /// moment before when the newest one cannot be read
+    /// (Go: `TestSiteOnScreenWalksBackToTheLastReading`).
+    #[test]
+    fn site_on_screen_walks_back_to_the_last_reading() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+        let img = Arc::new(new_synth_screen(1920, 1080).img);
+        let older = s.new_observation(Some(img.clone()), "", Point::new(0, 0), false, Duration::ZERO);
+        let mut ev = Evidence::new("web.site", "pixel.browser", 0.85, Rect::new(144, 73, 856, 108));
+        ev.set_detail("site", "freebsd.org");
+        older.set_evidence_list("web.site", vec![Arc::new(ev)]);
+        // The newest frame carries no site reading of its own (the answer box
+        // covers the address bar).
+        let newest = s.new_observation(Some(img), "", Point::new(0, 0), false, Duration::ZERO);
+        let ctx = Ctx::background();
+        assert_eq!(
+            r.site_on_screen(&ctx, Some(&newest)),
+            "freebsd.org",
+            "site_on_screen(newest) should read the site from the recent frame"
+        );
+        assert_eq!(
+            r.site_on_screen(&ctx, Some(&older)),
+            "freebsd.org",
+            "site_on_screen on the frame that has it"
+        );
+        assert_eq!(r.site_on_screen(&ctx, None), "", "site_on_screen(nil)");
+    }
+
+    /// Working memory follows a static screen: the persist branch (below the
+    /// entropy spike) keeps the active concepts and refreshes their last-seen
+    /// times (Go: `TestStaticScreenRefreshesWorkingMemory`).
+    #[test]
+    fn static_screen_refreshes_working_memory() {
+        let s = new_test_space();
+        let img = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(Rect::new(400, 200, 1200, 800)).img);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            request: "open terminal".to_string(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(FakeActuator::new()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let obs1 = s.new_observation(Some(img.clone()), "", Point::new(0, 0), false, Duration::ZERO);
+        r.evaluate_salient(&obs1);
+        let before = s.memory().snapshot();
+        assert!(
+            !before.entities.is_empty(),
+            "the first full observation should track concepts: {:?}",
+            before.entities
+        );
+        // Same pixels, later: below the spike threshold, so concepts persist.
+        let mut o2 = Observation::new(obs1.id + 1, Some(img), None);
+        o2.at = obs1.at + chrono::Duration::seconds(5);
+        let obs2 = Arc::new(o2);
+        obs2.set_space(s.clone());
+        r.evaluate_salient(&obs2);
+        assert!(
+            !r.episode().on_screen.is_empty(),
+            "expected the persist branch (kept {} concepts, entropy {:.4} ≥ spike {:.4})",
+            r.episode().on_screen.len(),
+            obs2.entropy(),
+            s.config().entropy_spike
+        );
+        let after = s.memory().snapshot();
+        let refreshed = after
+            .entities
+            .iter()
+            .filter(|e| e.state == "present" && e.last_seen >= obs2.at)
+            .count();
+        assert!(
+            refreshed > 0,
+            "no tracked concept was re-seen on a static screen: {:?} (at {:?})",
+            after.entities,
+            obs2.at
+        );
+    }
+}

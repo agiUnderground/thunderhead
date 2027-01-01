@@ -446,4 +446,328 @@ mod tests {
         let st = inverse_of(&ep, &att).expect("inverse of type");
         assert_eq!(st.erase, 2);
     }
+    /// Reads a message and keeps what it states (Go's `applyRemember`).
+    fn apply_remember(s: &Arc<Space>, text: &str) {
+        let frame = parse_semantics(s.graph(), text);
+        assert!(
+            semantic_only_kind(&frame),
+            "{text:?} is not a semantic-only message (kind {})",
+            frame.kind
+        );
+        s.memory().apply_semantics(&frame, "t-remember", "");
+    }
+
+    /// The session of a wd-desktop task: the fake desktop's screen and windows
+    /// and the actuator given (Go's `wdSession` in memory_recall_test.go).
+    struct WdSess {
+        d: Arc<crate::test_support::WdDesktop>,
+        act: Arc<dyn Actuator>,
+    }
+
+    impl Session for WdSess {
+        fn capture_screenshot(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
+            Ok(self.d.screen())
+        }
+        fn windows_json(&self, _ctx: &Ctx) -> anyhow::Result<String> {
+            Ok(self.d.windows_json())
+        }
+        fn cursor_position(&self) -> (i32, i32) {
+            (0, 0)
+        }
+        fn task_actuator(&self) -> Option<Arc<dyn Actuator>> {
+            Some(self.act.clone())
+        }
+    }
+
+    /// Runs a request on the fake window-manager desktop `d` (Go `runOnWD`).
+    fn run_on_wd(
+        s: &Arc<Space>,
+        d: &Arc<crate::test_support::WdDesktop>,
+        act: Arc<dyn Actuator>,
+        request: &str,
+    ) -> (Arc<crate::test_support::FakeReporter>, Runner) {
+        let rep = crate::test_support::FakeReporter::new();
+        let dcap = d.clone();
+        let dwin = d.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: format!("wd-{request}"),
+            request: request.into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(dcap.screen()))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(dwin.windows_json()))),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(120),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        (rep, r)
+    }
+
+    fn terminal_window(id: u32, rect: Rect, active: bool) -> crate::test_support::WdWin {
+        crate::test_support::WdWin {
+            id,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect,
+            active,
+            ..Default::default()
+        }
+    }
+
+    fn calc_window(id: u32, rect: Rect, active: bool) -> crate::test_support::WdWin {
+        crate::test_support::WdWin {
+            id,
+            title: "calculator".into(),
+            class: "Galculator".into(),
+            instance: "galculator".into(),
+            rect,
+            active,
+            ..Default::default()
+        }
+    }
+
+    /// "never close the terminal window" then "close all windows": the
+    /// terminal is kept open, the other windows are still closed, and the
+    /// report says so (Go `TestCloseAllKeepsConstrainedWindow`).
+    #[test]
+    fn close_all_keeps_constrained_window() {
+        use crate::test_support::{WdActuator, WdDesktop};
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        let term = d.add(terminal_window(201, Rect::new(100, 100, 800, 600), false));
+        let calc = d.add(calc_window(202, Rect::new(900, 300, 1250, 700), true));
+        let s = crate::test_support::new_test_space();
+        apply_remember(&s, "never close the terminal window");
+
+        assert!(
+            s.memory().constraint_blocks("act.close", "desktop.terminal").is_some(),
+            "constraint_blocks should forbid closing the terminal"
+        );
+        let act: Arc<dyn Actuator> = WdActuator::new(d.clone());
+        let (rep, _r) = run_on_wd(&s, &d, act, "close all windows");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+        assert!(
+            d.by_id(term).is_some(),
+            "the terminal was closed although a constraint protects it: {}",
+            rep.detail()
+        );
+        assert!(
+            d.by_id(calc).is_none(),
+            "the calculator should have been closed (only the terminal is protected): {}",
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("kept the terminal open"),
+            "detail = {:?}, want it to say the terminal was kept open",
+            rep.detail()
+        );
+    }
+
+    /// With only the protected terminal open, "close all windows" leaves it
+    /// and says why (Go `TestCloseAllWithOnlyProtectedTerminal`).
+    #[test]
+    fn close_all_with_only_protected_terminal() {
+        use crate::test_support::{WdActuator, WdDesktop};
+        let d = WdDesktop::new();
+        let term = d.add(terminal_window(201, Rect::new(100, 100, 800, 600), true));
+        let s = crate::test_support::new_test_space();
+        apply_remember(&s, "never close the terminal window");
+
+        let act: Arc<dyn Actuator> = WdActuator::new(d.clone());
+        let (rep, _r) = run_on_wd(&s, &d, act, "close all windows");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+        assert!(d.by_id(term).is_some(), "the terminal was closed: {}", rep.detail());
+        assert!(
+            rep.detail().contains("kept the terminal open")
+                && rep.detail().contains("never close the terminal window"),
+            "detail = {:?}, want it to say the terminal was kept and why",
+            rep.detail()
+        );
+    }
+
+    /// A protected window that covers another (a maximized terminal with a
+    /// calculator behind it) must not swallow the window behind it (Go
+    /// `TestCloseAllKeepsMaximizedProtectedWindowAndClosesBehind`).
+    #[test]
+    fn close_all_keeps_maximized_protected_window_and_closes_behind() {
+        use crate::test_support::{WdActuator, WdDesktop};
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        let term = d.add(crate::test_support::WdWin {
+            maximized: true,
+            ..terminal_window(301, Rect::new(0, 27, 1920, 1080), false)
+        });
+        let calc = d.add(calc_window(302, Rect::new(800, 300, 1150, 700), false));
+        let s = crate::test_support::new_test_space();
+        apply_remember(&s, "never close the terminal window");
+
+        let act: Arc<dyn Actuator> = WdActuator::new(d.clone());
+        let (rep, _r) = run_on_wd(&s, &d, act, "close all windows");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+        assert!(
+            d.by_id(term).is_some(),
+            "the terminal was closed although a constraint protects it: {}",
+            rep.detail()
+        );
+        assert!(
+            d.by_id(calc).is_none(),
+            "the calculator behind the protected terminal was not closed: {}",
+            rep.detail()
+        );
+    }
+
+    /// "undo that" after "open a terminal" closes the window the task opened:
+    /// the attempt records the windows before and after the action, the
+    /// inverse is "close terminal windows", and the window is really gone (Go
+    /// `TestUndoClosesOpenedTerminal`).
+    #[test]
+    fn undo_closes_opened_terminal() {
+        use crate::test_support::{WdDesktop, WdTermActuator};
+        let d = WdDesktop::new();
+        let s = crate::test_support::new_test_space();
+        let act: Arc<dyn Actuator> = WdTermActuator::new(d.clone());
+        let rep = crate::test_support::FakeReporter::new();
+        let dcap = d.clone();
+        let dwin = d.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "open-1".into(),
+            request: "open a terminal".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(dcap.screen()))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(dwin.windows_json()))),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(30),
+            ..Default::default()
+        });
+        if let Err(err) = r.run(&Ctx::background()) {
+            panic!("open a terminal: {err}");
+        }
+        assert_eq!(rep.status(), STATUS_COMPLETED, "open status = {} ({})", rep.status(), rep.detail());
+        assert_eq!(d.ids().len(), 1, "windows after open = {:?}", d.ids());
+        let ep = r.episode().clone();
+        assert!(!ep.attempts.is_empty(), "no attempt recorded: undo would have nothing to take back");
+        let att = &ep.attempts[0];
+        assert!(att.windows_before.is_empty(), "windows_before = {:?}, want none before the terminal opened", att.windows_before);
+        assert_eq!(att.windows_after, vec![501], "windows_after = {:?}, want the terminal window 501", att.windows_after);
+        let (steps, skipped) = s.inverse_steps("open-1");
+        assert!(
+            skipped.is_empty()
+                && steps.len() == 1
+                && steps[0].request.contains("close")
+                && steps[0].request.to_lowercase().contains("terminal"),
+            "inverse steps = {steps:?} skipped = {skipped:?}"
+        );
+
+        let undo_rep = crate::test_support::FakeReporter::new();
+        let undo_task = Task {
+            id: "undo-1".into(),
+            message: "undo that".into(),
+            previous_task_id: "open-1".into(),
+            ..Default::default()
+        };
+        let deps = Dependencies {
+            reporter: Some(undo_rep.clone()),
+            session: Some(Arc::new(WdSess { d: d.clone(), act: act.clone() })),
+            ..Default::default()
+        };
+        if let Err(err) = undo_previous(&Ctx::background(), &undo_task, &deps, &s) {
+            panic!("undo: {err}");
+        }
+        assert_eq!(undo_rep.status(), STATUS_COMPLETED, "undo status = {} ({})", undo_rep.status(), undo_rep.detail());
+        assert!(
+            undo_rep.detail().contains("terminal"),
+            "undo detail = {:?}, want it to say what was taken back",
+            undo_rep.detail()
+        );
+        assert!(d.ids().is_empty(), "the terminal window is still open after undo: {:?}", d.ids());
+    }
+
+    /// An explicit "undo that" right after the action is done as asked even
+    /// when a standing constraint would otherwise forbid it (Go
+    /// `TestUndoIsNotBlockedByStandingConstraint`).
+    #[test]
+    fn undo_is_not_blocked_by_standing_constraint() {
+        use crate::test_support::{WdDesktop, WdTermActuator};
+        let d = WdDesktop::new();
+        let s = crate::test_support::new_test_space();
+        apply_remember(&s, "never close the terminal window");
+        let act: Arc<dyn Actuator> = WdTermActuator::new(d.clone());
+        let rep = crate::test_support::FakeReporter::new();
+        let dcap = d.clone();
+        let dwin = d.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "open-2".into(),
+            request: "open a terminal".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(dcap.screen()))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(dwin.windows_json()))),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(30),
+            ..Default::default()
+        });
+        if let Err(err) = r.run(&Ctx::background()) {
+            panic!("open a terminal: {err}");
+        }
+        assert_eq!(d.ids().len(), 1, "windows after open = {:?}", d.ids());
+        let undo_rep = crate::test_support::FakeReporter::new();
+        let undo_task = Task {
+            id: "undo-2".into(),
+            message: "undo that".into(),
+            previous_task_id: "open-2".into(),
+            ..Default::default()
+        };
+        let deps = Dependencies {
+            reporter: Some(undo_rep.clone()),
+            session: Some(Arc::new(WdSess { d: d.clone(), act: act.clone() })),
+            ..Default::default()
+        };
+        if let Err(err) = undo_previous(&Ctx::background(), &undo_task, &deps, &s) {
+            panic!("undo: {err}");
+        }
+        assert!(
+            undo_rep.status() == STATUS_COMPLETED && d.ids().is_empty(),
+            "undo status={} detail={:?} windows={:?}",
+            undo_rep.status(),
+            undo_rep.detail(),
+            d.ids()
+        );
+    }
+
+    /// Nothing to undo is reported as such (no action was taken) (Go
+    /// `TestUndoSaysNothingToTakeBack`).
+    #[test]
+    fn undo_says_nothing_to_take_back() {
+        let s = crate::test_support::new_test_space();
+        let rep = crate::test_support::FakeReporter::new();
+        let task = Task {
+            id: "undo-3".into(),
+            message: "undo that".into(),
+            previous_task_id: "no-such-task".into(),
+            ..Default::default()
+        };
+        let deps = Dependencies { reporter: Some(rep), ..Default::default() };
+        let err = undo_previous(&Ctx::background(), &task, &deps, &s)
+            .expect_err("an undo with nothing to take back must fail");
+        assert!(
+            err.to_string().contains("nothing to take back"),
+            "err = {err}, want nothing to take back"
+        );
+    }
+
 }

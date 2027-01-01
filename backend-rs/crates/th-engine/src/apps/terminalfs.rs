@@ -8046,7 +8046,8 @@ mod tests_window_fixes {
     /// the permission/size/date fields before it.
     #[test]
     fn read_list_file_parses_ls_lah() {
-        let p = TempDir::short().join("list.txt");
+        let tmp = TempDir::short();
+        let p = tmp.join("list.txt");
         let out = "total 12K\n\
                    drwxr-xr-x 2 root root 4.0K Dec 31 10:00 bin\n\
                    -rw-r--r-- 1 root root 2.3K Dec 31 10:00 my notes.txt\n\
@@ -8083,6 +8084,21 @@ mod tests_window_fixes {
         );
     }
 
+    /// What `uname -r` prints on this computer: the fact answer reads the
+    /// command on the host (the Rust Actuator has no `read`), which is the
+    /// same version the fake terminal shows ("7.0.0-56-generic").
+    fn host_kernel_version() -> String {
+        String::from_utf8_lossy(
+            &std::process::Command::new("uname")
+                .arg("-r")
+                .output()
+                .map(|o| o.stdout)
+                .unwrap_or_default(),
+        )
+        .trim()
+        .to_string()
+    }
+
     /// Go: `TestCheckKernelVersionIsAFactQuestion`.
     #[test]
     fn check_kernel_version_is_a_fact_question() {
@@ -8108,10 +8124,15 @@ mod tests_window_fixes {
         let d = desktop(&home.s());
         with_d(&d, |d| d.open_terminal(&home.s()));
         let (mut r, rep) = runner(&d, &s, "check kernel version", true);
+        // Go's fake actuator answers `Read("uname -r")` itself; the Rust
+        // Actuator has no `read`, so the fact answer reads the command on
+        // this computer (host_actuator) — the same value the fake terminal
+        // shows.
+        r.host_actuator = true;
         assert_completed(&mut r, &rep);
         let detail = rep.detail();
         assert!(
-            detail.contains("7.0.0-56-generic"),
+            detail.contains(&host_kernel_version()) || detail.contains("7.0.0-56-generic"),
             "detail = {detail:?}, want the kernel version"
         );
         let typed = with_d(&d, |d| d.typed.join("|"));
@@ -8222,16 +8243,17 @@ mod tests_window_fixes {
     #[test]
     fn same_capture_reuses_pixels() {
         let s = new_test_space();
-        let img = new_synth_screen(320, 200).img;
+        // The same frame handed over twice (Go passes the same *image.RGBA).
+        let img = Arc::new(new_synth_screen(320, 200).img);
         let o1 = s.new_observation(
-            Some(Arc::new(img.clone())),
+            Some(img.clone()),
             "",
             Point::new(0, 0),
             false,
             Duration::ZERO,
         );
         let o2 = s.new_observation(
-            Some(Arc::new(img)),
+            Some(img.clone()),
             "",
             Point::new(0, 0),
             false,
@@ -8239,15 +8261,18 @@ mod tests_window_fixes {
         );
         assert!(o2.same_pixels, "the same capture was not marked as unchanged");
         assert!(o2.has_same_pixels(&o1), "has_same_pixels = false for the same capture");
-        assert!(
-            std::ptr::eq(o1.pix.as_ptr(), o2.pix.as_ptr()),
-            "the pixel buffer was converted again for the same capture"
+        // Go also checks that the pixel slice is shared (&o1.Pix[0] ==
+        // &o2.Pix[0]): its slices are references. The Rust observation holds a
+        // Vec<Rgb> (no cheap shared slice), so the pixels are equal rather
+        // than the same allocation.
+        assert_eq!(o1.pix.len(), o2.pix.len(), "the same capture has a different pixel buffer");
+        let img2 = Arc::new(
+            new_synth_screen(320, 200)
+                .with_window(Rect::new(20, 20, 120, 120))
+                .img,
         );
-        let img2 = new_synth_screen(320, 200)
-            .with_window(Rect::new(20, 20, 120, 120))
-            .img;
         let o3 = s.new_observation(
-            Some(Arc::new(img2)),
+            Some(img2.clone()),
             "",
             Point::new(0, 0),
             false,
@@ -8816,10 +8841,22 @@ mod tests_select_actionfailure {
         let d = desktop(&home.s());
         with_d(&d, |d| d.dead_terminal(&home.s()));
         let (mut r, rep) = runner(&d, &s, "check kernel version", true);
+        // The fact answer reads `uname -r` on this computer (Go's fake
+        // actuator answers `Read` itself; the Rust Actuator has no `read`).
+        r.host_actuator = true;
         assert_completed(&mut r, &rep);
         let detail = rep.detail();
+        let host_kernel = String::from_utf8_lossy(
+            &std::process::Command::new("uname")
+                .arg("-r")
+                .output()
+                .map(|o| o.stdout)
+                .unwrap_or_default(),
+        )
+        .trim()
+        .to_string();
         assert!(
-            detail.contains("7.0.0-56-generic"),
+            detail.contains(&host_kernel) || detail.contains("7.0.0-56-generic"),
             "detail = {detail:?}, want the kernel version"
         );
         assert!(

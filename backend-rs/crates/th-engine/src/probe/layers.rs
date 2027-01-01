@@ -2803,7 +2803,7 @@ mod tests {
     /// Go `TestContextMenuOverDesktopProbers` (with the menu evidence added
     /// directly) and Go `TestLayerEvidenceDoesNotFeedBackIntoTheModel`.
     #[test]
-    fn context_menu_over_desktop_and_layer_evidence_does_not_feed_back() {
+    fn layer_evidence_does_not_feed_back_into_the_model() {
         // A menu over the desktop must not produce a phantom window layer of its
         // own size, and its parent is the desktop.
         let obs = layer_test_obs(SynthScreen::new(1920, 1080).img, "", (150, 130));
@@ -3314,5 +3314,69 @@ mod tests {
         if lm.click_point_for(btn.rect, Some(owner), Some(Point::new(894, 559))).is_none() {
             panic!("no click point on the page button of the top window");
         }
+    }
+
+    /// Go `TestHostWindowsJSONStickyPopupAndPanel` (kde_panel_test.go): the
+    /// host session's window list (position/size, windowType, desktop
+    /// 0xFFFFFFFF for sticky windows, no stackRank) is read the same way —
+    /// the KDE launcher popup is a menu surface and the panel dock is a panel
+    /// layer even though both are on "all desktops".
+    #[test]
+    fn host_windows_json_sticky_popup_and_panel() {
+        let img = SynthScreen::new(1920, 1080).img;
+        let wj = r#"{
+  "workArea": {"x": 0, "y": 0, "width": 1920, "height": 1040},
+  "windows": [
+    {"id": 10, "title": "Desktop @ QRect(0,0 1920x1080) ", "class": "plasmashell", "name": "plasmashell",
+     "position": {"x": 0, "y": 0}, "size": {"width": 1920, "height": 1080}, "visible": true,
+     "desktop": 4294967295, "state": ["_NET_WM_STATE_BELOW"], "windowType": "_NET_WM_WINDOW_TYPE_DESKTOP"},
+    {"id": 11, "title": "plasmashell", "class": "plasmashell", "name": "plasmashell",
+     "position": {"x": 0, "y": 1024}, "size": {"width": 1920, "height": 56}, "visible": true,
+     "desktop": 4294967295, "state": ["_NET_WM_STATE_ABOVE"], "windowType": "_NET_WM_WINDOW_TYPE_DOCK"},
+    {"id": 12, "title": "plasmashell", "class": "plasmashell", "name": "plasmashell",
+     "position": {"x": 8, "y": 523}, "size": {"width": 649, "height": 501}, "visible": true,
+     "desktop": 4294967295, "state": ["_NET_WM_STATE_ABOVE", "_NET_WM_STATE_FOCUSED"],
+     "windowType": "_KDE_NET_WM_WINDOW_TYPE_APPLET_POPUP"},
+    {"id": 13, "title": "Terminal - root@kde: ~", "class": "konsole", "name": "konsole",
+     "position": {"x": 0, "y": 0}, "size": {"width": 1920, "height": 1040}, "visible": true,
+     "desktop": 0, "state": ["_NET_WM_STATE_MAXIMIZED_VERT"], "windowType": "_NET_WM_WINDOW_TYPE_NORMAL"}
+  ]
+}"#;
+        let obs = layer_test_obs(img, wj, (960, 540));
+        let lm = obs.layers();
+        let menu = lm
+            .find_window(12)
+            .unwrap_or_else(|| panic!("launcher popup missing from the layer model: {:?}", layer_summary(&lm)));
+        assert!(
+            menu.kind == LAYER_MENU || menu.kind == LAYER_CONTEXT_MENU || menu.kind == LAYER_POPUP,
+            "launcher popup layer kind = {}, want a menu layer",
+            menu.kind
+        );
+        let panel = lm
+            .find_window(11)
+            .unwrap_or_else(|| panic!("panel dock missing from the layer model: {:?}", layer_summary(&lm)));
+        assert!(
+            panel.kind == LAYER_PANEL && panel.rect.y0 == 1040,
+            "panel layer = {} {:?}, want a panel cut to the work area edge (1040..1080)",
+            panel.kind,
+            panel.rect
+        );
+        let win = lm.find_window(13);
+        assert!(
+            win.is_some_and(|w| w.kind == LAYER_WINDOW),
+            "terminal window missing: {:?}",
+            layer_summary(&lm)
+        );
+        let win = lm.find_window(13).expect("window 13");
+        assert!(
+            win.z < panel.z,
+            "the vertically-maximized window z={} is above the panel z={}",
+            win.z,
+            panel.z
+        );
+        let found = menu_rects_of(&obs)
+            .iter()
+            .any(|r| r.iou(&Rect::new(8, 523, 657, 1024)) >= 0.8);
+        assert!(found, "menu_rects_of = {:?}, want the launcher popup rect", menu_rects_of(&obs));
     }
 }

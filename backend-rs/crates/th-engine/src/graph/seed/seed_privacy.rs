@@ -73,7 +73,7 @@ mod tests {
     /// The Firefox policy is one JSON document whose telemetry, crash-report
     /// and AI prefs are locked off (Go `TestFirefoxPrivacyPolicyCrashReports`).
     #[test]
-    fn firefox_privacy_policy_is_valid_json() {
+    fn firefox_privacy_policy_crash_reports() {
         let doc: Value = serde_json::from_str(FIREFOX_PRIVACY_POLICIES)
             .expect("firefoxPrivacyPolicies is valid JSON");
         let prefs = doc["policies"]["Preferences"]

@@ -3213,7 +3213,7 @@ impl Runner {
             // A window on another workspace is unmapped and absent from the
             // on-screen snapshot: the window manager's client list still
             // knows it.
-            for c in x11_window_desktops(&th_config::display()) {
+            for c in x11_window_desktops_fn(&th_config::display()) {
                 if c.desktop == -1 {
                     continue; // on every workspace (sticky): not this program's window
                 }
@@ -8462,5 +8462,266 @@ mod browser_page_nav_install_tests {
         assert!(pre.starts_with("apt-get update"), "indexRefreshPrefix = {pre:?}, want the apt index refresh");
         assert!(!built_stale, "a built package index is reported stale");
         assert_eq!(pre_built, "", "indexRefreshPrefix = {pre_built:?} with a built index, want none");
+    }
+}
+
+/// Go: `think_test.go` (`TestLocationPicksTheInstance`), `r5i_fixes_test.go`
+/// (`TestR5iOpenFirefoxFromWorkspace2RestoresMinimizedOnWorkspace1`) and
+/// `mistake_test.go` (`TestMistakeClosedWindowIsNamedAndReopened`).
+#[cfg(test)]
+mod think_e2e_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// "Close the window at the top left corner" picks the window there: the
+    /// window before and after the close are the two frames
+    /// (Go: `TestLocationPicksTheInstance`).
+    #[test]
+    fn location_picks_the_instance() {
+        let s = new_test_space();
+        let before = Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_window(Rect::new(1200, 700, 1800, 1000))
+                .with_window(Rect::new(60, 120, 700, 600))
+                .img,
+        );
+        let after = Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_window(Rect::new(1200, 700, 1800, 1000))
+                .img,
+        );
+        let res = resolve_local(s.graph(), "close the window at the top left corner").expect("resolved");
+        assert_eq!(
+            res.params.get("where").and_then(|v| v.as_str()),
+            Some("top-left"),
+            "location not read from the request: {res:?}"
+        );
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![before, after]);
+        let act = FakeActuator::new();
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "where".to_string(),
+            request: "close the window at the top left corner".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        let clicks = act.clicks();
+        assert!(!clicks.is_empty(), "no click: {}", rep.detail());
+        assert!(
+            clicks[0].0 <= 700 && clicks[0].1 <= 600,
+            "clicked the wrong window: {clicks:?}"
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want the top-left window closed",
+            rep.status(),
+            rep.detail()
+        );
+    }
+
+    /// "Open firefox" on workspace 2 with Firefox minimized on workspace 1: the
+    /// minimized window is brought back through the window manager instead of
+    /// starting a second Firefox (Go:
+    /// `TestR5iOpenFirefoxFromWorkspace2RestoresMinimizedOnWorkspace1`).
+    #[test]
+    fn r5i_open_firefox_from_workspace2_restores_minimized_on_workspace1() {
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let act_w = act.clone();
+        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(move |_ctx: &Ctx| {
+            let restored = act_w.commands().iter().any(|c| {
+                c.contains("wmctrl -i -a 0x9") || c.contains("windowactivate 9") || c.contains("windowmap 9")
+            });
+            if restored {
+                Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"x":0,"y":27,"width":1920,"height":1053,"active":true}],"desktop":0,"desktops":4}"#.to_string())
+            } else {
+                Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"visible":false,"state":["_NET_WM_STATE_HIDDEN"],"x":0,"y":27,"width":1920,"height":1053}],"desktop":1,"desktops":4}"#.to_string())
+            }
+        });
+        let img = Arc::new(new_synth_screen(1920, 1080).with_panel().img);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "open-ff-ws2".to_string(),
+            request: "open firefox".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(still_capture(img)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(20),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("open firefox from workspace 2");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
+        );
+        let commands = act.commands();
+        let restored = commands.iter().any(|c| {
+            c.contains("wmctrl -i -a 0x9") || c.contains("windowactivate 9") || c.contains("windowmap 9")
+        });
+        assert!(
+            restored,
+            "commands = {commands:?}, want the minimized window brought back through the window manager"
+        );
+        for c in &commands {
+            let tm = c.trim();
+            let start = tm == "firefox"
+                || tm.starts_with("firefox ")
+                || c.contains("&& firefox")
+                || c.contains("; firefox")
+                || c.contains("nohup firefox");
+            assert!(
+                !start,
+                "commands = {commands:?}: a second Firefox was started instead of showing the minimized window"
+            );
+        }
+        assert!(
+            rep.detail().contains("shown again"),
+            "detail = {:?}, want the window reported shown again",
+            rep.detail()
+        );
+    }
+
+    /// A fake actuator whose host commands (wmctrl, xdotool) do not advance
+    /// the fake screen: only the pointer does (Go's `clickAdvanceActuator`).
+    struct ClickAdvanceActuator {
+        inner: Arc<FakeActuator>,
+        commands: Mutex<Vec<String>>,
+    }
+
+    impl Actuator for ClickAdvanceActuator {
+        fn click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.click(ctx, x, y)
+        }
+        fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.double_click(ctx, x, y)
+        }
+        fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.right_click(ctx, x, y)
+        }
+        fn move_to(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.move_to(ctx, x, y)
+        }
+        fn type_text(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+            self.inner.type_text(ctx, text)
+        }
+        fn tap_key(&self, ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+            self.inner.tap_key(ctx, key, mods)
+        }
+        fn scroll(&self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+            self.inner.scroll(ctx, x, y, amount)
+        }
+        fn drag_to(&self, ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+            self.inner.drag_to(ctx, x, y, to_x, to_y)
+        }
+        fn run(&self, _ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(command.to_string());
+            Ok(())
+        }
+        fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.run(ctx, command)
+        }
+    }
+
+    /// A click meant to maximize closes the window instead (the wrong button):
+    /// the engine must tell the mistake from a mere miss — name the closed
+    /// window, try to reopen it — instead of only reporting "no window
+    /// detected" (Go: `TestMistakeClosedWindowIsNamedAndReopened`).
+    #[test]
+    fn mistake_closed_window_is_named_and_reopened() {
+        let _scale = WaitScaleGuard::new(0.15); // the fake desktop answers at once: only waits are shortened
+        let s = new_test_space();
+        let w = Rect::new(300, 150, 1000, 700);
+        let f0 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w).img);
+        let f1 = Arc::new(new_synth_screen(1920, 1080).with_panel().img); // the click closed it
+        let f2 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w).img);
+        let src = FrameSource::new(vec![f0, f1, f2.clone(), f2.clone(), f2.clone(), f2.clone(), f2.clone(), f2]);
+        // Only a pointer action changes the fake screen (the click that closes
+        // the window); the window-manager commands the engine runs by id leave
+        // it as it is.
+        let inner = FakeActuator::new();
+        inner.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let act = Arc::new(ClickAdvanceActuator { inner: inner.clone(), commands: Mutex::new(Vec::new()) });
+        let rep = FakeReporter::new();
+        let src_w = src.clone();
+        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(move |_ctx: &Ctx| {
+            let open = src_w.acted_count() != 1;
+            if !open {
+                return Ok(r#"{"windows":[]}"#.to_string());
+            }
+            Ok(r#"{"windows":[{"id":7,"title":"Terminal - root@host: ~","class":"xfce4-terminal","name":"xfce4-terminal","visible":true,"state":[],"position":{"x":300,"y":150},"size":{"width":700,"height":550},"windowType":"NORMAL"}]}"#.to_string())
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "mistake".to_string(),
+            request: "maximize the window".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        let ep = r.episode();
+        let mut notes: Vec<String> = Vec::new();
+        for e in &ep.timeline {
+            if e.kind == "mistake" || e.kind == "self-correct" {
+                notes.push(e.note.clone());
+            }
+        }
+        for a in &ep.attempts {
+            notes.push(a.note.clone());
+        }
+        let joined = format!("{} | {}", notes.join(" | "), rep.detail());
+        assert!(
+            joined.contains("mistake") && joined.contains("closed"),
+            "the closed window was not named as a mistake: {joined}"
+        );
+        let commands = act
+            .commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if commands.is_empty() {
+            // no command known to reopen it on this machine
+        } else {
+            assert!(joined.contains("reopened"), "reopened but not reported: {joined}");
+        }
     }
 }

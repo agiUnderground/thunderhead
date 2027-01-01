@@ -716,7 +716,7 @@ mod r5d_unpack_tests {
         h
     }
 
-    fn write_tar_gz(path: &str, files: &[(&str, &str)]) {
+    pub(super) fn write_tar_gz(path: &str, files: &[(&str, &str)]) {
         if let Some(p) = Path::new(path).parent() {
             let _ = std::fs::create_dir_all(p);
         }
@@ -732,7 +732,7 @@ mod r5d_unpack_tests {
     }
 
     /// A zip archive with stored (uncompressed) entries.
-    fn write_zip(path: &str, files: &[(&str, &str)]) {
+    pub(super) fn write_zip(path: &str, files: &[(&str, &str)]) {
         if let Some(p) = Path::new(path).parent() {
             let _ = std::fs::create_dir_all(p);
         }
@@ -909,5 +909,440 @@ mod r5d_unpack_tests {
         } else {
             Err(std::io::Error::other("touch failed"))
         }
+    }
+}
+
+/// Go `r4f_fixes_test.go`: "[exit repl]" (closing the Python REPL), unpacking
+/// a downloaded archive (tarball, zip, deb), archive names and formats.
+#[cfg(test)]
+mod r4f_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
+
+    use super::r5d_unpack_tests::{write_tar_gz, write_zip};
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsDesktop, FakeReporter, TempDir, TextDrawer, new_test_space, runner, set_home,
+    };
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Makes the fake desktop's terminal run a Python REPL (Go:
+    /// `pythonReplTerminal`).
+    fn python_repl_terminal(d: &mut FakeFsDesktop) {
+        let cwd = d.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+        if let Some(t) = d.term.as_mut() {
+            t.lines = vec![
+                format!("user@host:{cwd}$ python3"),
+                "Python 3.14.3 (main, Aug 20 2026, 10:41:58) [GCC 15.2.0] on linux".to_string(),
+                "Type \"help\", \"copyright\", \"credits\" or \"license\" for more information."
+                    .to_string(),
+                ">>> ".to_string(),
+            ];
+            t.repl = true;
+        }
+    }
+
+    fn run_ok(r: &mut Runner, rep: &FakeReporter) {
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+    }
+
+    fn run_broken(r: &mut Runner, rep: &FakeReporter) {
+        let _ = r.run(&Ctx::background());
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_BROKEN,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+    }
+
+    // ---- 'exit repl' / 'close repl': the REPL really closes ------------------
+
+    /// Go: `TestExitReplClosesTheRunningPythonREPL`.
+    #[test]
+    fn exit_repl_closes_the_running_python_repl() {
+        for req in ["exit repl", "close repl", "quit python", "close the python repl"] {
+            let home = TempDir::short();
+            let s = new_test_space();
+            let d = desktop(&home.s());
+            with_d(&d, |d| d.open_terminal(&home.s()));
+            with_d(&d, python_repl_terminal);
+            let (mut r, rep) = runner(&d, &s, req, false);
+            run_ok(&mut r, &rep);
+            let typed = with_d(&d, |d| d.typed.join("|"));
+            assert!(typed.contains("exit()"), "{req:?}: exit() was not typed at the >>> prompt: {typed:?}");
+            let repl = with_d(&d, |d| d.term.as_ref().map(|t| t.repl));
+            assert_eq!(repl, Some(false), "{req:?}: the REPL is still running after the request");
+            let detail = rep.detail();
+            assert!(
+                detail.contains("exited") && detail.contains("shell prompt"),
+                "{req:?}: detail = {detail:?}, want the shell prompt reported back"
+            );
+            if let Some(f) = s.memory().get_fact("last.opened") {
+                assert_ne!(f.concept_id, "app.python", "{req:?}: last.opened still names Python after it exited");
+            }
+        }
+    }
+
+    /// Go: `TestExitReplReportsAReplStillRunning`.
+    #[test]
+    fn exit_repl_reports_a_repl_still_running() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        with_d(&d, python_repl_terminal);
+        with_d(&d, |d| d.stuck_repl = true);
+        let (mut r, rep) = runner(&d, &s, "exit repl", false);
+        run_broken(&mut r, &rep);
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("exit()"), "exit() was not typed at the >>> prompt: {typed:?}");
+        assert!(rep.detail().contains("still running"), "detail = {:?}, want it to say the REPL is still running", rep.detail());
+    }
+
+    /// Go: `TestExitReplWithNoReplRunningSaysSo`.
+    #[test]
+    fn exit_repl_with_no_repl_running_says_so() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "exit repl", false);
+        run_ok(&mut r, &rep);
+        assert!(rep.detail().contains("no python REPL"), "detail = {:?}, want it to say no REPL is running", rep.detail());
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(!typed.contains("exit()"), "exit() was typed where no REPL runs: {typed:?}");
+    }
+
+    /// Go: `TestReplExitResolutionIsCloseOnPython`.
+    #[test]
+    fn repl_exit_resolution_is_close_on_python() {
+        let g = seed_graph();
+        for req in ["exit repl", "close repl", "quit python", "exit python", "close the python repl"] {
+            let res = resolve_local_ctx(&g, req, &ResolveContext::default());
+            let got = res.as_ref().map(|r| (r.action_id.as_str(), r.concept_id.as_str()));
+            assert_eq!(got, Some(("act.close", "app.python")), "{req:?} → {got:?}, want act.close on app.python");
+        }
+    }
+
+    // ---- 'unpack downloaded archive': the archive is found and unpacked ------
+
+    /// Go: `TestUnpackDownloadedArchiveFindsItInDownloads`.
+    #[test]
+    fn unpack_downloaded_archive_finds_it_in_downloads() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let dl = home.join("Downloads");
+        let archive = format!("{dl}/test.tar.gz");
+        write_tar_gz(
+            &archive,
+            &[("hello.txt", "hello archive\n"), ("notes.txt", "second file\n")],
+        );
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "unpack downloaded archive", false);
+        run_ok(&mut r, &rep);
+        let folder = dl.clone() + "/test";
+        let hello = format!("{folder}/hello.txt");
+        let notes = format!("{folder}/notes.txt");
+        assert!(std::path::Path::new(&hello).exists(), "hello.txt was not unpacked into {folder} (detail {:?})", rep.detail());
+        assert!(std::path::Path::new(&notes).exists(), "notes.txt was not unpacked into {folder}");
+        let f = s.memory().get_fact("last.extracted").expect("last.extracted");
+        assert_eq!(f.value, serde_json::json!(folder), "last.extracted");
+        let detail = rep.detail();
+        assert!(
+            detail.contains("unpacked") && detail.contains(&folder) && detail.contains("hello.txt"),
+            "detail = {detail:?}, want the folder and what is in it"
+        );
+    }
+
+    /// Go: `TestUnpackTarballWithTopFolderUnpacksNextToIt`.
+    #[test]
+    fn unpack_tarball_with_top_folder_unpacks_next_to_it() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let dl = home.join("Downloads");
+        write_tar_gz(
+            &format!("{dl}/mytool-1.0.tar.gz"),
+            &[("mytool-1.0/README.md", "readme\n"), ("mytool-1.0/src/main.c", "int main(){}\n")],
+        );
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "unpack the downloaded archive", false);
+        run_ok(&mut r, &rep);
+        let folder = format!("{dl}/mytool-1.0");
+        assert!(
+            std::path::Path::new(&format!("{folder}/README.md")).exists(),
+            "README.md is not in {folder} ({})",
+            rep.detail()
+        );
+        assert!(
+            !std::path::Path::new(&format!("{dl}/mytool-1.0/mytool-1.0")).exists(),
+            "the archive was nested into a folder inside its own folder"
+        );
+        let f = s.memory().get_fact("last.extracted").expect("last.extracted");
+        assert_eq!(f.value, serde_json::json!(folder), "last.extracted");
+    }
+
+    /// Go: `TestUnpackZipIntoFolderNamedAfterIt`.
+    #[test]
+    fn unpack_zip_into_folder_named_after_it() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let dl = home.join("Downloads");
+        write_zip(&format!("{dl}/bundle.zip"), &[("docs/readme.txt", "hi\n"), ("run.sh", "echo hi\n")]);
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "unzip it", false);
+        run_ok(&mut r, &rep);
+        let folder = format!("{dl}/bundle");
+        assert!(
+            std::path::Path::new(&format!("{folder}/run.sh")).exists(),
+            "run.sh was not unpacked into {folder} ({})",
+            rep.detail()
+        );
+        assert!(
+            std::path::Path::new(&format!("{folder}/docs/readme.txt")).exists(),
+            "docs/readme.txt was not unpacked into {folder}"
+        );
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(
+            typed.contains("unzip") || typed.contains("python3 -m zipfile"),
+            "the zip was not unpacked with unzip or python3 -m zipfile: {typed:?}"
+        );
+    }
+
+    /// Go: `TestUnpackDebWithDpkgDeb`.
+    #[test]
+    fn unpack_deb_with_dpkg_deb() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let dl = home.join("Downloads");
+        let archive = format!("{dl}/tool_1.0_amd64.deb");
+        std::fs::create_dir_all(&dl).expect("mkdir Downloads");
+        std::fs::write(&archive, b"!<arch>\ndeb").expect("write .deb");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| {
+            d.open_terminal(&home.s());
+            d.deb_files.insert(
+                archive.clone(),
+                vec!["usr/bin/tool".to_string(), "usr/share/doc/tool/README".to_string()],
+            );
+        });
+        let (mut r, rep) = runner(&d, &s, "unpack the downloaded archive", false);
+        run_ok(&mut r, &rep);
+        assert!(
+            std::path::Path::new(&format!("{dl}/tool_1.0_amd64/usr/bin/tool")).exists(),
+            "dpkg-deb -x did not put usr/bin/tool under the folder named after the archive ({})",
+            rep.detail()
+        );
+        let typed = with_d(&d, |d| d.typed.join("|"));
+        assert!(typed.contains("dpkg-deb -x"), "the .deb was not unpacked with dpkg-deb -x: {typed:?}");
+    }
+
+    /// Go: `TestUnpackWithNoArchiveFailsHonestly`.
+    #[test]
+    fn unpack_with_no_archive_fails_honestly() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        std::fs::create_dir_all(home.join("Downloads")).expect("mkdir Downloads");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "unpack downloaded archive", false);
+        run_broken(&mut r, &rep);
+        assert!(rep.detail().contains("no archive"), "detail = {:?}, want it to say no archive was found", rep.detail());
+        assert!(!rep.detail().contains("no way to extract"), "detail = {:?}, still the old 'no way' failure", rep.detail());
+    }
+
+    // ---- helpers: archive formats, names, tools ------------------------------
+
+    /// Go: `TestArchiveStemAndTopDir`.
+    #[test]
+    fn archive_stem_and_top_dir() {
+        for (input, want) in [
+            ("test.tar.gz", "test"),
+            ("linux-6.1.197.tar.xz", "linux-6.1.197"),
+            ("pkg_1.0_amd64.deb", "pkg_1.0_amd64"),
+            ("bundle.zip", "bundle"),
+            ("notes.txt.gz", "notes.txt"),
+        ] {
+            assert_eq!(archive_stem(input), want, "archive_stem({input:?})");
+        }
+        let dir = TempDir::short();
+        let top = dir.join("src.tar.gz");
+        write_tar_gz(&top, &[("linux-6.1.197/Makefile", "all:\n"), ("linux-6.1.197/README", "x\n")]);
+        assert_eq!(archive_top_dir(&top), "linux-6.1.197", "archive_top_dir(loose tree)");
+        let loose = dir.join("loose.tar.gz");
+        write_tar_gz(&loose, &[("hello.txt", "hi\n"), ("notes.txt", "x\n")]);
+        assert_eq!(archive_top_dir(&loose), "", "archive_top_dir(loose files)");
+        let zp = dir.join("z.zip");
+        write_zip(&zp, &[("a/b.txt", "x\n"), ("a/c.txt", "y\n")]);
+        assert_eq!(archive_top_dir(&zp), "a", "archive_top_dir(zip with one folder)");
+    }
+
+    /// Go: `TestArchiveConceptsAndWays`.
+    #[test]
+    fn archive_concepts_and_ways() {
+        let g = seed_graph();
+        for id in ["file.archive.tar", "file.archive.zip", "file.archive.deb"] {
+            assert!(g.get(id).is_some(), "concept {id:?} missing");
+            assert!(g.is_a(id, "file.archive"), "{id:?} must be a kind of file.archive");
+        }
+        let s = new_test_space();
+        assert!(!s.plans("act.extract", "file.archive").is_empty(), "act.extract has no way on file.archive");
+        assert!(!s.plans("act.extract", "file.archive.zip").is_empty(), "act.extract has no way on file.archive.zip");
+        for req in ["unpack downloaded archive", "extract the archive", "unzip it", "extract the zip file"] {
+            let res = resolve_local_ctx(&g, req, &ResolveContext::default());
+            let got = res.as_ref().map(|r| r.action_id.as_str());
+            assert_eq!(got, Some("act.extract"), "{req:?} → {got:?}, want act.extract");
+        }
+    }
+
+    /// Go: `TestArchiveListingQuestionAnswersEntries`.
+    #[test]
+    fn archive_listing_question_answers_entries() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let dl = home.join("Downloads");
+        let archive = format!("{dl}/test.tar.gz");
+        write_tar_gz(&archive, &[("hello.txt", "hello archive\n"), ("notes.txt", "second file\n")]);
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "what is in the archive?".to_string(),
+            ..Default::default()
+        });
+        let got = r.file_contents_answer(
+            &Ctx::background(),
+            &Question { kind: "file".to_string(), about: "file".to_string(), ..Default::default() },
+        );
+        assert!(
+            got.contains("hello.txt") && got.contains("notes.txt"),
+            "answer = {got:?}, want the archive's entries listed"
+        );
+        assert!(got.contains(&archive), "answer = {got:?}, want the archive path named");
+        // A named archive (a .zip) is listed the same way.
+        let zp = format!("{dl}/bundle.zip");
+        write_zip(&zp, &[("docs/readme.txt", "hi\n"), ("run.sh", "echo hi\n")]);
+        let got = r.file_contents_answer(
+            &Ctx::background(),
+            &Question {
+                kind: "file".to_string(),
+                about: "file".to_string(),
+                query: zp.clone(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            got.contains("docs/readme.txt") && got.contains("run.sh"),
+            "zip answer = {got:?}, want its entries listed"
+        );
+    }
+
+    /// Go: `TestUnpackNamedArchivePathDefaultsItsFolder`.
+    #[test]
+    fn unpack_named_archive_path_defaults_its_folder() {
+        let dir = TempDir::short();
+        let loose = dir.join("test.tar.gz");
+        write_tar_gz(&loose, &[("hello.txt", "hi\n")]);
+        let req = format!("unpack {loose}");
+        let (op, why) = extract_op(&req, &req.to_lowercase(), &paths_in(&req));
+        assert!(why.is_empty(), "extractOp why = {why:?}");
+        let op = op.expect("extractOp");
+        let want_dest = dir.join("test");
+        assert!(
+            op.cmd.contains(&want_dest),
+            "loose tarball command = {:?}, want it unpacked into {want_dest}",
+            op.cmd
+        );
+        // A tarball with its own top folder unpacks next to the archive.
+        let top = dir.join("mytool-1.0.tar.gz");
+        write_tar_gz(&top, &[("mytool-1.0/README.md", "x\n")]);
+        let req = format!("unpack {top}");
+        let (op, why) = extract_op(&req, &req.to_lowercase(), &paths_in(&req));
+        assert!(why.is_empty(), "extractOp(top folder) why = {why:?}");
+        let op = op.expect("extractOp(top folder)");
+        let want_c = format!("-C {}", shell_quote(&dir.s()));
+        assert!(
+            !op.cmd.contains("mytool-1.0/mytool-1.0") && op.cmd.contains(&want_c),
+            "top-folder tarball command = {:?}, want it unpacked next to the archive into {}",
+            op.cmd,
+            dir.s()
+        );
+    }
+
+    /// Go: `TestUnpackNamedArchiveInDownloads`.
+    #[test]
+    fn unpack_named_archive_in_downloads() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let dl = home.join("Downloads");
+        let named = format!("{dl}/test.tar.gz");
+        write_tar_gz(&named, &[("hello.txt", "hi\n")]);
+        write_tar_gz(&format!("{dl}/zzz-newer.tar.gz"), &[("other.txt", "x\n")]);
+        // Make the named archive the older one: the name decides, not the time.
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let times = std::fs::FileTimes::new().set_modified(old);
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&named) {
+            let _ = f.set_times(times);
+        }
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, "unpack test.tar.gz", false);
+        run_ok(&mut r, &rep);
+        let unpacked = format!("{dl}/test/hello.txt");
+        assert!(
+            std::path::Path::new(&unpacked).exists(),
+            "test.tar.gz was not unpacked into {dl}/test ({})",
+            rep.detail()
+        );
+    }
+
+    /// Go: `TestUnpackIntoNamedDestination`.
+    #[test]
+    fn unpack_into_named_destination() {
+        let home = TempDir::short();
+        let _guard = set_home(&home.s());
+        let dl = home.join("Downloads");
+        write_zip(&format!("{dl}/bundle.zip"), &[("run.sh", "echo hi\n")]);
+        let out = home.join("out");
+        std::fs::create_dir_all(&out).expect("mkdir out");
+        let s = new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, rep) = runner(&d, &s, &format!("extract the downloaded zip to {out}"), false);
+        run_ok(&mut r, &rep);
+        assert!(
+            std::path::Path::new(&format!("{out}/run.sh")).exists(),
+            "run.sh was not unpacked into {out} ({})",
+            rep.detail()
+        );
     }
 }
