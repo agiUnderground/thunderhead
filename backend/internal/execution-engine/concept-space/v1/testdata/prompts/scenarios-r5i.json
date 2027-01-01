@@ -1,0 +1,164 @@
+{
+  "scenarios": [
+    {
+      "id": "r5i-open-firefox-ws2-minimized-on-ws1",
+      "title": "the user complaint: 'open firefox' called from workspace 2 while Firefox is minimized on workspace 1 — the engine finds the minimized window on workspace 1, restores it through the window manager (wmctrl -i -a / xdotool windowactivate, switching back to its workspace) and reports that the firefox window is shown again; it never starts a second Firefox (live-verified on th-r5i with real Firefox 162.0.2)",
+      "setup": [
+        "pkill -x firefox; pkill -f /opt/firefox/firefox; pkill -x firefox-bin; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; true"
+      ],
+      "steps": [
+        "open firefox",
+        "maximize the firefox window",
+        "minimize the firefox window",
+        "switch to workspace 2",
+        "open firefox"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "Firefox window confirmed"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "firefox",
+          "count": 1
+        },
+        {
+          "after": 1,
+          "kind": "desktop",
+          "desktop": 0
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "window is"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "minimized 1 window"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "firefox",
+          "count": 0
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "switched to workspace 2"
+        },
+        {
+          "after": 4,
+          "kind": "desktop",
+          "desktop": 1
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "window is shown again"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "window manager"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "was minimized",
+          "not_text": "open by run a command"
+        },
+        {
+          "after": 5,
+          "kind": "window_count",
+          "class": "firefox",
+          "count": 1
+        },
+        {
+          "after": 5,
+          "kind": "desktop",
+          "desktop": 0
+        },
+        {
+          "after": 5,
+          "kind": "active_window",
+          "class": "firefox"
+        }
+      ]
+    },
+    {
+      "id": "r5i-open-firefox-ws1-already-open",
+      "title": "'open firefox' on workspace 1 with the Firefox window already there: nothing to do — already so, never a second window",
+      "setup": [
+        "pkill -x firefox; pkill -f /opt/firefox/firefox; pkill -x firefox-bin; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; true"
+      ],
+      "steps": [
+        "open firefox",
+        "switch to workspace 1",
+        "open firefox"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "workspace 1"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "already so"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "firefox",
+          "count": 1
+        },
+        {
+          "after": 3,
+          "kind": "desktop",
+          "desktop": 0
+        }
+      ]
+    },
+    {
+      "id": "r5i-close-firefox-from-ws2",
+      "title": "close the firefox window (on workspace 1) from workspace 2: the window is closed through the window manager by its id and the desktop stays on workspace 2",
+      "setup": [
+        "pkill -x firefox; pkill -f /opt/firefox/firefox; pkill -x firefox-bin; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; true"
+      ],
+      "steps": [
+        "open firefox",
+        "switch to workspace 2",
+        "close the firefox window"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "desktop",
+          "desktop": 1
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "closed 1 window"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "firefox",
+          "count": 0
+        },
+        {
+          "after": 3,
+          "kind": "desktop",
+          "desktop": 1
+        }
+      ]
+    }
+  ]
+}

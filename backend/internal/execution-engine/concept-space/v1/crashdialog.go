@@ -44,6 +44,15 @@ func crashReporterTitle(w x11Window) bool {
 	if t == "" {
 		return false
 	}
+	// A browser window showing its own tab-crash page ("Tab crash reporter —
+	// Mozilla Firefox", Chrome's "Aw, Snap! - Google Chrome") IS the browser
+	// window: its tab is restored by the crash-page path (recoverCrashedTab)
+	// and the window itself is never closed as a leftover crash dialog —
+	// closing it would close the browser (a task asked of that window then
+	// had no window of the program left at all).
+	if tabCrashPageTitle(t) {
+		return false
+	}
 	for _, k := range []string{"debug-tool", "crashreporter", "crash-reporter", "bug report", "bug-report"} {
 		if strings.Contains(t, k) {
 			return true
@@ -54,6 +63,19 @@ func crashReporterTitle(w x11Window) bool {
 			if strings.Contains(t, k) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// tabCrashPageTitle reports whether a window's title/class text names a
+// browser window showing its tab-crash page (Firefox: "Tab crash reporter —
+// Mozilla Firefox"; Chrome/Chromium: "Aw, Snap!"). Such a window is the
+// browser itself, not a crash-reporter dialog left behind by a crash.
+func tabCrashPageTitle(t string) bool {
+	for _, k := range []string{"tab crash", "tab crashed", "tab just crashed", "aw, snap", "aw snap"} {
+		if strings.Contains(t, k) {
+			return true
 		}
 	}
 	return false
