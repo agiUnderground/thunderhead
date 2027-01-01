@@ -90,10 +90,14 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 WORKDIR /app
 
 # Create persistent data directories
-RUN mkdir -p /data/logs /data/artifacts
-ENV DATA_DIR=/data
-ENV CONFIG_PATH=/data/config.json
-ENV ARTIFACTS_DIR=/data/artifacts
+# XDG base directories (the container runs as root, HOME=/root):
+#   config ~/.config/thunderhead, data ~/.local/share/thunderhead,
+#   state ~/.local/state/thunderhead (logs), cache ~/.cache/thunderhead
+RUN mkdir -p /root/.config/thunderhead /root/.local/share/thunderhead/artifacts /root/.local/state/thunderhead/logs /root/.cache/thunderhead
+ENV XDG_CONFIG_HOME=/root/.config
+ENV XDG_DATA_HOME=/root/.local/share
+ENV XDG_STATE_HOME=/root/.local/state
+ENV XDG_CACHE_HOME=/root/.cache
 
 # Startup script: Xvfb + desktop, then the app under a supervisor that restarts
 # only the app when its binary changes or it exits.

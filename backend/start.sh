@@ -1,6 +1,15 @@
 #!/bin/bash
+# XDG base directories (XDG Base Directory spec): config, data, state, cache.
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+ARTIFACTS_DIR="${ARTIFACTS_DIR:-$XDG_DATA_HOME/thunderhead/artifacts}"
+export ARTIFACTS_DIR
+
 # Ensure persistent storage directories exist
-mkdir -p "${DATA_DIR:-/data}/logs" "${ARTIFACTS_DIR:-/data/artifacts}"
+mkdir -p "$XDG_CONFIG_HOME/thunderhead" "$XDG_DATA_HOME/thunderhead/artifacts" "$XDG_STATE_HOME/thunderhead/logs" "$XDG_CACHE_HOME/thunderhead"
 
 # Clean up stale Xvfb lock/socket from previous runs
 rm -f /tmp/.X2-lock /tmp/.X11-unix/X2
@@ -39,9 +48,9 @@ fi
 
 # Start the desktop in background (Xfce by default, KDE Plasma when DESKTOP=kde)
 if [ "${DESKTOP:-xfce}" = "kde" ]; then
-  DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startplasma-x11 &
+  DISPLAY=:2 ARTIFACTS_DIR="$ARTIFACTS_DIR" startplasma-x11 &
 else
-  DISPLAY=:2 ARTIFACTS_DIR="${ARTIFACTS_DIR:-/data/artifacts}" startxfce4 &
+  DISPLAY=:2 ARTIFACTS_DIR="$ARTIFACTS_DIR" startxfce4 &
 fi
 DESKTOP_PID=$!
 
@@ -73,8 +82,6 @@ run_app() {
       -ip=${BIND_IP:-} \
       -port=${PORT:-8080} \
       -display=${DISPLAY:-:2} \
-      -data-dir=${DATA_DIR:-/data} \
-      -config=${CONFIG_PATH:-/data/config.json} \
       -provider=${PROVIDER:-} \
       -key=${API_KEY:-} \
       -model=${MODEL:-} \

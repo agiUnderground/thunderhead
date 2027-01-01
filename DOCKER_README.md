@@ -13,13 +13,14 @@ This document explains how to build and run Thunderhead using Docker.
 ### Option 1: Using Docker Compose (Recommended)
 
 1. Configure your LLM provider credentials using **either**:
-   - **`data/config.json` (recommended for multiple providers / model switching in the UI):**
-     Copy `config.example.json` to `data/config.json` and fill in your API key(s):
+   - **`~/.config/thunderhead/config.json` (recommended for multiple providers / model switching in the UI):**
+     Copy `config.example.json` to `~/.config/thunderhead/config.json` and fill in your API key(s):
      ```bash
-     cp config.example.json data/config.json
+     mkdir -p ~/.config/thunderhead
+     cp config.example.json ~/.config/thunderhead/config.json
      ```
-     *(If `data/config.json` does not exist on first run, the backend will automatically generate a starter `data/config.json` along with `data/logs/` and `data/artifacts/` without overwriting existing files.)*
-   - **Environment variables:** pass `PROVIDER`, `API_KEY`, `BASE_URL`, `MODEL` in `docker-compose.yml` or your shell (these override `data/config.json` for that provider).
+     *(If the file does not exist on first run, the backend automatically generates a starter `~/.config/thunderhead/config.json` along with its data/state directories without overwriting existing files.)*
+   - **Environment variables:** pass `PROVIDER`, `API_KEY`, `BASE_URL`, `MODEL` in `docker-compose.yml` or your shell (these override `config.json` for that provider).
 
 2. Build and run the container:
    ```bash
@@ -67,11 +68,16 @@ The container can be configured using the following environment variables:
 
 ### Persistent Storage & Config File
 
-Docker Compose mounts `./data:/data` into the backend container:
-- `DATA_DIR`: Persistent data root inside the container (default: `/data`)
-- `CONFIG_PATH`: Path to the JSON configuration file (default: `/data/config.json`)
-- `ARTIFACTS_DIR`: Directory for task artifacts (default: `/data/artifacts`)
-- Session logs are stored in `${DATA_DIR}/logs` (mapped to `./data/logs` on the host)
+Docker Compose mounts the host's XDG base directories into the backend container (the container runs as root, so inside it they are `/root/.config/thunderhead`, `/root/.local/share/thunderhead`, `/root/.local/state/thunderhead`, `/root/.cache/thunderhead`):
+
+| Host (`XDG_*_HOME` overrides the default) | Container | Contents |
+| --- | --- | --- |
+| `~/.config/thunderhead` | `/root/.config/thunderhead` | `config.json` |
+| `~/.local/share/thunderhead` | `/root/.local/share/thunderhead` | `thunderhead.db`, `concept-space.db`, `concept-space/`, `artifacts/`, `models/` |
+| `~/.local/state/thunderhead` | `/root/.local/state/thunderhead` | `logs/` (session logs) |
+| `~/.cache/thunderhead` | `/root/.cache/thunderhead` | regenerable caches |
+
+Nothing is kept inside the repository directory. The container honours `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`; `DATA_DIR` / `CONFIG_PATH` / `ARTIFACTS_DIR` still work as single-root overrides.
 
 ## Accessing the Application
 
@@ -115,8 +121,10 @@ configured providers, API keys and the default model are available inside it.
 
 It does **not** get the backend's volumes or published ports:
 
-- `/data` is a private volume per disposable container holding that copied
-  `config.json` and nothing else, so it has its own database, users and settings.
+- a private `/data` volume per disposable container holds its whole XDG layout
+  (`/data/config/thunderhead/config.json` — the copied config — plus its own
+  data, state and cache in `/data/share`, `/data/state`, `/data/cache`), so it
+  has its own database, users and settings and never touches the template's.
 - It is reached by its Docker IP on the compose network, so this works from a browser
   on the Docker host (Linux). Remote browsers cannot reach those IPs.
 
@@ -300,7 +308,7 @@ docker build --no-cache -t thunderhead-backend ./backend
 - The container includes Xvfb (X Virtual Framebuffer) and an XFCE4 desktop session; the application itself only needs Linux + X11, so any desktop environment or window manager works (XFCE is just what the image ships with)
 - No OCR package is installed: text is read from raw pixels by the Concept space engine (the image ships Xvfb + XFCE and the X11 helpers the engine uses: `wmctrl`, `xdotool`, `x11-utils`, `x11-xserver-utils`)
 - The application runs on port 8080 inside the container
-- The image also builds whisper.cpp's `whisper-server` (CPU-only, English-only speech-to-text for the chat microphone); the GGML models are not baked in — download one (default `base.en`, ~141 MB; `tiny.en` 74 MB, `small.en` 465 MB, `medium.en` 1.4 GB) from Settings → Voice, stored in `/data/models/whisper`
+- The image also builds whisper.cpp's `whisper-server` (CPU-only, English-only speech-to-text for the chat microphone); the GGML models are not baked in — download one (default `base.en`, ~141 MB; `tiny.en` 74 MB, `small.en` 465 MB, `medium.en` 1.4 GB) from Settings → Voice, stored in `/root/.local/share/thunderhead/models/whisper`
 - The Go binary is compiled during the build process and installed to `/app/main`
 - The container uses a simple startup script (`start.sh`) to manage Xvfb, the desktop session (XFCE by default, KDE when `DESKTOP=kde`) and the app
 - No special privileges are required to run this container

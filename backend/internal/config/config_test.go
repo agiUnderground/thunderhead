@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -167,7 +168,7 @@ func TestStarterProvidersDoNotPinCatalogContents(t *testing.T) {
 // the providers' live GET /models endpoints. Opt in with UA_CHECK_LIVE_MODELS=1;
 // optionally point UA_CONFIG at a config.json to check its (keyed) providers too.
 //
-//	UA_CHECK_LIVE_MODELS=1 UA_CONFIG=../data/config.json go test -run TestCatalogModelsAreLive ./internal/config
+//	UA_CHECK_LIVE_MODELS=1 UA_CONFIG=~/.config/thunderhead/config.json go test -run TestCatalogModelsAreLive ./internal/config
 func TestCatalogModelsAreLive(t *testing.T) {
 	if os.Getenv("UA_CHECK_LIVE_MODELS") == "" {
 		t.Skip("set UA_CHECK_LIVE_MODELS=1 to verify catalogs against the live APIs")
@@ -228,6 +229,75 @@ func TestCatalogModelsAreLive(t *testing.T) {
 			if !ids[m] {
 				t.Errorf("%s: model %q is NOT served by the provider (remove it from the catalog/config)", name, m)
 			}
+		}
+	}
+}
+
+// The default directories follow the XDG Base Directory Specification:
+// config in $XDG_CONFIG_HOME/thunderhead, data in $XDG_DATA_HOME/thunderhead,
+// state (logs) in $XDG_STATE_HOME/thunderhead, cache in $XDG_CACHE_HOME/thunderhead.
+func TestXDGDirectoriesAreTheDefaults(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
+	t.Setenv("DATA_DIR", "")
+	t.Setenv("CONFIG_PATH", "")
+	oldData, oldCfg := *DataDir, *ConfigPath
+	*DataDir, *ConfigPath = "", ""
+	defer func() { *DataDir, *ConfigPath = oldData, oldCfg }()
+
+	if err := LoadConfig(); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	for _, c := range []struct{ name, got, want string }{
+		{"data", GetDataDir(), filepath.Join(base, "share", "thunderhead")},
+		{"logs (state)", GetLogsDir(), filepath.Join(base, "state", "thunderhead", "logs")},
+		{"artifacts", GetArtifactsDir(), filepath.Join(base, "share", "thunderhead", "artifacts")},
+		{"config", GetConfigPath(), filepath.Join(base, "config", "thunderhead", "config.json")},
+		{"cache", GetCacheDir(), filepath.Join(base, "cache", "thunderhead")},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s dir = %q, want %q", c.name, c.got, c.want)
+		}
+	}
+	// The starter config is written to the XDG config dir, the data/state
+	// directories are created.
+	if _, err := os.Stat(GetConfigPath()); err != nil {
+		t.Errorf("starter config not created at %s: %v", GetConfigPath(), err)
+	}
+	for _, dir := range []string{GetDataDir(), GetLogsDir(), GetArtifactsDir(), GetCacheDir()} {
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			t.Errorf("directory %s was not created: %v", dir, err)
+		}
+	}
+}
+
+// An explicit -data-dir / DATA_DIR keeps the single-root layout: config.json,
+// logs/ and artifacts/ inside that directory.
+func TestExplicitDataDirKeepsSingleRoot(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DATA_DIR", root)
+	t.Setenv("CONFIG_PATH", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg-config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "xdg-data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "xdg-state"))
+	oldData, oldCfg := *DataDir, *ConfigPath
+	*DataDir, *ConfigPath = "", ""
+	defer func() { *DataDir, *ConfigPath = oldData, oldCfg }()
+
+	if err := LoadConfig(); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	for _, c := range []struct{ name, got, want string }{
+		{"data", GetDataDir(), root},
+		{"logs", GetLogsDir(), filepath.Join(root, "logs")},
+		{"artifacts", GetArtifactsDir(), filepath.Join(root, "artifacts")},
+		{"config", GetConfigPath(), filepath.Join(root, "config.json")},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want %q", c.name, c.got, c.want)
 		}
 	}
 }

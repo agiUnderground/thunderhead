@@ -33,8 +33,8 @@ var (
 	BaseURL  = flag.String("base-url", "", "LLM base URL (optional, uses provider default if not specified)")
 
 	// Persistent storage and config file
-	ConfigPath  = flag.String("config", "", "Path to JSON config file (optional)")
-	DataDir     = flag.String("data-dir", "", "Persistent data directory for config, logs, and artifacts")
+	ConfigPath  = flag.String("config", "", "Path to JSON config file (default: $XDG_CONFIG_HOME/thunderhead/config.json)")
+	DataDir     = flag.String("data-dir", "", "Single-root override: keep config.json, logs/ and artifacts/ under this directory (default: XDG base directories)")
 	SessionLogs = flag.Bool("session-logs", true, "Enable writing streamed session logs to persistent storage")
 )
 
@@ -133,6 +133,7 @@ type runtimeConfig struct {
 	logsDir         string
 	artifactsDir    string
 	dataDir         string
+	cacheDir        string
 	configPath      string
 	providers       map[string]ProviderCredentials
 	providerOrder   []string
@@ -197,26 +198,42 @@ func LoadConfig() error {
 
 	rt.providers = defaultProviderCatalog()
 
-	// Determine data directory
+	// Directories follow the XDG Base Directory specification:
+	//   config : $XDG_CONFIG_HOME/thunderhead/config.json   (default ~/.config/thunderhead)
+	//   data   : $XDG_DATA_HOME/thunderhead                 (default ~/.local/share/thunderhead)
+	//            SQLite databases, concept-space data, artifacts, models, samples
+	//   state  : $XDG_STATE_HOME/thunderhead/logs           (default ~/.local/state/thunderhead)
+	//            session logs, history, state
+	//   cache  : $XDG_CACHE_HOME/thunderhead                (default ~/.cache/thunderhead)
+	//            regenerable caches
+	configDir := filepath.Join(xdgHome("XDG_CONFIG_HOME", ".config"), "thunderhead")
+	dataHomeDir := filepath.Join(xdgHome("XDG_DATA_HOME", filepath.Join(".local", "share")), "thunderhead")
+	stateDir := filepath.Join(xdgHome("XDG_STATE_HOME", filepath.Join(".local", "state")), "thunderhead")
+	cacheDir := filepath.Join(xdgHome("XDG_CACHE_HOME", ".cache"), "thunderhead")
+
+	dataDir := dataHomeDir
+	logsDir := filepath.Join(stateDir, "logs")
+	artifactsDir := filepath.Join(dataHomeDir, "artifacts")
+	defaultCfgPath := filepath.Join(configDir, "config.json")
+
+	// An explicit single root (-data-dir / DATA_DIR) keeps config.json, logs/
+	// and artifacts/ under that one directory (tests, custom deployments).
 	explicitDataDir := false
-	dataDir := *DataDir
-	if dataDir != "" {
-		explicitDataDir = true
-	} else if envDir := os.Getenv("DATA_DIR"); envDir != "" {
-		dataDir = envDir
-		explicitDataDir = true
-	} else {
-		dataDir = "./data"
+	if d := strings.TrimSpace(*DataDir); d != "" {
+		dataDir, explicitDataDir = expandHome(d), true
+	} else if d := strings.TrimSpace(os.Getenv("DATA_DIR")); d != "" {
+		dataDir, explicitDataDir = expandHome(d), true
+	}
+	if explicitDataDir {
+		logsDir = filepath.Join(dataDir, "logs")
+		artifactsDir = filepath.Join(dataDir, "artifacts")
+		defaultCfgPath = filepath.Join(dataDir, "config.json")
 	}
 	rt.dataDir = dataDir
-	rt.logsDir = filepath.Join(dataDir, "logs")
-	rt.artifactsDir = filepath.Join(dataDir, "artifacts")
+	rt.logsDir = logsDir
+	rt.artifactsDir = artifactsDir
+	rt.cacheDir = cacheDir
 	rt.loggingEnabled = *SessionLogs
-
-	// Auto-bootstrap data directory (logs, artifacts, starter config.json) only if
-	// explicitly configured or running inside the project directory (thunderhead, or useless-agent before the rename). Never overwrites existing data.
-	defaultCfgPath := filepath.Join(dataDir, "config.json")
-	canBootstrap := explicitDataDir || isInsideProjectDir()
 
 	// Determine config file path
 	cfgPath := *ConfigPath
@@ -228,9 +245,7 @@ func LoadConfig() error {
 		}
 	}
 
-	if canBootstrap {
-		bootstrapDataDir(dataDir, rt.logsDir, rt.artifactsDir, cfgPath, defaultCfgPath)
-	}
+	bootstrapDataDir(dataDir, rt.logsDir, rt.artifactsDir, rt.cacheDir, cfgPath, defaultCfgPath)
 
 	rt.configPath = cfgPath
 
@@ -259,10 +274,10 @@ func LoadConfig() error {
 				rt.loggingEnabled = *fc.Logging.Enabled
 			}
 			if fc.Logging.Dir != "" {
-				rt.logsDir = fc.Logging.Dir
+				rt.logsDir = expandHome(fc.Logging.Dir)
 			}
 			if fc.Artifacts.Dir != "" {
-				rt.artifactsDir = fc.Artifacts.Dir
+				rt.artifactsDir = expandHome(fc.Artifacts.Dir)
 			}
 
 			for name, pcfg := range fc.Providers {
@@ -499,21 +514,36 @@ func GetArtifactsDir() string {
 	return rt.artifactsDir
 }
 
-// isInsideProjectDir returns true if the current working directory is the
-// project directory (named "thunderhead", or "useless-agent" before the
-// rename) or a subdirectory inside it.
-func isInsideProjectDir() bool {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return false
+// GetCacheDir returns the directory for regenerable caches
+// ($XDG_CACHE_HOME/thunderhead).
+func GetCacheDir() string {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	return rt.cacheDir
+}
+
+// xdgHome returns an XDG base directory from the environment, falling back to
+// the specification's default under the user's home directory. A relative
+// value is ignored, as the specification requires.
+func xdgHome(env, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(env)); v != "" && filepath.IsAbs(v) {
+		return v
 	}
-	parts := strings.Split(filepath.Clean(cwd), string(filepath.Separator))
-	for _, part := range parts {
-		if part == "thunderhead" || part == "useless-agent" {
-			return true
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, fallback)
+	}
+	return fallback
+}
+
+// expandHome replaces a leading "~" with the user's home directory.
+func expandHome(p string) string {
+	t := strings.TrimSpace(p)
+	if t == "~" || strings.HasPrefix(t, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, strings.TrimPrefix(t, "~"))
 		}
 	}
-	return false
+	return p
 }
 
 // starterProviders returns the provider entries written to a new starter
@@ -527,10 +557,18 @@ func starterProviders() map[string]ProviderCredentials {
 	return providers
 }
 
-// bootstrapDataDir ensures the data directory, logs/, artifacts/, and a starter
-// config.json exist without ever overwriting or destroying existing files.
-func bootstrapDataDir(dataDir, logsDir, artifactsDir, cfgPath, defaultCfgPath string) {
-	for _, dir := range []string{dataDir, logsDir, artifactsDir} {
+// bootstrapDataDir ensures the data directory, logs/, artifacts/, the cache
+// directory, the config directory and a starter config.json exist without
+// ever overwriting or destroying existing files.
+func bootstrapDataDir(dataDir, logsDir, artifactsDir, cacheDir, cfgPath, defaultCfgPath string) {
+	dirs := []string{dataDir, logsDir, artifactsDir}
+	if cacheDir != "" {
+		dirs = append(dirs, cacheDir)
+	}
+	if cfgPath != "" {
+		dirs = append(dirs, filepath.Dir(cfgPath))
+	}
+	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			log.Printf("Warning: failed to create directory %s: %v", dir, err)
 			return

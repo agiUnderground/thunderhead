@@ -736,7 +736,7 @@ func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, 
 	body := map[string]any{
 		"Image":      image,
 		"Labels":     map[string]string{labelManaged: "true", labelOwner: owner},
-		"Env":        templateEnv(src.Config.Env),
+		"Env":        copyEnv(src.Config.Env),
 		"Cmd":        cmd,
 		"Entrypoint": entrypoint,
 		"WorkingDir": workdir,
@@ -834,10 +834,42 @@ func (c *dockerClient) putArchive(id, path string, archive []byte) error {
 	return c.doReq(req, nil)
 }
 
+// copyEnv is the copy's environment: the template's (minus controller
+// credentials), with the XDG base directories pointed into the copy's private
+// /data volume so its config, data, state and cache never touch the
+// template's. Legacy single-root overrides (DATA_DIR / CONFIG_PATH /
+// ARTIFACTS_DIR) are dropped for the same reason.
+func copyEnv(env []string) []string {
+	out := templateEnv(env)
+	set := map[string]string{
+		"XDG_CONFIG_HOME": dataMountPoint + "/config",
+		"XDG_DATA_HOME":   dataMountPoint + "/share",
+		"XDG_STATE_HOME":  dataMountPoint + "/state",
+		"XDG_CACHE_HOME":  dataMountPoint + "/cache",
+	}
+	drop := map[string]bool{"DATA_DIR": true, "CONFIG_PATH": true, "ARTIFACTS_DIR": true}
+	for k := range set {
+		drop[k] = true
+	}
+	kept := out[:0]
+	for _, e := range out {
+		k, _, _ := strings.Cut(e, "=")
+		if drop[k] {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		kept = append(kept, k+"="+set[k])
+	}
+	return kept
+}
+
 // seedRelativePath returns where, relative to the private /data volume, the
-// template keeps its config file: its own CONFIG_PATH when that lies inside
-// /data, otherwise "config.json". Only the location is derived here; the
-// content is whatever the backend sends.
+// copy keeps its config file: the copy's XDG config directory is
+// /data/config, so the config lives at config/thunderhead/config.json. A
+// legacy CONFIG_PATH inside /data is honoured when the template sets one. Only
+// the location is derived here; the content is whatever the backend sends.
 func seedRelativePath(env []string) string {
 	for _, e := range env {
 		if value, ok := strings.CutPrefix(e, "CONFIG_PATH="); ok && value != "" {
@@ -846,7 +878,7 @@ func seedRelativePath(env []string) string {
 			}
 		}
 	}
-	return configFileName
+	return filepath.Join("config", "thunderhead", configFileName)
 }
 
 // configTar wraps a config file in a tar stream for putArchive, including

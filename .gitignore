@@ -162,8 +162,7 @@ frontend/.idea/
 frontend/*.swp
 frontend/*.swo
 
-# Persistent runtime data and real provider credentials (keep config.example.json)
-data/
+# Real provider credentials (keep config.example.json); runtime data lives in the XDG dirs
 config.json
 backend/config.json
 *.local.json

@@ -106,7 +106,8 @@ func (c *Client) Health(ctx context.Context) error {
 const MaxConfigBytes = 1 << 20
 
 // Create starts a new disposable container. owner is recorded as a label.
-// seedConfig, when not empty, becomes /data/config.json of the new container.
+// seedConfig, when not empty, becomes the new container's config file (its
+// XDG config directory is /data/config/thunderhead/config.json).
 // image, when not empty, is the image to create from (a backend built with
 // another desktop); empty means the template's own image.
 // network allows the container to use the network (the compose network and

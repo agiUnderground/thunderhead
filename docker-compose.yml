@@ -20,10 +20,12 @@ services:
       - API_KEY=${API_KEY:-}
       - BASE_URL=${BASE_URL:-}
       - MODEL=${MODEL:-}
-      - DATA_DIR=/data
-      - CONFIG_PATH=/data/config.json
-      - ARTIFACTS_DIR=/data/artifacts
       - DISPLAY=:2
+      # XDG base directories (the container runs as root, HOME=/root)
+      - XDG_CONFIG_HOME=/root/.config
+      - XDG_DATA_HOME=/root/.local/share
+      - XDG_STATE_HOME=/root/.local/state
+      - XDG_CACHE_HOME=/root/.cache
       # Disposable containers. The token shared with docker-controller is read
       # from the controller-token volume; CONTROLLER_TOKEN overrides it.
       - CONTROLLER_URL=http://docker-controller:8090
@@ -31,7 +33,12 @@ services:
       - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/thunderhead-controller/token}
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix
-      - ./data:/data
+      # Host XDG base directories: config, data (databases, artifacts, models),
+      # state (logs) and cache — see DOCKER_README.md.
+      - ${XDG_CONFIG_HOME:-${HOME}/.config}/thunderhead:/root/.config/thunderhead
+      - ${XDG_DATA_HOME:-${HOME}/.local/share}/thunderhead:/root/.local/share/thunderhead
+      - ${XDG_STATE_HOME:-${HOME}/.local/state}/thunderhead:/root/.local/state/thunderhead
+      - ${XDG_CACHE_HOME:-${HOME}/.cache}/thunderhead:/root/.cache/thunderhead
       # Shared secret with docker-controller for disposable containers.
       - controller-token:/run/thunderhead-controller:ro
     ports:

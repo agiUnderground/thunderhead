@@ -92,12 +92,13 @@ func TestSeedPathFollowsTemplateConfigPath(t *testing.T) {
 		env  []string
 		want string
 	}{
-		{env: []string{"PATH=/bin"}, want: "config.json"},
+		{env: []string{"PATH=/bin"}, want: "config/thunderhead/config.json"},
 		{env: []string{"CONFIG_PATH=/data/config.json"}, want: "config.json"},
 		{env: []string{"CONFIG_PATH=/data/custom/my-config.json"}, want: "custom/my-config.json"},
-		// Outside the private volume (or escaping it): keep the file in /data.
-		{env: []string{"CONFIG_PATH=/etc/config.json"}, want: "config.json"},
-		{env: []string{"CONFIG_PATH=/data/../etc/config.json"}, want: "config.json"},
+		// Outside the private volume (or escaping it): keep the file in the XDG
+		// config directory inside /data.
+		{env: []string{"CONFIG_PATH=/etc/config.json"}, want: "config/thunderhead/config.json"},
+		{env: []string{"CONFIG_PATH=/data/../etc/config.json"}, want: "config/thunderhead/config.json"},
 	}
 	for _, tc := range cases {
 		if got := seedRelativePath(tc.env); got != tc.want {
@@ -230,5 +231,28 @@ func TestLegacyLabelFallback(t *testing.T) {
 	cur := map[string]string{recipeLabel: "def", baseLabel: "sha256:2"}
 	if imageRecipe(cur) != "def" || labelOr(cur, baseLabel, legacyBaseLabel) != "sha256:2" {
 		t.Fatalf("current labels must win over legacy ones")
+	}
+}
+
+func TestCopyEnvPointsXDGIntoThePrivateDataVolume(t *testing.T) {
+	env := []string{
+		"PATH=/bin", "CONTROLLER_TOKEN=secret",
+		"XDG_CONFIG_HOME=/root/.config", "XDG_DATA_HOME=/root/.local/share",
+		"DATA_DIR=/data", "CONFIG_PATH=/data/config.json", "ARTIFACTS_DIR=/data/artifacts",
+	}
+	got := copyEnv(env)
+	joined := strings.Join(got, "|")
+	for _, want := range []string{
+		"XDG_CONFIG_HOME=/data/config", "XDG_DATA_HOME=/data/share",
+		"XDG_STATE_HOME=/data/state", "XDG_CACHE_HOME=/data/cache", "PATH=/bin",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("copyEnv missing %q: %v", want, got)
+		}
+	}
+	for _, bad := range []string{"CONTROLLER_TOKEN", "DATA_DIR=", "CONFIG_PATH=", "ARTIFACTS_DIR=", "/root/.config"} {
+		if strings.Contains(joined, bad) {
+			t.Errorf("copyEnv kept %q: %v", bad, got)
+		}
 	}
 }

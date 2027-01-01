@@ -122,7 +122,7 @@ its own confirmed experience, and refuses to guess. Teaching is storing the
 pixel pattern of a labeled rectangle as a concept's prototype:
 
 * in the UI: drag a box around a concept on the observation;
-* `data/concept-space/samples/` (PNG files plus `labels.json`, the scoring
+* `~/.local/share/thunderhead/concept-space/samples/` (PNG files plus `labels.json`, the scoring
   format) — imported when the environment is first seen, or on demand;
 * `go run ./cmd/concept-space-teach -samples <dir>` (`-capture <png>` saves
   the current screen to label).

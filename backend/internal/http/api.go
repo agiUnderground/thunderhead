@@ -520,7 +520,7 @@ func DisposableCreateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A copy starts with an empty /data, so give it the template's config.json
+	// A copy starts with an empty private /data volume, so give it the template's config.json
 	// (providers, API keys, default model). Without it only the providers
 	// configured through environment variables would be available inside.
 	seed, err := readSeedConfig()

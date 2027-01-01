@@ -52,9 +52,9 @@ Models tagged `FREE` in the model picker are free by their model ID only (OpenRo
 * **Engine view** — session frames can show the engine's latest observation instead of the raw screenshot: every prober's evidence outlined and every recognized concept labeled, optionally with the pixels the probers read.
 * **Delta video stream (default)** — only changed 64×64 tiles are sent as JPEG over a WebSocket; unchanged frames cost nothing. A **Full / Delta** toggle next to the FPS selector switches back to full-screenshot polling. The FPS selector (default 15) is the capture/diff rate and is remembered per workspace.
 * **Question & answer** — the engine can answer questions about the screen ("what time does the clock show?", "how many windows are open?") and shows the answer on the screen in an auto-dismissing message box.
-* **Per-session recording** — the `Rec` button records the session stream at exactly the session's FPS; finished videos are saved as `data/artifacts/session-recording/<start-time>_<session-ip>.webm`.
+* **Per-session recording** — the `Rec` button records the session stream at exactly the session's FPS; finished videos are saved as `$XDG_DATA_HOME/thunderhead/artifacts/session-recording/<start-time>_<session-ip>.webm` (default `~/.local/share/thunderhead/artifacts/…`).
 * **Kill switch** — cancels every queued and running task across all workspaces.
-* **Accounts & persistence** — local register/login; workspaces, inventory, preferences and task history live in SQLite (`data/thunderhead.db`), learned concepts in `data/concept-space.db`.
+* **Accounts & persistence** — local register/login; workspaces, inventory, preferences and task history live in SQLite (`~/.local/share/thunderhead/thunderhead.db`), learned concepts in `~/.local/share/thunderhead/concept-space.db`.
 * **Model picker** — providers, thinking levels, `FREE` badges and starred favorites.
 * **Local voice input** — the chat microphone transcribes with `whisper.cpp` on the backend's CPU (English only). Pick and download a model in **Settings → Voice**, or test the whole capture → Whisper → task pipeline without a microphone by feeding it an audio file there. In a VM without a microphone, see [Microphone in a remote VM](#microphone-in-a-remote-vm-ssh).
 * **Versions in the UI** — the frontend and backend print `v<release>.<UTC build time>` under the chat header, so a live update is visible.
@@ -78,7 +78,7 @@ Everything visual the engine knows is derived from raw pixels — no OCR, no per
 * **Learning** — prober scores and concept weights are updated from runtime outcomes (and from your thumbs up/down on task cards); prototypes store what a label looks like.
 * **Versioning (revisions)** — everything the engine knows is versioned. A concept's attributes and outgoing relations/probabilities, the facts and semantic elements of working memory, tracked entities and the desktop background each keep an append-only history of numbered revisions with when, cause/source, reason, confidence, the old → new field change and optional anomaly score. Learning a newer value ("the latest Firefox is 1.5", a recolored background) updates the live knowledge at once and appends a revision, leaving older ones readable; a structure observed to contradict its expectation (a calculator without its 5 key) lowers the missing part's probability and records an anomaly equal to how strongly it was expected, with the missing element in the revision metadata. The engine can reconstruct state at any time or version, diff two revisions, revert to an earlier one, search history and report "what changed"; history is bounded in memory, stored in SQLite and replayed at startup.
 
-**Teaching.** Drag a box around a concept on the observation in the UI; or put PNG samples with a `labels.json` in `data/concept-space/samples/` (imported when the environment is first seen, or on demand); or use the CLI tools `go run ./cmd/concept-space-teach -samples <dir>` (`-capture <png>` saves the current screen to label).
+**Teaching.** Drag a box around a concept on the observation in the UI; or put PNG samples with a `labels.json` in `~/.local/share/thunderhead/concept-space/samples/` (imported when the environment is first seen, or on demand); or use the CLI tools `go run ./cmd/concept-space-teach -samples <dir>` (`-capture <png>` saves the current screen to label).
 
 **Looking at what the detectors see.** Enable **Engine view** in Settings → Engine debug: session frames become the engine's observation with every prober's evidence outlined and recognized concepts labeled. For a close look at a region:
 
@@ -143,8 +143,7 @@ On the target machine you need an X11 display (a real session or `Xvfb` + any de
 ```bash
 ./thunderhead \
   -display=:2 \
-  -ip=127.0.0.1 -port=8080 \
-  -data-dir=./data
+  -ip=127.0.0.1 -port=8080
 ```
 
 Flags (all optional):
@@ -154,9 +153,9 @@ Flags (all optional):
 | `-ip` | — | `127.0.0.1` | Bind address |
 | `-port` | — | `8080` | Listen port |
 | `-display` | — | `:0` | X11 display to control |
-| `-data-dir` | `DATA_DIR` | `./data` | Persistent data directory |
-| `-config` | `CONFIG_PATH` | `<data-dir>/config.json` | JSON configuration file |
-| `-session-logs` | — | `true` | Write session logs to `<data-dir>/logs` |
+| `-data-dir` | `DATA_DIR` | — | Single-root override: keep `config.json`, `logs/` and `artifacts/` under this directory (default: the XDG base directories below) |
+| `-config` | `CONFIG_PATH` | `$XDG_CONFIG_HOME/thunderhead/config.json` | JSON configuration file |
+| `-session-logs` | — | `true` | Write session logs to `$XDG_STATE_HOME/thunderhead/logs` |
 | `-provider`, `-key`, `-model`, `-base-url` | — | — | Override provider credentials for one run |
 
 ### Frontend
@@ -198,26 +197,32 @@ If you build the standalone backend binary, run it against that display (`-displ
 
 ## Configuration
 
-### `data/config.json`
+### `$XDG_CONFIG_HOME/thunderhead/config.json`
 
-Configure multiple LLM providers and switch models in the UI:
+Configure multiple LLM providers and switch models in the UI. Default location: `~/.config/thunderhead/config.json`.
 
-1. On first run inside the project directory (or via Docker Compose), the backend automatically creates `data/logs/`, `data/artifacts/` and a starter `data/config.json` (never overwriting existing data).
-2. Or copy [config.example.json](../config.example.json) to `data/config.json` and fill in your provider API keys.
-3. `--data-dir` / `DATA_DIR`, `--config` / `CONFIG_PATH` and `--session-logs` change where data lives.
+1. On first run the backend creates its directories and a starter `~/.config/thunderhead/config.json` (never overwriting existing data).
+2. Or copy [config.example.json](../config.example.json) to `~/.config/thunderhead/config.json` and fill in your provider API keys.
+3. `--data-dir` / `DATA_DIR` (single-root override), `--config` / `CONFIG_PATH` and `--session-logs` change where data lives.
 
 CLI flags (`--provider`, `--key`, `--model`, `--base-url`) remain supported and override `config.json` for the specified provider.
 
-### Data directory
+### Data directories (XDG Base Directory Specification)
 
-| Path | Contents |
-| --- | --- |
-| `config.json` | Providers, API keys, default model |
-| `thunderhead.db` | SQLite: users, workspaces, inventory, preferences (a legacy `useless-agent.db` is migrated on startup) |
-| `concept-space.db` | SQLite: learned concepts, weights, prototypes, prober scores |
-| `concept-space/samples/` | Teaching samples (PNG + `labels.json`) |
-| `logs/` | Session logs |
-| `artifacts/` | Task artifacts; recordings in `artifacts/session-recording/` |
+The backend keeps its files in the standard XDG locations (each `XDG_*_HOME` variable overrides its default):
+
+| Path | `$XDG_…` | Contents |
+| --- | --- | --- |
+| `~/.config/thunderhead/config.json` | `XDG_CONFIG_HOME` (default `~/.config`) | Providers, API keys, default model |
+| `~/.local/share/thunderhead/thunderhead.db` | `XDG_DATA_HOME` (default `~/.local/share`) | SQLite: users, workspaces, inventory, preferences (a legacy `useless-agent.db` is migrated on startup) |
+| `~/.local/share/thunderhead/concept-space.db` | `XDG_DATA_HOME` | SQLite: learned concepts, weights, prototypes, prober scores |
+| `~/.local/share/thunderhead/concept-space/samples/` | `XDG_DATA_HOME` | Teaching samples (PNG + `labels.json`) |
+| `~/.local/share/thunderhead/artifacts/` | `XDG_DATA_HOME` | Task artifacts; recordings in `artifacts/session-recording/` |
+| `~/.local/share/thunderhead/models/` | `XDG_DATA_HOME` | Downloaded models (e.g. `models/whisper/` for voice input) |
+| `~/.local/state/thunderhead/logs/` | `XDG_STATE_HOME` (default `~/.local/state`) | Session logs, history, state |
+| `~/.cache/thunderhead/` | `XDG_CACHE_HOME` (default `~/.cache`) | Regenerable caches |
+
+`-data-dir` / `DATA_DIR` switches back to a single root directory (`config.json`, `logs/`, `artifacts/` inside it); `-config` / `CONFIG_PATH` names the config file directly.
 
 ### Example run (standalone)
 
