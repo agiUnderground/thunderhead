@@ -2,7 +2,7 @@
 # Live rebuild of the Rust backend for the compose stack.
 #
 # Builds the release `thunderhead` binary and publishes it as
-# target/live/main, which docker-compose.rust.yml bind-mounts at /app/bin in
+# target/live-bin/main, which docker-compose.rust.yml bind-mounts at /app/bin in
 # the backend container (and docker-controller shares with the disposable
 # copies via SHARED_MOUNTS). start.sh prefers /app/bin/main over the baked
 # /app/main and restarts only the app process when its mtime changes, so a
@@ -16,13 +16,13 @@
 set -e
 cd "$(dirname "$0")"
 
-OUT=target/live/main
+OUT=target/live-bin/main
 
 build() {
     echo "[live] building ($(date +%T))"
-    if cargo build --release -p thunderhead --bin thunderhead "$@"; then
-        mkdir -p target/live
-        cp target/release/thunderhead "$OUT.tmp"
+    if cargo build --profile reload -p thunderhead --bin thunderhead "$@"; then
+        mkdir -p target/live-bin
+        cp target/reload/thunderhead "$OUT.tmp"
         mv -f "$OUT.tmp" "$OUT"
         echo "[live] published $(date +%T) -> container /app/bin/main"
     else
@@ -42,8 +42,8 @@ if [ "$1" != "--watch" ]; then
     exit
 fi
 shift
-STAMP=target/live/.stamp
-mkdir -p target/live
+STAMP=target/live-bin/.stamp
+mkdir -p target/live-bin
 touch "$STAMP"
 build "$@"
 while true; do

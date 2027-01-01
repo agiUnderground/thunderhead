@@ -16,14 +16,14 @@ services:
   backend:
     image: thunderhead-backend-rust:latest
     # Live rebuild: `backend-rs/live-build.sh` publishes the binary to
-    # backend-rs/target/live/main, mounted here as /app/bin/main. start.sh
+    # backend-rs/target/live-bin/main, mounted here as /app/bin/main. start.sh
     # prefers it over the baked /app/main and restarts only the app when its
     # mtime changes; SHARED_MOUNTS passes the same bind to the disposable
     # containers (docker-controller).
     environment:
       - SHARED_MOUNTS=/app/bin
     volumes:
-      - ./backend-rs/target/live:/app/bin:ro
+      - ./backend-rs/target/live-bin:/app/bin:ro
 
   # The same dev frontend as docker-compose.dev.yml (Vite dev server on :3001,
   # hot reload from ./frontend), so the stack does not need the nginx frontend

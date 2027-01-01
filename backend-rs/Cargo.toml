@@ -77,3 +77,12 @@ incremental = false
 
 [profile.test.package.th-engine]
 opt-level = 2
+
+# Live-reload builds for the compose stack (`./live-build.sh`): opt-level 1
+# (the engine's pixel readers stay much faster than a debug build) with
+# incremental compilation, so a rebuild after touching the engine is quick.
+[profile.reload]
+inherits = "release"
+opt-level = 1
+incremental = true
+debug = 0
