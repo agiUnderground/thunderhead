@@ -115,6 +115,7 @@ struct ApiEnvelope<T> {
 // ---------------------------------------------------------------------------
 
 /// A thin Telegram Bot API client (one bot token).
+#[derive(Clone)]
 pub struct BotApi {
     http: reqwest::Client,
     base: String,
@@ -623,6 +624,37 @@ fn clamp_message(text: &str) -> String {
     }
 }
 
+/// Telegram caps a photo caption at 1024 characters.
+const MAX_CAPTION_CHARS: usize = 900;
+
+/// The caption of the screenshot sent when a task queued from this chat
+/// reaches a terminal status: the outcome (✅ completed / ❌ failed / ⏹
+/// canceled), the task id, the prompt (short) and the engine's detail
+/// (short) when there is one.
+pub fn task_result_caption(task_id: &str, status: &str, message: &str, detail: &str) -> String {
+    let outcome = match status {
+        th_task::STATUS_COMPLETED => "✅ completed",
+        th_task::STATUS_BROKEN => "❌ failed",
+        th_task::STATUS_CANCELED => "⏹ canceled",
+        other => other,
+    };
+    let mut caption = format!("{outcome} · {task_id}\n{}", short(message, 120));
+    let detail = detail.trim();
+    if !detail.is_empty() {
+        caption.push('\n');
+        caption.push_str(&short(&detail.replace('\n', " "), 300));
+    }
+    clamp_caption(&caption)
+}
+
+fn clamp_caption(text: &str) -> String {
+    if text.chars().count() <= MAX_CAPTION_CHARS {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(MAX_CAPTION_CHARS - 1).collect::<String>())
+    }
+}
+
 fn session_label(s: &WorkspaceSession) -> String {
     if s.name.trim().is_empty() {
         format!("Session: {}", s.ip)
@@ -959,12 +991,15 @@ pub async fn telegram_integration_handler(method: Method, headers: HeaderMap) ->
 // ---------------------------------------------------------------------------
 
 /// The bot: the Telegram API client plus the per-chat navigation state.
+/// Cheap to clone (the API client and the per-chat state are shared) so a
+/// task watcher can keep a handle after the update handler returns.
+#[derive(Clone)]
 pub struct Bot {
     api: BotApi,
     config: TelegramConfig,
     owner_path: PathBuf,
-    owner_id: Mutex<Option<i64>>,
-    chats: Mutex<HashMap<i64, ChatState>>,
+    owner_id: Arc<Mutex<Option<i64>>>,
+    chats: Arc<Mutex<HashMap<i64, ChatState>>>,
     app: Arc<AppState>,
 }
 
@@ -992,8 +1027,8 @@ impl Bot {
             api,
             config,
             owner_path,
-            owner_id: Mutex::new(owner_id),
-            chats: Mutex::new(HashMap::new()),
+            owner_id: Arc::new(Mutex::new(owner_id)),
+            chats: Arc::new(Mutex::new(HashMap::new())),
             app,
         }
     }
@@ -1293,18 +1328,81 @@ impl Bot {
                     .and_then(|w| w.sessions.into_iter().find(|s| s.id == session_id));
                 let text = match &session {
                     Some(s) => format!(
-                        "✅ Task {} queued for {}.\nSend /status for the task list.",
+                        "✅ Task {} queued for {}.\nSend /status for the task list — a screenshot follows when it finishes.",
                         task_id,
                         session_label(s)
                     ),
                     None => format!("✅ Task {} queued.", task_id),
                 };
                 self.show(chat_id, None, &text, session_keyboard(workspace_id, session_id)).await;
+                // When the task finishes (completed, failed or canceled),
+                // send this chat a screenshot with the task id, its short
+                // text and the outcome.
+                self.watch_task(chat_id, task_id);
             }
             Err((_, msg)) => {
                 self.send_text(chat_id, &format!("❌ Could not queue the task: {msg}")).await;
             }
         }
+    }
+
+    /// Follow a task queued from this chat: when it reaches a terminal
+    /// status (completed / failed / canceled) send the chat a screenshot of
+    /// the screen as a photo whose caption names the task id, its short text
+    /// and the outcome. Gives up after ~30 s of the task not being in the
+    /// live state (pruned or unknown) or after 6 hours.
+    fn watch_task(&self, chat_id: i64, task_id: String) {
+        if task_id.is_empty() {
+            return;
+        }
+        let bot = self.clone();
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(6 * 3600);
+            let mut missing = 0u32;
+            loop {
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                if tokio::time::Instant::now() >= deadline {
+                    return;
+                }
+                match th_task::get_task(&task_id) {
+                    Some(task) => {
+                        missing = 0;
+                        if th_task::is_terminal_status(&task.status) {
+                            bot.notify_task_result(
+                                chat_id,
+                                &task_id,
+                                &task.status,
+                                &task.message,
+                                &task.detail,
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+                    None => {
+                        // Not in the live state (pruned after finishing, or
+                        // gone): stop after ~30 s.
+                        missing += 1;
+                        if missing >= 40 {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Send the screenshot of the finished task with its outcome caption.
+    async fn notify_task_result(
+        &self,
+        chat_id: i64,
+        task_id: &str,
+        status: &str,
+        message: &str,
+        detail: &str,
+    ) {
+        let caption = task_result_caption(task_id, status, message, detail);
+        self.send_screenshot(chat_id, &caption).await;
     }
 
     async fn create_workspace_from_text(&self, chat_id: i64, name: &str) {
@@ -2222,6 +2320,31 @@ mod tests {
         assert_eq!(command_name("hello"), None);
         assert_eq!(command_name("/"), None);
         assert_eq!(command_name(" / "), None);
+    }
+
+    #[test]
+    fn task_result_caption_names_outcome_id_and_short_text() {
+        let c = task_result_caption(
+            "task-7-1798849999",
+            th_task::STATUS_COMPLETED,
+            "open the browser and go to freebsd.org please",
+            "I opened freebsd.org in the browser.",
+        );
+        assert!(c.starts_with("✅ completed · task-7-1798849999\n"), "{c}");
+        assert!(c.contains("open the browser and go to freebsd.org please"), "{c}");
+        assert!(c.contains("I opened freebsd.org in the browser."), "{c}");
+        let failed = task_result_caption("task-8-1", th_task::STATUS_BROKEN, "do the thing", "");
+        assert!(failed.starts_with("❌ failed · task-8-1\n"), "{failed}");
+        assert!(!failed.contains('\n', ) || failed.matches('\n').count() == 1, "{failed}");
+        let canceled = task_result_caption("task-9-1", th_task::STATUS_CANCELED, "x", "y");
+        assert!(canceled.starts_with("⏹ canceled · task-9-1\n"), "{canceled}");
+        // Long prompts and details are cut, the caption stays under the cap.
+        let long = "word ".repeat(500);
+        let c = task_result_caption("t", th_task::STATUS_COMPLETED, &long, &long);
+        assert!(c.chars().count() <= MAX_CAPTION_CHARS, "{}", c.chars().count());
+        // Newlines in the detail are flattened to one line.
+        let c = task_result_caption("t", th_task::STATUS_COMPLETED, "p", "a\nb\nc");
+        assert!(c.ends_with("\na b c"), "{c}");
     }
 
     #[test]
