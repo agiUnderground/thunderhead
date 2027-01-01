@@ -68,46 +68,7 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 	if obs == nil {
 		return false, ctx.Err()
 	}
-	menus := menuRectsOf(obs)
-	if len(menus) == 0 && obs.SamePixels {
-		// The screen did not change since the frame before: a menu the frames
-		// before recognized is still there (an unchanged frame is not probed
-		// again, so the new frame carries no pixel evidence of its own). The
-		// frames of the task before are walked back: the menu was recognized
-		// when it opened or was confirmed, and the later frames of that task
-		// (verification polls, the parked pointer) did not re-probe it.
-		for i := int64(1); i <= 12; i++ {
-			prev := r.s.Frame(obs.ID - i)
-			if prev == nil {
-				break
-			}
-			if !prev.HasSamePixels(obs) {
-				break // the screen changed since: the menu it showed is gone
-			}
-			if ms := menuRectsOf(prev); len(ms) > 0 {
-				menus = ms
-				break
-			}
-		}
-	}
-	if len(menus) == 0 {
-		// Nothing in the frames so far: probe for a menu on this very frame
-		// (the window manager's list names an override-redirect popup, or the
-		// pixels show a menu surface with regular text lines).
-		_ = r.s.ensureEvidence(ctx, obs, CMenu, 0)
-		menus = menuRectsOf(obs)
-	}
-	if len(menus) == 0 {
-		// The host's window list names managed clients only: a menu left open
-		// on the desktop (the applications menu, a context menu) is an
-		// override-redirect popup the list does not carry, and the pixels may
-		// not place it as a window either (no title bar to find it by). The X
-		// server's own window tree still has it.
-		menus = x11PopupMenus(obs)
-		if len(menus) > 0 {
-			r.event("explore", CMenu, "x11.windows", fmt.Sprintf("a popup menu is open at %v (the window tree's override-redirect menu)", menus[0]))
-		}
-	}
+	menus := r.menuRectsFor(ctx, obs, true)
 	if len(menus) == 0 {
 		if !hover {
 			return false, nil
@@ -145,6 +106,17 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 			r.event("judge", res.ConceptID, "", why)
 			r.ep.Expectations = []*ExpectationState{{ConceptID: "desktop.menu-entry", ConceptName: label + " entry in the open menu", Relation: "menu-entry-present", MinMs: 0, MaxMs: 0, Status: "missed"}}
 			return true, r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", label, why))
+		}
+		// A hover over a name the open menu does not list ("hover over
+		// multimedia" on a menu that has no such entry, the request naming
+		// no concept of its own): say so honestly instead of falling back
+		// to the other ways and ending in a blank "no usable way".
+		if hover && (res.ConceptID == "" || res.ConceptID == "display" || res.ConceptID == "desktop") && menuEntryNameFromRequest(res) != "" {
+			label := menuEntryLabel(res)
+			why := fmt.Sprintf("the open menu has no %s entry", label)
+			r.event("judge", res.ConceptID, "", why)
+			r.ep.Expectations = []*ExpectationState{{ConceptID: "desktop.menu-entry", ConceptName: label + " entry in the open menu", Relation: "menu-entry-present", MinMs: 0, MaxMs: 0, Status: "missed"}}
+			return true, r.fail(ctx, fmt.Sprintf("hover over %s did not succeed: %s", label, why))
 		}
 		// A hover over something that is not in the menu, or an "open"
 		// that may not be about the menu entry: the normal ways run.
@@ -367,35 +339,37 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 	px := &Pixels{obs: obs, prober: "pixel.menu-entry"}
 	vocab := r.s.words()
 	var seen []string
-	// match finds which of the requested names a line of text says, and
-	// returns the instance on that line.
-	match := func(txt string, rect Rect) *Instance {
-		words := wordSplit.FindAllString(txt, -1)
+	// match grades which of the requested names a line of text says: the
+	// literal name the request gave counts highest, then the concept's own
+	// name, then its other names (aliases).
+	match := func(txt string, rect Rect) (*Instance, int) {
+		bestScore := 0
+		bestID := ""
 		for _, id := range ids {
-			for _, name := range names[id] {
-				nw := wordSplit.FindAllString(name, -1)
-				ok := false
-				if len(nw) == 1 {
-					for _, w := range words {
-						if wordSimilar(w, nw[0]) {
-							ok = true
-							break
-						}
-					}
-				} else if len(nw) > 1 {
-					ok = containsSimilarPhrase(words, nw)
-				}
-				if ok {
-					cn := id
-					if c, ok := r.s.graph.Get(id); ok && c.Name != "" {
-						cn = c.Name
-					}
-					return &Instance{ID: "menu-read:" + id, ConceptID: id, ConceptName: cn, Rect: rect,
-						Anchor: &Evidence{ConceptID: id, ProberID: "pixel.letters", Conf: 0.8, Rect: rect}, Posterior: 0.8, Identified: true, EvaluatedAt: time.Now()}
-				}
+			sc := menuEntryScore(txt, "", names[id])
+			if id == "literal" {
+				sc = menuEntryScore(txt, lit, nil)
+			}
+			if sc > bestScore {
+				bestScore, bestID = sc, id
 			}
 		}
-		return nil
+		if bestScore <= 0 || bestID == "" {
+			return nil, 0
+		}
+		cn := bestID
+		if c, ok := r.s.graph.Get(bestID); ok && c.Name != "" {
+			cn = c.Name
+		}
+		return &Instance{ID: "menu-read:" + bestID, ConceptID: bestID, ConceptName: cn, Rect: rect,
+			Anchor: &Evidence{ConceptID: bestID, ProberID: "pixel.letters", Conf: 0.8, Rect: rect}, Posterior: 0.8, Identified: true, EvaluatedAt: time.Now()}, bestScore
+	}
+	var bestInst *Instance
+	bestScore := 0
+	consider := func(txt string, rect Rect) {
+		if inst, sc := match(txt, rect); inst != nil && sc > bestScore {
+			bestInst, bestScore = inst, sc
+		}
 	}
 	// The labels the letter prober already read inside the menu come first:
 	// the prober has run over this frame, so an entry's text is there.
@@ -412,9 +386,10 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 			continue
 		}
 		seen = append(seen, txt)
-		if inst := match(txt, l.Rect); inst != nil {
-			return inst, seen
-		}
+		consider(txt, l.Rect)
+	}
+	if bestInst != nil && bestScore >= 10 {
+		return bestInst, seen // a line that is the name outright: no need to read the rest
 	}
 	// Then the menu's lines read straight from the pixels: a shell popup
 	// window whose text no prober ran over is not a window prober's scope.
@@ -430,12 +405,10 @@ func (r *Runner) menuEntryByReading(ctx context.Context, obs *Observation, res *
 				continue
 			}
 			seen = append(seen, txt)
-			if inst := match(txt, ln.Rect); inst != nil {
-				return inst, seen
-			}
+			consider(txt, ln.Rect)
 		}
 	}
-	return nil, seen
+	return bestInst, seen
 }
 
 // menuEntryWords are the words of a menu request that say nothing about
@@ -476,6 +449,97 @@ func menuEntryNameFromRequest(res *Resolution) string {
 		return ""
 	}
 	return strings.Join(words, " ")
+}
+
+// menuNameScore grades how well a line of menu text names a wanted entry:
+// the line is the name (3), it starts with the name (2), the name is one of
+// its words (1). The literal name the request itself gave is graded on the
+// same scale and outranks a concept's other names: "hover over settings"
+// names the Settings entry of the menu, not the "Settings Manager" or
+// "Settings Editor" line of a submenu that merely starts with the word.
+func menuNameScore(txt, name string) int {
+	txt = strings.ToLower(strings.TrimSpace(txt))
+	name = strings.ToLower(strings.TrimSpace(name))
+	if txt == "" || name == "" {
+		return 0
+	}
+	if txt == name {
+		return 3
+	}
+	tw := wordSplit.FindAllString(txt, -1)
+	nw := wordSplit.FindAllString(name, -1)
+	if len(tw) == 0 || len(nw) == 0 {
+		return 0
+	}
+	if len(tw) == len(nw) {
+		ok := true
+		for i := range nw {
+			if !wordSimilar(tw[i], nw[i]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return 3
+		}
+	}
+	if len(tw) > len(nw) {
+		ok := true
+		for i := range nw {
+			if !wordSimilar(tw[i], nw[i]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return 2
+		}
+	}
+	if len(nw) == 1 {
+		for _, w := range tw {
+			if wordSimilar(w, nw[0]) {
+				return 1
+			}
+		}
+	} else if containsSimilarPhrase(tw, nw) {
+		return 1
+	}
+	return 0
+}
+
+// menuEntryScore grades how well a read line names the entry wanted: a line
+// that is the name outright (10, +2 when it is the literal words of the
+// request) outweighs one that merely starts with it (4) or has it as a word
+// (1). The literal words of the request are given that bonus, so "hover over
+// settings" picks the "Settings" line over "Settings Manager" in a submenu
+// while "open settings manager" picks the "Settings Manager" line.
+func menuEntryScore(txt, literal string, names []string) int {
+	best := 0
+	score := func(name string, bonus int) {
+		sc := menuNameScore(txt, name)
+		if sc == 0 {
+			return
+		}
+		w := sc
+		switch sc {
+		case 3:
+			w = 10 + bonus
+		case 2:
+			w = 4 + bonus
+		case 1:
+			w = 1 + bonus
+		}
+		if w > best {
+			best = w
+		}
+	}
+	if literal != "" {
+		score(literal, 2)
+	}
+	for _, n := range names {
+		score(n, 0)
+	}
+	return best
 }
 
 // wordSimilar reports whether a word read off the screen is the word wanted:
@@ -541,8 +605,14 @@ func (r *Runner) menuEntryInstance(ctx context.Context, obs *Observation, res *R
 		}
 		ids = append(ids, id)
 	}
+	lit := menuEntryNameFromRequest(res)
 	for _, id := range ids {
 		var best *Instance
+		bestScore := 0
+		var names []string
+		if c, ok := r.s.graph.Get(id); ok {
+			names = append([]string{c.Name}, c.Aliases...)
+		}
 		for _, e := range obs.Evidence(id) {
 			if e == nil || e.Conf < 0.35 || e.Rect.Empty() {
 				continue
@@ -555,8 +625,12 @@ func (r *Runner) menuEntryInstance(ctx context.Context, obs *Observation, res *R
 				name = c.Name
 			}
 			inst := &Instance{ID: "menu:" + e.ID, ConceptID: id, ConceptName: name, Rect: e.Rect, Anchor: e, Posterior: e.Conf, Identified: true, EvaluatedAt: time.Now()}
-			if best == nil || e.Conf > best.Posterior {
-				best = inst
+			// A label that is a name outright ("Settings") beats a more
+			// confident line that only starts with it ("Settings Manager",
+			// "Settings Editor"): the entry named is the first one.
+			sc := menuEntryScore(e.DetailString("text"), lit, names)
+			if best == nil || sc > bestScore || (sc == bestScore && e.Conf > best.Posterior) {
+				best, bestScore = inst, sc
 			}
 		}
 		if best != nil {
@@ -613,25 +687,47 @@ func menuEntryLabel(res *Resolution) string {
 // is probed for a menu surface. An empty list read as "the menu closed"
 // reported a menu that stayed open as closed.
 func (r *Runner) menuStillOpen(ctx context.Context, obs *Observation, probed bool) []Rect {
+	return r.menuRectsFor(ctx, obs, !probed)
+}
+
+// menuRectsFor returns the open menu surfaces of a frame, looking for them
+// the way a person does: what the frame itself carries (its pixel evidence
+// and its layers), then the frames before it showing the same pixels (an
+// unchanged frame is not probed again, so a menu that stayed open has no
+// fresh evidence of its own), then one probe of this frame for a menu
+// surface (the pixels, or the window list), and finally the X server's own
+// window tree — the window manager's client list names managed clients only,
+// so an open applications menu or submenu (an override-redirect popup) is
+// found there even when no pixel prober confirms it on this frame. A menu
+// that is visibly open must not be read as closed because one frame carried
+// no evidence for it.
+func (r *Runner) menuRectsFor(ctx context.Context, obs *Observation, probe bool) []Rect {
 	if obs == nil {
 		return nil
+	}
+	if ms := menuRectsOf(obs); len(ms) > 0 {
+		return ms
 	}
 	if obs.SamePixels {
 		for i := int64(1); i <= 12; i++ {
 			prev := r.s.Frame(obs.ID - i)
 			if prev == nil || !prev.HasSamePixels(obs) {
-				break
+				break // the screen changed since: the menu it showed is gone
 			}
 			if ms := menuRectsOf(prev); len(ms) > 0 {
 				return ms
 			}
 		}
 	}
-	if !probed {
+	if probe {
 		_ = r.s.ensureEvidence(ctx, obs, CMenu, 0)
 		if ms := menuRectsOf(obs); len(ms) > 0 {
 			return ms
 		}
+	}
+	if ms := x11PopupMenus(obs); len(ms) > 0 {
+		r.event("explore", CMenu, "x11.windows", fmt.Sprintf("a popup menu is open at %v (the window tree's override-redirect menu)", ms[0]))
+		return ms
 	}
 	return nil
 }
@@ -665,9 +761,9 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 	r.s.Memory().RecordAction("desktop.menu-entry", "menu entry", fmt.Sprintf("clicked the %s entry at (%d,%d)", label, cx, cy))
 	r.ep.Attempts = append(r.ep.Attempts, Attempt{Index: 1, Rect: entry, ActionID: CAbstractActClick, At: time.Now(), PlanEdge: "human:menu-entry", Goal: res.ActionID, ConceptID: "desktop.menu-entry"})
 
-	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: label + " opened from the menu", Relation: "menu-entry-open", MinMs: 150, MaxMs: 6000, Status: "waiting"}
+	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: label + " opened from the menu", Relation: "menu-entry-open", MinMs: 150, MaxMs: 8000, Status: "waiting"}
 	r.ep.Expectations = []*ExpectationState{exp}
-	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("%s opened from the menu (its window, or a submenu with the menu still open) in 0.3–6.0s", label), exp.MinMs, exp.MaxMs, 0)
+	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("%s opened from the menu (its window, or a submenu with the menu still open) in 0.3–8.0s", label), exp.MinMs, exp.MaxMs, 0)
 	r.setPhase(PhaseVerify)
 	r.subtask(4, fmt.Sprintf("Verify the %s entry opened (window or submenu; the menu is not merely closed)", label), true, nil)
 
@@ -705,11 +801,8 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 		}
 		// 2. The menu is still open: a submenu/category opened (a new menu
 		// rect, or the menu's contents changed).
-		menusNow := menuRectsOf(obs)
-		if len(menusNow) == 0 {
-			menusNow = r.menuStillOpen(ctx, obs, probedMenu)
-			probedMenu = true
-		}
+		menusNow := r.menuRectsFor(ctx, obs, !probedMenu)
+		probedMenu = true
 		menusAfter = len(menusNow)
 		if len(menusNow) > 0 {
 			sub := false
@@ -732,7 +825,22 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 				r.event("met", "desktop.menu-entry", "pixel.menu", fmt.Sprintf("the menu stayed open and opened the %s submenu (menu changed / a new menu appeared)", label), exp.MinMs, exp.MaxMs, exp.ActualMs)
 				r.subtask(4, fmt.Sprintf("The %s submenu opened; the menu stayed open", label), false, nil)
 				r.s.Memory().RecordEvent("goal-met", res.ConceptID, label, "menu entry opened a submenu; the menu stayed open", exp.ActualMs)
-				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: clicked its entry in the menu; the submenu opened and the menu stayed open after %dms", label, exp.ActualMs))
+				msg := fmt.Sprintf("%s: clicked its entry in the menu; the submenu opened and the menu stayed open after %dms", label, exp.ActualMs)
+				// A program was asked for ("open settings") and its entry is a
+				// category whose submenu opened — the program's own window did
+				// not. The submenu is a category list, not the program on
+				// screen: the menu and submenu are put away when the task ends
+				// so the next task ("open a terminal", "open settings") starts
+				// from a clean screen and a 'already so' is never read from a
+				// leftover submenu. A category asked for as a category ("open
+				// system", "hover over settings") is the outcome itself: it
+				// stays open.
+				if res.Params["menuEntry"] != true && r.s.graph.IsA(res.ConceptID, "program") && res.ConceptID != "program" {
+					r.closeOpenMenu(ctx)
+					msg = fmt.Sprintf("%s: clicked its entry in the menu; the %s entry is a category, its submenu opened, and the menu is closed again so the next task starts from a clean screen after %dms", label, label, exp.ActualMs)
+					r.event("act", "desktop.menu-entry", "", fmt.Sprintf("the %s entry opened a category submenu, not the program: the menu is put away", label))
+				}
+				return r.finish(executionengine.StatusCompleted, msg)
 			}
 		}
 		if time.Now().After(deadline) {
@@ -827,13 +935,22 @@ func (r *Runner) closeOpenMenu(ctx context.Context) {
 	if r == nil || r.deps.Actuator == nil || ctx.Err() != nil {
 		return
 	}
-	if obs := r.s.LatestFrame(); obs == nil || len(menuRectsOf(obs)) == 0 {
+	obs := r.s.LatestFrame()
+	if obs == nil || len(r.menuRectsFor(ctx, obs, false)) == 0 {
 		return
 	}
-	r.event("act", CMenu, "", "close the open menu (Escape) before the normal ways")
-	_ = r.deps.Actuator.TapKey(ctx, "escape", nil)
-	sleepCtx(ctx, 200*time.Millisecond)
-	r.observe(ctx, false)
+	// A submenu takes one Escape of its own before the menu it hangs off
+	// closes: key until no menu surface is left (the X window tree names the
+	// popups even when a frame carries no pixel evidence of them).
+	for i := 0; i < 3; i++ {
+		r.event("act", CMenu, "", "close the open menu (Escape) before the normal ways")
+		_ = r.deps.Actuator.TapKey(ctx, "escape", nil)
+		sleepCtx(ctx, 200*time.Millisecond)
+		f := r.observe(ctx, false)
+		if f == nil || len(r.menuRectsFor(ctx, f, false)) == 0 {
+			break
+		}
+	}
 }
 
 // hoverMenuEntry moves the pointer into a menu entry and rests it there (a
@@ -854,9 +971,9 @@ func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Inst
 	r.s.Memory().RecordAction("desktop.menu-entry", "menu entry", fmt.Sprintf("hovered the %s entry at (%d,%d)", label, cx, cy))
 	r.ep.Attempts = append(r.ep.Attempts, Attempt{Index: 1, Rect: entry, ActionID: "act.move", At: time.Now(), PlanEdge: "human:menu-hover", Goal: "act.move", ConceptID: "desktop.menu-entry"})
 
-	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: "pointer on the " + label + " entry", Relation: "menu-entry-hover", MinMs: 100, MaxMs: 4000, Status: "waiting"}
+	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: "pointer on the " + label + " entry", Relation: "menu-entry-hover", MinMs: 100, MaxMs: 8000, Status: "waiting"}
 	r.ep.Expectations = []*ExpectationState{exp}
-	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("the pointer rests on the %s entry with the menu still open in 0.1–4.0s", label), exp.MinMs, exp.MaxMs, 0)
+	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("the pointer rests on the %s entry with the menu still open in 0.1–8.0s", label), exp.MinMs, exp.MaxMs, 0)
 	r.setPhase(PhaseVerify)
 	actStart := time.Now()
 	deadline := actStart.Add(scaledWait(exp.MaxMs))
@@ -867,11 +984,8 @@ func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Inst
 		if obs == nil {
 			break
 		}
-		menusNow := menuRectsOf(obs)
-		if len(menusNow) == 0 {
-			menusNow = r.menuStillOpen(ctx, obs, probedMenu)
-			probedMenu = true
-		}
+		menusNow := r.menuRectsFor(ctx, obs, !probedMenu)
+		probedMenu = true
 		if len(menusNow) == 0 {
 			// The frame may simply not have been read yet: the menu is
 			// checked until the deadline before the pointer move is called

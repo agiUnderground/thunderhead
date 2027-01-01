@@ -5355,7 +5355,18 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		prevLook := prevFrame
 		prevFrame = obs
 		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) && !settling(pending) {
-			continue // the frame did not change: the answer cannot either — unless what was waited for is the change to stop (a page that finished loading)
+			// The frame did not change: the answer cannot either — unless what
+			// was waited for is the change to stop (a page that finished
+			// loading). A menu's confirmation is a sequential test over
+			// random samples of the frame, so an unchanged frame is probed
+			// once more a second later: one unlucky look must not leave the
+			// menu unconfirmed for the whole window.
+			if menuExpectationPending(pending) && elapsed-lastEvalElapsed >= time.Second {
+				obs.Rerun("pixel.menu")
+				obs.Rerun("pixel.popup")
+			} else {
+				continue
+			}
 		}
 		// Something the plan did not open may have appeared while waiting: an
 		// error dialog, a confirmation prompt, a notification. It is recognized
@@ -6100,6 +6111,18 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				candidates := ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors)
+				// A menu the window manager's client list omits (the
+				// applications menu and its submenus are override-redirect
+				// popups) is still there in the X server's own window tree:
+				// its rectangle confirms the menu when the pixel probers did
+				// not confirm it on this frame.
+				if r.s.graph.IsA(e.ConceptID, CMenu) && !e.Gone {
+					for _, mr := range x11PopupMenus(obs) {
+						candidates = append(candidates, &Instance{ID: fmt.Sprintf("x11menu-%d-%d", mr.X0, mr.Y0), ConceptID: e.ConceptID, ConceptName: e.ConceptName,
+							Rect: mr, Posterior: 0.95, Identified: true, EvaluatedAt: time.Now(),
+							Anchor: &Evidence{ConceptID: e.ConceptID, ProberID: "x11.windows", Conf: 0.95, Rect: mr, At: time.Now(), Details: map[string]any{"popup": true, "from": "window-tree"}}})
+					}
+				}
 				// What a way brings on screen (a program's window, a run dialog)
 				// is new: windows that existed before the action do not count.
 				// What an action brings on screen is new: a window it opened, a menu
@@ -6179,6 +6202,18 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		}
 		lastEval, lastEvalHint, lastEvalElapsed = obs, hint, elapsed
 	}
+}
+
+// menuExpectationPending reports whether any pending expectation is about a
+// menu surface (the applications menu, a submenu): its confirmation is a
+// sequential test of changed pixels, worth repeating on an unchanged frame.
+func menuExpectationPending(exps []*ExpectationState) bool {
+	for _, e := range exps {
+		if e != nil && (e.ConceptID == CMenu || e.ConceptID == "desktop.applications-menu") {
+			return true
+		}
+	}
+	return false
 }
 
 // minMsCrossed reports whether any pending expectation's MinMs gate came due
