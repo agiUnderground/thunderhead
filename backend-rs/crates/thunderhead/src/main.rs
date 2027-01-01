@@ -62,6 +62,10 @@ async fn main() {
         std::process::exit(1);
     }
 
+    // Register the Concept space execution engine (Go: the concept-space
+    // package's `init()` calls `executionengine.Register(New())`).
+    thunderhead::execution_engine::register();
+
     let state = AppState::new();
 
     // Load the selected Whisper model in the background so the first voice

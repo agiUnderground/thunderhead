@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod buildinfo;
+pub mod execution_engine;
 pub mod concept_space;
 pub mod disposable;
 pub mod handlers;
