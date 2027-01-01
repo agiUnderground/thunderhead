@@ -5893,4 +5893,104 @@ mod understanding_tests {
         assert!(has_bare_pronoun("and close it"), "pronoun detection off");
         assert!(!has_bare_pronoun("and close the menu"), "pronoun detection off");
     }
+
+    /// "create a folder" / "... called X" / "... named X": the name is the
+    /// parameter and a way to create a folder exists.
+    ///
+    /// Go: `TestCreateFolder` (create_test.go), resolve half.
+    #[test]
+    fn create_folder_names() {
+        let g = seed_graph();
+        for (text, want) in [
+            ("create a folder", ""),
+            ("create a new folder called test", "test"),
+            ("make a folder named \"my photos\"", "my photos"),
+        ] {
+            let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} -> nil"));
+            assert_eq!(res.action_id, "act.create", "{text:?} -> {res:?}");
+            assert_eq!(str_param(&res.params, "name"), want, "{text:?} name");
+        }
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        assert!(!s.plans("act.create", "folder").is_empty(), "no way to create a folder");
+    }
+
+    /// A bare "close" closes everything on the display.
+    ///
+    /// Go: `TestCloseAloneClosesEverything` (create_test.go).
+    #[test]
+    fn close_alone_closes_everything() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "close").expect("close resolves");
+        assert!(
+            res.action_id == "act.close" && res.act_on == "display",
+            "close -> {res:?}, want act.close on display"
+        );
+    }
+
+    /// Rich semantic parsing: create with a name and a place, counts, find,
+    /// unknown programs, and clauses keeping the case of a file name.
+    ///
+    /// Go: `TestSemanticParsingRich` (create_test.go).
+    #[test]
+    fn semantic_parsing_rich() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "create dir with name My_Project-1 in /tmp").expect("resolves");
+        assert!(
+            res.action_id == "act.create"
+                && res.concept_id == "folder"
+                && str_param(&res.params, "name") == "My_Project-1"
+                && str_param(&res.params, "path") == "/tmp",
+            "create dir with name+path -> name {:?} path {:?}",
+            str_param(&res.params, "name"),
+            str_param(&res.params, "path")
+        );
+        let res = resolve_local(&g, "create a folder named photos").expect("resolves");
+        assert!(
+            res.action_id == "act.create" && res.concept_id == "folder" && str_param(&res.params, "name") == "photos",
+            "create folder named photos"
+        );
+        let res = resolve_local(&g, "create dir foo_bar").expect("resolves");
+        assert!(
+            res.action_id == "act.create" && res.concept_id == "folder" && str_param(&res.params, "name") == "foo_bar",
+            "create dir direct"
+        );
+        // Close N windows.
+        let res = resolve_local(&g, "close 3 windows").expect("resolves");
+        assert!(
+            res.action_id == "act.close" && res.concept_id == C_WINDOW && int_param(&res.params, "count") == 3,
+            "close 3 windows"
+        );
+        let res = resolve_local(&g, "close two windows").expect("resolves");
+        assert!(
+            res.action_id == "act.close" && res.concept_id == C_WINDOW && int_param(&res.params, "count") == 2,
+            "close two windows"
+        );
+        // Find in the file system.
+        let res = resolve_local(&g, "find config.json in file system").expect("resolves");
+        assert!(
+            (res.action_id == "act.find" || res.action_id == "act.search")
+                && str_param(&res.params, "query") == "config.json"
+                && str_param(&res.params, "path") == "/",
+            "find in fs"
+        );
+        let res = resolve_local(&g, "search for notes.txt in Documents").expect("resolves");
+        assert!(
+            (res.action_id == "act.find" || res.action_id == "act.search")
+                && str_param(&res.params, "query") == "notes.txt"
+                && str_param(&res.params, "path") == "~/Documents",
+            "search in Documents"
+        );
+        // Launch an unknown / uninstalled app.
+        let res = resolve_local(&g, "launch nonexistentapp123").expect("resolves");
+        assert!(
+            res.action_id == "act.open"
+                && str_param(&res.params, "name") == "nonexistentapp123"
+                && res.params.get("unknownProgram") == Some(&Value::Bool(true)),
+            "launch unknown app -> {:?}",
+            res.params
+        );
+        // Clauses preserve the case of file names.
+        let cls = clauses("open file manager and create dir MyFolder_2");
+        assert!(cls.len() == 2 && cls[0] == "open file manager" && cls[1] == "create dir MyFolder_2", "clauses = {cls:?}");
+    }
 }

@@ -906,4 +906,52 @@ mod tests {
         let found = vals.iter().any(|v| v.text == "Project_Zeta" && v.tier == TIER_LONG && v.importance >= 0.7);
         assert!(found, "name element not stored durably: {:?}", vals);
     }
+
+    #[test]
+    fn semantic_memory_survives_restart() {
+        use crate::test_support::TempDir;
+        let g = crate::seed_graph();
+        let dir = TempDir::new("sem-memory-restart");
+        let path = dir.join("space.db");
+        let s = open(&path, "").expect("open");
+        let m = s.memory();
+        m.apply_semantics(&parse_semantics(&g, "my goal is to organize my files"), "t1", "");
+        m.apply_semantics(&parse_semantics(&g, "I prefer Firefox over Chrome"), "t1", "");
+        m.apply_semantics(&parse_semantics(&g, "remember that the backup password is in the blue notebook"), "t1", "");
+        m.apply_semantics(&parse_semantics(&g, "never close the terminal"), "t1", "");
+        s.close().expect("close");
+        let s2 = open(&path, "").expect("reopen");
+        let m2 = s2.memory();
+        let goals = m2.long_term_goals();
+        assert!(
+            goals.len() == 1 && goals[0].title.contains("organize my files"),
+            "goals after restart = {:?}",
+            goals
+        );
+        let prefs = m2.elements_of_kind(ELEM_PREFERENCE);
+        assert!(
+            prefs.len() == 1 && prefs[0].text.contains("Firefox"),
+            "preferences after restart = {:?}",
+            prefs
+        );
+        let ins = m2.elements_of_kind(ELEM_INSTRUCTION);
+        assert!(
+            ins.len() == 1 && ins[0].text.contains("backup password"),
+            "remembered elements after restart = {:?}",
+            ins
+        );
+        let cons = m2.elements_of_kind(ELEM_CONSTRAINT);
+        assert!(
+            cons.len() == 1 && cons[0].text.contains("terminal"),
+            "constraints after restart = {:?}",
+            cons
+        );
+        // Restored memory is history, not news: nothing was replayed on the timeline.
+        let tl = m2.snapshot().timeline;
+        assert!(tl.is_empty(), "restore replayed the timeline: {:?}", tl);
+        // The goal tree is usable right away.
+        let g2 = m2.resumable_goal(Some(s2.graph().as_ref()));
+        assert!(g2.is_none(), "unexpected resumable goal {:?}", g2);
+        let _ = s2.close();
+    }
 }

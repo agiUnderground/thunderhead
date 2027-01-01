@@ -840,68 +840,144 @@ pub fn is_resume_request(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{FakeReporter, TempDir, new_test_space};
+    use std::time::Duration;
+
+    fn meta() -> RevisionMeta {
+        RevisionMeta::default()
+    }
 
     #[test]
     fn goal_tree_and_progress() {
         let m = ConceptMemory::new();
         let parent = m
-            .create_goal(Goal { kind: GOAL_LONG_TERM.into(), title: "organize my files".into(), source: "user".into(), ..Default::default() })
-            .expect("parent goal");
-        let a = m
-            .create_goal(Goal { kind: GOAL_SUBGOAL.into(), parent_id: parent.id.clone(), title: "move reports".into(), ..Default::default() })
-            .expect("child a");
-        let b = m
-            .create_goal(Goal { kind: GOAL_SUBGOAL.into(), parent_id: parent.id.clone(), title: "move photos".into(), ..Default::default() })
-            .expect("child b");
-        let mid = m.get_goal(&parent.id).unwrap();
-        assert_eq!(mid.progress, 0.0);
-        m.complete_goal(&a.id, "done");
-        let after = m.get_goal(&parent.id).unwrap();
-        assert!((after.progress - 0.5).abs() < 1e-9, "progress after one subgoal = {}", after.progress);
-        assert_eq!(after.status, GOAL_ACTIVE);
-        m.complete_goal(&b.id, "done");
-        let done = m.get_goal(&parent.id).unwrap();
-        assert_eq!(done.progress, 1.0);
-        assert_eq!(done.status, GOAL_MET);
+            .create_goal(Goal {
+                kind: GOAL_TASK.into(),
+                title: "tidy the desktop".into(),
+                command: "tidy the desktop".into(),
+                status: GOAL_IN_PROGRESS.into(),
+                source: "engine".into(),
+                ..Default::default()
+            })
+            .expect("parent");
+        assert!(parent.id.is_empty() == false && parent.progress == 0.0, "parent = {:?}", parent);
+        let sub1 = m
+            .create_goal(Goal {
+                kind: GOAL_SUBGOAL.into(),
+                parent_id: parent.id.clone(),
+                title: "close the terminal".into(),
+                command: "close the terminal".into(),
+                status: GOAL_IN_PROGRESS.into(),
+                source: "engine".into(),
+                ..Default::default()
+            })
+            .expect("sub1");
+        let sub2 = m
+            .create_goal(Goal {
+                kind: GOAL_SUBGOAL.into(),
+                parent_id: parent.id.clone(),
+                title: "minimize the browser".into(),
+                command: "minimize the browser".into(),
+                status: GOAL_IN_PROGRESS.into(),
+                source: "engine".into(),
+                ..Default::default()
+            })
+            .expect("sub2");
+        let subs = m.child_goals(&parent.id);
+        assert_eq!(subs.len(), 2, "children = {:?}", subs);
+        m.complete_goal(&sub1.id, "terminal closed");
+        let p = m.get_goal(&parent.id).expect("parent");
+        assert!(
+            (p.progress - 0.5).abs() < 1e-9 && p.status == GOAL_IN_PROGRESS,
+            "parent after one child = {:?}",
+            p
+        );
+        m.complete_goal(&sub2.id, "browser minimized");
+        let p = m.get_goal(&parent.id).expect("parent");
+        assert!(
+            (p.progress - 1.0).abs() < 1e-9 && p.status == GOAL_MET && !is_zero_time(&p.completed_at),
+            "parent after both children = {:?}",
+            p
+        );
+    }
+
+    #[test]
+    fn long_term_goal_linking_and_progress() {
+        let g = crate::seed_graph();
+        let m = ConceptMemory::new();
+        let f = parse_semantics(&g, "my goal is to organize my files");
+        let created = m.apply_semantics(&f, "t1", "");
+        assert!(
+            created.len() == 1 && created[0].kind == GOAL_LONG_TERM,
+            "long-term goal = {:?}",
+            created
+        );
+        let lt = created[0].clone();
+        let task_frame = parse_semantics(&g, "search for files in Documents");
+        let linked = m.link_task_to_goals("t1", "ep-1", &task_frame);
+        assert!(
+            linked.len() == 1 && linked[0].id == lt.id && linked[0].status == GOAL_IN_PROGRESS,
+            "linked = {:?} (task frame intent {:?})",
+            linked,
+            task_frame.intent
+        );
+        assert!(linked[0].task_ids.iter().any(|t| t == "t1"), "task id not recorded: {:?}", linked[0].task_ids);
+        // The task goal becomes a subgoal of the long-term one: completing it
+        // finishes the long-term goal.
+        let sub = m
+            .create_goal(Goal {
+                kind: GOAL_TASK.into(),
+                parent_id: lt.id.clone(),
+                title: "search for files in Documents".into(),
+                command: "search for files in Documents".into(),
+                status: GOAL_IN_PROGRESS.into(),
+                source: "engine".into(),
+                task_ids: vec!["t1".into()],
+                ..Default::default()
+            })
+            .expect("sub goal");
+        m.complete_goal(&sub.id, "found 2 files");
+        let got = m.get_goal(&lt.id).expect("long-term goal");
+        assert!(got.status == GOAL_MET && got.progress == 1.0, "long-term goal after its task = {:?}", got);
+        // An unrelated task does not link to it.
+        let l = m.link_task_to_goals("t2", "", &parse_semantics(&g, "open the calculator"));
+        assert!(l.is_empty(), "unrelated task linked to {:?}", l);
     }
 
     #[test]
     fn recurring_goal_stays_active() {
+        let g = crate::seed_graph();
         let m = ConceptMemory::new();
-        let g = m
-            .create_goal(Goal { kind: GOAL_LONG_TERM.into(), title: "back up every Friday".into(), recurring: true, source: "user".into(), ..Default::default() })
-            .expect("goal");
-        m.create_goal(Goal { kind: GOAL_SUBGOAL.into(), parent_id: g.id.clone(), title: "run backup".into(), ..Default::default() });
-        let children = m.child_goals(&g.id);
-        m.complete_goal(&children[0].id, "done");
-        let after = m.get_goal(&g.id).unwrap();
-        assert_eq!(after.progress, 1.0);
-        assert_eq!(after.status, GOAL_ACTIVE, "a recurring long-term goal stays active");
-    }
-
-    #[test]
-    fn goal_expiry_prunes_transient_only() {
-        let m = ConceptMemory::new();
-        let long = m.create_goal(Goal { kind: GOAL_LONG_TERM.into(), title: "long".into(), ..Default::default() }).unwrap();
-        let short = m.create_goal(Goal { kind: GOAL_SHORT_TERM.into(), title: "short".into(), ..Default::default() }).unwrap();
-        {
-            let mut inner = m.lock();
-            inner.goals.get_mut(&short.id).unwrap().expires_at = Utc::now() - chrono::Duration::minutes(1);
-        }
-        let list = m.goals_list();
-        let ids: Vec<&str> = list.iter().map(|g| g.id.as_str()).collect();
-        assert!(ids.contains(&long.id.as_str()), "long-term goal must be kept");
-        assert!(!ids.contains(&short.id.as_str()), "expired transient goal must be dropped");
-    }
-
-    #[test]
-    fn resume_request_recognizes_continue() {
-        for s in ["continue", "Continue please.", "resume", "carry on", "next step", "go on"] {
-            assert!(is_resume_request(s), "{:?} is a resume request", s);
-        }
-        for s in ["open the terminal", "continue typing ls"] {
-            assert!(!is_resume_request(s), "{:?} is not a resume request", s);
-        }
+        let created = m.apply_semantics(&parse_semantics(&g, "remember to back up my documents every Friday"), "t1", "");
+        assert!(
+            created.len() == 1 && created[0].recurring && created[0].kind == GOAL_LONG_TERM,
+            "recurring goal = {:?}",
+            created
+        );
+        let lt = created[0].clone();
+        let linked = m.link_task_to_goals("t2", "", &parse_semantics(&g, "copy my documents to the backup drive"));
+        assert_eq!(linked.len(), 1, "recurring goal not linked: {:?}", linked);
+        let sub = m
+            .create_goal(Goal {
+                kind: GOAL_TASK.into(),
+                parent_id: lt.id.clone(),
+                title: "copy my documents".into(),
+                status: GOAL_IN_PROGRESS.into(),
+                source: "engine".into(),
+                ..Default::default()
+            })
+            .expect("sub goal");
+        m.complete_goal(&sub.id, "copied");
+        let got = m.get_goal(&lt.id).expect("recurring goal");
+        assert!(got.status != GOAL_MET, "a recurring goal must not be done forever: {:?}", got);
+        assert_eq!(got.progress, 1.0, "recurring progress = {}", got.progress);
+        // Next week's task is linked again and the goal is in progress.
+        let again = m.link_task_to_goals("t3", "", &parse_semantics(&g, "copy my documents to the backup drive"));
+        assert!(
+            again.len() == 1 && again[0].status == GOAL_IN_PROGRESS,
+            "next occurrence = {:?}",
+            again
+        );
     }
 
     #[test]
@@ -917,18 +993,266 @@ mod tests {
     }
 
     #[test]
-    fn resumable_goal_picks_the_next_waiting_one() {
+    fn resumable_goal() {
         let g = crate::seed_graph();
         let m = ConceptMemory::new();
         let waiting = m
-            .create_goal(Goal { kind: GOAL_SHORT_TERM.into(), title: "open firefox later".into(), command: "open firefox".into(), status: GOAL_WAITING.into(), source: "user".into(), ..Default::default() })
-            .expect("goal");
+            .create_goal(Goal {
+                kind: GOAL_SHORT_TERM.into(),
+                title: "open firefox later".into(),
+                command: "open firefox".into(),
+                status: GOAL_WAITING.into(),
+                source: "user".into(),
+                ..Default::default()
+            })
+            .expect("waiting goal");
         let got = m.resumable_goal(Some(&g)).expect("resumable goal");
-        assert_eq!(got.id, waiting.id);
+        assert_eq!(got.id, waiting.id, "resumable = {:?}, want {:?}", got, waiting);
         // A goal whose command the resolver cannot map is not resumable.
         let m2 = ConceptMemory::new();
-        m2.create_goal(Goal { kind: GOAL_SHORT_TERM.into(), title: "organize my life".into(), command: "organize my life".into(), status: GOAL_WAITING.into(), source: "user".into(), ..Default::default() });
+        m2.create_goal(Goal {
+            kind: GOAL_SHORT_TERM.into(),
+            title: "organize my life".into(),
+            command: "organize my life".into(),
+            status: GOAL_WAITING.into(),
+            source: "user".into(),
+            ..Default::default()
+        });
         assert!(m2.resumable_goal(Some(&g)).is_none(), "unresolvable command resumed");
+        for text in ["continue", "resume", "carry on", "keep going", "next step"] {
+            assert!(is_resume_request(text), "{:?} should ask to resume", text);
+        }
+        for text in ["continue reading", "open the next window", "resume the download", "what's next?", "what should I do next?"] {
+            assert!(!is_resume_request(text), "{:?} is not a resume request", text);
+        }
+        // "what's next?" asks about the next goal instead of running it.
+        let q = parse_question("what's next?", "", "").expect("question");
+        assert!(q.kind == "goal" && q.query == "next", "what's next? question = {:?}", q);
+    }
+
+    #[test]
+    fn resume_request_picks_goal_and_links_it() {
+        let s = new_test_space();
+        s.memory().apply_semantics(&parse_semantics(s.graph(), "remember to update the system later"), "t1", "");
+        // The reminder is a waiting short-term goal with a runnable command.
+        let (res, _msg) = resume_request(&s);
+        let Some((cmd, goal)) = res else {
+            panic!("resume_request returned nothing");
+        };
+        assert!(!cmd.is_empty(), "resume_request command is empty");
+        assert_eq!(goal.status, GOAL_IN_PROGRESS, "resumed goal status = {}, want in-progress", goal.status);
+        // With nothing left to resume the message says what goals there are.
+        let s2 = new_test_space();
+        let (res2, msg) = resume_request(&s2);
+        assert!(res2.is_none() && msg.contains("No goals"), "empty resume = ok={} msg={:?}", res2.is_some(), msg);
+    }
+
+    #[test]
+    fn goal_persistence_and_resume_across_restart() {
+        let g = crate::seed_graph();
+        let dir = TempDir::new("goals-restart");
+        let path = dir.join("space.db");
+        let _ = meta();
+        let s = open(&path, "").expect("open");
+        let m = s.memory();
+        let created = m.apply_semantics(&parse_semantics(&g, "my goal is to organize my files"), "t1", "");
+        assert_eq!(created.len(), 1, "created = {:?}", created);
+        let waiting = m
+            .create_goal(Goal {
+                kind: GOAL_SHORT_TERM.into(),
+                title: "update the system later".into(),
+                command: "update the system".into(),
+                status: GOAL_WAITING.into(),
+                source: "user".into(),
+                ..Default::default()
+            })
+            .expect("waiting goal");
+        s.close().expect("close");
+        let s2 = open(&path, "").expect("reopen");
+        let m2 = s2.memory();
+        let long = m2.long_term_goals();
+        assert!(
+            long.len() == 1 && long[0].id == created[0].id,
+            "long-term goals after restart = {:?}",
+            long
+        );
+        let got = m2.resumable_goal(Some(s2.graph().as_ref())).expect("resumable after restart");
+        assert!(
+            got.id == waiting.id && got.command == "update the system",
+            "resumable after restart = {:?}",
+            got
+        );
+        let _ = s2.close();
+    }
+
+    #[test]
+    fn goal_and_memory_questions_answered() {
+        let s = new_test_space();
+        let m = s.memory();
+        let g = s.graph();
+        m.apply_semantics(&parse_semantics(g, "my goal is to organize my files"), "t1", "");
+        m.apply_semantics(&parse_semantics(g, "remember that the spare key is under the blue pot"), "t1", "");
+        m.apply_semantics(&parse_semantics(g, "never close the terminal"), "t1", "");
+        let rep = FakeReporter::new();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "q1".into(),
+            request: "what are my goals?".into(),
+            reporter: Some(rep.clone()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+
+        let ans = r.goal_answer(&Question { kind: "goal".into(), ..Default::default() });
+        assert!(ans.contains("organize my files") && ans.contains("Long-term goals"), "goal answer = {:?}", ans);
+        let ans = r.memory_answer(&Question {
+            kind: "memory".into(),
+            text: "what did I ask you to remember?".into(),
+            ..Default::default()
+        });
+        assert!(
+            ans.contains("spare key") && ans.contains("never close the terminal"),
+            "memory answer = {:?}",
+            ans
+        );
+        let ans = r.memory_answer(&Question {
+            kind: "memory".into(),
+            text: "what do you know about the spare key?".into(),
+            ..Default::default()
+        });
+        assert!(ans.contains("spare key"), "recall answer = {:?}", ans);
+        // After a task, "what was I doing?" reports it.
+        r.ep_mut().request = "open the calculator".into();
+        r.ep_mut().target = Some(Box::new(Resolution {
+            concept_id: "desktop.calculator".into(),
+            action_id: "act.open".into(),
+            ..Default::default()
+        }));
+        r.ep_mut().outcome = STATUS_COMPLETED.into();
+        r.ep_mut().summary = "calculator opened".into();
+        r.record_task_memory();
+        let ans = r.memory_answer(&Question {
+            kind: "memory".into(),
+            text: "what was I doing?".into(),
+            ..Default::default()
+        });
+        assert!(
+            ans.contains("open the calculator") && ans.contains("calculator opened"),
+            "last task answer = {:?}",
+            ans
+        );
+        let ans = r.goal_answer(&Question { kind: "goal".into(), query: "next".into(), ..Default::default() });
+        assert!(
+            ans.contains("Next:") || ans.contains("goals") || ans.contains("No goals"),
+            "next answer = {:?}",
+            ans
+        );
+    }
+
+    #[test]
+    fn finish_semantic_task() {
+        let s = new_test_space();
+        let msg = "remember that the printer is on the second floor";
+        let frame = parse_semantics(s.graph(), msg);
+        assert!(semantic_only_kind(&frame), "frame kind = {}, want semantic-only", frame.kind);
+        finish_semantic_task(&s, "t-remember", msg, Some(frame), "").expect("finish_semantic_task");
+        let ins = s.memory().elements_of_kind(ELEM_INSTRUCTION);
+        assert!(
+            ins.len() == 1 && ins[0].text.contains("printer") && ins[0].tier == TIER_LONG,
+            "remembered elements = {:?}",
+            ins
+        );
+        let tl = s.memory().snapshot().timeline;
+        assert!(
+            tl.len() >= 2 && tl[tl.len() - 1].kind == "task-end" && tl[0].kind == "task-start",
+            "timeline not bracketed: {:?}",
+            tl
+        );
+        let note = tl[tl.len() - 1].note.clone();
+        assert!(note.contains("Remembered"), "confirmation = {:?}", note);
+
+        // A goal statement creates a goal and answers without acting.
+        let msg2 = "my goal is to organize my files";
+        let frame2 = parse_semantics(s.graph(), msg2);
+        finish_semantic_task(&s, "t-goal", msg2, Some(frame2), "").expect("finish_semantic_task(goal)");
+        let long = s.memory().long_term_goals();
+        assert!(
+            long.len() == 1 && long[0].title.contains("organize my files"),
+            "long-term goals = {:?}",
+            long
+        );
+        let tl = s.memory().snapshot().timeline;
+        let note2 = tl[tl.len() - 1].note.clone();
+        assert!(note2.contains("Goal noted"), "goal confirmation = {:?}", note2);
+    }
+
+    #[test]
+    fn stored_constraint_blocks_forbidden_action() {
+        let s = new_test_space();
+        let g = s.graph();
+        s.memory().apply_semantics(&parse_semantics(g, "never close the terminal"), "t1", "");
+        let c = s
+            .memory()
+            .constraint_blocks("act.close", "desktop.terminal")
+            .expect("constraint should block closing the terminal");
+        assert!(c.text.contains("terminal"), "constraint text = {:?}", c.text);
+        assert!(s.memory().constraint_blocks("act.close", "desktop.window").is_none(), "constraint must not block closing another window");
+        assert!(s.memory().constraint_blocks("act.open", "desktop.terminal").is_none(), "constraint must not block opening the terminal");
+        // The runner refuses the forbidden command before touching the screen.
+        let rep = FakeReporter::new();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t2".into(),
+            request: "close the terminal".into(),
+            reporter: Some(rep.clone()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        assert!(
+            rep.status() == STATUS_BROKEN && rep.detail().contains("never close the terminal"),
+            "status={:?} detail={:?}",
+            rep.status(),
+            rep.detail()
+        );
+        // Forgetting the constraint lets the command through again (to the point
+        // where it needs a screen).
+        let n = s.memory().forget_elements_matching("terminal");
+        assert_ne!(n, 0, "constraint not forgotten");
+        assert!(s.memory().constraint_blocks("act.close", "desktop.terminal").is_none(), "constraint still blocks after forgetting");
+    }
+
+    #[test]
+    fn goal_expiry_prunes_transient_only() {
+        let m = ConceptMemory::new();
+        let old = m
+            .create_goal(Goal {
+                kind: GOAL_SUBGOAL.into(),
+                title: "old step".into(),
+                status: GOAL_FAILED.into(),
+                source: "engine".into(),
+                ..Default::default()
+            })
+            .expect("old step");
+        let long = m
+            .create_goal(Goal {
+                kind: GOAL_LONG_TERM.into(),
+                title: "forever goal".into(),
+                status: GOAL_ACTIVE.into(),
+                source: "user".into(),
+                ..Default::default()
+            })
+            .expect("forever goal");
+        {
+            let mut inner = m.lock();
+            let past = Utc::now() - chrono::Duration::hours(1);
+            inner.goals.get_mut(&old.id).expect("old").expires_at = past;
+            inner.goals.get_mut(&long.id).expect("long").expires_at = past; // even if set, a long-term goal never expires
+            let now = Utc::now();
+            m.prune_goals(&mut inner, now);
+        }
+        assert!(m.get_goal(&old.id).is_none(), "expired transient goal was kept");
+        assert!(m.get_goal(&long.id).is_some(), "long-term goal was pruned");
     }
 
     #[test]

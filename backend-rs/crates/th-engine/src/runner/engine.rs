@@ -128,6 +128,17 @@ pub trait Actuator: Send + Sync {
     fn run(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()>;
     /// Run a command to completion; a non-zero exit is an error.
     fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()>;
+    /// Whether the actuator can run a command and return its output (Go's
+    /// `reader` interface assertion in background verification and qa).
+    fn can_read(&self) -> bool {
+        false
+    }
+    /// Run a command to completion and return its output (Go's
+    /// `HostActuator.Read`).
+    fn read(&self, ctx: &Ctx, command: &str) -> anyhow::Result<String> {
+        let _ = (ctx, command);
+        anyhow::bail!("this actuator cannot read a command's output")
+    }
     /// Say a message on the desktop (a synthetic session may not support it).
     fn say(&self, ctx: &Ctx, text: &str, seconds: i32, x: i32, y: i32) -> anyhow::Result<()> {
         let _ = (ctx, text, seconds, x, y);
@@ -1586,6 +1597,23 @@ impl Actuator for HostActuator {
 
     /// Runs a command to completion (for commands whose success is their exit
     /// status: making a folder, installing a package).
+    fn can_read(&self) -> bool {
+        true
+    }
+
+    /// Runs a command to completion and returns its output (Go's
+    /// `HostActuator.Read`: how a fact about the computer is read).
+    fn read(&self, ctx: &Ctx, command: &str) -> anyhow::Result<String> {
+        let out = run_shell_command(ctx, command)?;
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let errtext = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !out.status.success() {
+            let detail = if errtext.is_empty() { text.trim().to_string() } else { errtext };
+            anyhow::bail!("{command}: {}: {detail}", out.status);
+        }
+        Ok(text)
+    }
+
     fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
         let output = run_shell_command(ctx, command)?;
         if !output.status.success() {
@@ -1648,7 +1676,7 @@ fn shell_command(command: &str) -> std::process::Command {
 
 /// Runs `sh -c` to completion, killing the whole process group on timeout (a
 /// killed `sh` must take the tool it spawned with it).
-fn run_shell_command(ctx: &Ctx, command: &str) -> anyhow::Result<std::process::Output> {
+pub(crate) fn run_shell_command(ctx: &Ctx, command: &str) -> anyhow::Result<std::process::Output> {
     use std::io::Read;
     let mut child = shell_command(command)
         .stdout(std::process::Stdio::piped())
@@ -9757,4 +9785,11 @@ pub fn step_submitted_with_enter(g: &Graph, last: Option<&Resolution>) -> bool {
         return false;
     };
     last.action_id == "act.open" && g.is_a(&last.concept_id, "web.site")
+}
+
+/// Whether the runner drives the real pointer: only a host actuator has a
+/// pointer to park. A fake actuator (tests) has none, and moving the host's X
+/// pointer for it would drive the real desktop (Go's `hostPointer`).
+pub fn host_pointer(a: &Option<Arc<dyn Actuator>>) -> bool {
+    a.as_ref().is_some_and(|a| a.is_host())
 }

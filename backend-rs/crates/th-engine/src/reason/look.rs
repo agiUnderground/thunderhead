@@ -956,3 +956,506 @@ pub fn box_fill_color(px: &Pixels, r: Rect) -> Vec<i32> {
     }
     vec![sr / n, sg / n, sb / n]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::time::Duration;
+
+    const LOOK_BLUE: [u8; 4] = [40, 100, 220, 255];
+    const LOOK_GREEN: [u8; 4] = [50, 170, 70, 255];
+    const LOOK_RED: [u8; 4] = [220, 50, 50, 255];
+    const LOOK_YELLOW: [u8; 4] = [240, 215, 60, 255];
+
+    fn fill_circle(img: &mut Frame, cx: i32, cy: i32, r: i32, c: [u8; 4]) {
+        for y in cy - r..=cy + r {
+            for x in cx - r..=cx + r {
+                let (dx, dy) = (x - cx, y - cy);
+                if dx * dx + dy * dy <= r * r {
+                    img.set(x, y, c);
+                }
+            }
+        }
+    }
+
+    /// Draws an X (two diagonal strokes) filling a square box.
+    fn fill_x(img: &mut Frame, box_: Rect, thick: i32, c: [u8; 4]) {
+        let w = box_.w();
+        for y in box_.y0..box_.y1 {
+            for x in box_.x0..box_.x1 {
+                let dx = x - box_.x0;
+                let dy = y - box_.y0;
+                if (dx - dy).abs() < thick || (w - 1 - dx - dy).abs() < thick {
+                    img.set(x, y, c);
+                }
+            }
+        }
+    }
+
+    /// `lookImage` is a desktop screen (a panel along the top over a dark
+    /// background) the colours of the described looks are drawn on.
+    fn look_image(w: u32, h: u32) -> Frame {
+        new_synth_screen(w, h).with_panel().img
+    }
+
+    fn hints_of(text: &str) -> VisualHints {
+        parse_visual_hints(text).expect("visual hints")
+    }
+
+    /// The colour staircase finds a described colour family, and the size and
+    /// shape kinds filter what it finds: two blue rectangles, one big and one
+    /// small, and the description picks the one it described.
+    #[test]
+    fn look_picks_the_described_size() {
+        let s = new_test_space();
+        let mut img = look_image(800, 600);
+        let big = Rect::new(60, 60, 380, 200); // 320x140
+        let small = Rect::new(420, 420, 490, 452); // 70x32
+        fill(&mut img, big, LOOK_BLUE);
+        fill(&mut img, small, LOOK_BLUE);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "pixel.look");
+        let area = Rect::new(0, 0, 800, 600);
+        let ctx = Ctx::background();
+
+        let boxes = find_looks(
+            &ctx,
+            &px,
+            area,
+            &hints_of("click the little blue rectangle"),
+        );
+        assert!(
+            boxes.len() == 1 && boxes[0].rect.iou(&small) >= 0.9,
+            "little blue rectangle = {boxes:?}, want only {small:?}"
+        );
+        let boxes = find_looks(&ctx, &px, area, &hints_of("click the big blue rectangle"));
+        assert!(
+            boxes.len() == 1 && boxes[0].rect.iou(&big) >= 0.9,
+            "big blue rectangle = {boxes:?}, want only {big:?}"
+        );
+        // The family: orange accepts orange, gold and yellow tones, and no
+        // other colour.
+        for c in [
+            [0xf0, 0xa0, 0x00, 255],
+            [250, 204, 46, 255],
+            [245, 220, 60, 255],
+        ] {
+            let mut oimg = look_image(600, 400);
+            fill(&mut oimg, Rect::new(200, 150, 320, 190), c);
+            let oobs = s.new_observation(
+                Some(Arc::new(oimg)),
+                "",
+                Point::default(),
+                false,
+                Duration::ZERO,
+            );
+            let opx = Pixels::new(oobs.clone(), "pixel.look");
+            let got = find_looks(
+                &ctx,
+                &opx,
+                Rect::new(0, 0, 600, 400),
+                &hints_of("press the orange button"),
+            );
+            assert!(
+                got.len() == 1,
+                "orange look for {c:?} found {got:?}, want the button"
+            );
+        }
+        // A blue look does not find an orange button.
+        let mut oimg = look_image(600, 400);
+        fill(
+            &mut oimg,
+            Rect::new(200, 150, 320, 190),
+            [0xd0, 0x70, 0x10, 255],
+        );
+        let oobs = s.new_observation(
+            Some(Arc::new(oimg)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let opx = Pixels::new(oobs.clone(), "pixel.look");
+        let got = find_looks(
+            &ctx,
+            &opx,
+            Rect::new(0, 0, 600, 400),
+            &hints_of("press the blue button"),
+        );
+        assert!(
+            got.is_empty(),
+            "blue look = {got:?}, want nothing on orange"
+        );
+    }
+
+    /// The colour family of orange accepts yellow (gold) tones, but the orange
+    /// button fits "the orange button" better than a yellow icon or circle:
+    /// the best-fitting thing comes first.
+    #[test]
+    fn look_orange_button_beats_yellow_icon() {
+        let s = new_test_space();
+        let mut img = look_image(1920, 1080);
+        let button = Rect::new(60, 330, 280, 386);
+        fill(&mut img, button, [0xf0, 0xa0, 0x00, 255]);
+        fill(&mut img, Rect::new(700, 500, 748, 548), LOOK_YELLOW);
+        fill_circle(&mut img, 1000, 540, 40, LOOK_YELLOW);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "pixel.look");
+        let boxes = find_looks(
+            &Ctx::background(),
+            &px,
+            Rect::new(0, 0, 1920, 1080),
+            &hints_of("press the orange button"),
+        );
+        assert!(
+            boxes.len() >= 2,
+            "boxes = {boxes:?}, want the orange button and the yellow shapes"
+        );
+        assert!(
+            boxes[0].rect.iou(&button) >= 0.9,
+            "best box = {:?}, want the orange button {button:?}",
+            boxes[0].rect
+        );
+    }
+
+    /// Shape hints filter the colour blobs: a green circle and a green square
+    /// are told apart, and an X is told from a filled square.
+    #[test]
+    fn look_shapes_circle_square_and_x() {
+        let s = new_test_space();
+        let mut img = look_image(900, 600);
+        let circle_box = Rect::new(100, 100, 180, 180);
+        fill_circle(&mut img, 140, 140, 40, LOOK_GREEN);
+        let square_box = Rect::new(300, 100, 380, 180);
+        fill(&mut img, square_box, LOOK_GREEN);
+        let x_box = Rect::new(500, 100, 580, 180);
+        fill_x(&mut img, x_box, 8, LOOK_RED);
+        let red_square = Rect::new(500, 300, 580, 380);
+        fill(&mut img, red_square, LOOK_RED);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "pixel.look");
+        let area = Rect::new(0, 0, 900, 600);
+        let ctx = Ctx::background();
+
+        let round = find_looks(&ctx, &px, area, &hints_of("click the green round button"));
+        assert!(
+            round.len() == 1 && round[0].rect.iou(&circle_box) >= 0.9,
+            "green round button = {round:?}, want only the circle {circle_box:?}"
+        );
+        assert_eq!(round[0].shape, "circle", "green round button shape");
+        let sq = find_looks(&ctx, &px, area, &hints_of("click the green square"));
+        assert!(
+            sq.len() == 1 && sq[0].rect.iou(&square_box) >= 0.9,
+            "green square = {sq:?}, want only the square {square_box:?}"
+        );
+        let x = find_looks(&ctx, &px, area, &hints_of("click the red X"));
+        assert!(
+            x.len() == 1 && x[0].rect.iou(&x_box) >= 0.85,
+            "red X = {x:?}, want only the X {x_box:?}"
+        );
+        assert_eq!(x[0].shape, "x", "red X shape");
+    }
+
+    /// The look is scoped by its context: the page's content when a page is
+    /// shown, the named window when the request names one, else the whole
+    /// screen.
+    #[test]
+    fn look_scope_page_window_screen() {
+        let ctx = Ctx::background();
+        let s = new_test_space();
+        let mut img = look_image(1920, 1080);
+        let in_page = Rect::new(200, 300, 320, 380);
+        let page = Rect::new(100, 200, 1000, 1000);
+        let outside = Rect::new(1300, 300, 1420, 380);
+        fill(&mut img, in_page, LOOK_BLUE);
+        fill(&mut img, outside, LOOK_BLUE);
+        let hints = hints_of("click the blue rectangle");
+        let obs_pre = s.new_observation(
+            Some(Arc::new(img.clone())),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs_pre, "pixel.look");
+
+        // Page scope: the page's content is the area; the blue box outside it
+        // is not looked at (even when the whole screen scope finds both).
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let mut page_ev = Evidence::new("web.page", "pixel.browser", 0.75, page);
+        page_ev.at = obs.at;
+        obs.add(page_ev);
+        s.set_look_scope("page", "");
+        let area = look_area(
+            &ctx,
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
+        );
+        let boxes = find_looks(&ctx, &px, area, &hints);
+        assert!(
+            boxes.len() == 1 && boxes[0].rect.iou(&in_page) >= 0.9,
+            "page-scoped look = {boxes:?}, want only the box on the page {in_page:?}"
+        );
+        s.set_look_scope("screen", "");
+        let area = look_area(
+            &ctx,
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
+        );
+        let boxes = find_looks(&ctx, &px, area, &hints);
+        assert_eq!(
+            boxes.len(),
+            2,
+            "screen-scoped look = {boxes:?}, want both blue boxes"
+        );
+
+        // Window scope: only the window the request named.
+        let wins = r#"{"windows":[{"id":1,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","x":100,"y":100,"width":800,"height":600,"type":"normal","active":true}]}"#;
+        let mut wimg = look_image(1920, 1080);
+        let in_win = Rect::new(200, 200, 320, 280);
+        fill(&mut wimg, in_win, LOOK_BLUE);
+        fill(&mut wimg, Rect::new(1300, 200, 1420, 280), LOOK_BLUE);
+        let wobs = s.new_observation(
+            Some(Arc::new(wimg)),
+            wins,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let wpx = Pixels::new(wobs.clone(), "pixel.look");
+        s.set_look_scope("window", "terminal");
+        let area = look_area(
+            &ctx,
+            &wobs,
+            Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
+        );
+        let boxes = find_looks(&ctx, &wpx, area, &hints);
+        assert!(
+            boxes.len() == 1 && boxes[0].rect.iou(&in_win) >= 0.9,
+            "window-scoped look = {boxes:?}, want only the box in the window {in_win:?}"
+        );
+        s.set_look_scope("", "");
+    }
+
+    /// "show me where you see the yellow circle": the described look is found
+    /// and its box reported (the highlight box marks it on the screen).
+    #[test]
+    fn show_described_look_finds_the_yellow_circle() {
+        let s = new_test_space();
+        let mut img = look_image(1920, 1080);
+        let circle = Rect::new(1200, 500, 1280, 580);
+        fill_circle(&mut img, 1240, 540, 40, LOOK_YELLOW);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let hints = hints_of("show me where you see the yellow circle");
+        s.set_visual_hints(Some(hints.clone()));
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "show1".into(),
+            ..Default::default()
+        });
+        let (rect, what) = r.look_on_screen(&Ctx::background(), &obs, &hints);
+        assert!(
+            rect.iou(&circle) >= 0.9,
+            "look_on_screen = {rect:?} ({what}), want the yellow circle {circle:?}"
+        );
+        assert!(
+            what.contains("circle") && what.contains("yellow"),
+            "described = {what:?}, want the yellow circle"
+        );
+        s.set_visual_hints(None);
+    }
+
+    /// A described look resolves to the thing it describes in any context: a
+    /// page element when a browser page is shown, a clickable thing of the
+    /// window when a window is named, else the desktop's — with the colour,
+    /// shape, size and scope as params.
+    #[test]
+    fn look_resolution_described_looks() {
+        let g = seed_graph();
+        let page = ResolveContext {
+            site: "example.com".into(),
+            ..Default::default()
+        };
+        let screen = ResolveContext::default();
+        let cases: Vec<(&str, &ResolveContext, &str, &str, Vec<(&str, &str)>)> = vec![
+            (
+                "click the little blue rectangle",
+                &screen,
+                "desktop.button",
+                "act.click",
+                vec![
+                    ("color", "blue"),
+                    ("shape", "rectangle"),
+                    ("size", "small"),
+                    ("scope", "screen"),
+                ],
+            ),
+            (
+                "click the little blue rectangle",
+                &page,
+                "web.page.button",
+                "act.click",
+                vec![
+                    ("color", "blue"),
+                    ("shape", "rectangle"),
+                    ("size", "small"),
+                    ("scope", "page"),
+                ],
+            ),
+            (
+                "press the orange button",
+                &screen,
+                "desktop.button",
+                "act.click",
+                vec![("color", "orange"), ("kind", "button"), ("scope", "screen")],
+            ),
+            (
+                "click the green round button",
+                &screen,
+                "desktop.actionable",
+                "act.click",
+                vec![("color", "green"), ("shape", "circle"), ("scope", "screen")],
+            ),
+            (
+                "click the green round button",
+                &page,
+                "web.page.element",
+                "act.click",
+                vec![("color", "green"), ("shape", "circle"), ("scope", "page")],
+            ),
+            (
+                "click the small yellow icon",
+                &screen,
+                "desktop.icon",
+                "act.click",
+                vec![
+                    ("color", "yellow"),
+                    ("kind", "icon"),
+                    ("size", "small"),
+                    ("scope", "screen"),
+                ],
+            ),
+            (
+                "click the red X",
+                &screen,
+                "desktop.actionable",
+                "act.click",
+                vec![("color", "red"), ("shape", "x"), ("scope", "screen")],
+            ),
+            (
+                "open the blue square",
+                &screen,
+                "desktop.button",
+                "act.open",
+                vec![("color", "blue"), ("shape", "square"), ("scope", "screen")],
+            ),
+            (
+                "click the blue button in the terminal window",
+                &screen,
+                "desktop.button",
+                "act.click",
+                vec![
+                    ("color", "blue"),
+                    ("kind", "button"),
+                    ("scope", "window"),
+                    ("window", "terminal"),
+                ],
+            ),
+        ];
+        for (text, rc, concept, action, params) in &cases {
+            let Some(res) = resolve_local_ctx(&g, text, rc) else {
+                panic!("{text:?} -> nil");
+            };
+            assert_eq!(
+                (res.concept_id.as_str(), res.action_id.as_str()),
+                (*concept, *action),
+                "{text:?}"
+            );
+            for (k, want) in params {
+                let got = res.params.get(*k).and_then(|v| v.as_str()).unwrap_or("");
+                assert_eq!(got, *want, "{text:?} param {k} (params {:?})", res.params);
+            }
+            assert_eq!(res.act_on, *concept, "{text:?} actOn");
+        }
+        // "show me where you see the yellow circle" is a show question about
+        // the described look.
+        let res = resolve_local_ctx(&g, "show me where you see the yellow circle", &screen)
+            .expect("show question");
+        let q = res.question.as_ref().expect("question");
+        assert_eq!(q.kind, "show", "show question = {res:?}");
+        assert_eq!(
+            res.params
+                .get("color")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            "yellow"
+        );
+        assert_eq!(
+            res.params
+                .get("shape")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            "circle"
+        );
+        // A colour that is only a property value, a named program and a bare
+        // key are not described looks.
+        for (text, concept) in [
+            ("change the background to blue", "background"),
+            ("click the orange calculator", "app.calculator"),
+            ("press x", "desktop.button-op-multiply"),
+            ("open terminal", "desktop.terminal"),
+        ] {
+            let r = resolve_local(&g, text);
+            let Some(r) = r else {
+                panic!("{text:?} -> nil, want {concept}");
+            };
+            assert_eq!(r.concept_id, concept, "{text:?} -> {r:?}");
+            assert!(
+                !r.params.contains_key("look"),
+                "{text:?} was taken for a described look: {:?}",
+                r.params
+            );
+        }
+    }
+}

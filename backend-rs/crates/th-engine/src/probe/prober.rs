@@ -481,6 +481,14 @@ impl Observation {
         self.read_mu.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Drops the link to the previous frame so old frame buffers can be
+    /// reclaimed (Go's `s.frames[0].prev = nil` in `Space.SelfHeal`).
+    pub(crate) fn clear_prev(&self) {
+        if let Ok(mut p) = self.prev_ref.lock() {
+            *p = None;
+        }
+    }
+
     fn clear_chain(&self) {
         if let Ok(mut p) = self.prev_ref.lock() {
             *p = None;

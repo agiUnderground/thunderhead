@@ -599,7 +599,15 @@ impl Runner {
         let info_dir = join_path(&parent_dir(&files_dir), "info");
         let mut removed = 0;
         for name in &names {
-            if let Err(err) = std::fs::remove_dir_all(join_path(&files_dir, name))
+            // Go's `os.RemoveAll`: a folder is removed with its contents, a
+            // file or a symlink is unlinked.
+            let p = join_path(&files_dir, name);
+            let rm = match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p),
+                Ok(_) => std::fs::remove_file(&p),
+                Err(e) => Err(e),
+            };
+            if let Err(err) = rm
                 && err.kind() != std::io::ErrorKind::NotFound
             {
                 return Err(self.fail(
@@ -958,5 +966,138 @@ fn go_abs(p: &str) -> String {
             .map(|d| d.to_string_lossy().to_string())
             .unwrap_or_default();
         clean_go_path(&join_path(&cwd, p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn fm_depth_request_recognition() {
+        // Go: `TestR3anFmDepthRequestRecognition` (r3an_fixes_test.go).
+        for req in [
+            "show hidden files",
+            "hide hidden files",
+            "show dotfiles",
+            "toggle hidden files",
+        ] {
+            assert!(
+                RE_HIDDEN_FILES_REQ.is_match(req),
+                "RE_HIDDEN_FILES_REQ does not match {req:?}"
+            );
+        }
+        for req in [
+            "open a terminal in this folder",
+            "open terminal here",
+            "open a terminal in the current folder",
+        ] {
+            assert!(
+                RE_TERMINAL_HERE_REQ.is_match(req),
+                "RE_TERMINAL_HERE_REQ does not match {req:?}"
+            );
+        }
+        assert!(
+            !RE_TERMINAL_HERE_REQ.is_match("open a terminal"),
+            "RE_TERMINAL_HERE_REQ matches a plain open terminal"
+        );
+        assert!(
+            !RE_TERMINAL_HERE_REQ.is_match("list files in terminal"),
+            "RE_TERMINAL_HERE_REQ matches a terminal listing"
+        );
+        for req in [
+            "change the permissions of script.sh to executable",
+            "make script.sh executable",
+            "chmod +x script.sh",
+        ] {
+            assert!(
+                RE_PERMISSIONS_REQ.is_match(req),
+                "RE_PERMISSIONS_REQ does not match {req:?}"
+            );
+        }
+        for req in ["empty the trash", "empty trash"] {
+            assert!(
+                RE_EMPTY_TRASH_REQ.is_match(req),
+                "RE_EMPTY_TRASH_REQ does not match {req:?}"
+            );
+        }
+        assert!(
+            !RE_EMPTY_TRASH_REQ.is_match("empty the folder"),
+            "RE_EMPTY_TRASH_REQ matches the wrong request"
+        );
+    }
+
+    #[test]
+    fn hidden_dir_entries_lists_only_dot_entries() {
+        // Go: `TestR3anHiddenDirEntries` (r3an_fixes_test.go).
+        let dir = TempDir::new("fm-hidden");
+        for n in ["report.txt", ".hidden_note.txt", ".config", "notes.md"] {
+            std::fs::write(dir.join(n), b"x").expect("write");
+        }
+        assert_eq!(
+            hidden_dir_entries(&dir.str()),
+            vec![".config", ".hidden_note.txt"]
+        );
+    }
+
+    #[test]
+    fn proc_has_cwd_finds_this_process() {
+        // Go: `TestR3anProcHasCwd` (r3an_fixes_test.go).
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        assert!(
+            proc_has_cwd(&cwd),
+            "proc_has_cwd({cwd:?}) = false, want true (this test process runs there)"
+        );
+        assert!(
+            !proc_has_cwd("/nonexistent-folder-for-r3an"),
+            "proc_has_cwd(nonexistent) = true"
+        );
+    }
+
+    #[test]
+    fn trash_has_entry_reads_the_trash_folder() {
+        // Go: `TestR3anTrashHasEntry` (r3an_fixes_test.go).
+        let dir = trash_files_dir();
+        assert!(
+            !dir.is_empty() && dir.starts_with('/'),
+            "trash_files_dir = {dir:?}"
+        );
+        assert!(
+            dir.ends_with(".local/share/Trash/files"),
+            "trash_files_dir = {dir:?}, want the freedesktop trash folder"
+        );
+        assert!(
+            !trash_has_entry("no-such-file-r3an-xyz"),
+            "trash_has_entry found a file that is not in the trash"
+        );
+    }
+
+    #[test]
+    fn pronoun_names_and_last_named_entry() {
+        for s in ["it", "that", "This", " the one "] {
+            assert!(is_pronoun_name(s), "is_pronoun_name({s:?}) = false");
+        }
+        for s in ["notes.md", "the file", ""] {
+            assert!(!is_pronoun_name(s), "is_pronoun_name({s:?}) = true");
+        }
+        let s = crate::test_support::new_test_space();
+        s.memory().set_fact(
+            "last.deleted",
+            "file",
+            serde_json::json!("/root/office/notes.md"),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        let r = Runner::new(RunnerDeps {
+            space: Some(s),
+            request: "delete it to trash".to_string(),
+            ..Default::default()
+        });
+        assert!(r.delete_object_was_pronoun());
+        assert_eq!(r.last_named_entry(), "notes.md");
     }
 }

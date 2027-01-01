@@ -1537,4 +1537,747 @@ mod tests {
         b.changes[0].new = json(serde_json::json!("light"));
         assert_ne!(revision_fingerprint(&rev), revision_fingerprint(&b));
     }
+    // ---- revisions_test.go (Space-level cases) ------------------------------
+
+    fn meta(cause: &str, source: &str, reason: &str, confidence: f64) -> RevisionMeta {
+        RevisionMeta {
+            cause: cause.into(),
+            source: source.into(),
+            reason: reason.into(),
+            confidence,
+            ..Default::default()
+        }
+    }
+
+    fn meta_data(cause: &str, source: &str, data: &[(&str, serde_json::Value)]) -> RevisionMeta {
+        RevisionMeta {
+            cause: cause.into(),
+            source: source.into(),
+            data: Some(data.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn concept_versioning_firefox() {
+        use crate::test_support::new_test_space;
+        let s = new_test_space();
+        let clk = FakeClock::new(utc(2026, 3, 1, 9, 0, 0));
+        let c = clk.clone();
+        s.revisions().set_clock(move || c.now());
+        assert!(s.graph().get("app.firefox").is_some(), "app.firefox missing from seed graph");
+
+        let rev1 = s
+            .set_concept_attribute(
+                "app.firefox",
+                "latestVersion",
+                Some(serde_json::json!("1.4")),
+                &meta("learned", "website", "firefox.com says the current release is 1.4", 0.9),
+            )
+            .expect("set 1.4");
+        assert!(rev1.is_some(), "set 1.4: {:?}", rev1);
+        let attrs = s.graph().get("app.firefox").map(|c| c.attributes.clone()).unwrap_or_default();
+        assert_eq!(attrs.get("latestVersion"), Some(&serde_json::json!("1.4")), "graph attribute not updated: {:?}", attrs);
+        let t14 = clk.now();
+        let before15 = clk.now();
+        clk.advance(chrono::Duration::hours(1));
+
+        // Repeating the same value records nothing.
+        let same = s
+            .set_concept_attribute(
+                "app.firefox",
+                "latestVersion",
+                Some(serde_json::json!("1.4")),
+                &meta("learned", "website", "", 0.0),
+            )
+            .expect("same value");
+        assert!(same.is_none(), "same value must not create a revision: {:?}", same);
+
+        let rev2 = s
+            .set_concept_attribute(
+                "app.firefox",
+                "latestVersion",
+                Some(serde_json::json!("1.5")),
+                &meta("learned", "website", "firefox.com now lists 1.5", 0.95),
+            )
+            .expect("set 1.5");
+        assert!(rev2.is_some(), "set 1.5: {:?}", rev2);
+
+        let hist = s.concept_history("app.firefox");
+        assert_eq!(hist.len(), 3, "history length = {}, want baseline + 1.4 + 1.5: {:?}", hist.len(), hist);
+        assert!(hist[0].kind == REV_BASELINE && hist[0].version == 1, "first revision should be the baseline snapshot: {:?}", hist[0]);
+        let h1 = &hist[1];
+        assert!(
+            h1.kind == REV_ATTRIBUTE
+                && h1.changes[0].field == "attributes.latestVersion"
+                && h1.changes[0].new == Some(serde_json::json!("1.4"))
+                && h1.cause == "learned"
+                && h1.source == "website",
+            "1.4 revision = {:?}",
+            h1
+        );
+        let h2 = &hist[2];
+        assert!(
+            h2.version == 3 && h2.changes[0].old == Some(serde_json::json!("1.4")) && h2.changes[0].new == Some(serde_json::json!("1.5")),
+            "1.5 revision = {:?}",
+            h2
+        );
+        assert_eq!(h2.at, clk.now(), "revision time = {}, want {}", h2.at, clk.now());
+
+        // State at past times: 1.4 before the update, 1.5 after.
+        assert_eq!(
+            s.concept_attribute_at("app.firefox", "latestVersion", before15),
+            Some(serde_json::json!("1.4")),
+            "attribute before 1.5"
+        );
+        assert_eq!(
+            s.concept_attribute_at("app.firefox", "latestVersion", clk.now()),
+            Some(serde_json::json!("1.5")),
+            "attribute after 1.5"
+        );
+        assert_eq!(
+            s.concept_attribute_at("app.firefox", "latestVersion", t14),
+            Some(serde_json::json!("1.4")),
+            "attribute at 1.4 time"
+        );
+        // Latest revision at a past time.
+        let at = s.revision_at(REV_SCOPE_CONCEPT, "app.firefox", before15).expect("revision at before15");
+        assert_eq!(at.version, 2, "revision at before15 = {:?}", at);
+        // Diff between the two versions.
+        let diff = s.diff_revisions(REV_SCOPE_CONCEPT, "app.firefox", 2, 3);
+        assert!(
+            diff.len() == 1
+                && diff[0].field == "attributes.latestVersion"
+                && diff[0].old == Some(serde_json::json!("1.4"))
+                && diff[0].new == Some(serde_json::json!("1.5")),
+            "diff 2→3 = {:?}",
+            diff
+        );
+        // Search by cause/source picks the updates, not the baseline.
+        let learned = s.search_revisions(&RevisionQuery {
+            scope: REV_SCOPE_CONCEPT.into(),
+            entity: "app.firefox".into(),
+            cause: "learned".into(),
+            ..Default::default()
+        });
+        assert_eq!(learned.len(), 2, "learned revisions = {:?}", learned);
+        // Snapshot-based state at version 2 includes the seed structure.
+        let st = s.concept_state_at_version("app.firefox", 2).expect("state at v2");
+        assert_eq!(st.get("attributes.latestVersion"), Some(&serde_json::json!("1.4")), "state at v2 = {:?}", st);
+        assert!(
+            st.get("name").and_then(|v| v.as_str()).map(|n| !n.is_empty()).unwrap_or(false),
+            "state at v2 = {:?}",
+            st
+        );
+    }
+
+    #[test]
+    fn concept_structure_anomaly_calculator() {
+        use crate::test_support::new_test_space;
+        let s = new_test_space();
+        let digit5 = s
+            .graph()
+            .out("desktop.number-pad", REL_HAS_PART)
+            .into_iter()
+            .find(|e| e.to == "desktop.button-digit-5")
+            .expect("expected desktop.number-pad —has-part→ desktop.button-digit-5");
+        assert!(digit5.p >= 0.85, "expected desktop.number-pad —has-part→ desktop.button-digit-5 with high p, got {}", digit5.p);
+        let expected_rel = [REL_HAS_PART, REL_REQUIRES, REL_IS_A];
+        let mut observed: Vec<String> = Vec::new();
+        let mut all_expected: Vec<String> = Vec::new();
+        for e in s.graph().out("desktop.number-pad", "") {
+            if !expected_rel.contains(&e.relation.as_str()) || e.p < 0.5 {
+                continue;
+            }
+            all_expected.push(e.to.clone());
+            if e.to != "desktop.button-digit-5" {
+                observed.push(e.to.clone());
+            }
+        }
+        let mut m = meta("observed", "screen", "calculator version 1.5 on screen has no 5 button", 0.9);
+        m.data = Some([("version".to_string(), serde_json::json!("1.5"))].into_iter().collect());
+        let rev = s
+            .learn_concept_structure("desktop.number-pad", &observed, &m)
+            .expect("learn_concept_structure")
+            .expect("a revision");
+        assert_eq!(rev.kind, REV_ANOMALY, "kind = {:?}, want anomaly", rev.kind);
+        assert!(rev.anomaly >= 0.85, "anomaly = {:.3}, want >= 0.85 (the expected probability of the 5 button)", rev.anomaly);
+        let after = s.graph().edge_by_id(&digit5.id).expect("digit5 edge");
+        assert!(after.p < 0.5, "missing part probability not lowered: {}", after.p);
+        let data = rev.data.as_ref().expect("revision data");
+        let missing: Vec<&str> = data
+            .get("missing")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(missing, vec!["desktop.button-digit-5"], "missing = {:?}", data.get("missing"));
+        assert_eq!(data.get("version"), Some(&serde_json::json!("1.5")), "version metadata lost: {:?}", data);
+        let exp = data
+            .get("expectedProbabilities")
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get("desktop.button-digit-5"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        assert!(exp >= 0.85, "expected probability metadata = {:?}", data.get("expectedProbabilities"));
+        // One change: the edge's probability was revised.
+        assert_eq!(rev.changes.len(), 1, "changes = {:?}", rev.changes);
+        assert_eq!(rev.changes[0].field, format!("edges.{}", digit5.id));
+        // The concept's state before the anomaly still shows the old expectation.
+        let base = s.concept_state_at_version("desktop.number-pad", 1).expect("baseline state");
+        let em = base.get(&format!("edges.{}", digit5.id)).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        assert!(
+            values_equal(&em.get("p").cloned(), &Some(serde_json::json!(0.9))),
+            "baseline edge state = {:?}",
+            base.get(&format!("edges.{}", digit5.id))
+        );
+        // The anomaly is discoverable through the anomaly query.
+        let an = s.anomalies(zero_time(), 0.5, 10);
+        assert!(an.iter().any(|r| r.seq == rev.seq), "anomaly revision not returned by Anomalies: {:?}", an);
+        // The same observation again: the part is no longer expected at >=0.5,
+        // so nothing new is recorded.
+        let again = s
+            .learn_concept_structure("desktop.number-pad", &observed, &meta("observed", "screen", "", 0.0))
+            .expect("repeat anomaly");
+        assert!(again.is_none(), "repeat anomaly should not duplicate: {:?}", again);
+        // Seeing all the parts (after restoring the expectation) records no change.
+        s.set_edge_probability(&digit5.id, 0.9, &meta("learned", "screen", "", 0.0))
+            .expect("restore probability");
+        let ok_rev = s
+            .learn_concept_structure("desktop.number-pad", &all_expected, &meta("observed", "screen", "", 0.0))
+            .expect("matching structure");
+        assert!(ok_rev.is_none(), "matching structure must record nothing: {:?}", ok_rev);
+    }
+
+    #[test]
+    fn concept_edge_versioning_and_revert() {
+        use crate::test_support::{must_edge, new_test_space};
+        let s = new_test_space();
+        let clk = FakeClock::new(utc(2026, 4, 1, 8, 0, 0));
+        let c = clk.clone();
+        s.revisions().set_clock(move || c.now());
+
+        let e = must_edge(&s, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK);
+        let old_p = e.p;
+        let rev = s
+            .set_edge_probability(&e.id, 0.95, &meta("learned", "action", "worked 20 times", 0.0))
+            .expect("set_edge_probability")
+            .expect("a revision");
+        let _ = rev;
+        let e_now = s.graph().edge_by_id(&e.id).expect("edge");
+        assert_eq!(e_now.p, 0.95, "edge p = {}, want 0.95", e_now.p);
+        let hist = s.concept_history(&e.from);
+        assert!(hist.len() == 2 && hist[0].kind == REV_BASELINE && hist[1].kind == REV_PROBABILITY, "history = {:?}", hist);
+        let ch = hist[1].changes[0].clone();
+        assert_eq!(ch.field, format!("edges.{}", e.id), "change field = {:?}", ch.field);
+        let old_state = ch.old.as_ref().and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        let new_state = ch.new.as_ref().and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        assert!(
+            values_equal(&old_state.get("p").cloned(), &Some(serde_json::json!(old_p)))
+                && values_equal(&new_state.get("p").cloned(), &Some(serde_json::json!(0.95))),
+            "edge change = {:?} → {:?}",
+            old_state.get("p"),
+            new_state.get("p")
+        );
+
+        // Add a new structural edge and remove it again.
+        let edge_meta: HashMap<String, serde_json::Value> =
+            [("note".to_string(), serde_json::json!("test relation"))].into_iter().collect();
+        let (added, add_rev) = s
+            .add_edge(
+                "desktop.number-pad",
+                "desktop.button-digit-5",
+                REL_REQUIRES,
+                0.7,
+                edge_meta.clone(),
+                &meta("learned", "test", "", 0.0),
+            )
+            .expect("add_edge");
+        let add_rev = add_rev.expect("add revision");
+        // The edge existed already as has-part (different relation), so this is new.
+        assert_eq!(add_rev.kind, REV_STRUCTURAL, "add revision = {:?}", add_rev);
+        s.add_edge(
+            "desktop.number-pad",
+            "desktop.button-digit-5",
+            REL_REQUIRES,
+            0.7,
+            edge_meta,
+            &meta("learned", "", "", 0.0),
+        )
+        .expect("duplicate add is a no-op");
+        let (n, rm_rev) = s
+            .remove_edge(
+                "desktop.number-pad",
+                "desktop.button-digit-5",
+                REL_REQUIRES,
+                &meta("learned", "test", "gone in new version", 0.0),
+            )
+            .expect("remove_edge");
+        let rm_rev = rm_rev.expect("remove revision");
+        assert!(n == 1 && rm_rev.kind == REV_STRUCTURAL, "remove_edge: n={} rev={:?}", n, rm_rev);
+        assert!(s.graph().edge_by_id(&added.id).is_none(), "edge still in graph after removal");
+
+        // Revert the probability change back to the baseline version (v1).
+        clk.advance(chrono::Duration::minutes(1));
+        let rv = s
+            .revert_concept(&e.from, 1, &meta("user", "user", "that p was wrong", 0.0))
+            .expect("revert_concept")
+            .expect("revert revision");
+        assert_eq!(rv.kind, REV_REVERTED, "revert revision = {:?}", rv);
+        let e2 = s.graph().edge_by_id(&e.id).expect("edge after revert");
+        assert!(values_equal(&Some(serde_json::json!(e2.p)), &Some(serde_json::json!(old_p))), "edge p after revert = {}, want {}", e2.p, old_p);
+        // Reverting itself is a revision; the previous versions remain.
+        let hist = s.concept_history(&e.from);
+        let last = hist.last().expect("history");
+        assert!(
+            last.kind == REV_REVERTED
+                && last.data.as_ref().and_then(|d| d.get("revertedToVersion")).and_then(|v| v.as_i64()) == Some(1),
+            "revert revision = {:?}",
+            last
+        );
+    }
+
+    #[test]
+    fn working_memory_fact_versioning() {
+        use crate::test_support::new_test_space;
+        let s = new_test_space();
+        let clk = FakeClock::new(utc(2026, 5, 1, 12, 0, 0));
+        let c = clk.clone();
+        s.revisions().set_clock(move || c.now());
+
+        s.memory().set_fact_meta(
+            "ui.theme",
+            "theme",
+            serde_json::json!("light"),
+            0.9,
+            "observation",
+            Duration::ZERO,
+            meta("observed", "screen", "settings window shows light theme", 0.0),
+        );
+        let h = s.fact_history("ui.theme");
+        assert!(
+            h.len() == 1 && h[0].kind == REV_CREATED && h[0].changes[0].new == Some(serde_json::json!("light")) && h[0].cause == "observed",
+            "fact history after create = {:?}",
+            h
+        );
+        let t_light = clk.now();
+        clk.advance(chrono::Duration::hours(1));
+        s.memory().set_fact_meta(
+            "ui.theme",
+            "theme",
+            serde_json::json!("dark"),
+            0.9,
+            "observation",
+            Duration::ZERO,
+            meta("observed", "screen", "settings window shows dark theme", 0.0),
+        );
+        let h = s.fact_history("ui.theme");
+        assert!(
+            h.len() == 2
+                && h[1].kind == REV_VALUE
+                && h[1].changes[0].old == Some(serde_json::json!("light"))
+                && h[1].changes[0].new == Some(serde_json::json!("dark")),
+            "fact history after change = {:?}",
+            h
+        );
+        assert_eq!(h[1].at, clk.now(), "fact revision timestamp = {}, want {}", h[1].at, clk.now());
+        // Same value again: no revision, no timeline event.
+        let ev_before = s.memory().snapshot().timeline.len();
+        s.memory().set_fact("ui.theme", "theme", serde_json::json!("dark"), 0.9, "observation", Duration::ZERO);
+        assert_eq!(s.fact_history("ui.theme").len(), 2, "same fact value must not create a revision");
+        assert_eq!(s.memory().snapshot().timeline.len(), ev_before, "same fact value added timeline events");
+        // Value at past times.
+        assert_eq!(s.fact_value_at("ui.theme", t_light), Some(serde_json::json!("light")), "value at tLight");
+        assert_eq!(s.fact_value_at("ui.theme", clk.now()), Some(serde_json::json!("dark")), "value at now");
+        assert_eq!(s.fact_value_at("ui.theme", zero_time()), Some(serde_json::json!("dark")), "latest value");
+    }
+
+    #[test]
+    fn observe_env_background_revision() {
+        use crate::test_support::new_test_space;
+        let s = new_test_space();
+        let mk = |c: [u8; 4]| -> Arc<Frame> {
+            let mut img = Frame::new(400, 300);
+            for p in img.data.chunks_exact_mut(4) {
+                p.copy_from_slice(&c);
+            }
+            Arc::new(img)
+        };
+        let first = [20u8, 40, 60, 255];
+        let second = [220u8, 30, 30, 255];
+        let obs1 = s.new_observation(Some(mk(first)), "", Point::default(), false, Duration::ZERO);
+        s.observe_env(&obs1);
+        let h = s.fact_history("background.color");
+        assert_eq!(h.len(), 1, "background history after first look = {:?}", h);
+        let want1 = rgb_hex(quantize_rgb(Rgb::new(first[0], first[1], first[2])));
+        assert!(
+            h[0].changes[0].new == Some(serde_json::json!(want1)) && h[0].cause == "observed" && h[0].source == "screen",
+            "first background revision = {:?}, want {}",
+            h[0],
+            want1
+        );
+        let f = s.memory().get_fact("background.color").expect("background fact");
+        assert!(
+            f.value == serde_json::json!(want1) && f.concept_id == "background",
+            "background fact = {:?}",
+            f
+        );
+        // Background changes color.
+        let obs2 = s.new_observation(Some(mk(second)), "", Point::default(), false, Duration::ZERO);
+        s.observe_env(&obs2);
+        let h = s.fact_history("background.color");
+        assert_eq!(h.len(), 2, "background history after recolor = {:?}", h);
+        let want2 = rgb_hex(quantize_rgb(Rgb::new(second[0], second[1], second[2])));
+        let ch = h[1].changes[0].clone();
+        assert!(
+            ch.old == Some(serde_json::json!(want1)) && ch.new == Some(serde_json::json!(want2)) && h[1].kind == REV_VALUE,
+            "background change = {:?} (want {} → {})",
+            h[1],
+            want1,
+            want2
+        );
+        // Same background again: no new revision.
+        for _ in 0..3 {
+            let obs3 = s.new_observation(Some(mk(second)), "", Point::default(), false, Duration::ZERO);
+            s.observe_env(&obs3);
+        }
+        assert_eq!(s.fact_history("background.color").len(), 2, "stable background created extra revisions");
+    }
+
+    #[test]
+    fn learn_records_probability_revision() {
+        use crate::test_support::{must_edge, new_test_space};
+        let s = new_test_space();
+        let e = must_edge(&s, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK);
+        let old_p = s.edge_prob(&e);
+        s.learn(&e, "", true);
+        let h = s.concept_history(&e.from);
+        assert!(h.len() == 2 && h[0].kind == REV_BASELINE && h[1].kind == REV_PROBABILITY, "learn revision history = {:?}", h);
+        let ch = h[1].changes[0].clone();
+        assert_eq!(ch.field, format!("edges.{}", e.id), "learn change field = {:?}", ch.field);
+        let old_state = ch.old.as_ref().and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        let new_state = ch.new.as_ref().and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        let old_v = old_state.get("p").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let new_v = new_state.get("p").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        assert!(new_v > old_v, "success should raise probability: {} → {}", old_v, new_v);
+        assert!(values_equal(&old_state.get("p").cloned(), &Some(serde_json::json!(old_p))), "old probability {:?}, want {}", old_state.get("p"), old_p);
+        let data = h[1].data.as_ref().expect("learn revision metadata");
+        assert_eq!(data.get("success"), Some(&serde_json::json!(true)), "learn revision metadata = {:?}", data);
+        assert_eq!(data.get("successes").and_then(|v| v.as_f64()), Some(1.0), "learn revision metadata = {:?}", data);
+    }
+
+    #[test]
+    fn add_concept_llm_style_and_restore() {
+        use crate::test_support::TempDir;
+        let dir = TempDir::new("rev-add-concept");
+        let path = dir.join("space.db");
+        let s = open(&path, "1920x1080").expect("open");
+        let clk = FakeClock::new(utc(2026, 8, 1, 10, 0, 0));
+        let c = clk.clone();
+        s.revisions().set_clock(move || c.now());
+        let concept = Concept {
+            id: "app.demo".into(),
+            name: "Demo".into(),
+            description: "a demo program".into(),
+            kind: KIND_SOFTWARE.into(),
+            aliases: vec!["demo".into()],
+            taskable: true,
+            ..Default::default()
+        };
+        let (c, rev) = s.add_concept(
+            concept,
+            &RevisionMeta { cause: "llm".into(), source: "llm".into(), confidence: 0.6, reason: "suggested".into(), ..Default::default() },
+        );
+        assert!(c.is_some() && rev.is_some(), "add_concept = {:?}, {:?}", c, rev);
+        assert_eq!(rev.map(|r| r.kind).unwrap_or_default(), REV_CREATED);
+        let (_, add_rev) = s
+            .add_edge("app.demo", "program", REL_IS_A, 0.6, HashMap::new(), &meta("llm", "llm", "", 0.0))
+            .expect("add_edge on new concept");
+        assert!(add_rev.is_some(), "add_edge on new concept: {:?}", add_rev);
+        // Change an attribute of a seeded concept too.
+        s.set_concept_attribute("app.firefox", "latestVersion", Some(serde_json::json!("1.5")), &meta("learned", "website", "", 0.0))
+            .expect("set attribute");
+        s.memory().set_fact_meta("ui.theme", "theme", serde_json::json!("dark"), 0.9, "observation", Duration::ZERO, meta("observed", "screen", "", 0.0));
+        s.flush().expect("flush");
+        s.close().expect("close");
+
+        // Reopen: runtime concepts, their edges and learned attributes are back.
+        let s2 = open(&path, "1920x1080").expect("reopen");
+        let c2 = s2.graph().get("app.demo").expect("runtime concept not restored");
+        assert!(c2.name == "Demo" && c2.taskable, "runtime concept not restored: {:?}", c2);
+        assert!(s2.graph().is_a("app.demo", "program"), "runtime edge not restored");
+        let f = s2.graph().get("app.firefox").expect("firefox");
+        assert_eq!(f.attributes.get("latestVersion"), Some(&serde_json::json!("1.5")), "learned attribute not restored on reopen: {:?}", f.attributes);
+        assert_eq!(s2.fact_value_at("ui.theme", zero_time()), Some(serde_json::json!("dark")), "fact revision not restored");
+        let hist = s2.concept_history("app.firefox");
+        assert_eq!(hist.len(), 2, "concept history not restored: {:?}", hist);
+        // The edge learned at runtime is visible in the restored concept's history.
+        let hist = s2.concept_history("app.demo");
+        assert!(hist.len() >= 2, "runtime concept history = {:?}", hist);
+        let _ = s2.close();
+    }
+
+    #[test]
+    fn complex_evolution_timeline() {
+        use crate::test_support::new_test_space;
+        let s = new_test_space();
+        let clk = FakeClock::new(utc(2026, 9, 1, 8, 0, 0));
+        let c = clk.clone();
+        s.revisions().set_clock(move || c.now());
+
+        // Firefox release knowledge changes over time: 1.4 → 1.5 → 1.6 (wrong) → revert → 1.7.
+        let steps = [
+            ("1.4", "website", "firefox.com lists 1.4"),
+            ("1.5", "website", "firefox.com lists 1.5"),
+            ("1.6", "rumor", "a blog claims 1.6"),
+        ];
+        for (value, source, reason) in steps {
+            if value != "1.4" {
+                clk.advance(chrono::Duration::hours(24));
+            }
+            s.set_concept_attribute("app.firefox", "latestVersion", Some(serde_json::json!(value)), &meta("learned", source, reason, 0.9))
+                .expect("set latestVersion");
+        }
+        // The blog was wrong: go back to the version that said 1.5 (v3).
+        clk.advance(chrono::Duration::hours(1));
+        s.revert_concept("app.firefox", 3, &meta("user", "user", "the blog was wrong", 0.0))
+            .expect("revert");
+        let cur = s.graph().get("app.firefox").and_then(|c| c.attributes.get("latestVersion").cloned());
+        assert_eq!(cur, Some(serde_json::json!("1.5")), "after revert attribute = {:?}, want 1.5", cur);
+        clk.advance(chrono::Duration::hours(48));
+        s.set_concept_attribute("app.firefox", "latestVersion", Some(serde_json::json!("1.7")), &meta("learned", "website", "release notes", 0.0))
+            .expect("set 1.7");
+        let hist = s.concept_history("app.firefox");
+        // baseline, 1.4, 1.5, 1.6, revert, 1.7
+        assert_eq!(hist.len(), 6, "firefox history = {} revisions: {:?}", hist.len(), hist);
+        assert!(
+            hist[5].changes[0].old == Some(serde_json::json!("1.5")) && hist[5].changes[0].new == Some(serde_json::json!("1.7")),
+            "post-revert change = {:?}",
+            hist[5].changes
+        );
+        // Reconstruct the value at each point in time.
+        let start = utc(2026, 9, 1, 8, 0, 0);
+        let check_at = |at: DateTime<Utc>, want: &str| {
+            assert_eq!(
+                s.concept_attribute_at("app.firefox", "latestVersion", at),
+                Some(serde_json::json!(want)),
+                "value at {}",
+                at
+            );
+        };
+        check_at(start + chrono::Duration::hours(1), "1.4");
+        check_at(start + chrono::Duration::hours(24 + 1), "1.5");
+        check_at(start + chrono::Duration::minutes(48 * 60 + 30), "1.6");
+        check_at(start + chrono::Duration::hours(48 + 2), "1.5"); // reverted an hour after 1.6
+        check_at(start + chrono::Duration::hours(96 + 2 + 1), "1.7");
+
+        // Calculator anomaly in the middle of the timeline.
+        clk.advance(chrono::Duration::hours(1));
+        let digit5 = s
+            .graph()
+            .out("desktop.number-pad", REL_HAS_PART)
+            .into_iter()
+            .find(|e| e.to == "desktop.button-digit-5")
+            .expect("digit 5 button edge");
+        let observed: Vec<String> = [
+            "desktop.button-digit-7", "desktop.button-digit-8", "desktop.button-digit-9",
+            "desktop.button-digit-4", "desktop.button-digit-6",
+            "desktop.button-digit-1", "desktop.button-digit-2", "desktop.button-digit-3",
+            "desktop.button-digit-0",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        s.learn_concept_structure(
+            "desktop.number-pad",
+            &observed,
+            &RevisionMeta { cause: "observed".into(), source: "screen".into(), data: Some([("version".to_string(), serde_json::json!("2.0"))].into_iter().collect()), ..Default::default() },
+        )
+        .expect("learn_concept_structure");
+        // Background changes twice in working memory.
+        s.memory().set_fact_meta("background.color", "background", serde_json::json!("#000000"), 0.9, "observation", Duration::ZERO, meta("observed", "screen", "", 0.0));
+        clk.advance(chrono::Duration::hours(1));
+        s.memory().set_fact_meta("background.color", "background", serde_json::json!("#ffffff"), 0.9, "observation", Duration::ZERO, meta("observed", "screen", "", 0.0));
+
+        // Traversal: anomalies, changes since, search.
+        let an = s.anomalies(start, 0.5, 5);
+        assert!(an.len() == 1 && an[0].entity == "desktop.number-pad", "anomalies = {:?}", an);
+        let recent = s.changes_since(start + chrono::Duration::hours(70), 20);
+        assert!(!recent.is_empty(), "no changes since the revert window");
+        // A summary can be extracted from any revision.
+        let sum = describe_revision(&an[0]);
+        assert!(sum.contains("desktop.number-pad") && sum.contains("anomaly"), "summary = {:?}", sum);
+        // Search across all scopes by entity.
+        let bg = s.search_revisions(&RevisionQuery { entity: "background.color".into(), desc: true, ..Default::default() });
+        assert!(
+            bg.len() == 2 && bg[0].changes[0].new == Some(serde_json::json!("#ffffff")),
+            "background search = {:?}",
+            bg
+        );
+        // Search by kind.
+        let anomalies = s.search_revisions(&RevisionQuery { kind: REV_ANOMALY.into(), ..Default::default() });
+        assert_eq!(anomalies.len(), 1, "anomaly search = {:?}", anomalies);
+        // The calculator's baseline still had the old probability.
+        let base = s.concept_state_at_version("desktop.number-pad", 1).expect("baseline state");
+        let em = base.get(&format!("edges.{}", digit5.id)).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        assert!(
+            values_equal(&em.get("p").cloned(), &Some(serde_json::json!(0.9))),
+            "calculator baseline edge = {:?}",
+            base.get(&format!("edges.{}", digit5.id))
+        );
+    }
+
+    #[test]
+    fn revision_log_concurrent() {
+        use crate::test_support::new_test_space;
+        let s = new_test_space();
+        // Several threads record concept/working-memory revisions while others
+        // traverse them; the log must stay consistent.
+        let mut handles = Vec::new();
+        for w in 0..4 {
+            let s = s.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..100 {
+                    s.memory().set_fact(&format!("fact.{}", w), "", serde_json::json!(i), 0.9, "test", Duration::ZERO);
+                    let _ = s.set_concept_attribute(
+                        "app.firefox",
+                        &format!("attr{}", w % 2),
+                        Some(serde_json::json!(i)),
+                        &meta("test", "test", "", 0.0),
+                    );
+                }
+            }));
+        }
+        for _ in 0..4 {
+            let s = s.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..100 {
+                    let _ = s.concept_history("app.firefox");
+                    let _ = s.recent_revisions(zero_time(), 20);
+                    let _ = s.search_revisions(&RevisionQuery { contains: "fact".into(), limit: 10, ..Default::default() });
+                    let _ = s.revisions().latest(REV_SCOPE_FACT, "fact.0");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread");
+        }
+        // Every fact has its latest value and every revision has a unique seq.
+        let mut seen = std::collections::HashSet::new();
+        for rev in s.revisions().list(REV_SCOPE_FACT, "fact.0") {
+            assert!(seen.insert(rev.seq), "duplicate seq {}", rev.seq);
+        }
+        let f = s.memory().get_fact("fact.0").expect("final fact.0");
+        let fv = f.value.clone();
+        assert!(values_equal(&Some(fv), &Some(serde_json::json!(99))), "final fact.0 = {:?}", f.value);
+    }
+
+    #[test]
+    fn fact_revision_metadata() {
+        use crate::test_support::new_test_space;
+        let s = new_test_space();
+        s.memory().remember_element(SemanticElement { key: "last.task".into(), kind: ELEM_TASK.into(), text: "open firefox".into(), ..Default::default() });
+        let seq = s.memory().record_action("app.firefox", "Firefox", "clicked the Firefox launcher");
+        assert_ne!(seq, 0, "action event not recorded");
+        s.memory().set_fact_meta(
+            "last.opened",
+            "program",
+            serde_json::json!("firefox"),
+            0.95,
+            "action",
+            Duration::ZERO,
+            meta("action", "action", "opened after clicking the launcher", 0.0),
+        );
+        let h = s.fact_history("last.opened");
+        assert_eq!(h.len(), 1, "fact history = {:?}", h);
+        let data = h[0].data.as_ref().expect("fact revision metadata");
+        assert_eq!(
+            data.get("actionSeq").and_then(|v| v.as_i64()),
+            Some(seq),
+            "fact revision should carry the causal action seq {}: {:?}",
+            seq,
+            h
+        );
+        assert_eq!(data.get("conceptId").and_then(|v| v.as_str()), Some("program"), "fact revision metadata = {:?}", data);
+    }
+
+    #[test]
+    fn what_changed_question_and_answer() {
+        use crate::test_support::{FakeReporter, new_test_space};
+        let s = new_test_space();
+        s.memory().set_fact_meta("background.color", "background", serde_json::json!("#102030"), 0.9, "observation", Duration::ZERO, meta("observed", "screen", "desktop background observed", 0.0));
+        s.memory().set_fact_meta("background.color", "background", serde_json::json!("#405060"), 0.9, "observation", Duration::ZERO, meta("observed", "screen", "desktop background changed", 0.0));
+        let q = parse_question("what changed about the background?", "", "").expect("question parse");
+        assert!(q.kind == "changes" && !q.query.is_empty(), "question parse = {:?}", q);
+        let rep = FakeReporter::new();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".into(),
+            request: "what changed?".into(),
+            reporter: Some(rep),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let ans = r.changes_answer(&Question { kind: "changes".into(), ..Default::default() });
+        assert!(ans.contains("background.color") && ans.contains("#405060"), "changes answer = {:?}", ans);
+        let ans_about = r.changes_answer(&q);
+        assert!(ans_about.contains("background.color"), "changes answer about background = {:?}", ans_about);
+    }
+
+    #[test]
+    fn old_revisions_load_from_store() {
+        use crate::test_support::TempDir;
+        let dir = TempDir::new("rev-old-store");
+        let path = dir.join("space.db");
+        let s = open(&path, "1920x1080").expect("open");
+        let clk = FakeClock::new(utc(2026, 10, 1, 8, 0, 0));
+        let c = clk.clone();
+        s.revisions().set_clock(move || c.now());
+        s.revisions().set_limits(4, 8);
+        for i in 0..10 {
+            if i > 0 {
+                clk.advance(chrono::Duration::minutes(1));
+            }
+            s.set_concept_attribute("app.firefox", "counter", Some(serde_json::json!(i)), &meta("learned", "test", "", 0.0))
+                .expect("set counter");
+        }
+        s.flush().expect("flush");
+        assert!(
+            s.revisions().trimmed(REV_SCOPE_CONCEPT, "app.firefox"),
+            "history should have been trimmed: {} in memory of {}",
+            s.concept_history("app.firefox").len(),
+            s.revisions().count(REV_SCOPE_CONCEPT, "app.firefox")
+        );
+        // v1 baseline, v2 counter=0 … v5 counter=3 … v11 counter=9.
+        let rev = s.revision_version(REV_SCOPE_CONCEPT, "app.firefox", 5).expect("trimmed version 5");
+        assert!(
+            rev.version == 5 && values_equal(&rev.changes[0].new, &Some(serde_json::json!(3))),
+            "trimmed version 5 = {:?}",
+            rev
+        );
+        let st = s.concept_state_at_version("app.firefox", 5).expect("state at trimmed version 5");
+        assert!(
+            values_equal(&st.get("attributes.counter").cloned(), &Some(serde_json::json!(3))),
+            "state at trimmed version 5 = {:?}",
+            st
+        );
+        let at = utc(2026, 10, 1, 8, 3, 0);
+        let rev_at = s.revision_at(REV_SCOPE_CONCEPT, "app.firefox", at).expect("revision at 8:03");
+        assert_eq!(rev_at.version, 5, "revision at {} = {:?}; want v5", at, rev_at);
+        assert!(
+            values_equal(&s.concept_attribute_at("app.firefox", "counter", at), &Some(serde_json::json!(3))),
+            "attribute at {} = {:?}; want 3",
+            at,
+            s.concept_attribute_at("app.firefox", "counter", at)
+        );
+        let diff = s.diff_revisions(REV_SCOPE_CONCEPT, "app.firefox", 5, 9);
+        assert!(
+            diff.len() == 1
+                && values_equal(&diff[0].old, &Some(serde_json::json!(3)))
+                && values_equal(&diff[0].new, &Some(serde_json::json!(7))),
+            "diff 5→9 = {:?}",
+            diff
+        );
+        let _ = s.close();
+    }
+
 }

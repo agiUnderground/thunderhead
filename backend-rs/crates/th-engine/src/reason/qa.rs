@@ -393,9 +393,7 @@ pub fn parse_question(text: &str, concept_id: &str, concept_name: &str) -> Optio
     // are open?") is answered from the browser's tab strip.
     if t.contains("tab") && matches!(q.kind.as_str(), "what" | "count" | "exists" | "where") {
         let mut tq = q;
-        if tab_question(&mut tq, &t) {
-            return Some(Box::new(tq));
-        }
+        tab_question(&mut tq, &t);
         return Some(Box::new(tq));
     }
     // What the browser's address bar shows ("what does the address bar show?",
@@ -666,6 +664,11 @@ impl Runner {
         let Some(c) = self.s.graph().get(&q.about) else {
             return String::new();
         };
+        // Go type-asserts the (unwrapped) actuator for `Read`: only the host
+        // actuator can read a command's output from this computer.
+        if !self.host_actuator || (self.deps.actuator.is_none() && self.raw.is_none()) {
+            return String::new();
+        }
         for e in self.s.graph().out(&q.about, REL_DONE_BY) {
             let cmd = e.meta_string("cmd");
             if cmd.is_empty() {
@@ -678,9 +681,6 @@ impl Runner {
                 &format!("read the value: run `{cmd}` on this computer"),
             );
             self.subtask(3, &format!("Read the {}", c.name), true, None);
-            if self.deps.actuator.is_none() && self.raw.is_none() {
-                return String::new();
-            }
             let out = match self.actuator_read(&cmd) {
                 Ok(out) => out,
                 Err(err) => {
@@ -2890,9 +2890,17 @@ mod understanding_qa_tests {
             no_sentinel: true,
             ..Default::default()
         });
-        let q = Question { kind: "file".into(), about: "file".into(), query: ps.clone(), ..Default::default() };
+        let q = Question {
+            kind: "file".into(),
+            about: "file".into(),
+            query: ps.clone(),
+            ..Default::default()
+        };
         let got = r.file_contents_answer(&Ctx::background(), &q);
-        assert!(got.contains("hello world"), "answer = {got:?}, want it to hold the file's contents");
+        assert!(
+            got.contains("hello world"),
+            "answer = {got:?}, want it to hold the file's contents"
+        );
         assert!(got.contains(&ps), "answer = {got:?}, want the file named");
         // A bare name is looked for in the folder shown / the terminal's folder /
         // home.
@@ -2904,14 +2912,30 @@ mod understanding_qa_tests {
             "action",
             Duration::from_secs(3600),
         );
-        let q = Question { kind: "file".into(), about: "file".into(), query: "greeting.txt".into(), ..Default::default() };
+        let q = Question {
+            kind: "file".into(),
+            about: "file".into(),
+            query: "greeting.txt".into(),
+            ..Default::default()
+        };
         let got = r.file_contents_answer(&Ctx::background(), &q);
-        assert!(got.contains("hello world"), "bare-name answer = {got:?}, want the file read from the folder shown");
+        assert!(
+            got.contains("hello world"),
+            "bare-name answer = {got:?}, want the file read from the folder shown"
+        );
         // A file that is not there is said so, not answered with an inventory.
         let missing = dir.join("nope.txt").to_string_lossy().into_owned();
-        let q = Question { kind: "file".into(), about: "file".into(), query: missing, ..Default::default() };
+        let q = Question {
+            kind: "file".into(),
+            about: "file".into(),
+            query: missing,
+            ..Default::default()
+        };
         let got = r.file_contents_answer(&Ctx::background(), &q);
-        assert!(got.contains("not there"), "missing-file answer = {got:?}, want it to say the file is not there");
+        assert!(
+            got.contains("not there"),
+            "missing-file answer = {got:?}, want it to say the file is not there"
+        );
         // "what does the file say?": the file named last (a remembered path).
         s.memory().remember_element(SemanticElement {
             kind: ELEM_VALUE.into(),
@@ -2920,9 +2944,196 @@ mod understanding_qa_tests {
             tier: TIER_SHORT.into(),
             ..Default::default()
         });
-        let q = Question { kind: "file".into(), about: "file".into(), ..Default::default() };
+        let q = Question {
+            kind: "file".into(),
+            about: "file".into(),
+            ..Default::default()
+        };
         let got = r.file_contents_answer(&Ctx::background(), &q);
-        assert!(got.contains("hello world"), "recent-file answer = {got:?}, want the file named last");
+        assert!(
+            got.contains("hello world"),
+            "recent-file answer = {got:?}, want the file named last"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("th-qa-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// A file's contents are read off disk and reported, a bare name is looked
+    /// for in the folder shown, a missing file is said so, and "what does the
+    /// file say?" is about the file named last (Go: TestFileContentsAnswer).
+    #[test]
+    fn file_contents_answer() {
+        let dir = temp_dir("contents");
+        let path = dir.join("greeting.txt");
+        std::fs::write(&path, "hello world\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: format!("show me the contents of {path}"),
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let q = |query: &str| Question {
+            kind: "file".into(),
+            about: "file".into(),
+            query: query.into(),
+            ..Default::default()
+        };
+        let got = r.file_contents_answer(&ctx, &q(&path));
+        assert!(
+            got.contains("hello world"),
+            "answer = {got:?}, want the file's contents"
+        );
+        assert!(got.contains(&path), "answer = {got:?}, want the file named");
+        // A bare name is looked for in the folder shown / the terminal's
+        // folder / home.
+        s.memory().set_fact(
+            "fm.folder",
+            "folder",
+            Value::String(dir.to_string_lossy().to_string()),
+            0.9,
+            "action",
+            Duration::from_secs(3600),
+        );
+        let got = r.file_contents_answer(&ctx, &q("greeting.txt"));
+        assert!(
+            got.contains("hello world"),
+            "bare-name answer = {got:?}, want the file read from the folder shown"
+        );
+        // A file that is not there is said so, not answered with an inventory.
+        let missing = dir.join("nope.txt").to_string_lossy().to_string();
+        let got = r.file_contents_answer(&ctx, &q(&missing));
+        assert!(
+            got.contains("not there"),
+            "missing-file answer = {got:?}, want it to say the file is not there"
+        );
+        // "what does the file say?": the file named last (a remembered path).
+        s.memory().remember_element(SemanticElement {
+            kind: ELEM_VALUE.into(),
+            text: path.clone(),
+            importance: 0.7,
+            tier: TIER_SHORT.into(),
+            ..Default::default()
+        });
+        let got = r.file_contents_answer(
+            &ctx,
+            &Question {
+                kind: "file".into(),
+                about: "file".into(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            got.contains("hello world"),
+            "recent-file answer = {got:?}, want the file named last"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "#ffc0cb" is pink among the colours the space knows
+    /// (Go: TestQuestionKindsForThingValues).
+    #[test]
+    fn color_name_for_hex_is_pink() {
+        let s = new_test_space();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "what color is the desktop background?".into(),
+            ..Default::default()
+        });
+        assert_eq!(r.color_name_for_hex("#ffc0cb"), "pink");
+        assert_eq!(r.color_name_for_hex("#ffc0c8"), "pink", "quantized pink");
+    }
+
+    /// The questions a request can be read as.
+    #[test]
+    fn parse_question_kinds() {
+        let q = parse_question("what time is it?", "", "").expect("time question");
+        assert_eq!((q.kind.as_str(), q.about.as_str()), ("time", ""));
+        let q = parse_question("what day is it today?", "", "").expect("date question");
+        assert_eq!(q.kind, "date");
+        let q = parse_question("which window is active?", "app.firefox", "")
+            .expect("active window question");
+        assert_eq!(
+            (q.kind.as_str(), q.about.as_str()),
+            ("activewindow", "app.firefox")
+        );
+        let q = parse_question("is the terminal maximized?", "desktop.terminal", "")
+            .expect("winstate question");
+        assert_eq!(
+            (q.kind.as_str(), q.query.as_str()),
+            ("winstate", "maximized")
+        );
+        let q = parse_question("what is open?", "", "").expect("open windows question");
+        assert_eq!((q.kind.as_str(), q.about.as_str()), ("count", C_WINDOW));
+        let q = parse_question("how many tabs are open?", "app.firefox", "").expect("tab question");
+        assert_eq!(q.kind, "tabs");
+        let q = parse_question("which site am I on?", "", "").expect("site question");
+        assert_eq!(
+            (q.kind.as_str(), q.about.as_str()),
+            ("site", "browser.url-bar")
+        );
+        let q = parse_question("is the file saved?", "desktop.editor", "").expect("saved question");
+        assert_eq!(q.kind, "saved");
+        let q = parse_question("what are my goals?", "", "").expect("goal question");
+        assert_eq!(q.kind, "goal");
+        let q = parse_question("show me where you see freeBSD text on the screen", "", "")
+            .expect("show question");
+        assert_eq!(q.kind, "show");
+        let q = parse_question("what color is the desktop background?", "desktop", "")
+            .expect("color question");
+        assert_eq!(q.kind, "color");
+        assert!(parse_question("open the terminal", "desktop.terminal", "").is_none());
+        assert!(parse_question("do the same for firefox", "", "").is_none());
+    }
+
+    /// A clock's date line is read as a date in words; a time reading as a
+    /// time.
+    #[test]
+    fn date_line_and_clock_values() {
+        assert_eq!(date_line_value("2026-12-31"), "Thu, 31 Dec 2026");
+        assert_eq!(date_line_value("date 31 dec 2026"), "Thu, 31 Dec 2026");
+        assert_eq!(date_line_value("2()26-12-31"), "Thu, 31 Dec 2026");
+        assert_eq!(date_line_value("12/31/2026"), "Thu, 31 Dec 2026");
+        assert_eq!(date_line_value("hello"), "");
+        assert_eq!(clock_value("13:33"), "13:33");
+        assert_eq!(clock_value("2():36"), "20:36");
+        assert_eq!(clock_value("9 05"), "9:05");
+        assert_eq!(clock_value("13.33"), "13:33");
+        assert_eq!(clock_value("2O:36"), "20:36");
+        assert_eq!(clock_value("no time here"), "");
+        assert_eq!(
+            date_in_words("Thursday 31 December 2026"),
+            "Thursday 31 December 2026"
+        );
+        assert_eq!(date_in_words("Dec 31, 2026"), "31 dec 2026");
+        assert_eq!(date_in_words("nothing"), "");
+    }
+
+    /// Window titles name their program; a word read off the screen matches
+    /// the word asked for, allowing for the letter reader's misreads.
+    #[test]
+    fn titles_and_text_words() {
+        assert_eq!(program_title("Terminal - bash"), "bash");
+        assert_eq!(program_title("Terminal"), "Terminal");
+        assert!(text_word_matches("window", "window"));
+        assert!(text_word_matches("wind0w", "window"));
+        assert!(!text_word_matches("window", "terminal"));
+        assert_eq!(
+            split_words("FreeBSD, text-1!"),
+            vec!["freebsd", "text", "1"]
+        );
     }
 }

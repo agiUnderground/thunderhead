@@ -1209,7 +1209,7 @@ fn word_need(len: usize) -> usize {
 /// of the folder on disk.
 pub fn reading_order_names(labels: &[FmLabel], dir: &str) -> Vec<String> {
     let entries = read_dir_names(dir);
-    if std::fs::read_dir(dir).is_err() {
+    if entries.is_empty() {
         return Vec::new();
     }
     let mut read: Vec<&FmLabel> = Vec::new();
@@ -1418,5 +1418,145 @@ fn go_ext(name: &str) -> String {
     match name.rfind('.') {
         Some(i) => name[i..].to_lowercase(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn fm_transfer_program_parts() {
+        // Go: `TestFmTransferParts` (wd2_fixes_test.go).
+        for (text, verb, src, dst) in [
+            (
+                "copy summary.txt to /root/office/archive/",
+                "copy",
+                "summary.txt",
+                "/root/office/archive/",
+            ),
+            (
+                "move taxes.txt to /root/office/drafts/",
+                "move",
+                "taxes.txt",
+                "/root/office/drafts/",
+            ),
+            (
+                "copy the file summary.txt into the archive folder",
+                "copy",
+                "summary.txt",
+                "archive folder",
+            ),
+            (
+                "move the file notes.txt to /root/archive",
+                "move",
+                "notes.txt",
+                "/root/archive",
+            ),
+        ] {
+            let (v, s, d, ok) = fm_transfer_parts(text);
+            assert!(
+                ok && v == verb && s == src && d == dst,
+                "fm_transfer_parts({text:?}) = ({v:?}, {s:?}, {d:?}, {ok}); want ({verb:?}, {src:?}, {dst:?})"
+            );
+        }
+        // A request with no destination is not a transfer.
+        assert!(
+            !fm_transfer_parts("copy the file").3,
+            "fm_transfer_parts(\"copy the file\") parsed as a transfer"
+        );
+    }
+
+    #[test]
+    fn label_names_text_tolerates_menu_misreads() {
+        // Go: `TestLabelNamesTextToleratesMenuMisreads` (wd2_fixes_test.go)
+        // and `TestR3anMenuLabelLongWordTolerance` (r3an_fixes_test.go).
+        for (read, want, ok) in [
+            ("Armnge items", "arrange items", true),
+            ("Arrange Items", "arrange items", true),
+            ("By Name", "by name", true),
+            ("By Nane", "by name", true),
+            ("By Modification Date", "by modification date", true),
+            ("Reload", "arrange items", false),
+            ("Icon View", "by size", false),
+            ("A=nge Items", "arrange items", true),
+            ("By Sze", "by size", true),
+            ("By Nme", "by name", true),
+            ("Show Hidden Files", "show hidden files", true),
+            ("Compact View", "icon view", false),
+            ("Zoom Out", "zoom in", false),
+        ] {
+            assert_eq!(
+                label_names_text(read, want),
+                ok,
+                "label_names_text({read:?}, {want:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn fm_order_matches_sorts_by_name_and_size() {
+        // Go: `TestFmOrderMatches` (wd2_fixes_test.go).
+        let dir = TempDir::new("fm-order");
+        for (name, size) in [("b.txt", 20), ("a.txt", 10), ("c.txt", 30)] {
+            std::fs::write(dir.join(name), vec![0u8; size]).expect("write");
+        }
+        let d = dir.str();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            fm_order_matches(&d, &names(&["a.txt", "b.txt", "c.txt"]), "name").0,
+            "name order a,b,c not accepted"
+        );
+        assert!(
+            !fm_order_matches(&d, &names(&["c.txt", "b.txt", "a.txt"]), "name").0,
+            "reversed name order accepted as sorted by name"
+        );
+        assert!(
+            fm_order_matches(&d, &names(&["a.txt", "b.txt", "c.txt"]), "size").0,
+            "size order a(10),b(20),c(30) not accepted"
+        );
+        assert!(
+            !fm_order_matches(&d, &names(&["c.txt", "a.txt", "b.txt"]), "size").0,
+            "wrong size order accepted"
+        );
+        // Folders come before files and are never sorted by size.
+        std::fs::create_dir(dir.join("zdir")).expect("mkdir");
+        let (_ok, order) = fm_order_matches(&d, &[], "name");
+        assert_eq!(order, vec!["zdir", "a.txt", "b.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn entry_name_for_matches_what_a_caption_reads() {
+        let entries: Vec<String> = ["report.txt", "budget.csv", "notes.md"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(entry_name_for("report.txt", &entries), "report.txt");
+        assert_eq!(entry_name_for("mport'txt", &entries), "report.txt");
+        assert_eq!(entry_name_for("budget.csv", &entries), "budget.csv");
+        assert_eq!(entry_name_for("ii..", &entries), "");
+        assert_eq!(entry_name_for("", &entries), "");
+    }
+
+    #[test]
+    fn fm_sort_field_reads_the_requested_key() {
+        assert_eq!(fm_sort_field("sort the files by name"), "name");
+        assert_eq!(fm_sort_field("sort the files by size"), "size");
+        assert_eq!(fm_sort_field("sort by modification date"), "date");
+        assert_eq!(fm_sort_field("sort by type"), "type");
+        assert_eq!(fm_sort_field("sort the files"), "name");
+    }
+
+    #[test]
+    fn transfer_side_name_strips_articles_and_punctuation() {
+        assert_eq!(transfer_side_name("the file summary.txt"), "summary.txt");
+        assert_eq!(transfer_side_name("\"notes.txt\""), "notes.txt");
+        assert_eq!(transfer_side_name("notes.txt,"), "notes.txt");
+        assert_eq!(transfer_side_name("the archive folder"), "archive folder");
+        assert_eq!(
+            transfer_side_name("  /root/office/archive/ "),
+            "/root/office/archive/"
+        );
     }
 }

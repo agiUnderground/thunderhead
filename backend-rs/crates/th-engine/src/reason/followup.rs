@@ -1129,3 +1129,120 @@ pub fn page_correction_words(text: &str) -> String {
     }
     out.join(" ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::Duration;
+
+    use serde_json::Value;
+
+    /// Calculations: "then add 6 to the result" continues the last one
+    /// (Go: TestCalcFollowupFromResult).
+    #[test]
+    fn calc_followup_from_result() {
+        let g = seed_graph();
+        let m = ConceptMemory::new();
+        m.set_fact(
+            "last.calc",
+            "calc.series",
+            Value::String("12".into()),
+            0.95,
+            "action",
+            Duration::from_secs(3600),
+        );
+        let cases = [
+            ("then add 6 to the result", "compute 12 + 6"),
+            ("add 6 to the result", "compute 12 + 6"),
+            ("subtract 2 from the result", "compute 12 - 2"),
+            ("multiply the result by 3", "compute 12 * 3"),
+            ("divide the result by 4", "compute 12 / 4"),
+        ];
+        for (text, want) in cases {
+            let got = complete_followup_with(&g, &m, text, "compute 144 divided by 12");
+            assert_eq!(got.as_deref(), Some(want), "follow-up {text:?}");
+        }
+        // Without a remembered calculation it is not a calculation follow-up.
+        let m2 = ConceptMemory::new();
+        assert!(
+            complete_followup_with(&g, &m2, "then add 6 to the result", "open the calculator")
+                .is_none(),
+            "follow-up with no calculation must not be completed"
+        );
+    }
+
+    /// "do the same for X" carries the previous step over to X
+    /// (Go: TestDoTheSameForFollowup).
+    #[test]
+    fn do_the_same_for_followup() {
+        let g = seed_graph();
+        let m = ConceptMemory::new();
+        let eff = complete_followup_with(
+            &g,
+            &m,
+            "do the same for the file manager",
+            "open a terminal",
+        )
+        .expect("do the same for the file manager after open a terminal");
+        assert!(
+            eff.contains("file manager") && eff.starts_with("open"),
+            "do the same for the file manager after open a terminal = {eff:?}"
+        );
+    }
+
+    /// Corrections: the words after the correction prefix are what was meant.
+    #[test]
+    fn correction_rest_after_the_prefix() {
+        for (text, want) in [
+            ("i mean go to /home/root", Some("go to /home/root")),
+            (
+                "I said open the Downloads folder",
+                Some("open the Downloads folder"),
+            ),
+            ("no, /root/ctx", Some("/root/ctx")),
+            ("actually the right one", Some("the right one")),
+            ("sorry, make it bigger", Some("make it bigger")),
+            ("no", None),
+            ("i mean", None),
+            ("open the terminal", None),
+        ] {
+            assert_eq!(
+                correction_rest(text).as_deref(),
+                want,
+                "correctionRest({text:?})"
+            );
+        }
+    }
+
+    /// A side's across.
+    #[test]
+    fn opposite_sides() {
+        assert_eq!(opposite_side("left"), "right");
+        assert_eq!(opposite_side("right"), "left");
+        assert_eq!(opposite_side("top-left"), "bottom-right");
+        assert_eq!(opposite_side("bottom-right"), "top-left");
+        assert_eq!(opposite_side("center"), "");
+    }
+
+    /// Bare operations continued from the result ("divide by 4", "add 6").
+    #[test]
+    fn calc_bare_operations() {
+        assert_eq!(
+            calc_bare_operation("divide by 4"),
+            Some(('/', "4".to_string()))
+        );
+        assert_eq!(
+            calc_bare_operation("multiply by 3"),
+            Some(('*', "3".to_string()))
+        );
+        assert_eq!(calc_bare_operation("add 6"), Some(('+', "6".to_string())));
+        assert_eq!(
+            calc_bare_operation("subtract 1"),
+            Some(('-', "1".to_string()))
+        );
+        assert_eq!(calc_bare_operation("times 3"), Some(('*', "3".to_string())));
+        assert_eq!(calc_bare_operation("minus 5"), Some(('-', "5".to_string())));
+        assert_eq!(calc_bare_operation("open terminal"), None);
+    }
+}

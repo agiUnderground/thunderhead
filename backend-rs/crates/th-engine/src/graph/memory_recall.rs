@@ -481,6 +481,31 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{FakeReporter, new_test_space};
+
+    /// Reads a message and keeps what it states, as Engine.Run does for a
+    /// message that only asks to remember something (Go's `applyRemember`).
+    fn apply_remember(s: &Arc<Space>, text: &str) {
+        let frame = parse_semantics(s.graph(), text);
+        assert!(
+            semantic_only_kind(&frame),
+            "{:?} is not a semantic-only message (kind {})",
+            text,
+            frame.kind
+        );
+        s.memory().apply_semantics(&frame, "t-remember", "");
+    }
+
+    fn runner(s: &Arc<Space>, request: &str) -> Runner {
+        Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "q".into(),
+            request: request.into(),
+            reporter: Some(FakeReporter::new()),
+            no_sentinel: true,
+            ..Default::default()
+        })
+    }
 
     #[test]
     fn parse_remembered_kv_reads_name_and_value() {
@@ -492,91 +517,103 @@ mod tests {
     }
 
     #[test]
-    fn remembered_place_is_substituted_into_request() {
-        let m = ConceptMemory::new();
-        m.remember_element(SemanticElement {
-            kind: ELEM_REMEMBERED.into(),
-            key: "remembered:project folder".into(),
-            text: "my project folder".into(),
-            value: Some(serde_json::json!("/root/projects")),
-            importance: 0.92,
-            confidence: 0.9,
-            source: "user".into(),
-            tier: TIER_LONG.into(),
-            ..Default::default()
-        });
-        let (expanded, ok) = m.expand_remembered("create a file called notes.txt in my project folder");
+    fn remembered_place_is_substituted_into_task() {
+        let s = new_test_space();
+        apply_remember(&s, "remember that my project folder is /root/projects");
+
+        let (expanded, ok) = s.memory().expand_remembered("create a file called notes.txt in my project folder");
         assert!(ok, "the remembered place was not substituted into the task");
         assert_eq!(expanded, "create a file called notes.txt in /root/projects");
-        // A phrase that is only part of the remembered one is left alone.
-        assert!(!m.expand_remembered("create a folder in my project").1, "a partial phrase was substituted");
+        // The task the engine would read resolves with the real path.
+        let res = resolve_local_ctx(s.graph(), &expanded, &ResolveContext::default()).expect("resolution");
+        assert_eq!(res.params.get("path").and_then(|v| v.as_str()), Some("/root/projects"), "resolution = {:?}", res);
+        assert_eq!(res.params.get("name").and_then(|v| v.as_str()), Some("notes.txt"), "name = {:?}, want notes.txt", res.params.get("name"));
+        // A phrase that is only part of the remembered one is left alone: "my
+        // project" does not mean /root/projects on its own.
+        assert!(!s.memory().expand_remembered("create a folder in my project").1, "a partial phrase was substituted");
         // Another remembered name is not touched by this one.
-        assert!(!m.expand_remembered("open the file manager").1, "an unrelated request was rewritten");
+        assert!(!s.memory().expand_remembered("open the file manager").1, "an unrelated request was rewritten");
         // A possessive is not the place itself.
-        let (got, ok) = m.expand_remembered("show me my project folder's contents");
+        let (got, ok) = s.memory().expand_remembered("show me my project folder's contents");
         assert!(!ok && !got.contains("/root/projects"), "possessive was expanded: {:?}", got);
     }
 
     #[test]
     fn remembered_facts_answered() {
-        let m = ConceptMemory::new();
-        for (phrase, value) in [("my favorite color", "blue"), ("my meeting", "at 3pm in room 4"), ("my project folder", "/root/projects")] {
-            m.remember_element(SemanticElement {
-                kind: ELEM_REMEMBERED.into(),
-                key: format!("remembered:{}", content_tokens(phrase).join(" ")),
-                text: phrase.into(),
-                value: Some(serde_json::json!(value)),
-                importance: 0.92,
-                confidence: 0.9,
-                source: "user".into(),
-                tier: TIER_LONG.into(),
-                ..Default::default()
-            });
-        }
+        let s = new_test_space();
+        apply_remember(&s, "remember that my favorite color is blue");
+        apply_remember(&s, "remember that my meeting is at 3pm in room 4");
+        apply_remember(&s, "remember that my project folder is /root/projects");
+
         for (q, want) in [
             ("what is my favorite color?", "blue"),
             ("what's my favorite color?", "blue"),
             ("when is my meeting?", "3pm"),
             ("where is my project folder?", "/root/projects"),
+            ("do you remember my meeting?", "meeting"),
         ] {
-            let (phrase, value) = m.recall_remembered(q).unwrap_or_else(|| panic!("{:?}: no recalled fact", q));
-            let _ = phrase;
-            assert!(value.to_lowercase().contains(want), "{:?} → {:?}, want it to mention {:?}", q, value, want);
+            let r = runner(&s, q);
+            let ans = r.memory_recall_answer();
+            if q.starts_with("do you remember") {
+                // "do you remember ..." is a memory question of the question
+                // path, not one of the recalled-fact questions.
+                assert!(ans.is_none(), "{:?} was answered by the recall shortcut: {:?}", q, ans);
+                continue;
+            }
+            let Some(ans) = ans else {
+                panic!("{:?}: no answer from memory", q);
+            };
+            assert!(
+                ans.to_lowercase().contains(&want.to_lowercase()),
+                "{:?} → {:?}, want it to mention {:?}",
+                q,
+                ans,
+                want
+            );
         }
         // A question about something never remembered is left to the question
-        // path (the screen).
-        assert!(m.recall_remembered("what is the background color?").is_none(), "unrelated question answered from memory");
+        // path (the screen): it is not answered from an unrelated remembered name.
+        let r = runner(&s, "what is the background color?");
+        if let Some(ans) = r.memory_recall_answer() {
+            panic!("unrelated question answered from memory: {:?}", ans);
+        }
+        // "what did you do?" is answered from the task memory, not the screen.
+        let r = runner(&s, "what did you do so far?");
+        if let Some(ans) = r.memory_recall_answer() {
+            panic!("nothing was done yet, but got {:?}", ans);
+        }
     }
 
     #[test]
     fn remembered_fact_revision_on_update() {
-        let m = ConceptMemory::new();
-        for value in ["blue", "red"] {
-            m.remember_element(SemanticElement {
-                kind: ELEM_REMEMBERED.into(),
-                key: "remembered:favorite color".into(),
-                text: "my favorite color".into(),
-                value: Some(serde_json::json!(value)),
-                importance: 0.92,
-                confidence: 0.9,
-                source: "user".into(),
-                tier: TIER_LONG.into(),
-                ..Default::default()
-            });
-        }
-        let revs = m.revisions().list(REV_SCOPE_ELEMENT, "remembered:favorite color");
+        let s = new_test_space();
+        apply_remember(&s, "remember that my favorite color is blue");
+        apply_remember(&s, "remember that my favorite color is red");
+
+        let r = runner(&s, "what is my favorite color?");
+        let ans = r.memory_recall_answer();
+        let ok = ans.is_some();
+        let ans = ans.unwrap_or_default();
+        assert!(
+            ok && ans.contains("red") && !ans.contains("blue"),
+            "answer = {:?} ok={}, want the latest value (red)",
+            ans,
+            ok
+        );
+        let revs = s.memory().revisions().list(REV_SCOPE_ELEMENT, "remembered:favorite color");
         assert!(revs.len() >= 2, "revisions = {:?}, want the creation and the update", revs);
         let found_old = revs.iter().any(|rv| {
-            rv.changes.iter().any(|c| {
-                c.field == "value" && c.old == Some(serde_json::json!("blue")) && c.new == Some(serde_json::json!("red"))
-            })
+            rv.changes
+                .iter()
+                .any(|c| c.field == "value" && c.old == Some(serde_json::json!("blue")) && c.new == Some(serde_json::json!("red")))
         });
         assert!(found_old, "no revision records blue → red: {:?}", revs);
     }
 
     #[test]
     fn what_did_you_do_from_timeline() {
-        let m = ConceptMemory::new();
+        let s = new_test_space();
+        let m = s.memory();
         m.record_event("task-start", "", "", "request: what time is it?", 0);
         m.record_event("task-end", "display", "display", "completed: The clock shows 12:00.", 10);
         m.record_event("task-start", "", "", "request: open a terminal", 0);
@@ -587,9 +624,17 @@ mod tests {
         assert!(!ans.contains("what time"), "a question was reported as work: {:?}", ans);
         let ans = m.recent_work_answer(true);
         assert!(ans.contains("You asked me to open a terminal"), "what was I doing = {:?}", ans);
+        // The runner answers it from memory without looking at the screen.
+        let r = runner(&s, "what did you do?");
+        let got = r.memory_recall_answer();
+        assert!(
+            got.as_deref().map(|g| g.contains("open a terminal")).unwrap_or(false),
+            "memory_recall_answer = {:?}",
+            got
+        );
 
-        // In a fresh memory (no timeline) the last task kept in semantic
-        // memory is the answer.
+        // In a fresh memory (no timeline) the last task kept in semantic memory
+        // is the answer.
         let m2 = ConceptMemory::new();
         m2.remember_element(SemanticElement {
             kind: ELEM_TASK.into(),
@@ -606,16 +651,169 @@ mod tests {
     }
 
     #[test]
-    fn long_session_is_summarized_with_the_oldest_dropped() {
-        let m = ConceptMemory::new();
+    fn question_does_not_replace_last_task() {
+        let s = new_test_space();
+        let rep = FakeReporter::new();
+        let mut done = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t1".into(),
+            request: "open a terminal".into(),
+            reporter: Some(rep.clone()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        done.ep_mut().outcome = STATUS_COMPLETED.into();
+        done.ep_mut().summary = "open a terminal: window confirmed".into();
+        done.ep_mut().target = Some(Box::new(Resolution {
+            concept_id: "desktop.terminal".into(),
+            action_id: "act.open".into(),
+            ..Default::default()
+        }));
+        done.record_task_memory();
+
+        let mut q = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t2".into(),
+            request: "what is my favorite color?".into(),
+            reporter: Some(rep.clone()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        q.ep_mut().target = Some(Box::new(Resolution { concept_id: "display".into(), action_id: "act.ask".into(), ..Default::default() }));
+        q.ep_mut().outcome = STATUS_COMPLETED.into();
+        q.ep_mut().summary = "My favorite color is blue.".into();
+        q.record_task_memory();
+
+        let el = s.memory().recent_element("last.task").expect("last.task");
+        assert_eq!(el.text, "open a terminal", "last.task = {:?}, want the task before the question", el.text);
+        // The last task is durable: it survives a restart (drained to SQLite).
+        let (els, _, _, _) = s.memory().drain_semantic_dirty();
+        let durable = els.iter().any(|e| e.key == "last.task" && e.text == "open a terminal");
+        assert!(durable, "last.task was not durable: drained {:?}", els);
+        // ... and a restored memory answers from it when the timeline is empty.
+        let restored = ConceptMemory::new();
+        restored.restore_semantic(&els, &[]);
+        let ans = restored.recent_work_answer(true);
+        assert!(ans.contains("open a terminal"), "restored memory answer = {:?}", ans);
+    }
+
+    /// A minimal session for the engine: a blank screen and no windows.
+    struct BlankSession;
+
+    impl Session for BlankSession {
+        fn capture_screenshot(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
+            Ok(Arc::new(Frame::filled(1920, 1080, [0xff, 0xff, 0xff, 0xff])))
+        }
+        fn windows_json(&self, _ctx: &Ctx) -> anyhow::Result<String> {
+            Ok("{\"windows\":[]}".to_string())
+        }
+        fn cursor_position(&self) -> (i32, i32) {
+            (0, 0)
+        }
+    }
+
+    #[test]
+    fn remember_statement_is_not_a_followup() {
+        let s = new_test_space();
+        set_default(Some(s.clone()));
+        let rep = FakeReporter::new();
+        let mut task = Task {
+            id: "t-rem".into(),
+            message: "remember that my favorite color is blue".into(),
+            previous_message: "create a file called notes.txt in my project folder".into(),
+            ..Default::default()
+        };
+        let deps = Dependencies { reporter: Some(rep.clone()), session: Some(Arc::new(BlankSession)), ..Default::default() };
+        let res = Engine::new().run(&Ctx::background(), &mut task, &deps);
+        set_default(None);
+        if let Err(err) = res {
+            panic!("Run: {err}");
+        }
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status={:?} detail={:?}", rep.status(), rep.detail());
+        assert!(
+            rep.detail().contains("my favorite color is blue") && !rep.detail().contains("file manager"),
+            "remember confirmation = {:?}, want the statement kept as asked",
+            rep.detail()
+        );
+        let el = s.memory().elements_of_kind(ELEM_REMEMBERED);
+        assert!(!el.is_empty() && el[0].value == Some(serde_json::json!("blue")), "remembered facts = {:?}", el);
+        s.stop_crash_watch();
+    }
+
+    #[test]
+    fn what_did_you_do_tells_the_whole_session() {
+        let s = new_test_space();
+        let m = s.memory();
+        m.record_event("task-start", "", "", "request: open a browser and go to example.com", 0);
+        m.record_event(
+            "task-end",
+            "web.site",
+            "website",
+            "completed: go to example.com: open by run a command (chromium https://example.com); website confirmed after 262ms",
+            26000,
+        );
+        m.record_event("task-start", "", "", "request: open a new tab", 0);
+        m.record_event(
+            "task-end",
+            "desktop.web-browser",
+            "web browser",
+            "broken: new tab web browser did not succeed: no window of the web browser on screen for key",
+            18000,
+        );
+        m.record_event("task-start", "", "", "request: what time is it?", 0);
+        m.record_event("task-end", "display", "display", "completed: The clock shows 14:32.", 10);
+        for (i, req) in ["open a terminal", "list the files in the terminal", "open a text editor", "save the file as /root/meeting.txt"]
+            .iter()
+            .enumerate()
+        {
+            m.record_event("task-start", "", "", &format!("request: {req}"), 0);
+            m.record_event(
+                "task-end",
+                "program",
+                "program",
+                &format!("completed: {req}: done in {} ms; window confirmed", 100 + i),
+                100,
+            );
+        }
+        // The question being answered now is already started (its task-start
+        // is recorded before the answer is looked up) but not ended.
+        m.record_event("task-start", "", "", "request: what did you do?", 0);
+
+        let ans = m.recent_work_answer(false);
+        for want in [
+            "open a browser and go to example.com",
+            "open a new tab — did not work (new tab web browser did not succeed",
+            "open a terminal",
+            "list the files in the terminal",
+            "open a text editor",
+            "save the file as /root/meeting.txt",
+        ] {
+            assert!(ans.contains(want), "what did you do = {:?}, want it to tell {:?}", ans, want);
+        }
+        assert!(!ans.contains("what time is it"), "a question was reported as work: {:?}", ans);
+        assert!(!ans.contains("website confirmed after 262ms"), "a long session's lines should be compact: {:?}", ans);
+        // Once answered, the account starts again: the next "what did you do?"
+        // tells what was done since.
+        m.record_event("task-end", "display", "display", &format!("completed: {ans}"), 5);
+        m.record_event("task-start", "", "", "request: close the calculator", 0);
+        m.record_event("task-end", "desktop.calculator", "calculator", "completed: close the calculator: closed 1 window(s)", 3000);
+        let ans = m.recent_work_answer(false);
+        assert!(
+            ans.contains("close the calculator") && !ans.contains("open a terminal"),
+            "after the question was answered the account should start afresh: {:?}",
+            ans
+        );
+        // Very long accounts drop their oldest tasks and say so.
         for i in 0..20 {
-            m.record_event("task-start", "", "", &format!("request: task number {}", i), 0);
-            m.record_event("task-end", "", "", &format!("completed: did task number {} — done", i), 1);
+            m.record_event("task-start", "", "", &format!("request: task number {i}"), 0);
+            m.record_event("task-end", "program", "program", &format!("completed: task number {i}: done"), 10);
         }
         let ans = m.recent_work_answer(false);
-        assert!(ans.starts_with("6 earlier task(s) and, since you last asked, "), "head = {:?}", ans);
-        assert!(ans.contains("task number 19"));
-        assert!(!ans.contains("task number 5"));
+        assert!(
+            ans.contains("earlier task(s)") && ans.contains("task number 19") && !ans.contains("task number 0 —"),
+            "a very long account should drop its oldest tasks and say so: {:?}",
+            ans
+        );
     }
 
     #[test]

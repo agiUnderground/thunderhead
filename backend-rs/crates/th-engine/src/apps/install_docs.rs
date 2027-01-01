@@ -12,6 +12,7 @@
 use crate::*;
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use regex::Regex;
 
@@ -563,9 +564,9 @@ pub fn install_plans_from_blocks(blocks: &[DocsBlock], name: &str) -> Vec<Instal
     let mut conv: Vec<InstallPlan> = Vec::new();
     let mut single: Vec<InstallPlan> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut add = |dst: &mut Vec<InstallPlan>,
-                   p: InstallPlan,
-                   seen: &mut std::collections::HashSet<String>| {
+    let add = |dst: &mut Vec<InstallPlan>,
+               p: InstallPlan,
+               seen: &mut std::collections::HashSet<String>| {
         let key = p.steps.join("\n");
         if p.steps.is_empty() || !seen.insert(key) {
             return;
@@ -952,18 +953,19 @@ pub fn install_commands_from_page(page: &str) -> Vec<String> {
         return cmds;
     }
     seen.clear();
-    let mut add =
-        |c: &str, cmds: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
-            let c = c.trim().trim_end_matches('\\').trim();
-            let c = c.strip_prefix("$ ").unwrap_or(c);
-            if c.is_empty() || c.contains(['<', '>', '\n', '\r']) || c.contains("...") {
-                return;
-            }
-            if !seen.insert(c.to_string()) {
-                return;
-            }
-            cmds.push(c.to_string());
-        };
+    let add = |c: &str, cmds: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+        let t = c.trim();
+        let t = t.strip_suffix('\\').unwrap_or(t);
+        let c = t.trim();
+        let c = c.strip_prefix("$ ").unwrap_or(c);
+        if c.is_empty() || c.contains(['<', '>', '\n', '\r']) || c.contains("...") {
+            return;
+        }
+        if !seen.insert(c.to_string()) {
+            return;
+        }
+        cmds.push(c.to_string());
+    };
     // Shell command blocks printed in <pre>/<code> first: the exact lines the
     // documentation gives. Highlighted code wraps each line and each token in
     // spans: the line spans become newlines and the token spans nothing.
@@ -1087,7 +1089,7 @@ impl Runner {
             Ok(u) if !u.is_empty() => u,
             other => {
                 let why = match other {
-                    Ok(_) => String::new(),
+                    Ok(_) => "<nil>".to_string(),
                     Err(e) => e.to_string(),
                 };
                 notes.push(format!(
@@ -1109,7 +1111,7 @@ impl Runner {
             Ok(d) if !d.is_empty() => d,
             other => {
                 let why = match other {
-                    Ok(_) => String::new(),
+                    Ok(_) => "<nil>".to_string(),
                     Err(e) => e.to_string(),
                 };
                 notes.push(format!(
@@ -1404,4 +1406,320 @@ fn normalize_url_path(p: &str) -> String {
         out.push('/');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generic_install_guess_is_only_the_name_guess() {
+        // Go: `TestR4dGenericInstallGuessIsNotRun` (r4d_fixes_test.go).
+        assert!(generic_install_guess("{installer} install -y {name}"));
+        assert!(!generic_install_guess(
+            "{installer} install -y --no-install-recommends chromium"
+        ));
+        assert!(!generic_install_guess("{installer} install -y neovim"));
+        assert!(!generic_install_guess("apt install docker-ce"));
+    }
+
+    #[test]
+    fn html_text_and_entities() {
+        assert_eq!(
+            html_to_text("<p>Hello <b>world</b> &amp; friends</p>"),
+            "Hello  world  & friends"
+        );
+        assert_eq!(
+            html_unescape("a &lt; b &gt; c &#39;x&#x27; &nbsp;"),
+            "a < b > c 'x' \u{a0}"
+        );
+        assert_eq!(html_unescape("plain text"), "plain text");
+        assert_eq!(html_unescape("1 < 2 & unknown;"), "1 < 2 & unknown;");
+    }
+
+    #[test]
+    fn documented_install_commands_read_from_docs() {
+        // Go: `TestR4dDocumentedInstallCommandsReadFromDocs` (r4d_fixes_test.go).
+        let page = "<html><body><h1>Install Docker Engine</h1><pre><code>$ curl -fsSL https://get.docker.com -o get-docker.sh\n$ sudo sh get-docker.sh</code></pre></body></html>";
+        let cmds = install_commands_from_page(page);
+        assert!(
+            cmds.len() >= 2,
+            "installCommandsFromPage = {cmds:?}, want the documented steps"
+        );
+        let joined = cmds.join(" | ");
+        assert!(
+            joined.contains("get.docker.com"),
+            "commands = {cmds:?}, want the get.docker.com script"
+        );
+        // A docs link on the official site is matched by the link regex
+        // (Documentation / Get Started).
+        let raw = r#"<a href="/docs/">Docs</a> <a href="/get-started/">Get Started</a> <a href="/pricing">Pricing</a>"#;
+        assert!(
+            RE_HTML_LINK.is_match(raw),
+            "link regex did not match the docs anchor"
+        );
+        let links: Vec<(String, String)> = RE_HTML_LINK
+            .captures_iter(raw)
+            .map(|m| (link_href(&m), link_text(&m)))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                ("/docs/".to_string(), "Docs".to_string()),
+                ("/get-started/".to_string(), "Get Started".to_string()),
+                ("/pricing".to_string(), "Pricing".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn highlighted_docs_block_commands() {
+        // Go: `TestR4dHighlightedDocsBlockCommands` (r4d_fixes_test.go).
+        let page = r#"<div class=highlight><pre class=chroma><code><span class=line><span class=cl><span class=gp>$</span> sudo apt-get update</span></span>
+<span class=line><span class=cl><span class=gp>$</span> curl -fsSL https://get.docker.com -o get-docker.sh</span></span>
+<span class=line><span class=cl><span class=gp>$</span> sudo sh get-docker.sh</span></span></code></pre></div>"#;
+        let cmds = install_commands_from_page(page);
+        let joined = cmds.join(" | ");
+        assert!(
+            joined.contains("get.docker.com") && joined.contains("sh get-docker.sh"),
+            "installCommandsFromPage(highlighted) = {cmds:?}"
+        );
+        assert_eq!(
+            choose_documented_install(&cmds, "Docker"),
+            "curl -fsSL https://get.docker.com | sh",
+            "want the documented convenience script"
+        );
+    }
+
+    #[test]
+    fn docker_docs_repository_steps_plan() {
+        // Go: `TestR5dDockerDocsRepositoryStepsPlan` (r5d_fixes_test.go).
+        let page = r#"<h2>Install using the repository</h2>
+<p>1. Set up Docker's apt repository.</p>
+<pre><code># Add Docker's official GPG key:
+sudo apt update
+sudo apt install ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+
+# Add the repository to Apt sources:
+sudo tee /etc/apt/sources.list.d/docker.sources &lt;&lt;EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+
+sudo apt update
+</code></pre>
+<p>2. Install the Docker packages.</p>
+<pre><code>$ sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin</code></pre>
+<h2>Install from a package</h2>
+<pre><code>$ sudo dpkg -i ./containerd.io_&lt;version&gt;_&lt;arch&gt;.deb</code></pre>
+<h2>Install using the convenience script</h2>
+<pre><code>$ curl -fsSL https://get.docker.com -o get-docker.sh
+$ sudo sh ./get-docker.sh --dry-run</code></pre>
+<pre><code>$ curl -fsSL https://get.docker.com -o get-docker.sh
+$ sudo sh get-docker.sh
+Executing docker install script, commit: 7cae5f8b0decc17d6571f9f52eb840fbc13b2737
+&lt;...&gt;</code></pre>
+<pre><code>$ curl -fsSL https://test.docker.com -o test-docker.sh
+$ sudo sh test-docker.sh</code></pre>"#;
+
+        let plans = install_plans_from_blocks(&docs_blocks(page), "Docker");
+        assert!(
+            !plans.is_empty(),
+            "no install plan was read from the docker docs page"
+        );
+        let repo = &plans[0];
+        assert_eq!(
+            repo.label, "the repository steps",
+            "first plan = {:?}, want the repository steps",
+            repo.label
+        );
+        let heredoc = [
+            "tee /etc/apt/sources.list.d/docker.sources <<EOF",
+            "Types: deb",
+            "URIs: https://download.docker.com/linux/ubuntu",
+            r#"Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")"#,
+            "Components: stable",
+            "Architectures: $(dpkg --print-architecture)",
+            "Signed-By: /etc/apt/keyrings/docker.asc",
+            "EOF",
+        ]
+        .join("\n");
+        let want = vec![
+            "apt update".to_string(),
+            "apt install ca-certificates curl".to_string(),
+            "install -m 0755 -d /etc/apt/keyrings".to_string(),
+            "curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc"
+                .to_string(),
+            "chmod a+r /etc/apt/keyrings/docker.asc".to_string(),
+            heredoc,
+            "apt update".to_string(),
+            "apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+                .to_string(),
+        ];
+        assert_eq!(
+            repo.steps,
+            want,
+            "repository plan steps:\n{}",
+            repo.steps.join("\n---\n")
+        );
+        // The convenience script is the next way, from get.docker.com (never
+        // the test channel, and never the --dry-run invocation).
+        let conv: Vec<String> = plans[1..]
+            .iter()
+            .map(|p| p.steps.first().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            conv.first().map(String::as_str),
+            Some("curl -fsSL https://get.docker.com | sh"),
+            "next plans = {conv:?}, want the get.docker.com convenience script"
+        );
+        for c in &conv {
+            assert!(
+                !c.contains("test.docker.com"),
+                "the test channel was kept as a way: {c:?}"
+            );
+        }
+        // A page that lists only the convenience script still yields it.
+        let only = "<pre><code>$ curl -fsSL https://get.docker.com -o get-docker.sh\n$ sudo sh get-docker.sh</code></pre>";
+        let plans = install_plans_from_blocks(&docs_blocks(only), "Docker");
+        assert!(
+            plans.len() == 1 && plans[0].steps[0] == "curl -fsSL https://get.docker.com | sh",
+            "convenience-only page plans = {plans:?}"
+        );
+    }
+
+    #[test]
+    fn block_steps_reads_commands_continuations_and_heredocs() {
+        let block = "$ echo one \\\n  two\nsudo apt-get update\nmake -j4\nnot a command line\napt install x";
+        let steps = block_steps(block);
+        assert_eq!(
+            steps,
+            vec!["echo one two".to_string(), "apt-get update".to_string()]
+        );
+        assert_eq!(heredoc_delim("tee /etc/apt/x.sources <<EOF"), "EOF");
+        assert_eq!(heredoc_delim("cat <<'END'"), "END");
+        assert_eq!(heredoc_delim("apt install x"), "");
+        assert!(looks_like_shell_command("curl -fsSL https://x | sh"));
+        // A "VAR=value cmd" line is a command only when the command word is
+        // known; the chain characters always make it one (Go's own rule).
+        assert!(!looks_like_shell_command("FOO=bar apt update"));
+        assert!(looks_like_shell_command("FOO=bar && apt update"));
+        assert!(looks_like_shell_command("apt update"));
+        assert!(!looks_like_shell_command("Types:"));
+        assert!(!looks_like_shell_command("the command printed this line"));
+        assert!(is_install_step("apt-get install -y foo"));
+        assert!(!is_install_step("apt update"));
+        assert!(block_sets_up_repo(&DocsBlock {
+            steps: vec!["tee /etc/apt/sources.list.d/x.list".to_string()]
+        }));
+        assert!(!block_sets_up_repo(&DocsBlock {
+            steps: vec!["apt install ca-certificates curl".to_string()]
+        }));
+        assert_eq!(
+            url_in_command("curl -fsSL https://get.docker.com -o x.sh"),
+            "https://get.docker.com"
+        );
+    }
+
+    #[test]
+    fn install_plan_summary_joins_and_clips() {
+        let p = InstallPlan {
+            steps: vec![
+                "apt update".to_string(),
+                "apt install foo\nsecond line".to_string(),
+            ],
+            label: "the documented steps".to_string(),
+        };
+        assert_eq!(p.summary(), "apt update; apt install foo …");
+        assert_eq!(first_line_of("one\ntwo"), "one …");
+        assert_eq!(first_line_of("  one  "), "one");
+        let long = InstallPlan {
+            steps: vec![format!("echo {}", "x".repeat(500))],
+            label: String::new(),
+        };
+        let s = long.summary();
+        assert!(s.ends_with('…'));
+        assert_eq!(s.chars().count(), 361);
+    }
+
+    #[test]
+    fn url_resolution_matches_what_the_docs_reader_needs() {
+        let base = parse_url("https://docs.docker.com/engine/").expect("url");
+        assert_eq!(base.host, "docs.docker.com");
+        assert_eq!(base.scheme, "https");
+        assert_eq!(base.path, "/engine/");
+        let abs = base
+            .resolve("https://docs.docker.com/install/linux/")
+            .expect("abs");
+        assert_eq!(abs.string(), "https://docs.docker.com/install/linux/");
+        let root = base.resolve("/install/").expect("root");
+        assert_eq!(root.string(), "https://docs.docker.com/install/");
+        let rel = base.resolve("install/ubuntu/").expect("rel");
+        assert_eq!(
+            rel.string(),
+            "https://docs.docker.com/engine/install/ubuntu/"
+        );
+        let plain = parse_url("https://docker.com").expect("plain");
+        let r = plain.resolve("get-started/").expect("rel2");
+        assert_eq!(r.string(), "https://docker.com/get-started/");
+        let frag = base.resolve("#top").expect("frag");
+        assert_eq!(frag.string(), "https://docs.docker.com/engine/#top");
+        assert!(base.resolve("mailto:x@y.z").is_some());
+        assert_eq!(parse_url("   "), None);
+    }
+
+    #[test]
+    fn docs_link_scoring_prefers_the_documentation_page() {
+        // The scoring loop of `find_install_docs_link` over the candidate
+        // links of a page (offline: no HTTP).
+        let base = parse_url("https://www.docker.com/").expect("url");
+        let page = r#"<a href="/pricing">Pricing</a> <a href="/docs/">Documentation</a> <a href="https://docs.docker.com/get-started/">Get Started</a>"#;
+        let mut best = String::new();
+        let mut best_score = 0i32;
+        for m in RE_HTML_LINK.captures_iter(page) {
+            let href = link_href(&m);
+            let text = link_text(&m).trim().to_lowercase();
+            let Some(u) = base.resolve(&href) else {
+                continue;
+            };
+            if u.host.is_empty() || (u.scheme != "http" && u.scheme != "https") {
+                continue;
+            }
+            if registrable_domain(&u.host.to_lowercase())
+                != registrable_domain(&base.host.to_lowercase())
+            {
+                continue;
+            }
+            let path = u.path.to_lowercase();
+            let host = u.host.to_lowercase();
+            let hay = format!("{text} {path}");
+            let mut score = 0i32;
+            if host.starts_with("docs.") || path.starts_with("/docs") || path.contains("/docs") {
+                score += 70;
+            } else if path.contains("install")
+                || path.contains("get-started")
+                || path.contains("download")
+            {
+                score += 50;
+            } else if hay.contains("documentation")
+                || hay.contains("docs")
+                || hay.contains("install")
+            {
+                score += 25;
+            }
+            if score > best_score {
+                best = u.string();
+                best_score = score;
+            }
+        }
+        // Both /docs/ and docs.docker.com/... score 70: the first one wins.
+        assert_eq!(best, "https://www.docker.com/docs/");
+    }
 }
