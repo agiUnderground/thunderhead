@@ -330,7 +330,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
                   title="HTTP: full screenshots polled from the session, or the changed tiles over a WebSocket"
                   onClick={() => onStreamTransportChange?.('http')}
                 >
-                  http[{httpDelayMs != null ? httpDelayMs : '-'}]
+                  http[{httpDelayMs != null ? `${httpDelayMs}ms` : '-'}]
                 </button>
                 <button
                   type="button"
@@ -340,7 +340,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
                   title="WebRTC: the same frames over a WebRTC data channel (number = measured delay in ms)"
                   onClick={() => onStreamTransportChange?.('webrtc')}
                 >
-                  webrtc[{webrtcDelayMs != null ? webrtcDelayMs : '-'}]
+                  webrtc[{webrtcDelayMs != null ? `${webrtcDelayMs}ms` : '-'}]
                 </button>
               </div>
               <div className="stream-mode-toggle" role="group" aria-label="Video stream mode">
