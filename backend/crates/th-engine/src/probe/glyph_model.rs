@@ -118,6 +118,12 @@ impl GlyphFace {
 
     /// The horizontal advance of a rune in pixels (Go's `face.GlyphAdvance`,
     /// which rounds to the 1/64 px fixed-point grid).
+    ///
+    /// The ab_glyph text painter below (`advance`/`kern`/`draw_string`/
+    /// `draw_char`) is now only used to draw synthetic screens in tests: the
+    /// glyph mask bank itself renders through the Go-faithful
+    /// `go_glyph_mask` above.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn advance(&self, r: char) -> f32 {
         let scaled = self.font.as_scaled(self.scale);
         let adv = scaled.h_advance(self.font.glyph_id(r));
@@ -126,6 +132,7 @@ impl GlyphFace {
 
     /// The kerning between two runes in pixels (Go's `face.Kern`, rounded to
     /// 1/64 px).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn kern(&self, prev: char, next: char) -> f32 {
         let scaled = self.font.as_scaled(self.scale);
         let k = scaled.kern(self.font.glyph_id(prev), self.font.glyph_id(next));
@@ -135,6 +142,7 @@ impl GlyphFace {
     /// Draws a string black on the frame with its baseline origin at (`dot_x`,
     /// `dot_y`), advancing and kerning like Go's `font.Drawer.DrawString`.
     /// Returns the pen position after the last rune.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn draw_string(&self, frame: &mut Frame, text: &str, dot_x: f32, dot_y: f32) -> f32 {
         let mut x = dot_x;
         let mut prev: Option<char> = None;
@@ -157,6 +165,7 @@ impl GlyphFace {
     /// its baseline origin at pixel position (`dot_x`, `dot_y`); the position
     /// may be fractional (sub-pixel phase). A rune the font has no glyph for
     /// draws nothing (Go's `font.Face.Glyph` returns `ok == false`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn draw_char(&self, frame: &mut Frame, r: char, dot_x: f32, dot_y: f32) {
         let id = self.font.glyph_id(r);
         if id.0 == 0 {
@@ -466,16 +475,32 @@ impl GoRaster {
 
 impl GlyphFace {
     /// Rasterises a rune the way Go's `opentype.Face.Glyph` does at the dot
-    /// `(dot_x, dot_y)` (26.6 integers in Go; whole pixels here — the
-    /// reference renders at `fixed.P(px, ascent+px/2)`): the outline is
-    /// scaled from font units into 26.6 fixed point, offset by the glyph's
-    /// 26.6 bounds, and drawn by the ported fixed-point rasteriser.
-    /// `None` when the font has no glyph for the rune.
+    /// `(dot_x, dot_y)` (whole pixels; the reference renders at
+    /// `fixed.P(px, ascent+px/2)`): the outline is scaled from font units
+    /// into 26.6 fixed point, offset by the glyph's 26.6 bounds, and drawn by
+    /// the ported fixed-point rasteriser. `None` when the font has no glyph
+    /// for the rune.
     pub(crate) fn go_glyph_mask(&self, r: char, px: i32, dot_x: i32, dot_y: i32) -> Option<GoGlyphMask> {
+        self.go_glyph_mask_fx(r, px, (dot_x as i64) << 6, (dot_y as i64) << 6)
+    }
+
+    /// The same at a sub-pixel dot: `dot_x`, `dot_y` are 26.6 fixed point
+    /// (Go's `fixed.Point26_6`; a whole pixel is `<< 6`), the pen position a
+    /// `font.Drawer` has when text is drawn at a fractional advance.
+    pub(crate) fn go_glyph_mask_fx(
+        &self,
+        r: char,
+        px: i32,
+        dot_x: i64,
+        dot_y: i64,
+    ) -> Option<GoGlyphMask> {
+        // Go's `Face.Glyph` loads glyph 0 (the .notdef box) when the cmap has
+        // no entry for the rune, and `font.Drawer.DrawString` draws whatever
+        // mask has a non-empty rect (it ignores `ok`, which Go computes as
+        // `glyphIndex != 0`). A font without the Latin alphabet therefore
+        // still contributes .notdef references to the bank — Droid Sans
+        // Fallback does — so glyph 0 is rasterised like any other glyph.
         let id = self.font.glyph_id(r);
-        if id.0 == 0 {
-            return None;
-        }
         let outline = self.font.outline(id)?;
         if outline.curves.is_empty() {
             return None;
@@ -554,8 +579,6 @@ impl GlyphFace {
                 }
             }
         }
-        let dot_x = (dot_x as i64) << 6;
-        let dot_y = (dot_y as i64) << 6;
         let dr_min_x = (min_x + dot_x) >> 6;
         let dr_min_y = (min_y + dot_y) >> 6;
         let dr_max_x = (max_x + dot_x + 63) >> 6;
@@ -1098,9 +1121,34 @@ fn mask_canvas_size(asc: i32, px: i32) -> (i32, i32) {
     (px / 2 + 4 + px * 11 / 10 + 4, asc + px + px / 8 + 6)
 }
 
+/// Draws a Go coverage mask black on white paper: Go's `font.Drawer` paints
+/// through `image/draw`'s `drawGlyphOver`, which over a uniform black source
+/// and white dst leaves the channel at exactly `255 - alpha` (`drawGlyphOver`
+/// computes `(dst*a + 0*ma)/0xffff >> 8` with `a = (0xffff - ma) * 0x101`,
+/// which telescopes to `255 - alpha`); pixels outside the mask stay white and
+/// the mask is clipped to the canvas.
+fn blit_go_mask_white(canvas: &mut Frame, mask: &GoGlyphMask) {
+    for my in 0..mask.h {
+        for mx in 0..mask.w {
+            let x = mask.x0 + mx;
+            let y = mask.y0 + my;
+            if !canvas.contains(x, y) {
+                continue;
+            }
+            let a = mask.alpha[(my * mask.w + mx) as usize];
+            let v = 255 - a;
+            canvas.set(x, y, [v, v, v, 255]);
+        }
+    }
+}
+
 /// Draws one rune black on white into a reusable canvas and measures its ink
 /// probability map. `phase` is the sub-pixel x offset in 1/64 px units (0 for
-/// the reference render).
+/// the reference render). The glyph is rasterised by the Go-faithful port
+/// (`go_glyph_mask_fx`, i.e. x/image/font/opentype + x/image/vector's
+/// fixed-point rasteriser) at Go's dot position — `fixed.P(px/2+4, asc+px)`,
+/// or that dot with `phase` added to X — so the measured probabilities are
+/// Go's own.
 fn render_mask_glyph_canvas(
     canvas: &mut Frame,
     face: &GlyphFace,
@@ -1110,9 +1158,12 @@ fn render_mask_glyph_canvas(
 ) -> Option<GlyphFeatures> {
     clear_white(canvas);
     let asc = face.ascent_ceil();
-    let dot_x = (px / 2 + 4) as f32 + phase as f32 / 64.0;
-    let dot_y = (asc + px) as f32;
-    face.draw_char(canvas, r, dot_x, dot_y);
+    // Go's `font.Drawer.Dot`: fixed.P(px/2+4, asc+px) for phase 0;
+    // fixed.Point26_6{X: ((px/2+4)<<6) + phase, Y: (asc+px)<<6} otherwise.
+    let dot_x = ((px / 2 + 4) as i64) << 6;
+    let dot_y = ((asc + px) as i64) << 6;
+    let mask = face.go_glyph_mask_fx(r, px, dot_x + phase as i64, dot_y)?;
+    blit_go_mask_white(canvas, &mask);
     let f = image_coverage(canvas, Rgb::new(255, 255, 255))?;
     if f.w > 80 || f.h > 64 {
         return None;
@@ -2320,8 +2371,14 @@ pub fn digit_masks(r: char) -> Vec<GlyphMask> {
 fn render_mask_glyph_masks(face: &GlyphFace, r: char) -> Vec<GlyphMask> {
     const SIZE: i32 = 64;
     let mut img = Frame::filled(SIZE as u32, SIZE as u32, [0xff, 0xff, 0xff, 0xff]);
-    let dot_y = (face.ascent_ceil() + 10) as f32;
-    face.draw_char(&mut img, r, 6.0, dot_y);
+    let dot_y = face.ascent_ceil() + 10;
+    // Go: `d.Dot = fixed.P(6, face.Metrics().Ascent.Ceil()+10)` over a 64×64
+    // canvas, drawn through the Go-faithful mask so the 40% tone cut sees
+    // Go's coverage.
+    let Some(mask) = face.go_glyph_mask(r, 10, 6, dot_y) else {
+        return Vec::new();
+    };
+    blit_go_mask_white(&mut img, &mask);
     let (mut bx0, mut by0, mut bx1, mut by1) = (SIZE, SIZE, 0, 0);
     for y in 0..SIZE {
         for x in 0..SIZE {
@@ -2635,5 +2692,62 @@ mod tests {
     fn base_name_is_the_last_path_segment() {
         assert_eq!(base_name("/usr/share/fonts/a.TTF"), "a.TTF");
         assert_eq!(base_name("plain.ttf"), "plain.ttf");
+    }
+
+    /// The mask bank renders glyphs the way Go does: `go_glyph_mask` (the
+    /// ported x/image/font/opentype + x/image/vector fixed-point rasteriser)
+    /// at Go's dot, blitted through `drawGlyphOver`'s `255 - alpha` and
+    /// measured with Go's coverage / tight-box rules. These values are Go's
+    /// own `buildMaskRefs` output for the embedded font at 24 px
+    /// (JetBrainsMono-Regular.ttf) — the same numbers `reference.rs` pins for
+    /// the reference table — so a rasteriser or threshold drift cannot move
+    /// the shape model silently.
+    #[test]
+    fn mask_bank_matches_go_rendering() {
+        let bank = mask_bank();
+        if bank.err.is_some() {
+            return;
+        }
+        let get = |r: char| {
+            bank.mask_refs
+                .iter()
+                .chain(bank.letter_refs.iter())
+                .find(|m| m.font == "jetbrains-mono" && m.px == 24 && m.r == r)
+                .unwrap_or_else(|| panic!("jetbrains-mono@24 {r:?} missing from the mask bank"))
+        };
+        let z = get('0');
+        assert_eq!((z.xh, z.cap_h), (14, 18));
+        assert_eq!((z.f.w, z.f.h), (11, 18));
+        assert_eq!(z.f.dense[0..6], [23, 52, 101, 148, 177, 187]);
+        assert_eq!(z.f.dense[36..42], [206, 191, 143, 66, 24, 11]);
+        assert!((z.f.ink - 0.439350956).abs() < 1e-9, "0 ink {}", z.f.ink);
+        let one = get('1');
+        assert_eq!((one.f.w, one.f.h), (11, 18));
+        assert_eq!(one.f.dense[0..6], [4, 16, 47, 93, 145, 174]);
+        assert!((one.f.ink - 0.321470019).abs() < 1e-9, "1 ink {}", one.f.ink);
+        let h = get('H');
+        assert_eq!((h.f.w, h.f.h), (11, 18));
+        assert_eq!(h.f.dense[0..6], [147, 136, 92, 32, 5, 0]);
+        let x = get('x');
+        assert_eq!((x.f.w, x.f.h), (12, 14));
+        assert_eq!(x.f.dense[0..6], [49, 74, 86, 48, 13, 0]);
+
+        // A font without the alphabet still contributes references: Go's
+        // `Face.Glyph` loads glyph 0 (.notdef) for a rune its cmap lacks and
+        // `font.Drawer` draws it (it ignores the `ok` flag). Droid Sans
+        // Fallback is such a font, so every rune it is asked for renders the
+        // same .notdef box.
+        let droid: Vec<&MaskRef> = bank
+            .mask_refs
+            .iter()
+            .filter(|m| m.font == "droidsansfallbackfull" && m.px == 8)
+            .collect();
+        if let (Some(a), Some(b)) = (
+            droid.iter().find(|m| m.r == '0'),
+            droid.iter().find(|m| m.r == '1'),
+        ) {
+            assert_eq!(a.f.dense, b.f.dense, "fallback font renders .notdef for every rune");
+            assert_eq!((a.xh, a.cap_h, a.f.w, a.f.h), (6, 6, 4, 6));
+        }
     }
 }
