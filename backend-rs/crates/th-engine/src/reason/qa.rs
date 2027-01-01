@@ -904,9 +904,7 @@ impl Runner {
                 "",
                 &format!("open the clock popup at ({cx},{cy}) to read the time"),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.click(ctx, cx, cy);
-            }
+            let _ = self.act_click(ctx, cx, cy);
             sleep_ctx(ctx, Duration::from_millis(900));
             if let Some(again) = self.observe(ctx, true) {
                 let v = clock_read_in(
@@ -920,15 +918,11 @@ impl Runner {
                     },
                 );
                 if !v.is_empty() {
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.tap_key(ctx, "esc", None); // close the popup
-                    }
+                    let _ = self.act_tap_key(ctx, "esc", None); // close the popup
                     sleep_ctx(ctx, Duration::from_millis(300));
                     return format!("The clock shows {v} (read from its popup).");
                 }
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "esc", None);
-                }
+                let _ = self.act_tap_key(ctx, "esc", None);
             }
             break;
         }

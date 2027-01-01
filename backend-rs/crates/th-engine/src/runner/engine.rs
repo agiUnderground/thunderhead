@@ -2081,6 +2081,142 @@ impl Runner {
 }
 
 // ---------------------------------------------------------------------------
+// The stepping guard (Go's `steppingActuator`, debug.go): every primitive
+// action the engine takes passes this before it reaches the actuator
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// The guard every primitive action passes before it reaches the actuator
+    /// (Go's `steppingActuator.before`): an unexpected dialog on screen is
+    /// dismissed first (never acted through), the session's own dialog (log
+    /// out / shut down) is closed, the action counts as the engine's own change
+    /// on the screen, and in step mode the operator lets the action go or
+    /// refuses it (`ErrDenied`).
+    pub(crate) fn before_action(&mut self, what: &str) -> anyhow::Result<()> {
+        self.guard_dialog()?;
+        // The session's modal dialog (log out / shut down) swallows every
+        // action: it is closed before anything is done.
+        if self.ctx.is_some() && self.deps.actuator.is_some() {
+            let ctx = self.ctx.clone().unwrap_or_else(Ctx::background);
+            self.dismiss_session_dialog(&ctx);
+        }
+        // From here on the screen may change because of this action.
+        self.last_action_at = Utc::now();
+        if !self.checkpoint("action", what) {
+            return Err(err_denied());
+        }
+        Ok(())
+    }
+
+    /// Moves to (x,y) and left-clicks (Go's `steppingActuator.Click`).
+    pub(crate) fn act_click(&mut self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("click ({x},{y})"))?;
+        act.click(ctx, x, y)
+    }
+
+    /// Moves to (x,y) and double-clicks (Go's `steppingActuator.DoubleClick`).
+    pub(crate) fn act_double_click(&mut self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("double-click ({x},{y})"))?;
+        act.double_click(ctx, x, y)
+    }
+
+    /// Moves to (x,y) and right-clicks (Go's `steppingActuator.RightClick`).
+    pub(crate) fn act_right_click(&mut self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("right-click ({x},{y})"))?;
+        act.right_click(ctx, x, y)
+    }
+
+    /// Moves the pointer (Go's `steppingActuator.MoveTo`).
+    pub(crate) fn act_move_to(&mut self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("move mouse to ({x},{y})"))?;
+        act.move_to(ctx, x, y)
+    }
+
+    /// Types text (Go's `steppingActuator.TypeText`).
+    pub(crate) fn act_type_text(&mut self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("type {}", quote_text(text)))?;
+        let err = act.type_text(ctx, text);
+        // A long typing is still the engine's own change on the screen.
+        self.last_action_at = Utc::now();
+        err
+    }
+
+    /// Presses a key with optional modifiers (Go's `steppingActuator.TapKey`).
+    pub(crate) fn act_tap_key(
+        &mut self,
+        ctx: &Ctx,
+        key: &str,
+        mods: Option<&[String]>,
+    ) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        let mut parts: Vec<String> = mods.map(|m| m.to_vec()).unwrap_or_default();
+        parts.push(key.to_string());
+        self.before_action(&format!("key {}", parts.join("+")))?;
+        act.tap_key(ctx, key, mods)
+    }
+
+    /// Turns the wheel at (x,y) (Go's `steppingActuator.Scroll`).
+    pub(crate) fn act_scroll(&mut self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("scroll {amount} at ({x},{y})"))?;
+        act.scroll(ctx, x, y, amount)
+    }
+
+    /// Presses, drags and releases (Go's `steppingActuator.DragTo`).
+    pub(crate) fn act_drag_to(
+        &mut self,
+        ctx: &Ctx,
+        x: i32,
+        y: i32,
+        to_x: i32,
+        to_y: i32,
+    ) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("drag ({x},{y}) → ({to_x},{to_y})"))?;
+        act.drag_to(ctx, x, y, to_x, to_y)
+    }
+
+    /// Runs a command in the background (Go's `steppingActuator.Run`).
+    pub(crate) fn act_run(&mut self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("run {command}"))?;
+        act.run(ctx, command)
+    }
+
+    /// Runs a command to completion (Go's `steppingActuator.RunSync`).
+    pub(crate) fn act_run_sync(&mut self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        let Some(act) = self.deps.actuator.clone() else {
+            return Ok(());
+        };
+        self.before_action(&format!("run (wait) {command}"))?;
+        act.run_sync(ctx, command)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Runner::run — the episode loop (Go `Runner.Run`, engine.go 1244-2311)
 // ---------------------------------------------------------------------------
 
@@ -5051,10 +5187,10 @@ impl Runner {
                 true,
                 None,
             );
-            let Some(act) = self.deps.actuator.clone() else {
+            if self.deps.actuator.is_none() {
                 return false;
-            };
-            if let Err(err) = act.run(ctx, &cands[0]) {
+            }
+            if let Err(err) = self.act_run(ctx, &cands[0]) {
                 self.event(
                     "plan",
                     &req,
@@ -5960,9 +6096,9 @@ impl Runner {
     /// Clicks on an empty spot of the desktop so a just dragged icon is no
     /// longer selected: its label returns to its normal colours.
     pub fn clear_desktop_selection(&mut self, ctx: &Ctx) {
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return;
-        };
+        }
         let obs = match self.action_observation() {
             Some(o) => o,
             None => match self.observe(ctx, false) {
@@ -6019,11 +6155,11 @@ impl Runner {
             );
             return;
         }
-        if act.move_to(ctx, spot.x, spot.y).is_err() {
+        if self.act_move_to(ctx, spot.x, spot.y).is_err() {
             return;
         }
         sleep_ctx(ctx, Duration::from_millis(60));
-        if act.click(ctx, spot.x, spot.y).is_ok() {
+        if self.act_click(ctx, spot.x, spot.y).is_ok() {
             self.event(
                 "act",
                 "desktop",
@@ -6687,29 +6823,22 @@ impl Runner {
         let mut drag_desc = String::new();
         let mut typed_in_terminal = false;
         let mut waited_ms: i64 = 0;
-        let act = self.deps.actuator.clone();
         match plan.primitive.as_str() {
             "act.move" => {
-                if let Some(a) = &act {
-                    if let Err(e) = a.move_to(ctx, cx, cy) {
-                        act_err = Some(e);
-                    }
+                if let Err(e) = self.act_move_to(ctx, cx, cy) {
+                    act_err = Some(e);
                 }
                 payload = action_payload("mouseMove", cx, cy);
             }
             "act.double-click" => {
-                if let Some(a) = &act {
-                    if let Err(e) = a.double_click(ctx, cx, cy) {
-                        act_err = Some(e);
-                    }
+                if let Err(e) = self.act_double_click(ctx, cx, cy) {
+                    act_err = Some(e);
                 }
                 payload = action_payload("mouseClickLeftDouble", cx, cy);
             }
             "act.right-click" => {
-                if let Some(a) = &act {
-                    if let Err(e) = a.right_click(ctx, cx, cy) {
-                        act_err = Some(e);
-                    }
+                if let Err(e) = self.act_right_click(ctx, cx, cy) {
+                    act_err = Some(e);
                 }
                 payload = action_payload("mouseClickRight", cx, cy);
             }
@@ -6747,10 +6876,8 @@ impl Runner {
                 if !dir.is_empty() {
                     params.insert("direction".into(), Value::String(dir.to_string()));
                 }
-                if let Some(a) = &act {
-                    if let Err(e) = a.scroll(ctx, cx, cy, amount) {
-                        act_err = Some(e);
-                    }
+                if let Err(e) = self.act_scroll(ctx, cx, cy, amount) {
+                    act_err = Some(e);
                 }
                 payload = action_payload("scrollSmooth", cx, cy);
                 payload.insert("duration".into(), Value::from(amount));
@@ -6827,10 +6954,8 @@ impl Runner {
                             drag_desc = format!("{}: drag ({gx},{gy}) → ({tx},{ty})", plan.goal);
                             cx = gx;
                             cy = gy;
-                            if let Some(a) = &act {
-                                if let Err(e) = a.drag_to(ctx, gx, gy, tx, ty) {
-                                    act_err = Some(e);
-                                }
+                            if let Err(e) = self.act_drag_to(ctx, gx, gy, tx, ty) {
+                                act_err = Some(e);
                             }
                             payload = action_payload("dragSmooth", cx, cy);
                         }
@@ -6866,15 +6991,11 @@ impl Runner {
                             "x11.windows",
                             &format!("command typed in the terminal at ({tx},{ty}): {cmd}"),
                         );
-                        if let Some(a) = &act {
-                            let _ = a.click(ctx, tx, ty);
-                        }
+                        let _ = self.act_click(ctx, tx, ty);
                         sleep_ctx(ctx, Duration::from_millis(150));
-                        if let Some(a) = &act {
-                            act_err = a.type_text(ctx, &cmd).err();
-                            if act_err.is_none() {
-                                act_err = a.tap_key(ctx, "enter", None).err();
-                            }
+                        act_err = self.act_type_text(ctx, &cmd).err();
+                        if act_err.is_none() {
+                            act_err = self.act_tap_key(ctx, "enter", None).err();
                         }
                         if act_err.is_none() {
                             // What the command prints comes after the echo of
@@ -6887,12 +7008,10 @@ impl Runner {
                     } else if host {
                         // A browser started as root needs --no-sandbox.
                         cmd = root_browser_flags(&cmd);
-                        if let Some(a) = &act {
-                            if params.get("verify").and_then(|v| v.as_str()) == Some("exit") {
-                                act_err = a.run_sync(ctx, &cmd).err();
-                            } else {
-                                act_err = a.run(ctx, &cmd).err();
-                            }
+                        if params.get("verify").and_then(|v| v.as_str()) == Some("exit") {
+                            act_err = self.act_run_sync(ctx, &cmd).err();
+                        } else {
+                            act_err = self.act_run(ctx, &cmd).err();
                         }
                     } else if looks_like_shell_script(&cmd) {
                         // The desktop's run dialog is not a shell: a compound
@@ -6903,23 +7022,17 @@ impl Runner {
                             "",
                             &format!("the run dialog is not a shell: the command is run on the host instead: {cmd}"),
                         );
-                        if let Some(a) = &act {
-                            act_err = a.run_sync(ctx, &cmd).err();
-                        }
+                        act_err = self.act_run_sync(ctx, &cmd).err();
                     } else {
                         // Typed where the desktop runs commands: its field has
                         // the focus. The field is selected first so the command
                         // replaces what was there.
                         if self.act_on_run_dialog(plan, &inst) {
-                            if let Some(a) = &act {
-                                let _ = a.tap_key(ctx, "a", Some(&["ctrl".to_string()]));
-                            }
+                            let _ = self.act_tap_key(ctx, "a", Some(&["ctrl".to_string()]));
                         }
-                        if let Some(a) = &act {
-                            act_err = a.type_text(ctx, &cmd).err();
-                            if act_err.is_none() {
-                                act_err = a.tap_key(ctx, "enter", None).err();
-                            }
+                        act_err = self.act_type_text(ctx, &cmd).err();
+                        if act_err.is_none() {
+                            act_err = self.act_tap_key(ctx, "enter", None).err();
                         }
                     }
                 }
@@ -6987,19 +7100,17 @@ impl Runner {
                     self.ensure_focused(ctx, &inst);
                     for key in &keys {
                         if let Some((k, m)) = normalize_key(key) {
-                            if let Some(a) = &act {
-                                act_err = a
-                                    .tap_key(
-                                        ctx,
-                                        &k,
-                                        if m.is_empty() {
-                                            None
-                                        } else {
-                                            Some(m.as_slice())
-                                        },
-                                    )
-                                    .err();
-                            }
+                            act_err = self
+                                .act_tap_key(
+                                    ctx,
+                                    &k,
+                                    if m.is_empty() {
+                                        None
+                                    } else {
+                                        Some(m.as_slice())
+                                    },
+                                )
+                                .err();
                         } else {
                             act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
                         }
@@ -7010,16 +7121,14 @@ impl Runner {
                     }
                     if act_err.is_none() {
                         sleep_ctx(ctx, Duration::from_millis(250));
-                        if let Some(a) = &act {
-                            act_err = a.type_text(ctx, &text).err();
-                            if act_err.is_none()
-                                && params
-                                    .get("enter")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false)
-                            {
-                                act_err = a.tap_key(ctx, "enter", None).err();
-                            }
+                        act_err = self.act_type_text(ctx, &text).err();
+                        if act_err.is_none()
+                            && params
+                                .get("enter")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                        {
+                            act_err = self.act_tap_key(ctx, "enter", None).err();
                         }
                     }
                 } else if let Some(key) = params
@@ -7031,48 +7140,44 @@ impl Runner {
                     // the target window has keyboard focus first.
                     self.ensure_focused(ctx, &inst);
                     if let Some((k, m)) = normalize_key(key.trim_start_matches('+')) {
-                        if let Some(a) = &act {
-                            act_err = a
-                                .tap_key(
-                                    ctx,
-                                    &k,
-                                    if m.is_empty() {
-                                        None
-                                    } else {
-                                        Some(m.as_slice())
-                                    },
-                                )
-                                .err();
-                        }
+                        act_err = self
+                            .act_tap_key(
+                                ctx,
+                                &k,
+                                if m.is_empty() {
+                                    None
+                                } else {
+                                    Some(m.as_slice())
+                                },
+                            )
+                            .err();
                     } else {
                         act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
                     }
                     if act_err.is_none() {
                         sleep_ctx(ctx, Duration::from_millis(350));
-                        if let Some(a) = &act {
-                            act_err = a.type_text(ctx, &text).err();
-                            if act_err.is_none()
-                                && params
-                                    .get("enter")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false)
-                            {
-                                act_err = a.tap_key(ctx, "enter", None).err();
-                            }
+                        act_err = self.act_type_text(ctx, &text).err();
+                        if act_err.is_none()
+                            && params
+                                .get("enter")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                        {
+                            act_err = self.act_tap_key(ctx, "enter", None).err();
                         }
                     }
-                } else if let Some(a) = &act {
-                    match a.click(ctx, cx, cy) {
+                } else {
+                    match self.act_click(ctx, cx, cy) {
                         Err(e) => act_err = Some(e),
                         Ok(()) => {
-                            act_err = a.type_text(ctx, &text).err();
+                            act_err = self.act_type_text(ctx, &text).err();
                             if act_err.is_none()
                                 && params
                                     .get("enter")
                                     .and_then(|v| v.as_bool())
                                     .unwrap_or(false)
                             {
-                                act_err = a.tap_key(ctx, "enter", None).err();
+                                act_err = self.act_tap_key(ctx, "enter", None).err();
                             }
                         }
                     }
@@ -7128,14 +7233,12 @@ impl Runner {
                     if key != "esc" {
                         self.ensure_focused(ctx, &inst);
                     }
-                    if let Some(a) = &act {
-                        let m = if mods.is_empty() {
-                            None
-                        } else {
-                            Some(mods.as_slice())
-                        };
-                        act_err = a.tap_key(ctx, &key, m).err();
-                    }
+                    let m = if mods.is_empty() {
+                        None
+                    } else {
+                        Some(mods.as_slice())
+                    };
+                    act_err = self.act_tap_key(ctx, &key, m).err();
                 }
                 let mut parts = mods.clone();
                 parts.push(key.clone());
@@ -7167,9 +7270,7 @@ impl Runner {
                 }
             }
             _ => {
-                if let Some(a) = &act {
-                    act_err = a.click(ctx, cx, cy).err();
-                }
+                act_err = self.act_click(ctx, cx, cy).err();
                 if act_err.is_none() && !inst.rect.is_empty() {
                     self.s.memory().set_fact(
                         "focused.rect",
@@ -7222,18 +7323,16 @@ impl Runner {
             if self.observe(ctx, false).is_some() {
                 if ctx.is_live() {
                     if let Some(entry) = self.recognize(ctx, "fm.new-folder-entry") {
-                        if let Some(a) = &act {
-                            let (ex, ey) = entry.rect.center();
-                            act_err = a.click(ctx, ex, ey).err();
-                            self.record_action(
-                                &entry.concept_id,
-                                &entry.concept_name,
-                                &format!(
-                                    "{}: {} chosen at ({ex},{ey})",
-                                    plan.goal, entry.concept_name
-                                ),
-                            );
-                        }
+                        let (ex, ey) = entry.rect.center();
+                        act_err = self.act_click(ctx, ex, ey).err();
+                        self.record_action(
+                            &entry.concept_id,
+                            &entry.concept_name,
+                            &format!(
+                                "{}: {} chosen at ({ex},{ey})",
+                                plan.goal, entry.concept_name
+                            ),
+                        );
                     } else {
                         act_err = Some(anyhow::anyhow!(
                             "no Create Folder entry in the context menu"
@@ -7261,13 +7360,11 @@ impl Runner {
                 text = "New Folder".to_string();
             }
             sleep_ctx(ctx, Duration::from_millis(350));
-            if let Some(a) = &act {
-                if !text.is_empty() {
-                    act_err = a.type_text(ctx, &text).err();
-                }
-                if act_err.is_none() {
-                    act_err = a.tap_key(ctx, "enter", None).err();
-                }
+            if !text.is_empty() {
+                act_err = self.act_type_text(ctx, &text).err();
+            }
+            if act_err.is_none() {
+                act_err = self.act_tap_key(ctx, "enter", None).err();
             }
         }
         if let Some(e) = act_err {
@@ -7687,9 +7784,7 @@ impl Runner {
         } else {
             att.outcome = "missed".to_string();
             if self.act_on_run_dialog(plan, &inst) {
-                if let Some(a) = &act {
-                    let _ = a.tap_key(ctx, "esc", None); // the run dialog stays open otherwise
-                }
+                let _ = self.act_tap_key(ctx, "esc", None); // the run dialog stays open otherwise
                 self.event(
                     "explore",
                     "desktop.run-dialog",
@@ -9887,14 +9982,15 @@ impl Runner {
                 if !w.maximized && !w.fullscreen && w.rect().area() < screen.area() * 85 / 100 {
                     return inst;
                 }
-                if let Some(a) = self.deps.actuator.clone() {
+                if self.deps.actuator.is_some() {
                     self.event(
                         "reach",
                         C_WINDOW,
                         "x11.windows",
                         "the window fills the screen: its maximized state is removed through the window manager so it can be moved",
                     );
-                    if a.run_sync(ctx, &unmaximize_command(w.id, w.fullscreen))
+                    if self
+                        .act_run_sync(ctx, &unmaximize_command(w.id, w.fullscreen))
                         .is_ok()
                     {
                         for _ in 0..12 {
@@ -9965,24 +10061,18 @@ impl Runner {
             && !self.on_screen("desktop.context-menu")
         {
             let screen = obs_rect_size(self);
-            if let Some(a) = self.deps.actuator.clone() {
-                let _ = a.move_to(ctx, screen.x1 - 60, screen.y1 - 90);
-            }
+            let _ = self.act_move_to(ctx, screen.x1 - 60, screen.y1 - 90);
             return;
         }
         for _ in 0..2 {
             if ctx.is_done() {
                 return;
             }
-            if let Some(a) = self.deps.actuator.clone() {
-                let _ = a.tap_key(ctx, "esc", None);
-            }
+            let _ = self.act_tap_key(ctx, "esc", None);
             sleep_ctx(ctx, Duration::from_millis(250));
         }
         let screen = obs_rect_size(self);
-        if let Some(a) = self.deps.actuator.clone() {
-            let _ = a.move_to(ctx, screen.x1 - 60, screen.y1 - 90);
-        }
+        let _ = self.act_move_to(ctx, screen.x1 - 60, screen.y1 - 90);
         self.event(
             "explore",
             "",
@@ -10028,9 +10118,9 @@ impl Runner {
         if inst.rect.is_empty() {
             return;
         }
-        let Some(a) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return;
-        };
+        }
         // Bare display, desktop, menus, dialogs, or synthetic concept
         // instances don't need a focus click (clicking a menu would dismiss or
         // activate it).
@@ -10057,7 +10147,7 @@ impl Runner {
         };
         let (cover, slf, covered) = top_window_over(obs.as_deref(), inst);
         if covered && slf.id != 0 {
-            let _ = a.run_sync(
+            let _ = self.act_run_sync(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
@@ -10105,7 +10195,7 @@ impl Runner {
             fx = bx;
             fy = by;
         }
-        if a.click(ctx, fx, fy).is_ok() {
+        if self.act_click(ctx, fx, fy).is_ok() {
             self.remember_focused_rect(inst);
             let msg = format!("focused {} at ({fx},{fy})", inst.concept_name);
             self.event("act", &inst.concept_id, "focus", &msg);
@@ -10188,8 +10278,8 @@ impl Runner {
                     py
                 ),
             );
-            if let Some(a) = self.deps.actuator.clone() {
-                let _ = a.click(ctx, *px, *py);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_click(ctx, *px, *py);
                 self.s.memory().record_action(
                     "de.lock-screen",
                     "lock screen",
@@ -10198,9 +10288,9 @@ impl Runner {
                 sleep_ctx(ctx, Duration::from_millis(400));
                 let pw = desktop_password();
                 if !pw.is_empty() {
-                    let _ = a.type_text(ctx, &pw);
+                    let _ = self.act_type_text(ctx, &pw);
                 }
-                let _ = a.tap_key(ctx, "enter", None);
+                let _ = self.act_tap_key(ctx, "enter", None);
             }
             sleep_ctx(ctx, Duration::from_millis(900));
             let f = self.observe(ctx, true);
@@ -10214,7 +10304,7 @@ impl Runner {
         }
         // Fallback: try standard Linux screen-locker unlock commands (only
         // those installed).
-        if let Some(a) = self.deps.actuator.clone() {
+        if self.deps.actuator.is_some() {
             let unlock_cmds = [
                 "loginctl unlock-sessions",
                 "xfce4-screensaver-command -d",
@@ -10232,7 +10322,7 @@ impl Runner {
                 if bin.is_empty() || !tool_available(&bin) {
                     continue;
                 }
-                let _ = a.run(ctx, cmd);
+                let _ = self.act_run(ctx, cmd);
                 sleep_ctx(ctx, Duration::from_millis(600));
                 let f = self.observe(ctx, true);
                 if !f.as_ref().is_some_and(|o| lock_screen_covers(o)) {

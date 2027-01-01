@@ -85,7 +85,11 @@ impl ParsedFont {
         // ab_glyph's PxScale is the text height (ascent - descent), while
         // Go's DPI 72 size is the em: convert so one em is `px` pixels.
         let scale = PxScale::from(px as f32 * self.height_unscaled / self.units_per_em);
-        GlyphFace { font: self.font.clone(), scale }
+        GlyphFace {
+            font: self.font.clone(),
+            scale,
+            upem: self.units_per_em,
+        }
     }
 }
 
@@ -95,6 +99,9 @@ impl ParsedFont {
 pub(crate) struct GlyphFace {
     font: FontArc,
     scale: PxScale,
+    /// The font's units per em (Go's `Font.UnitsPerEm()`), for the
+    /// Go-faithful 26.6 outline scaling below.
+    upem: f32,
 }
 
 impl GlyphFace {
@@ -179,6 +186,421 @@ impl GlyphFace {
             let b = (p[2] as f32 * f).round().clamp(0.0, 255.0) as u8;
             frame.set(x, y, [r, g, b, 255]);
         });
+    }
+}
+
+// ---- The Go-faithful glyph rasteriser ------------------------------------------
+//
+// Go renders glyphs with `golang.org/x/image/font/opentype` on top of
+// `x/image/vector`'s fixed-point rasteriser: the glyph outline is loaded in
+// 26.6 fixed point (sfnt rounds every point to 1/64 px), the glyph's bounds
+// and dot bias are 26.6 integers, and the area accumulation is 9-bit fixed
+// point truncated to 8 bits. ab_glyph's float rasteriser agrees with it in
+// the glyph's box and within ~2/255 of coverage, which is enough to flip a
+// pixel at the reference entropy's ink threshold and — through
+// `dominantColor`'s 8-level colour buckets — a whole 4×3 ink-grid cell.
+// The port below reproduces Go's coverage masks bit for bit (checked against
+// Go for all 94 reference glyphs at 8, 12, 16, 24, 32 and 48 px), so the
+// reference table in `reference.rs` is Go's table.
+//
+// Port of: x/image/font/opentype.(*Face).Glyph, x/image/font/sfnt's scale(),
+// and x/image/vector's fixed-point rasteriser (raster_fixed.go, vector.go).
+
+/// A glyph's 8-bit coverage mask as Go's `font.Face.Glyph` returns it: the
+/// pixel rectangle `(x0, y0, w, h)` in frame coordinates and its row-major
+/// alpha values.
+pub(crate) struct GoGlyphMask {
+    pub x0: i32,
+    pub y0: i32,
+    pub w: i32,
+    pub h: i32,
+    pub alpha: Vec<u8>,
+}
+
+/// `x/image/vector`'s fixed-point constants (ϕ = 9 binary digits after the
+/// point).
+const GO_PHI: i32 = 9;
+const GO_FX_ONE: i32 = 1 << GO_PHI;
+const GO_FX_ONE_AND_A_HALF: i32 = (1 << GO_PHI) + (1 << (GO_PHI - 1));
+
+fn go_fixed_floor(x: i32) -> i32 {
+    x >> GO_PHI
+}
+
+fn go_fixed_ceil(x: i32) -> i32 {
+    (x + GO_FX_ONE - 1) >> GO_PHI
+}
+
+/// sfnt's `scale(x, unitsPerEm)`: a font-unit coordinate times the ppem
+/// (26.6) rounded to the nearest 1/64 px (half away from zero).
+fn go_sfnt_scale(x: i64, upem: i64) -> i64 {
+    let x = if x >= 0 { x + upem / 2 } else { x - upem / 2 };
+    x / upem
+}
+
+fn go_lerp(t: f32, px: f32, py: f32, qx: f32, qy: f32) -> (f32, f32) {
+    (px + t * (qx - px), py + t * (qy - py))
+}
+
+fn go_dev_squared(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    let devx = ax - 2.0 * bx + cx;
+    let devy = ay - 2.0 * by + cy;
+    devx * devx + devy * devy
+}
+
+/// A port of `x/image/vector.Rasterizer` in its fixed-point mode (masks up
+/// to 512×512, the `floatingPointMathThreshold`).
+struct GoRaster {
+    w: i32,
+    h: i32,
+    buf: Vec<u32>,
+    pen_x: f32,
+    pen_y: f32,
+    first_x: f32,
+    first_y: f32,
+}
+
+impl GoRaster {
+    fn new(w: i32, h: i32) -> GoRaster {
+        GoRaster {
+            w,
+            h,
+            buf: vec![0u32; (w * h) as usize],
+            pen_x: 0.0,
+            pen_y: 0.0,
+            first_x: 0.0,
+            first_y: 0.0,
+        }
+    }
+
+    fn move_to(&mut self, ax: f32, ay: f32) {
+        self.first_x = ax;
+        self.first_y = ay;
+        self.pen_x = ax;
+        self.pen_y = ay;
+    }
+
+    fn line_to(&mut self, bx: f32, by: f32) {
+        self.fixed_line_to(bx, by);
+    }
+
+    fn quad_to(&mut self, bx: f32, by: f32, cx: f32, cy: f32) {
+        let (ax, ay) = (self.pen_x, self.pen_y);
+        let devsq = go_dev_squared(ax, ay, bx, by, cx, cy);
+        if devsq >= 0.333 {
+            // Go's subdivision count, computed in float64.
+            let n = 1 + (3.0 * devsq as f64).sqrt().sqrt() as i32;
+            let n_inv = 1.0f32 / n as f32;
+            let mut t = 0.0f32;
+            for _ in 0..n - 1 {
+                t += n_inv;
+                let (abx, aby) = go_lerp(t, ax, ay, bx, by);
+                let (bcx, bcy) = go_lerp(t, bx, by, cx, cy);
+                let (x, y) = go_lerp(t, abx, aby, bcx, bcy);
+                self.line_to(x, y);
+            }
+        }
+        self.line_to(cx, cy);
+    }
+
+    fn cube_to(&mut self, bx: f32, by: f32, cx: f32, cy: f32, dx: f32, dy: f32) {
+        let (ax, ay) = (self.pen_x, self.pen_y);
+        let devsq = go_dev_squared(ax, ay, bx, by, dx, dy);
+        let devsq_alt = go_dev_squared(ax, ay, cx, cy, dx, dy);
+        let devsq = if devsq < devsq_alt { devsq_alt } else { devsq };
+        if devsq >= 0.333 {
+            let n = 1 + (3.0 * devsq as f64).sqrt().sqrt() as i32;
+            let n_inv = 1.0f32 / n as f32;
+            let mut t = 0.0f32;
+            for _ in 0..n - 1 {
+                t += n_inv;
+                let (abx, aby) = go_lerp(t, ax, ay, bx, by);
+                let (bcx, bcy) = go_lerp(t, bx, by, cx, cy);
+                let (cdx, cdy) = go_lerp(t, cx, cy, dx, dy);
+                let (abcx, abcy) = go_lerp(t, abx, aby, bcx, bcy);
+                let (bcdx, bcdy) = go_lerp(t, bcx, bcy, cdx, cdy);
+                let (x, y) = go_lerp(t, abcx, abcy, bcdx, bcdy);
+                self.line_to(x, y);
+            }
+        }
+        self.line_to(dx, dy);
+    }
+
+    /// `buf[i] += v` for `i := clamp(i, width)` while inside the buffer (Go's
+    /// slice of row `y`; the index `width` lands on the next row's first
+    /// sample, which is how the running accumulation is reset per row).
+    #[inline]
+    fn add(&mut self, y: i32, i: i32, v: u32) {
+        let i = if i < 0 {
+            0
+        } else if i < self.w {
+            i
+        } else {
+            self.w
+        };
+        let idx = y * self.w + i;
+        if idx < 0 || idx >= self.w * self.h {
+            return;
+        }
+        let k = idx as usize;
+        self.buf[k] = self.buf[k].wrapping_add(v);
+    }
+
+    fn fixed_line_to(&mut self, bx: f32, by: f32) {
+        let (mut ax, mut ay) = (self.pen_x, self.pen_y);
+        self.pen_x = bx;
+        self.pen_y = by;
+        let mut dir: i32 = 1;
+        let (mut bx, mut by) = (bx, by);
+        if ay > by {
+            dir = -1;
+            std::mem::swap(&mut ax, &mut bx);
+            std::mem::swap(&mut ay, &mut by);
+        }
+        if by - ay <= 0.000001 {
+            return;
+        }
+        let dxdy = (bx - ax) / (by - ay);
+        let ay_f = (ay * GO_FX_ONE as f32) as i32;
+        let by_f = (by * GO_FX_ONE as f32) as i32;
+        let mut x = (ax * GO_FX_ONE as f32) as i32;
+        let mut y = go_fixed_floor(ay_f);
+        let mut y_max = go_fixed_ceil(by_f);
+        if y_max > self.h {
+            y_max = self.h;
+        }
+        while y < y_max {
+            let dy = ((y + 1) << GO_PHI).min(by_f) - (y << GO_PHI).max(ay_f);
+            let x_next = x.wrapping_add((dy as f32 * dxdy) as i32);
+            if y < 0 {
+                x = x_next;
+                y += 1;
+                continue;
+            }
+            let d = dy.wrapping_mul(dir);
+            let (x0, x1) = if x > x_next { (x_next, x) } else { (x, x_next) };
+            let x0i = go_fixed_floor(x0);
+            let x0_floor = x0i << GO_PHI;
+            let x1i = go_fixed_ceil(x1);
+            let x1_ceil = x1i << GO_PHI;
+            if x1i <= x0i + 1 {
+                let xmf = ((x + x_next) >> 1) - x0_floor;
+                self.add(y, x0i, d.wrapping_mul(GO_FX_ONE - xmf) as u32);
+                self.add(y, x0i + 1, d.wrapping_mul(xmf) as u32);
+            } else {
+                let one_over_s = x1 - x0;
+                let two_over_s = 2 * one_over_s;
+                let x0f = x0 - x0_floor;
+                let one_minus_x0f = GO_FX_ONE - x0f;
+                let one_minus_x0f_sq = one_minus_x0f * one_minus_x0f;
+                let x1f = x1 - x1_ceil + GO_FX_ONE;
+                let x1f_sq = x1f * x1f;
+                {
+                    let mut dd = one_minus_x0f_sq;
+                    dd = dd.wrapping_mul(d);
+                    dd /= two_over_s;
+                    self.add(y, x0i, dd as u32);
+                }
+                if x1i == x0i + 2 {
+                    let mut dd = (two_over_s << GO_PHI)
+                        .wrapping_sub(one_minus_x0f_sq)
+                        .wrapping_sub(x1f_sq);
+                    dd = dd.wrapping_mul(d);
+                    dd /= two_over_s;
+                    self.add(y, x0i + 1, dd as u32);
+                } else {
+                    let mut dd = (GO_FX_ONE_AND_A_HALF - x0f) << (GO_PHI + 1);
+                    dd = dd.wrapping_sub(one_minus_x0f_sq);
+                    dd = dd.wrapping_mul(d);
+                    dd /= two_over_s;
+                    self.add(y, x0i + 1, dd as u32);
+                    let d_times_s = ((d << (2 * GO_PHI)) / one_over_s) as u32;
+                    let mut xi = x0i + 2;
+                    while xi < x1i - 1 {
+                        self.add(y, xi, d_times_s);
+                        xi += 1;
+                    }
+                    {
+                        const C: i32 =
+                            (1 << (GO_PHI + 2)) - (GO_FX_ONE_AND_A_HALF << 1);
+                        let mut dd = (x1f << 1) + C;
+                        dd <<= GO_PHI;
+                        dd = dd.wrapping_sub(x1f_sq);
+                        dd = dd.wrapping_mul(d);
+                        dd /= two_over_s;
+                        self.add(y, x1i - 1, dd as u32);
+                    }
+                }
+                {
+                    let mut dd = x1f_sq;
+                    dd = dd.wrapping_mul(d);
+                    dd /= two_over_s;
+                    self.add(y, x1i, dd as u32);
+                }
+            }
+            x = x_next;
+            y += 1;
+        }
+    }
+
+    /// `fixedAccumulateOpSrc`: a running area accumulator over the whole
+    /// buffer, truncated to 8 bits per pixel and clamped to `0xff`.
+    fn accumulate_op_src(&self) -> Vec<u8> {
+        let mut acc: i32 = 0;
+        let mut dst = vec![0u8; self.buf.len()];
+        for (i, v) in self.buf.iter().enumerate() {
+            acc = acc.wrapping_add(*v as i32);
+            let mut a = acc;
+            if a < 0 {
+                a = a.wrapping_neg();
+            }
+            a >>= 2 * GO_PHI - 8;
+            if a > 0xff {
+                a = 0xff;
+            }
+            dst[i] = a as u8;
+        }
+        dst
+    }
+}
+
+impl GlyphFace {
+    /// Rasterises a rune the way Go's `opentype.Face.Glyph` does at the dot
+    /// `(dot_x, dot_y)` (26.6 integers in Go; whole pixels here — the
+    /// reference renders at `fixed.P(px, ascent+px/2)`): the outline is
+    /// scaled from font units into 26.6 fixed point, offset by the glyph's
+    /// 26.6 bounds, and drawn by the ported fixed-point rasteriser.
+    /// `None` when the font has no glyph for the rune.
+    pub(crate) fn go_glyph_mask(&self, r: char, px: i32, dot_x: i32, dot_y: i32) -> Option<GoGlyphMask> {
+        let id = self.font.glyph_id(r);
+        if id.0 == 0 {
+            return None;
+        }
+        let outline = self.font.outline(id)?;
+        if outline.curves.is_empty() {
+            return None;
+        }
+        let upem_i = (self.upem as f64).round() as i64;
+        if upem_i == 0 {
+            return None;
+        }
+        // Go: fixed.Int26_6(0.5 + Size*DPI*64/72), DPI 72, Size = px.
+        let ppem = (0.5 + px as f64 * 64.0) as i64;
+        let s = |v: f32| -> i64 { go_sfnt_scale(v as i64 * ppem, upem_i) };
+        enum Seg {
+            Move(i64, i64),
+            Line(i64, i64),
+            Quad(i64, i64, i64, i64),
+            Cube(i64, i64, i64, i64, i64, i64),
+        }
+        let mut segs: Vec<Seg> = Vec::new();
+        let mut last_end: Option<(i64, i64)> = None;
+        for c in &outline.curves {
+            match c {
+                ab_glyph::OutlineCurve::Line(p0, p1) => {
+                    let a = (s(p0.x), -s(p0.y));
+                    if last_end != Some(a) {
+                        segs.push(Seg::Move(a.0, a.1));
+                    }
+                    let b = (s(p1.x), -s(p1.y));
+                    segs.push(Seg::Line(b.0, b.1));
+                    last_end = Some(b);
+                }
+                ab_glyph::OutlineCurve::Quad(p0, p1, p2) => {
+                    let a = (s(p0.x), -s(p0.y));
+                    if last_end != Some(a) {
+                        segs.push(Seg::Move(a.0, a.1));
+                    }
+                    let b = (s(p1.x), -s(p1.y));
+                    let c2 = (s(p2.x), -s(p2.y));
+                    segs.push(Seg::Quad(b.0, b.1, c2.0, c2.1));
+                    last_end = Some(c2);
+                }
+                ab_glyph::OutlineCurve::Cubic(p0, p1, p2, p3) => {
+                    let a = (s(p0.x), -s(p0.y));
+                    if last_end != Some(a) {
+                        segs.push(Seg::Move(a.0, a.1));
+                    }
+                    let b = (s(p1.x), -s(p1.y));
+                    let c2 = (s(p2.x), -s(p2.y));
+                    let d = (s(p3.x), -s(p3.y));
+                    segs.push(Seg::Cube(b.0, b.1, c2.0, c2.1, d.0, d.1));
+                    last_end = Some(d);
+                }
+            }
+        }
+        // Go's Segments.Bounds(): min/max over every segment argument.
+        let mut min_x = i64::MAX;
+        let mut min_y = i64::MAX;
+        let mut max_x = i64::MIN;
+        let mut max_y = i64::MIN;
+        let mut upd = |x: i64, y: i64| {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        };
+        for sg in &segs {
+            match sg {
+                Seg::Move(x, y) | Seg::Line(x, y) => upd(*x, *y),
+                Seg::Quad(bx, by, cx, cy) => {
+                    upd(*bx, *by);
+                    upd(*cx, *cy);
+                }
+                Seg::Cube(bx, by, cx, cy, dx, dy) => {
+                    upd(*bx, *by);
+                    upd(*cx, *cy);
+                    upd(*dx, *dy);
+                }
+            }
+        }
+        let dot_x = (dot_x as i64) << 6;
+        let dot_y = (dot_y as i64) << 6;
+        let dr_min_x = (min_x + dot_x) >> 6;
+        let dr_min_y = (min_y + dot_y) >> 6;
+        let dr_max_x = (max_x + dot_x + 63) >> 6;
+        let dr_max_y = (max_y + dot_y + 63) >> 6;
+        let w = (dr_max_x - dr_min_x) as i32;
+        let h = (dr_max_y - dr_min_y) as i32;
+        if w < 0 || h < 0 {
+            return None;
+        }
+        let bias_x = dot_x - (dr_min_x << 6);
+        let bias_y = dot_y - (dr_min_y << 6);
+        let mut rast = GoRaster::new(w, h);
+        for sg in &segs {
+            match sg {
+                Seg::Move(x, y) => rast.move_to(
+                    (x + bias_x) as f32 / 64.0,
+                    (y + bias_y) as f32 / 64.0,
+                ),
+                Seg::Line(x, y) => rast.line_to(
+                    (x + bias_x) as f32 / 64.0,
+                    (y + bias_y) as f32 / 64.0,
+                ),
+                Seg::Quad(bx, by, cx, cy) => rast.quad_to(
+                    (bx + bias_x) as f32 / 64.0,
+                    (by + bias_y) as f32 / 64.0,
+                    (cx + bias_x) as f32 / 64.0,
+                    (cy + bias_y) as f32 / 64.0,
+                ),
+                Seg::Cube(bx, by, cx, cy, dx, dy) => rast.cube_to(
+                    (bx + bias_x) as f32 / 64.0,
+                    (by + bias_y) as f32 / 64.0,
+                    (cx + bias_x) as f32 / 64.0,
+                    (cy + bias_y) as f32 / 64.0,
+                    (dx + bias_x) as f32 / 64.0,
+                    (dy + bias_y) as f32 / 64.0,
+                ),
+            }
+        }
+        Some(GoGlyphMask {
+            x0: dr_min_x as i32,
+            y0: dr_min_y as i32,
+            w,
+            h,
+            alpha: rast.accumulate_op_src(),
+        })
     }
 }
 

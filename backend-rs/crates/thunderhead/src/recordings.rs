@@ -65,7 +65,12 @@ pub async fn recordings_handler(
                     }
                 };
                 if data.len() > MAX_RECORDING_UPLOAD_BYTES {
-                    return write_json_error(StatusCode::BAD_REQUEST, "request body too large");
+                    // Go's `http.MaxBytesReader` makes ParseMultipartForm fail
+                    // with "http: request body too large".
+                    return write_json_error(
+                        StatusCode::BAD_REQUEST,
+                        "Expected multipart form upload: http: request body too large",
+                    );
                 }
                 if let Some(file_name) = file_name {
                     if name == "file" && file.is_none() {

@@ -53,10 +53,7 @@ impl Runner {
     /// look). It reports whether a crashed tab was seen and restored (Go's
     /// `recoverCrashedTab`).
     pub fn recover_crashed_tab(&mut self, ctx: &Ctx, obs: Option<Arc<Observation>>) -> bool {
-        let Some(act) = self.deps.actuator.clone() else {
-            return false;
-        };
-        if self.deps.capture.is_none() || ctx.is_done() {
+        if self.deps.actuator.is_none() || self.deps.capture.is_none() || ctx.is_done() {
             return false;
         }
         let obs = match obs {
@@ -113,7 +110,7 @@ impl Runner {
                 "pixel.letters",
                 &format!("click Restore This Tab at ({cx},{cy})"),
             );
-            if let Err(e) = act.click(ctx, cx, cy) {
+            if let Err(e) = self.act_click(ctx, cx, cy) {
                 self.event(
                     "recover",
                     "browser.crash-page",
@@ -139,7 +136,7 @@ impl Runner {
                     } else {
                         Some(mods.as_slice())
                     };
-                    let _ = act.tap_key(ctx, &key, m);
+                    let _ = self.act_tap_key(ctx, &key, m);
                 }
                 None => return false,
             }

@@ -131,7 +131,24 @@ fn render_glyph(face: &GlyphFace, r: char, font_px: i32) -> Option<ReferenceGlyp
     let size = 64.max(font_px * 3);
     let mut img = Frame::filled(size as u32, size as u32, [0xff, 0xff, 0xff, 0xff]);
     let adv = face.ascent_ceil();
-    face.draw_char(&mut img, r, font_px as f32, (adv + font_px / 2) as f32);
+    // Go's `font.Drawer` draws black through the glyph's 8-bit coverage mask
+    // onto white paper: `image/draw`'s drawGlyphOver makes the pixel exactly
+    // `255 - alpha`. The mask comes from the Go-faithful fixed-point
+    // rasteriser (`GlyphFace::go_glyph_mask`, a port of x/image/font/opentype
+    // + x/image/vector), so this table is Go's table bit for bit.
+    let mask = face.go_glyph_mask(r, font_px, font_px, adv + font_px / 2)?;
+    for my in 0..mask.h {
+        for mx in 0..mask.w {
+            let x = mask.x0 + mx;
+            let y = mask.y0 + my;
+            if x < 0 || y < 0 || x >= size || y >= size {
+                continue;
+            }
+            let a = mask.alpha[(my * mask.w + mx) as usize];
+            let v = 255 - a;
+            img.set(x, y, [v, v, v, 255]);
+        }
+    }
     let pix = frame_to_rgb(&img);
     // The glyph's box is the extent of the ink.
     let mut box_ = Rect::new(size, size, 0, 0);
@@ -217,6 +234,30 @@ mod tests {
         // Entropy alone does not tell the glyphs apart (the point of the study).
         assert_eq!(t.distinguishable, t.collisions == 0);
         assert!(!t.shareables.is_empty());
+    }
+
+    /// The reference table is rendered the way Go renders it (the ported
+    /// x/image/font/opentype + x/image/vector fixed-point rasteriser): these
+    /// grid cells differ from ab_glyph's float rasteriser by one coverage
+    /// level, which flipped them through dominantColor's 8-level colour
+    /// buckets, and are pinned here against Go's own table so a rasteriser
+    /// change cannot silently move the seeded `symbol.*` concepts again.
+    #[test]
+    fn reference_table_matches_go_rendering() {
+        let t = glyph_reference().expect("reference table");
+        let get = |r: char| t.glyphs.iter().find(|g| g.rune == r).expect("glyph");
+        assert_eq!(get('0').grid[1], 0.5, "0 grid[1]");
+        assert_eq!(get('1').grid[1], 0.722, "1 grid[1]");
+        assert_eq!(get('d').grid[3], 0.444, "d grid[3]");
+        assert_eq!(get(',').grid[8], 0.333, ", grid[8]");
+        assert_eq!(get('_').grid[0], 0.333, "_ grid[0]");
+        assert_eq!(get('_').ink, 0.361, "_ ink");
+        assert_eq!(get('Y').grid[3], 0.708, "Y grid[3]");
+        // The study's summary numbers go with the table.
+        assert_eq!(t.buckets, 15);
+        assert_eq!(t.collisions, 11);
+        assert_eq!(t.shareables.len(), 11);
+        assert!(t.shareables.iter().any(|s| s == "0.93 bits: 1{}"));
     }
 
     #[test]

@@ -456,7 +456,7 @@ impl ConceptMemory {
                 entity_id: ent.id.clone(),
                 rect: Some(rc),
                 cause_seq: cause,
-                summary: format!("{} appeared at ({},{}) ({}x{})", ent.concept_name, rc.x0, rc.y0, rc.w(), rc.h()),
+                summary: format!("{} appeared at ({},{} {}x{})", ent.concept_name, rc.x0, rc.y0, rc.w(), rc.h()),
                 ..Default::default()
             });
             self.record_entity_revision(
@@ -920,6 +920,8 @@ mod tests {
         mem.sync_observation(t0, &[ident(C_WINDOW, Rect::new(100, 100, 400, 300))], &g);
         let entities = mem.snapshot().entities;
         assert_eq!(entities.len(), 1, "entities = {:?}", entities);
+        // The timeline summary is the Go one: "%s appeared at (%d,%d %dx%d)".
+        assert_eq!(mem.snapshot().timeline[0].summary, "window appeared at (100,100 300x200)");
         let id = entities[0].id.clone();
         let h = mem.revisions().list(REV_SCOPE_ENTITY, &id);
         assert_eq!(h.len(), 1, "entity history after appear = {:?}", h);

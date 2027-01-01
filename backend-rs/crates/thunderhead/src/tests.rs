@@ -98,6 +98,16 @@ async fn register_user(username: &str) -> String {
     v["token"].as_str().expect("token").to_string()
 }
 
+/// The router registers every route without path conflicts (axum panics on
+/// an overlapping route at build time), including the trailing-slash aliases
+/// (`/artifacts/`, `/api/workspaces/`, `/api/inventory/`,
+/// `/api/whisper/models/`) that Go's ServeMux routes to the wildcard handlers.
+#[test]
+fn build_router_registers_every_route() {
+    let env = setup("router-build");
+    let _router = crate::build_router(std::sync::Arc::clone(&env.state));
+}
+
 /// Port of `TestExecutionEnginesHandlerListsDefaultEngine`.
 #[tokio::test]
 async fn execution_engines_handler_lists_default_engine() {
@@ -337,6 +347,12 @@ async fn auth_preferences_and_workspaces_roundtrip() {
     assert_eq!(resp.status(), StatusCode::OK);
     let (_, me) = body_json(resp).await;
     assert_eq!(me["user"]["username"], "bob");
+    // Go's db.AuthSession.ExpiresAt is a Unix-ms number (the UI compares it
+    // with Date.now()), not an RFC 3339 string.
+    assert!(
+        me["expiresAt"].is_i64() && me["expiresAt"].as_i64().unwrap_or(0) > 0,
+        "expiresAt must be a Unix-ms number: {me}"
+    );
 
     // Registering the same user again conflicts.
     let payload = serde_json::to_vec(&json!({"username": "bob", "password": "secret123"})).expect("json");
@@ -967,7 +983,8 @@ fn concept_space_inspection_endpoints() {
             let resp = crate::concept_space::concept_space_layers_handler(Method::GET).await;
             assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-            // state carries the snapshot (not null).
+            // state carries the snapshot (not null), the full memory block
+            // and Go's `[]Prober` shape (one empty object per prober).
             let resp = crate::concept_space::concept_space_state_handler(Method::GET).await;
             assert_eq!(resp.status(), StatusCode::OK);
             let (_, st) = body_json(resp).await;
@@ -976,6 +993,48 @@ fn concept_space_inspection_endpoints() {
                 st["snapshot"]["concepts"].as_i64().unwrap_or(0) > 0,
                 "snapshot has no concepts: {st}"
             );
+            for key in ["heapAllocMB", "heapSysMB", "sysMB", "objects", "goroutines", "framesKept"] {
+                assert!(st["memory"].get(key).is_some(), "memory.{key} missing: {st}");
+            }
+            let probers = st["probers"].as_array().expect("probers array");
+            assert!(!probers.is_empty(), "probers empty");
+            assert!(probers.iter().all(|p| p.as_object().map(|o| o.is_empty()).unwrap_or(false)),
+                "probers must be empty objects like Go's []Prober: {probers:?}");
+
+            // debug/pixels and debug/not-agi answer with the debug view (Go: s.Debug()).
+            let resp = crate::concept_space::concept_space_debug_pixels_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"record":false}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let (_, dbg) = body_json(resp).await;
+            assert!(dbg["tunables"].is_object(), "debug/pixels must return the debug view: {dbg}");
+            let resp = crate::concept_space::concept_space_debug_not_agi_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"on":false}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let (_, dbg) = body_json(resp).await;
+            assert!(dbg["tunables"].is_object(), "debug/not-agi must return the debug view: {dbg}");
+
+            // No observation yet: evidence, entropy and the entropy survey
+            // answer 503 "no frame yet".
+            let uri: Uri = "/concept-space/evidence".parse().expect("uri");
+            let resp = crate::concept_space::concept_space_evidence_handler(Method::GET, OriginalUri(uri))
+                .await;
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let uri: Uri = "/concept-space/entropy".parse().expect("uri");
+            let resp = crate::concept_space::concept_space_entropy_handler(
+                State(Arc::clone(&env.state)),
+                Method::GET,
+                OriginalUri(uri),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let (_, body) = body_json(resp).await;
+            assert_eq!(body["error"], "no frame yet");
         });
     });
 }

@@ -4435,10 +4435,14 @@ pub fn color_regions(px: &Pixels, r: Rect, step: i32) -> Vec<Rect> {
         for c in &cl.cells {
             mask[(c.1 * gw + c.0) as usize] = true;
         }
-        // The largest connected surface of this color.
-        let best = mask_components(&mask, gw, gh)
-            .into_iter()
-            .max_by_key(|c| c.area);
+        // The largest connected surface of this color (the first one of the
+        // largest size, as Go's `c.Area > best.Area` loop keeps it).
+        let mut best: Option<Component> = None;
+        for c in mask_components(&mask, gw, gh) {
+            if best.as_ref().is_none_or(|b| c.area > b.area) {
+                best = Some(c);
+            }
+        }
         let Some(best) = best else {
             continue;
         };
@@ -4562,7 +4566,10 @@ impl Prober for CoverProber {
             }
             // Tighten to the thing itself: the coarse grid overshoots by up to a
             // cell; rows and columns that are desktop are trimmed.
-            let (rx0, ry0, rw, rh) = (r.x0, r.y0, r.w(), r.h());
+            // (Go's closures read `r` live: the row probes use the x extent
+            // before any trimming, the column probes the y extent after the
+            // rows were trimmed.)
+            let (rx0, rw) = (r.x0, r.w());
             let row_bg = |y: i32| -> bool {
                 let mut hits = 0;
                 for i in 0..12 {
@@ -4572,7 +4579,7 @@ impl Prober for CoverProber {
                 }
                 hits >= 10
             };
-            let col_bg = |x: i32| -> bool {
+            let col_bg = |x: i32, ry0: i32, rh: i32| -> bool {
                 let mut hits = 0;
                 for i in 0..12 {
                     if is_background(px, scope, desktop, x, ry0 + (2 * i + 1) * rh / 24) {
@@ -4587,10 +4594,11 @@ impl Prober for CoverProber {
             while r.h() > 40 && row_bg(r.y1 - 1) {
                 r.y1 -= 1;
             }
-            while r.w() > 60 && col_bg(r.x0) {
+            let (ry0, rh) = (r.y0, r.h());
+            while r.w() > 60 && col_bg(r.x0, ry0, rh) {
                 r.x0 += 1;
             }
-            while r.w() > 60 && col_bg(r.x1 - 1) {
+            while r.w() > 60 && col_bg(r.x1 - 1, ry0, rh) {
                 r.x1 -= 1;
             }
             let density =

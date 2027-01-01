@@ -51,9 +51,16 @@ async fn cors_middleware(request: Request, next: Next) -> Response {
         next.run(request).await
     };
     let headers = response.headers_mut();
+    // Go's middleware sets its headers on the writer before the handler runs,
+    // so a handler that calls `w.Header().Set("Access-Control-Allow-Origin", "*")`
+    // (/screenshot, /execution-state) wins over the middleware's value. A
+    // response that already carries the header keeps it.
+    let handler_set_origin = headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN);
     match origin {
         Some(origin) => {
-            if let Ok(v) = HeaderValue::from_str(&origin) {
+            if !handler_set_origin
+                && let Ok(v) = HeaderValue::from_str(&origin)
+            {
                 headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
             }
             headers.insert(
@@ -63,7 +70,9 @@ async fn cors_middleware(request: Request, next: Next) -> Response {
             headers.insert(header::VARY, HeaderValue::from_static("Origin"));
         }
         None => {
-            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            if !handler_set_origin {
+                headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            }
         }
     }
     headers.insert(
@@ -105,6 +114,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/video2", any(handlers::video2_handler))
         // Artifacts.
         .route("/artifacts", any(handlers::artifacts_handler))
+        // Go's ServeMux sends `/artifacts/` (nothing after the slash) to
+        // ArtifactDownloadHandler, which delegates to ArtifactsHandler; the
+        // wildcard route in axum does not match an empty remainder.
+        .route("/artifacts/", any(handlers::artifacts_handler))
         .route("/artifacts/{*rest}", any(handlers::artifact_download_handler))
         // Concept space (inspection/debug endpoints).
         .route("/concept-space/state", any(concept_space::concept_space_state_handler))
@@ -178,16 +191,21 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/auth/logout", any(api::auth_logout_handler))
         .route("/api/user/preferences", any(api::user_preferences_handler))
         .route("/api/workspaces", any(api::workspaces_handler))
+        .route("/api/workspaces/", any(api::workspace_by_id_handler))
         .route("/api/workspaces/{*rest}", any(api::workspace_by_id_handler))
         .route("/api/inventory", any(api::inventory_handler))
         .route(
             "/api/inventory/disposable",
             any(api::disposable_create_handler),
         )
+        .route("/api/inventory/", any(api::inventory_by_id_handler))
         .route("/api/inventory/{*rest}", any(api::inventory_by_id_handler))
         .route("/api/capabilities", any(api::capabilities_handler))
         .route("/api/recordings", any(recordings::recordings_handler))
         .route("/api/whisper/status", any(whisper::whisper_status_handler))
+        // `/api/whisper/models/` with no id: Go's handler answers 404
+        // `Whisper model id required`.
+        .route("/api/whisper/models/", any(whisper::whisper_models_handler))
         .route("/api/whisper/models/{*rest}", any(whisper::whisper_models_handler))
         .route("/api/whisper/selection", any(whisper::whisper_selection_handler))
         .route("/api/transcribe", any(whisper::transcribe_handler))

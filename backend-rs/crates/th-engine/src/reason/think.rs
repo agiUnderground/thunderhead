@@ -988,13 +988,9 @@ impl Runner {
                                     "x11.windows",
                                     &format!("focus the window at ({},{}) — a point no other window covers — and close it with Alt+F4", px, py),
                                 );
-                                if let Some(act) = self.deps.actuator.clone() {
-                                    let _ = act.click(ctx, px, py);
-                                }
+                                let _ = self.act_click(ctx, px, py);
                                 sleep_ctx(ctx, Duration::from_millis(150));
-                                if let Some(act) = self.deps.actuator.clone() {
-                                    let _ = act.tap_key(ctx, "f4", Some(&["alt".to_string()]));
-                                }
+                                let _ = self.act_tap_key(ctx, "f4", Some(&["alt".to_string()]));
                                 let key_way = Plan {
                                     goal: goal.to_string(),
                                     primitive: "act.key".into(),
@@ -1195,9 +1191,7 @@ impl Runner {
                     }
                     if let Some(pt) = self.safe_focus_point(t.rect) {
                         if !covered_by_other {
-                            if let Some(act) = self.deps.actuator.clone() {
-                                let _ = act.click(ctx, pt.x, pt.y);
-                            }
+                            let _ = self.act_click(ctx, pt.x, pt.y);
                             sleep_ctx(ctx, Duration::from_millis(150));
                             if self.window_focused(ctx, t.rect) {
                                 let key_way = Plan {
@@ -1747,8 +1741,8 @@ impl Runner {
         if best.id == 0 {
             return (false, String::new());
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.run_sync(
+        if self.deps.actuator.is_some() {
+            let _ = self.act_run_sync(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
@@ -1814,9 +1808,7 @@ impl Runner {
             "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowmap {} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
             w.id, w.id, w.id
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.run_sync(ctx, &cmd);
-        }
+        let _ = self.act_run_sync(ctx, &cmd);
         let deadline = scaled_deadline(Duration::from_secs(3));
         let mut restored = false;
         let mut activated = false;
@@ -1834,12 +1826,10 @@ impl Runner {
                     if !activated && !xw.active {
                         // wmctrl -a de-iconified the window but the window
                         // manager did not focus it: xdotool activates it.
-                        if let Some(act) = self.deps.actuator.clone() {
-                            let _ = act.run_sync(
-                                ctx,
-                                &format!("xdotool windowactivate {} 2>/dev/null", w.id),
-                            );
-                        }
+                        let _ = self.act_run_sync(
+                            ctx,
+                            &format!("xdotool windowactivate {} 2>/dev/null", w.id),
+                        );
                         activated = true;
                         break;
                     }
@@ -1892,8 +1882,8 @@ impl Runner {
                     "x11.windows",
                     &format!("the {} is minimized{}: {}", name, where_, via),
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.run_sync(
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_run_sync(
                         ctx,
                         &format!(
                             "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null || xdotool windowmap {} 2>/dev/null",
@@ -1932,9 +1922,7 @@ impl Runner {
                 "pixel.letters",
                 &format!("click the panel entry of the minimized {}", name),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.click(ctx, cx, cy);
-            }
+            let _ = self.act_click(ctx, cx, cy);
         } else {
             via = "Alt+Tab".to_string();
             self.event(
@@ -1946,9 +1934,7 @@ impl Runner {
                     name
                 ),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "tab", Some(&["alt".to_string()]));
-            }
+            let _ = self.act_tap_key(ctx, "tab", Some(&["alt".to_string()]));
         }
         let deadline = scaled_deadline(Duration::from_secs(4));
         while Utc::now() < deadline {
@@ -2252,9 +2238,7 @@ impl Runner {
                 "wmctrl -i -c 0x{:x} 2>/dev/null || xdotool windowclose {}",
                 w.id, w.id
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.run_sync(ctx, &cmd);
-            }
+            let _ = self.act_run_sync(ctx, &cmd);
         }
         if ids.is_empty() {
             return (0, ws.to_vec());
@@ -2456,10 +2440,8 @@ impl Runner {
             "wmctrl -i -c 0x{:x} 2>/dev/null || xdotool windowclose {}",
             id, id
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            if act.run_sync(ctx, &cmd).is_err() {
-                return false;
-            }
+        if self.deps.actuator.is_some() && self.act_run_sync(ctx, &cmd).is_err() {
+            return false;
         }
         let deadline = scaled_deadline(Duration::from_secs(3));
         while Utc::now() < deadline {
@@ -2532,10 +2514,8 @@ impl Runner {
             "xdotool windowminimize {} 2>/dev/null || wmctrl -i -r 0x{:x} -b add,hidden",
             id, id
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            if act.run_sync(ctx, &cmd).is_err() {
-                return false;
-            }
+        if self.deps.actuator.is_some() && self.act_run_sync(ctx, &cmd).is_err() {
+            return false;
         }
         let deadline = scaled_deadline(Duration::from_secs(3));
         while Utc::now() < deadline {
@@ -2798,8 +2778,8 @@ impl Runner {
         self.s
             .memory()
             .record_action("program", &name, &format!("launch {}", cmd));
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(err) = act.run(ctx, &cmd) {
+        if self.deps.actuator.is_some() {
+            if let Err(err) = self.act_run(ctx, &cmd) {
                 return Err(self.fail(
                     ctx,
                     &format!("could not launch {:?} ({}): {}", name, cmd, err),
@@ -3063,8 +3043,8 @@ impl Runner {
         if self.deps.actuator.is_none() {
             return Err(self.fail(ctx, "no way to switch windows here"));
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.run_sync(
+        if self.deps.actuator.is_some() {
+            let _ = self.act_run_sync(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
@@ -5090,9 +5070,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                         cur + 1, target + 1, n, target + 1, cx, cy
                     ),
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, cx, cy);
-                }
+                let _ = self.act_click(ctx, cx, cy);
                 if self.workspace_now(ctx, target, cells.len() as i32) {
                     let mut msg = format!(
                         "switched to workspace {} of {} (clicked it in the workspace switcher)",
@@ -5170,9 +5148,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     reference = Some(Observation::new_shared(0, Some(frame), None));
                 }
             }
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, key, Some(&["ctrl".to_string(), "alt".to_string()]));
-            }
+            let _ = self.act_tap_key(ctx, key, Some(&["ctrl".to_string(), "alt".to_string()]));
         }
         let deadline = scaled_deadline(Duration::from_secs(3));
         while Utc::now() < deadline {
@@ -5338,29 +5314,25 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         let screen = obs_rect_size(self);
         let (cx, cy) = clk.rect.center();
         self.set_phase(PHASE_ACT);
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.move_to(ctx, cx, cy);
-        }
+        let _ = self.act_move_to(ctx, cx, cy);
         sleep_ctx(ctx, Duration::from_millis(100));
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(err) = act.click(ctx, cx, cy) {
-                if strict {
-                    return Err(self.fail(
-                        ctx,
-                        &format!("open clock did not succeed: the panel clock at ({},{}) could not be clicked: {}", cx, cy, err),
-                    ));
-                }
-                self.event(
-                    "judge",
-                    "de.panel-clock",
-                    "",
-                    &format!(
-                        "the panel clock at ({},{}) could not be clicked: {}",
-                        cx, cy, err
-                    ),
-                );
-                return report(self, &formatted);
+        if let Err(err) = self.act_click(ctx, cx, cy) {
+            if strict {
+                return Err(self.fail(
+                    ctx,
+                    &format!("open clock did not succeed: the panel clock at ({},{}) could not be clicked: {}", cx, cy, err),
+                ));
             }
+            self.event(
+                "judge",
+                "de.panel-clock",
+                "",
+                &format!(
+                    "the panel clock at ({},{}) could not be clicked: {}",
+                    cx, cy, err
+                ),
+            );
+            return report(self, &formatted);
         }
         self.event(
             "act",
@@ -5423,8 +5395,21 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             area.y0 = (clk.rect.y0 - 520).max(0);
             area.y1 = screen.y1.min(clk.rect.y1 + 4);
         }
-        let mut exp_status = String::new();
-        let mut exp_actual = 0i64;
+        // The episode's expectation is immutable behind its Arc: a verdict is
+        // written back as an updated copy (Go mutates `exp` in place, it is
+        // the episode's own *ExpectationState).
+        let set_exp = |r: &mut Runner, status: &str, actual_ms: i64, posterior: f64| {
+            if let Some(ep) = r.ep.as_mut() {
+                if let Some(e) = ep.expectations.first().cloned() {
+                    let mut ne = (*e).clone();
+                    ne.status = status.to_string();
+                    ne.actual_ms = actual_ms;
+                    ne.posterior = posterior;
+                    ep.expectations[0] = Arc::new(ne);
+                }
+            }
+        };
+        let exp_actual;
         'verify: while !ctx.is_done() {
             sleep_ctx(ctx, Duration::from_millis(200));
             let o = match self.observe(ctx, true) {
@@ -5447,8 +5432,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 {
                     continue; // a full-size window opened elsewhere is not the clock popup
                 }
-                exp_status = "met".into();
                 exp_actual = (Utc::now() - act_start).num_milliseconds();
+                set_exp(self, "met", exp_actual, 0.9);
                 self.event_nums(
                     "met",
                     "desktop.popup",
@@ -5484,8 +5469,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     continue; // a menu that was already open
                 }
                 if m.overlaps(&area) || m.overlaps(&clk.rect) {
-                    exp_status = "met".into();
                     exp_actual = (Utc::now() - act_start).num_milliseconds();
+                    set_exp(self, "met", exp_actual, 0.85);
                     self.event_nums(
                         "met",
                         "desktop.popup",
@@ -5521,11 +5506,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                         cx, cy, m
                     ),
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "esc", None);
-                }
+                let _ = self.act_tap_key(ctx, "esc", None);
                 sleep_ctx(ctx, Duration::from_millis(200));
-                exp_status = "missed".into();
+                set_exp(self, "missed", 0, 0.0);
                 if strict {
                     return Err(self.fail(
                         ctx,
@@ -5546,8 +5529,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             // A client-side popup drawn by the panel over the wallpaper: the
             // pixels around the clock changed substantially.
             if region_changed(&o, &obs, area) {
-                exp_status = "met".into();
                 exp_actual = (Utc::now() - act_start).num_milliseconds();
+                set_exp(self, "met", exp_actual, 0.8);
                 self.event_nums(
                     "met",
                     "desktop.popup",
@@ -5581,8 +5564,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         if ctx.is_done() {
             return Err(self.cancel(ctx));
         }
-        exp_status = "missed".into();
         exp_actual = (Utc::now() - act_start).num_milliseconds();
+        set_exp(self, "missed", exp_actual, 0.0);
         self.event_nums(
             "missed",
             "desktop.popup",
@@ -5656,9 +5639,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     cx, cy
                 ),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.click(ctx, cx, cy);
-            }
+            let _ = self.act_click(ctx, cx, cy);
             if wait(self, ctx) {
                 let msg = format!(
                     "{}: closed the clock popup (clicked the panel clock again)",
@@ -5674,9 +5655,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             "key.escape",
             "close the popup with Escape",
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "Escape", None);
-        }
+        let _ = self.act_tap_key(ctx, "Escape", None);
         if wait(self, ctx) {
             let msg = format!("{}: closed the clock popup (Escape)", ep_request(self));
             return (true, self.finish(STATUS_COMPLETED, &msg));
@@ -5722,10 +5701,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 "",
                 &format!("open a terminal for the command: {}", c),
             );
-            let run = match self.deps.actuator.clone() {
-                Some(a) => a.run(ctx, &c),
-                None => return false,
-            };
+            if self.deps.actuator.is_none() {
+                return false;
+            }
+            let run = self.act_run(ctx, &c);
             if run.is_err() {
                 continue;
             }
@@ -5778,9 +5757,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         }
         let cx = tr.x0 + tr.w() / 2;
         self.event("act", "desktop.terminal", "", &format!("widen the terminal (double-click its title bar at ({},{})) so a command fits on one line", cx, ty));
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.double_click(ctx, cx, ty);
-        }
+        let _ = self.act_double_click(ctx, cx, ty);
         sleep_ctx(ctx, Duration::from_millis(500));
         if let Some(cur) = self.terminal_by_id(ctx, term.id) {
             term = cur;
@@ -5926,17 +5903,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         let act_at = Utc::now();
         let tr = term.rect();
         let (tx, ty) = (tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
-        }
+        let _ = self.act_click(ctx, tx, ty);
         sleep_ctx(ctx, Duration::from_millis(200));
         // Keys go to whatever has the keyboard focus: the terminal's header is
         // clicked once to focus it; if it still has no focus nothing is typed.
         if !self.terminal_focused(ctx, tr) {
             if let Some(pt) = self.safe_focus_point(tr) {
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, pt.x, pt.y);
-                }
+                let _ = self.act_click(ctx, pt.x, pt.y);
                 sleep_ctx(ctx, Duration::from_millis(200));
             }
         }
@@ -5962,12 +5935,12 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             // turn at the prompt, the exit status echoed once the last line
             // has run.
             for ln in cmd.split('\n') {
-                if let Some(act) = self.deps.actuator.clone() {
-                    if let Err(e) = act.type_text(ctx, &format!(" {}", ln)) {
+                if self.deps.actuator.is_some() {
+                    if let Err(e) = self.act_type_text(ctx, &format!(" {}", ln)) {
                         self.last_action_at = act_at;
                         return (true, Err(anyhow::anyhow!("{}", e)));
                     }
-                    if let Err(e) = act.tap_key(ctx, "enter", None) {
+                    if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                         self.last_action_at = act_at;
                         return (true, Err(anyhow::anyhow!("{}", e)));
                     }
@@ -5975,24 +5948,24 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 sleep_ctx(ctx, Duration::from_millis(80));
             }
             sleep_ctx(ctx, Duration::from_millis(120));
-            if let Some(act) = self.deps.actuator.clone() {
-                if let Err(e) = act.type_text(ctx, &format!(" echo $? > {}", marker)) {
+            if self.deps.actuator.is_some() {
+                if let Err(e) = self.act_type_text(ctx, &format!(" echo $? > {}", marker)) {
                     self.last_action_at = act_at;
                     return (true, Err(anyhow::anyhow!("{}", e)));
                 }
-                if let Err(e) = act.tap_key(ctx, "enter", None) {
+                if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                     self.last_action_at = act_at;
                     return (true, Err(anyhow::anyhow!("{}", e)));
                 }
             }
         } else {
             let line = format!("{}; echo $? > {}", cmd, marker);
-            if let Some(act) = self.deps.actuator.clone() {
-                if let Err(e) = act.type_text(ctx, &format!(" {}", line)) {
+            if self.deps.actuator.is_some() {
+                if let Err(e) = self.act_type_text(ctx, &format!(" {}", line)) {
                     self.last_action_at = act_at;
                     return (true, Err(anyhow::anyhow!("{}", e)));
                 }
-                if let Err(e) = act.tap_key(ctx, "enter", None) {
+                if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                     self.last_action_at = act_at;
                     return (true, Err(anyhow::anyhow!("{}", e)));
                 }
@@ -6212,15 +6185,11 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         self.last_action_at = act_at;
         let tr = term.rect();
         let (tx, ty) = (tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
-        }
+        let _ = self.act_click(ctx, tx, ty);
         sleep_ctx(ctx, Duration::from_millis(200));
         if !self.terminal_focused(ctx, tr) {
             if let Some(pt) = self.safe_focus_point(tr) {
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, pt.x, pt.y);
-                }
+                let _ = self.act_click(ctx, pt.x, pt.y);
                 sleep_ctx(ctx, Duration::from_millis(200));
             }
         }
@@ -6235,11 +6204,11 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         }
         let before = self.observe(ctx, false);
         sleep_ctx(ctx, Duration::from_millis(150));
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.type_text(ctx, &format!(" {}", cmd)) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_type_text(ctx, &format!(" {}", cmd)) {
                 return (true, String::new(), Some(anyhow::anyhow!("{}", e)));
             }
-            if let Err(e) = act.tap_key(ctx, "enter", None) {
+            if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                 return (true, String::new(), Some(anyhow::anyhow!("{}", e)));
             }
         }
@@ -6396,10 +6365,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             None => return,
         };
         let tr = term.rect();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
-            let _ = act.tap_key(ctx, "c", Some(&["ctrl".to_string()]));
-        }
+        let _ = self.act_click(ctx, tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
+        let _ = self.act_tap_key(ctx, "c", Some(&["ctrl".to_string()]));
         sleep_ctx(ctx, Duration::from_millis(200));
     }
 
@@ -6429,12 +6396,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             "",
             "close the terminal when done (exit)",
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
-            sleep_ctx(ctx, Duration::from_millis(150));
-            let _ = act.type_text(ctx, "exit");
-            let _ = act.tap_key(ctx, "enter", None);
-        }
+        let _ = self.act_click(ctx, tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
+        sleep_ctx(ctx, Duration::from_millis(150));
+        let _ = self.act_type_text(ctx, "exit");
+        let _ = self.act_tap_key(ctx, "enter", None);
         sleep_ctx(ctx, Duration::from_millis(400));
     }
 
@@ -6478,6 +6443,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         let mut last_tick = Instant::now();
         // The command runs on a worker thread; this thread reports progress
         // while it runs (the engine is synchronous: no async runtime).
+        // The stepping guard runs here (the worker thread has no runner).
+        self.before_action(&format!("run (wait) {cmd}"))?;
         let (tx, rx) = std::sync::mpsc::channel::<anyhow::Result<()>>();
         let cmd_s = cmd.to_string();
         let ctx_child = ctx.clone();
@@ -6528,10 +6495,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 ..Default::default()
             },
         );
-        let act = match self.deps.actuator.clone() {
-            Some(a) if !cmds.is_empty() => a,
-            _ => return false,
-        };
+        if cmds.is_empty() || self.deps.actuator.is_none() {
+            return false;
+        }
         let start = Instant::now();
         for cmd in cmds {
             if cmd.contains('{') {
@@ -6555,7 +6521,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 None,
             );
             let cctx = ctx.with_timeout(left);
-            let err = act.run_sync(&cctx, &cmd);
+            let err = self.act_run_sync(&cctx, &cmd);
             if err.is_ok() {
                 return true;
             }
@@ -6936,15 +6902,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 "",
                 &format!("open instance {} of {} with: {}", i + 1, want, cmd),
             );
-            let run = match self.deps.actuator.clone() {
-                Some(a) => a.run(ctx, &cmd),
-                None => {
-                    return Err(self.fail(
-                        ctx,
-                        &format!("could not start {} ({})", res.concept_name, cmd),
-                    ));
-                }
-            };
+            if self.deps.actuator.is_none() {
+                return Err(self.fail(
+                    ctx,
+                    &format!("could not start {} ({})", res.concept_name, cmd),
+                ));
+            }
+            let run = self.act_run(ctx, &cmd);
             if let Err(err) = run {
                 return Err(self.fail(
                     ctx,
@@ -6987,9 +6951,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 let key = (w.x, w.y);
                 if seen.contains(&key) && self.deps.actuator.is_some() {
                     let (hx, hy) = (w.x + w.width / 2, w.y + 12);
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.drag_to(ctx, hx, hy, hx + 60, hy + 60);
-                    }
+                    let _ = self.act_drag_to(ctx, hx, hy, hx + 60, hy + 60);
                     sleep_ctx(ctx, Duration::from_millis(300));
                     self.event(
                         "act",
@@ -7147,10 +7109,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 res.concept_name, cx, cy
             ),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            if act.click(ctx, cx, cy).is_err() {
-                return;
-            }
+        if self.deps.actuator.is_some() && self.act_click(ctx, cx, cy).is_err() {
+            return;
         }
         for _ in 0..12 {
             if ctx.is_done() {

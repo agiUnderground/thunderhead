@@ -7,32 +7,28 @@
 
 # Testing
 
-- Run the test suite with the parallel runner: `./test.sh` (from the repo root). It compiles the
-  concept-space package's test binary once, lists all its tests, packs them into a few balanced
-  batches (longest tests first, from the cached per-test timings in `/tmp`) and hands batches to
-  worker processes that pull the next batch as soon as they finish one — so a slow test never leaves
-  the other workers idle at the end. The whole suite (470+ tests) takes well under a minute on an
-  idle 12-core machine. Pass a package or a filter if needed:
-  `./test.sh ./internal/execution-engine/concept-space/v1 -run TestClose`.
-  - `SHARDS=N` workers (default: min(nproc, 8) — each test process holds a frame, the graph and the
-    glyph reference bank, so far past the core count the workers thrash in GC/swap and the wall time
-    gets *worse*).
-  - `BATCHES_PER_WORKER=N` (default 2): fewer, bigger batches mean fewer process startups (each
-    process builds the one-time glyph reference bank, ~0.6 s, and fills its phase-reference cache on
-    the first tests it reads text in); more batches mean a shorter tail.
-  - Per-test timings are cached in `/tmp/th-test-timings-<pkg>.txt` and refreshed after every run, so
-    the packing gets better after the first run.
-- During iteration on one test, plain `go test ./internal/execution-engine/concept-space/v1/ -run <Name> -count=1`
-  is fine (fast, one test). Do NOT run the whole package serially with plain `go test` — it takes minutes.
-- Many concept-space tests render synthetic screens and run the letter/digit readers (CPU-heavy): while
-  the workers run concurrently a test can take several times longer than alone, so keep the runner
-  `MaxTime` budget in new tests generous (>= 60s for tests that recognize rendered pixels). Under
-  heavy machine load (other containers/agents busy) timing-sensitive tests can still flake; run
-  `SHARDS=4 ./test.sh` to confirm a failure is just contention.
-- The test timings are low by design: `waitScale` is 0.5 in tests (see `testscale_test.go`,
-  `TH_TEST_TIME_SCALE` overrides it) and the tests' in-memory spaces skip writing the seeded catalog
-  to the throwaway SQLite store (`openTestSpace`); a test that needs the real timings/persistence can
-  set `TH_TEST_TIME_SCALE=1` or call `Open` directly.
+The backend is Rust: the cargo workspace lives in `backend/` (13 crates; the engine is `th-engine`,
+the server binary is `crates/thunderhead` → `thunderhead`).
+
+- Run tests through the wrapper from the repo root: `./test.sh -p th-engine --lib -- --test-threads=3`.
+  It raises the stack limit (rustc segfaults with the default 8 MB stack when it codegens the
+  170k-line `th-engine` test crate with debug info), exports `RUST_BACKTRACE=1` and runs `cargo test`.
+  The test profile has `debug = "line-tables-only"` and `incremental = false`; a full `th-engine`
+  test build takes ~1m45s.
+- Run the `th-engine` tests with `--test-threads=3` (or `=1`): they share process-wide state (the
+  default Space, memo caches), so a higher thread count makes timing-sensitive tests flake under
+  load. The other crates are quick: `./test.sh --workspace --exclude th-engine`.
+- Never run a blanket `cargo test --workspace` (it re-runs `th-engine` at the default thread count),
+  and do not run builds/benches while the engine suite is running (CPU contention makes the
+  timing-sensitive tests flake).
+- Iterating on one test: `./test.sh -p th-engine --lib <name> -- --exact --test-threads=1`.
+- The test timings are low by design: `waitScale` is 0.25 in tests (`TH_TEST_TIME_SCALE` overrides it).
+- Benchmarks: `./bench.sh` (cargo bench, release; numbers vs the Go baseline in
+  `docs/BENCHMARKS.md`).
+- The Docker stack: `./build.sh` builds the images and starts the stack (backend :8080, frontend
+  :3001); `./backend/live-build.sh [--watch]` rebuilds the binary into `backend/target/live-bin`,
+  which the container runs live (`start.sh` restarts only the app when the binary changes).
+- Do not put cargo target dirs under `/tmp` (tmpfs).
 
 # Commits
 

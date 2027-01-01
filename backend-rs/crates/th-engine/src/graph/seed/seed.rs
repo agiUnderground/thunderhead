@@ -135,15 +135,44 @@ pub fn strs(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
 }
 
+/// Formats a template with `%s` placeholders and `%%` escapes (Go
+/// `fmt.Sprintf`). Only the placeholders of the template are replaced: a
+/// `%s` inside an argument stays literal (a Neovim key such as
+/// `:%s/pat/rep/g` must survive being formatted).
+fn sprintf_args(fmt: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(fmt.len());
+    let mut next = 0usize;
+    let mut rest = fmt;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        if let Some(tail) = after.strip_prefix('s') {
+            match args.get(next) {
+                Some(a) => out.push_str(a),
+                None => out.push_str("%!s(MISSING)"),
+            }
+            next += 1;
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('%') {
+            out.push('%');
+            rest = tail;
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Formats a template with one `%s` placeholder (Go `fmt.Sprintf(f, a)`).
 pub fn sprintf1(fmt: &str, arg: impl AsRef<str>) -> String {
-    fmt.replace("%s", arg.as_ref())
+    sprintf_args(fmt, &[arg.as_ref()])
 }
 
 /// Formats a template with two `%s` placeholders (Go `fmt.Sprintf(f, a, b)`).
 pub fn sprintf2(fmt: &str, a: impl AsRef<str>, b: impl AsRef<str>) -> String {
-    fmt.replacen("%s", a.as_ref(), 1)
-        .replacen("%s", b.as_ref(), 1)
+    sprintf_args(fmt, &[a.as_ref(), b.as_ref()])
 }
 
 /// Reads a string metadata value of an edge (Go `e.MetaString(k)`).
@@ -2347,4 +2376,66 @@ mod tests {
         assert_eq!(key_of("fn.toggle-hidden"), "ctrl+h");
     }
 
+    /// `sprintf1`/`sprintf2` replace only the template's own placeholders: a
+    /// `%s` inside an argument stays literal (Go's `fmt.Sprintf`).
+    #[test]
+    fn sprintf_leaves_arguments_literal() {
+        assert_eq!(sprintf1("for d in %s; do x; done", "a b"), "for d in a b; do x; done");
+        assert_eq!(sprintf2("Neovim: %s — %s", ":%s/pat/rep/g", "replaces"), "Neovim: :%s/pat/rep/g — replaces");
+        assert_eq!(sprintf2("%s/%s", "%s", "x"), "%s/x");
+        assert_eq!(sprintf1("100%% %s", "ok"), "100% ok");
+        assert_eq!(sprintf1("no verb", "x"), "no verb");
+    }
+
+    /// Dumps the seeded graph as JSON to the path in `$TH_DUMP_SEED` for a
+    /// diff against the Go seed (the audit scaffold). No-op without the env
+    /// var.
+    #[test]
+    fn dump_seed_graph() {
+        let Ok(path) = std::env::var("TH_DUMP_SEED") else { return };
+        let g = seeded();
+        let opt_list = |l: &Vec<String>| -> serde_json::Value {
+            if l.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(l)
+            }
+        };
+        let mut concepts = Vec::new();
+        for c in g.concepts() {
+            concepts.push(serde_json::json!({
+                "id": c.id,
+                "name": c.name,
+                "description": c.description,
+                "kind": c.kind,
+                "aliases": opt_list(&c.aliases),
+                "probers": opt_list(&c.probers),
+                "prior": c.prior,
+                "falsePositive": c.false_positive,
+                "assumed": c.assumed,
+                "salient": c.salient,
+                "taskable": c.taskable,
+                "passive": c.passive,
+                "hidden": c.hidden,
+                "attributes": if c.attributes.is_empty() { serde_json::Value::Null } else { serde_json::json!(c.attributes) },
+                "entropy": match &c.entropy { None => serde_json::Value::Null, Some(v) => serde_json::json!(v) },
+                "geometry": match &c.geometry { None => serde_json::Value::Null, Some(v) => serde_json::json!(v) },
+            }));
+        }
+        let mut edges = Vec::new();
+        for e in g.edges() {
+            edges.push(serde_json::json!({
+                "id": e.id,
+                "from": e.from,
+                "to": e.to,
+                "relation": e.relation,
+                "p": e.p,
+                "optional": e.optional,
+                "meta": if e.meta.is_empty() { serde_json::Value::Null } else { serde_json::json!(e.meta) },
+            }));
+        }
+        let out = serde_json::json!({"concepts": concepts, "edges": edges});
+        std::fs::write(&path, serde_json::to_string_pretty(&out).unwrap()).unwrap();
+        eprintln!("wrote {}", path);
+    }
 }

@@ -46,7 +46,8 @@ pub fn terminal_program_process_running(bin: &str) -> bool {
         return false;
     }
     Command::new("pgrep")
-        .args(["-x", bin.trim_start_matches('/')])
+        // Go: `strings.TrimPrefix(bin, "/")` — one leading slash.
+        .args(["-x", bin.strip_prefix('/').unwrap_or(bin)])
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
@@ -231,7 +232,7 @@ impl Runner {
         );
         self.subtask(
             3,
-            &format!("type {cmd} at the terminal's prompt"),
+            &format!("type {cmd} in the terminal to open {}", res.concept_name),
             true,
             None,
         );

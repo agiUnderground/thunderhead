@@ -143,9 +143,9 @@ impl Runner {
     /// own buttons (nothing of it is trusted). It reports whether the dialog
     /// is gone afterwards (Go's `dismissInterruption`).
     pub fn dismiss_interruption(&mut self, ctx: &Ctx, itr: &Interruption) -> bool {
-        let Some(a) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return false;
-        };
+        }
         // A crash reporter ("GIMP Crash Debug" saying the program crashed with
         // a fatal error) is not a dialog to back out of with Escape: it is
         // closed by its own Close button (never Restart or Send report), the
@@ -153,7 +153,7 @@ impl Runner {
         if let Some(cd) = self.crash_reporter_at(ctx, itr.rect) {
             return self.dismiss_crash_reporter(ctx, &cd);
         }
-        let _ = a.tap_key(ctx, "esc", None);
+        let _ = self.act_tap_key(ctx, "esc", None);
         // A dialog takes a moment to go down (a loaded desktop, a big dialog
         // GIMP draws): the screen is looked at for up to two seconds rather
         // than once, so a dialog that closes on Escape is not reported as

@@ -1590,6 +1590,34 @@ mod tests {
         assert_eq!(parent_dir("a/"), "a");
     }
 
+    /// Go's `xdgHome` ignores a relative XDG value (the specification requires
+    /// an absolute path) and `expandHome` only replaces a leading `~`.
+    #[test]
+    fn xdg_home_ignores_relative_and_expand_home_expands_tilde() {
+        let _g = lock();
+        let base = temp_dir("xdgrel");
+        let home = join_paths(&[&base.to_string_lossy(), "home"]);
+        let mut env = EnvGuard::new();
+        env.set("HOME", &home);
+
+        // A relative XDG value is ignored: the default under $HOME is used.
+        env.set("XDG_CONFIG_HOME", "relative/xdg");
+        assert_eq!(xdg_home("XDG_CONFIG_HOME", ".config"), join_paths(&[&home, ".config"]));
+        // An absolute value is used, trimmed like Go's strings.TrimSpace.
+        env.set("XDG_CONFIG_HOME", "  /abs/xdg  ");
+        assert_eq!(xdg_home("XDG_CONFIG_HOME", ".config"), "/abs/xdg");
+        // An empty value falls back to the home default too.
+        env.set("XDG_DATA_HOME", "");
+        assert_eq!(xdg_home("XDG_DATA_HOME", ".local/share"), join_paths(&[&home, ".local/share"]));
+
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~/music"), join_paths(&[&home, "music"]));
+        assert_eq!(expand_home("  ~/notes  "), join_paths(&[&home, "notes"]));
+        assert_eq!(expand_home("/etc/x"), "/etc/x");
+        assert_eq!(expand_home("relative/y"), "relative/y");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn thinking_levels_cover_every_thinking_model() {
         assert_eq!(thinking_levels_for_model("gpt-4o"), None);

@@ -20,7 +20,7 @@ use th_engine::{
     Runner, RunnerDeps, Space, default_sentinel_config, host_capture, host_cursor, host_windows,
 };
 
-use crate::respond::{json_ok, json_raw, parse_json, raw_json, text_error, write_json_error};
+use crate::respond::{json_ok, parse_json, raw_json, text_error, write_json_error};
 use crate::state::AppState;
 use crate::websocket::parse_query;
 
@@ -64,12 +64,10 @@ pub async fn concept_space_state_handler(method: Method) -> Response {
     };
     let mut episodes = s.episodes();
     episodes.truncate(30);
-    let probers: Vec<Value> = s
-        .registry()
-        .list()
-        .iter()
-        .map(|p| json!({"id": p.id(), "kind": p.kind(), "desc": p.desc()}))
-        .collect();
+    // Go marshals `s.Registry().List()` — a `[]Prober` of empty structs — so
+    // every element is `{}`; the prober details live in the snapshot.
+    let probers: Vec<Value> = vec![json!({}); s.registry().list().len()];
+    let mem = process_memory();
     let body = json!({
         "snapshot": serde_json::to_value(s.snapshot(None)).unwrap_or(Value::Null),
         "episodes": episodes,
@@ -77,10 +75,57 @@ pub async fn concept_space_state_handler(method: Method) -> Response {
         "conceptCount": s.graph().concept_count(),
         "revisions": s.revisions().stats(),
         "memory": {
+            "heapAllocMB": mem.heap_alloc_mb,
+            "heapSysMB": mem.heap_sys_mb,
+            "sysMB": mem.sys_mb,
+            "objects": mem.objects,
+            "goroutines": mem.threads,
             "framesKept": s.frames_kept(),
         },
     });
     json_ok(&body)
+}
+
+/// Process-level figures for the `/concept-space/state` memory block (Go's
+/// `runtime.MemStats` / `runtime.NumGoroutine()`). Rust has no GC heap stats,
+/// so the resident/virtual sizes of the process stand in for the heap
+/// figures and the live thread count for the goroutine count.
+struct ProcessMemory {
+    heap_alloc_mb: u64,
+    heap_sys_mb: u64,
+    sys_mb: u64,
+    objects: u64,
+    threads: u64,
+}
+
+fn process_memory() -> ProcessMemory {
+    let mut out = ProcessMemory {
+        heap_alloc_mb: 0,
+        heap_sys_mb: 0,
+        sys_mb: 0,
+        objects: 0,
+        threads: 0,
+    };
+    // /proc/self/statm: size resident shared text lib data dt (pages).
+    if let Ok(text) = std::fs::read_to_string("/proc/self/statm") {
+        let mut fields = text.split_whitespace();
+        let page = 4096u64;
+        if let Some(size) = fields.next().and_then(|v| v.parse::<u64>().ok()) {
+            out.heap_sys_mb = size * page / 1048576;
+            out.sys_mb = out.heap_sys_mb;
+        }
+        if let Some(resident) = fields.next().and_then(|v| v.parse::<u64>().ok()) {
+            out.heap_alloc_mb = resident * page / 1048576;
+        }
+    }
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(v) = line.strip_prefix("Threads:") {
+                out.threads = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    out
 }
 
 /// `GET /concept-space/goroutines`: a stack dump of every thread, for finding
@@ -474,7 +519,7 @@ pub async fn concept_space_debug_pixels_handler(method: Method, body: Bytes) -> 
         return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
     };
     s.set_record_pixels(req.record);
-    json_ok(&json!({"recordPixels": s.record_pixels()}))
+    json_ok(&serde_json::to_value(s.debug()).unwrap_or(Value::Null))
 }
 
 /// `POST /concept-space/debug/not-agi`: `{"on":bool}` — the engine uses the
@@ -496,8 +541,10 @@ pub async fn concept_space_debug_not_agi_handler(method: Method, body: Bytes) ->
     let Some(req) = parse_json::<Req>(&body) else {
         return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
     };
-    s.set_not_agi(req.on);
-    json_ok(&json!({"notAgi": s.not_agi()}))
+    if let Err(e) = s.set_not_agi(req.on) {
+        return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    json_ok(&serde_json::to_value(s.debug()).unwrap_or(Value::Null))
 }
 
 /// `POST /concept-space/debug/verdict`: the operator's judgement of an attempt
@@ -710,7 +757,7 @@ pub async fn concept_space_x11_handler(method: Method) -> Response {
     if method != Method::GET {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    match th_x11::x11_snapshot("") {
+    match th_x11::x11_snapshot(&th_config::display()) {
         Ok(snap) => raw_json(StatusCode::OK, snap.into_bytes()),
         Err(e) => write_json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
     }
@@ -731,7 +778,7 @@ pub async fn concept_space_evidence_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let Some(obs) = s.latest_frame() else {
+    let Some(obs) = latest_probed_frame(&s) else {
         return write_json_error(StatusCode::SERVICE_UNAVAILABLE, "no frame yet");
     };
     let q = parse_query(uri.query().unwrap_or(""));
@@ -759,8 +806,34 @@ pub async fn concept_space_evidence_handler(
         "frame": obs.id,
         "evidence": Value::Object(out),
         "passedGate": gated,
-        "x11": [],
+        "x11": obs.x11_windows(),
     }))
+}
+
+/// Go's `Space.LatestProbedFrame`: the most recent frame the probers ran on
+/// (`ReadText` with evidence), falling back to the latest frame. The
+/// sentinel's light frames carry no evidence; the engine view's evidence and
+/// the debugging endpoints show the last full look.
+fn latest_probed_frame(s: &Arc<Space>) -> Option<Arc<th_engine::Observation>> {
+    let latest = s.latest_frame()?;
+    let kept = s.frames_kept() as i64;
+    // The engine does not expose its frame ring; frame ids are assigned in
+    // order (private observations leave gaps), so walk back from the newest
+    // id until the whole ring has been checked.
+    let mut seen = 0i64;
+    let mut id = latest.id;
+    let mut steps = 0i64;
+    while id > 0 && seen < kept && steps < kept + 256 {
+        if let Some(f) = s.frame(id) {
+            seen += 1;
+            if f.read_text() && f.evidence_count() > 0 {
+                return Some(f);
+            }
+        }
+        id -= 1;
+        steps += 1;
+    }
+    Some(latest)
 }
 
 /// `GET /concept-space/revisions`: the version history of concepts and
@@ -863,7 +936,7 @@ pub async fn concept_space_revisions_handler(
     if !scope.is_empty() && !entity.is_empty() && get("state") == "1" {
         body["state"] = json!(s.revision_state_at(&scope, &entity, parse_time(&get("at"))));
     }
-    json_raw(StatusCode::OK, &body)
+    json_ok(&body)
 }
 
 /// Keep `text_error` reachable for endpoints that only need a plain error.

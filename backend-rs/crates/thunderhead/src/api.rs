@@ -8,7 +8,6 @@ use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use th_db::{DbError, User};
@@ -19,13 +18,6 @@ use crate::state::AppState;
 
 /// The session cookie name.
 pub const AUTH_COOKIE_NAME: &str = "ua_session";
-
-/// Format Unix milliseconds as Go's `time.Time` JSON (RFC 3339 with `Z`).
-pub fn rfc3339_ms(ms: i64) -> String {
-    DateTime::<Utc>::from_timestamp_millis(ms)
-        .map(|t| t.to_rfc3339_opts(SecondsFormat::Nanos, true))
-        .unwrap_or_default()
-}
 
 /// `extractAuthToken`: a `Bearer` Authorization header, else the session
 /// cookie.
@@ -106,7 +98,9 @@ pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Byt
     };
     let payload = json!({
         "token": sess.token,
-        "expiresAt": rfc3339_ms(sess.expires_at),
+        // Go's AuthSession.ExpiresAt is an int64 Unix-ms number, not a date
+        // string (the UI compares it with Date.now()).
+        "expiresAt": sess.expires_at,
         "user": user,
     });
     let mut resp = write_json(StatusCode::CREATED, &payload);
@@ -133,7 +127,7 @@ pub async fn auth_login_handler(method: Method, body: Bytes) -> Response {
     };
     let payload = json!({
         "token": sess.token,
-        "expiresAt": rfc3339_ms(sess.expires_at),
+        "expiresAt": sess.expires_at,
         "user": user,
     });
     let mut resp = write_json(StatusCode::OK, &payload);
@@ -150,7 +144,7 @@ pub async fn auth_me_handler(method: Method, headers: HeaderMap) -> Response {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    json_ok(&json!({ "user": user, "expiresAt": rfc3339_ms(sess.expires_at) }))
+    json_ok(&json!({ "user": user, "expiresAt": sess.expires_at }))
 }
 
 /// `POST /api/auth/logout`.
@@ -369,7 +363,9 @@ pub async fn inventory_handler(
             // restart purges them) go too.
             let disposable = app.disposable();
             if disposable.configured()
-                && let Ok(ids) = disposable.list().await
+                // Go gives the controller 3 seconds here (`context.WithTimeout`).
+                && let Ok(Ok(ids)) =
+                    tokio::time::timeout(Duration::from_secs(3), disposable.list()).await
             {
                 let _ = th_db::delete_missing_disposable_inventory_servers(&ids);
             }

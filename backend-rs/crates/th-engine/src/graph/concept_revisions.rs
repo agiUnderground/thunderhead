@@ -769,7 +769,7 @@ impl Space {
         let st = self.lock_state();
         let g = self.graph();
         let from_c = g.get(from).ok_or_else(|| anyhow::anyhow!("concept {:?} not found", from))?;
-        let removed: Vec<Arc<Edge>> = g.out(from, "").into_iter().filter(|e| e.to == to && e.relation == relation).collect();
+        let removed: Vec<Arc<Edge>> = g.out_raw(from).into_iter().filter(|e| e.to == to && e.relation == relation).collect();
         if removed.is_empty() {
             return Ok((0, None));
         }
@@ -801,7 +801,7 @@ impl Space {
             p: f64,
         }
         let mut missing: Vec<Expected> = Vec::new();
-        for e in g.out(concept_id, "") {
+        for e in g.out_raw(concept_id) {
             if !expected_rel(&e.relation) || !g.applies(&e) {
                 continue;
             }
@@ -1004,7 +1004,7 @@ fn apply_concept_state(g: &Graph, c: &mut Concept, state: &HashMap<String, serde
     // Outgoing edges: update existing ones, re-add ones that were removed and
     // drop ones added after the target version.
     let mut current: HashMap<String, Arc<Edge>> = HashMap::new();
-    for e in g.out(&c.id, "") {
+    for e in g.out_raw(&c.id) {
         current.insert(e.id.clone(), e);
     }
     for (key, raw) in state {
@@ -1194,7 +1194,7 @@ impl Space {
             m.insert(format!("attributes.{}", k), v.clone());
         }
         let g = self.graph();
-        for e in g.out(&c.id, "") {
+        for e in g.out_raw(&c.id) {
             let p = self.edge_prob_locked(st, &e);
             m.insert(format!("edges.{}", e.id), serde_json::Value::Object(edge_state_value(&e, p).into_iter().collect()));
         }

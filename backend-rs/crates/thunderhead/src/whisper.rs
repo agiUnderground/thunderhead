@@ -177,7 +177,13 @@ pub async fn transcribe_handler(
             }
         };
         if data.len() > MAX_TRANSCRIBE_AUDIO_BYTES {
-            return write_json_error(StatusCode::PAYLOAD_TOO_LARGE, "audio too large");
+            // Go's `http.MaxBytesReader` makes ParseMultipartForm fail with
+            // "http: request body too large", which the handler reports as a
+            // 400 with the multipart prefix.
+            return write_json_error(
+                StatusCode::BAD_REQUEST,
+                "Expected multipart form upload: http: request body too large",
+            );
         }
         if name == "file" {
             audio = Some(data.to_vec());

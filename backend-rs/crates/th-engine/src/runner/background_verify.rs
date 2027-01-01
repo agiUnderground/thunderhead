@@ -280,9 +280,9 @@ impl Runner {
     /// itself. The window ids are kept to show them again when the task ends
     /// (Go's `uncoverDesktopForBackground`).
     pub fn uncover_desktop_for_background(&mut self, ctx: &Ctx) {
-        let Some(a) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return;
-        };
+        }
         if self.deps.windows.is_none() || ctx.is_done() {
             return;
         }
@@ -312,7 +312,7 @@ impl Runner {
             None,
         );
         for id in &ids {
-            let _ = a.run_sync(
+            let _ = self.act_run_sync(
                 ctx,
                 &format!(
                     "xdotool windowminimize {id} 2>/dev/null || wmctrl -i -r 0x{id:x} -b add,hidden 2>/dev/null"

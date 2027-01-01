@@ -1,10 +1,11 @@
 //! The main HTTP handlers (port of `backend/internal/http/handlers.go`).
 
 use std::io::Cursor;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Multipart, OriginalUri, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, Multipart, OriginalUri, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -73,7 +74,8 @@ struct LlmInputRequest {
 /// `POST /llm-input`: a new task for the user's prompt.
 pub async fn llm_input_handler(
     State(_app): State<Arc<AppState>>,
-    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let received = parse_json::<LlmInputRequest>(&body).unwrap_or_default();
@@ -152,7 +154,8 @@ pub async fn llm_input_handler(
     } else {
         received.session_id.clone()
     };
-    let client_ip = client_ip_from_headers(&headers);
+    // Go uses the request's remote address (`r.RemoteAddr`), without the port.
+    let client_ip = addr.ip().to_string();
     th_storage::start_session_log(&client_ip, &session_id);
 
     // Resolve the thinking level: only a level the model actually supports is
@@ -197,17 +200,6 @@ pub async fn llm_input_handler(
         "executionEngineVersion": new_task.execution_engine_version,
     }]);
     json_raw(StatusCode::OK, &response)
-}
-
-/// The client IP from `X-Forwarded-For` or a loopback default.
-fn client_ip_from_headers(headers: &HeaderMap) -> String {
-    if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        let first = v.split(',').next().unwrap_or("").trim();
-        if !first.is_empty() {
-            return first.to_string();
-        }
-    }
-    "127.0.0.1".to_string()
 }
 
 /// `GET /execution-engines`: all registered execution engines and the default.
@@ -292,11 +284,12 @@ pub async fn artifacts_handler(
                         );
                     }
                 };
-                if data.len() > 100 << 20 {
-                    return text_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
-                }
                 if let Some(file_name) = file_name {
-                    file = Some((file_name, data.to_vec()));
+                    // Go's `r.FormFile("file")`: only the part named `file`,
+                    // and the first one wins.
+                    if name == "file" && file.is_none() {
+                        file = Some((file_name, data.to_vec()));
+                    }
                 } else if name == "taskId" {
                     task_id = String::from_utf8_lossy(&data).to_string();
                 }
@@ -320,15 +313,26 @@ pub async fn artifacts_handler(
     }
 }
 
-/// `/artifacts/`: serve a saved artifact file by relative path.
-pub async fn artifact_download_handler(OriginalUri(uri): OriginalUri) -> Response {
+/// `/artifacts/`: serve a saved artifact file by relative path (Go's
+/// `http.ServeFile`). A request to `/artifacts/` itself is the list/upload
+/// endpoint (`ArtifactsHandler`), as in Go.
+pub async fn artifact_download_handler(
+    State(app): State<Arc<AppState>>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    req: Request,
+) -> Response {
     let rel_path = uri
         .path()
         .strip_prefix("/artifacts/")
         .unwrap_or("")
         .to_string();
     if rel_path.is_empty() {
-        return text_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        return artifacts_handler(State(app), method, OriginalUri(uri), req).await;
+    }
+    // Go's `http.ServeFile` only serves GET and HEAD.
+    if method != Method::GET && method != Method::HEAD {
+        return text_error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
     }
     let clean = clean_path(&rel_path);
     if clean.starts_with("..") || clean.starts_with('/') {
@@ -337,14 +341,49 @@ pub async fn artifact_download_handler(OriginalUri(uri): OriginalUri) -> Respons
     let full = format!("{}/{}", th_config::get_artifacts_dir().trim_end_matches('/'), clean);
     match tokio::fs::read(&full).await {
         Ok(data) => {
-            let mut resp = data.into_response();
-            if let Some(ct) = content_type_for(&full) {
-                resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+            let ct = content_type_for(&full)
+                .map(str::to_string)
+                .unwrap_or_else(|| sniff_content_type(&data).to_string());
+            let len = data.len();
+            let mut resp = if method == Method::HEAD {
+                StatusCode::OK.into_response()
+            } else {
+                data.into_response()
+            };
+            resp.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+            if let Ok(v) = HeaderValue::from_str(&ct) {
+                resp.headers_mut().insert(header::CONTENT_TYPE, v);
             }
             resp
         }
         Err(_) => text_error(StatusCode::NOT_FOUND, "404 page not found"),
     }
+}
+
+/// Go's `http.DetectContentType` for the types an artifact can be.
+fn sniff_content_type(data: &[u8]) -> &'static str {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png";
+    }
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
+    if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if data.starts_with(b"%PDF-") {
+        return "application/pdf";
+    }
+    if data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return "video/webm";
+    }
+    if data.starts_with(b"<!DOCTYPE HTML") || data.starts_with(b"<HTML") || data.starts_with(b"<html") {
+        return "text/html; charset=utf-8";
+    }
+    "application/octet-stream"
 }
 
 /// Go's `filepath.Clean` for relative paths.
@@ -493,11 +532,20 @@ pub async fn execution_state_handler() -> Response {
 /// `GET /video2`: capture, find dominant colors and draw bounding boxes.
 pub async fn video2_handler() -> Response {
     let frame = tokio::task::spawn_blocking(|| th_x11::capture_x11_frame(&th_config::display())).await;
-    let Ok(Ok(img)) = frame else {
-        return text_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to capture screenshot with BB: capture failed",
-        );
+    let img = match frame {
+        Ok(Ok(img)) => img,
+        Ok(Err(e)) => {
+            return text_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Failed to capture screenshot with BB: {e}"),
+            );
+        }
+        Err(e) => {
+            return text_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Failed to capture screenshot with BB: {e}"),
+            );
+        }
     };
     // Convert to grayscale, then back to RGBA.
     let gray = th_x11::convert_to_grayscale(&img);

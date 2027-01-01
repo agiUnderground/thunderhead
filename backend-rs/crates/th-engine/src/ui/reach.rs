@@ -1011,7 +1011,7 @@ impl Runner {
             gx = cx;
             gy = cy;
         }
-        let (tx, ty) = self.drag_origin_target(res, inst, screen, gx, gy)?;
+        let (tx, ty) = self.drag_origin_target(res, plan, inst, screen, gx, gy)?;
         Ok((gx, gy, tx, ty))
     }
 }
@@ -1023,6 +1023,7 @@ impl Runner {
     fn drag_origin_target(
         &self,
         res: &Resolution,
+        plan: &Plan,
         inst: &Instance,
         screen: Rect,
         gx: i32,
@@ -1031,15 +1032,19 @@ impl Runner {
         // Where the window's corner goes.
         let mut origin_x = inst.rect.x0;
         let mut origin_y = inst.rect.y0;
-        let mut params: HashMap<String, Value> = HashMap::new();
+        // The way's own parameters come first (a plan edge's meta: the seeded
+        // `act.center → act.drag` way says `corner: center`); the request
+        // names the corner and the pixel offsets only where the way does not,
+        // and overrides the fractions.
+        let mut params: HashMap<String, Value> = plan.params.clone();
         if let Some(Value::String(v)) = res.params.get("corner") {
-            if !v.is_empty() {
+            if !v.is_empty() && !params.contains_key("corner") {
                 params.insert("corner".into(), Value::String(v.clone()));
             }
         }
         for k in ["toX", "toY", "dx", "dy"] {
             if let Some(v) = res.params.get(k) {
-                if v.as_i64().is_some() {
+                if v.as_i64().is_some() && !params.contains_key(k) {
                     params.insert(k.to_string(), v.clone());
                 }
             }

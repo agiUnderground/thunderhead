@@ -309,36 +309,33 @@ docker build --no-cache -t thunderhead-backend ./backend
 - No OCR package is installed: text is read from raw pixels by the Concept space engine (the image ships Xvfb + XFCE and the X11 helpers the engine uses: `wmctrl`, `xdotool`, `x11-utils`, `x11-xserver-utils`)
 - The application runs on port 8080 inside the container
 - The image also builds whisper.cpp's `whisper-server` (CPU-only, English-only speech-to-text for the chat microphone); the GGML models are not baked in — download one (default `base.en`, ~141 MB; `tiny.en` 74 MB, `small.en` 465 MB, `medium.en` 1.4 GB) from Settings → Voice, stored in `/root/.local/share/thunderhead/models/whisper`
-- The Go binary is compiled during the build process and installed to `/app/main`
+- The Rust backend binary (`thunderhead`, built from `backend/`) is compiled during the build process and installed to `/app/main`
 - The container uses a simple startup script (`start.sh`) to manage Xvfb, the desktop session (XFCE by default, KDE when `DESKTOP=kde`) and the app
 - No special privileges are required to run this container
 
 ## Live reload (development)
 
-`docker-compose.dev.yml` bind-mounts the sources so edits show up without
-rebuilding images or restarting compose:
+`docker-compose.dev.yml` runs the frontend on Vite's dev server (hot reload)
+and the backend container runs the live binary that `backend/live-build.sh`
+publishes:
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+./build.sh                                       # images + stack up
+./backend/live-build.sh                          # one rebuild, published
+./backend/live-build.sh --watch                  # rebuild on every .rs change
 ```
 
-- **Frontend**: Vite's dev server with hot reload.
-- **Backend**: the `dev` image stage runs `dev-build.sh`, which rebuilds the Go
-  server into the shared `backend-bin` volume (`/app/bin/main`) on every change
-  in `backend/`. The container's `start.sh` runs the app under a supervisor:
-  when the binary changes (or the app exits) only the app is restarted; Xvfb
-  and the desktop keep running. Build errors are printed in `docker compose
-  logs -f backend` and the previous binary keeps serving.
+- **Frontend**: Vite's dev server with hot reload (`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`).
+- **Backend**: `backend/live-build.sh` builds the release binary on the host
+  (`cargo build --profile reload -p thunderhead`) and publishes it to
+  `backend/target/live-bin/main`, which compose bind-mounts at `/app/bin`.
+  `start.sh` prefers `/app/bin/main` over the baked `/app/main` and restarts
+  only the app when its mtime changes — Xvfb and the desktop keep running.
+  Build errors are printed by the script and the previous binary keeps serving.
 - **Disposable containers**: the backend container sets `SHARED_MOUNTS=/app/bin`,
-  so docker-controller gives every disposable copy the same `backend-bin`
-  volume (KDE copies included, when built from a dev backend). Their own
-  supervisor restarts their app when the binary changes. Copies created
-  before a change pick the new binary up the same way; copies created before
-  enabling the dev override have no such mount and need to be recreated.
-
-A plain `docker compose up -d` (without the override) goes back to the built
-images; the first in-container CGO build takes a minute or two, later builds
-seconds (Go caches live in the `backend-go-*` volumes).
+  so docker-controller gives every disposable copy the same `/app/bin` bind
+  (KDE copies included). Their own supervisor restarts their app when the
+  binary changes.
 
 ### Resolvers
 

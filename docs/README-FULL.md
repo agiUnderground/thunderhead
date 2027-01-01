@@ -111,47 +111,39 @@ For disposable containers, live reload, DNS resolvers and build troubleshooting,
 
 ## Standalone backend binary (no Docker)
 
-The backend is a single Go binary. Since OCR/Tesseract is gone, nothing extra is needed beyond Go and the X11 development headers (the input/screen libraries are used through CGO).
+The backend is a single Rust binary (`thunderhead`, the `backend/` cargo workspace). Since OCR/Tesseract is gone, nothing extra is needed beyond a Rust toolchain and a C compiler.
 
 ### Build
 
 Prerequisites on the build machine (Ubuntu/Debian):
 
 ```bash
-sudo apt install -y build-essential libx11-dev libxrandr-dev libxtst-dev libxi-dev
+sudo apt install -y build-essential cmake curl
 ```
 
-Install Go **1.27.4** (the version required by `backend/go.mod`, see https://go.dev/dl/).
+Install Rust **1.100.0** (rustup: `curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain 1.100.0`).
 
 Then build from `backend/`:
 
 ```bash
 cd backend
-go build -trimpath \
-  -ldflags="-s -w -X 'thunderhead/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)'" \
-  -o thunderhead ./cmd/server
+cargo build --release -p thunderhead
+# optional: stamp the build time into the version (what GET /api/version reports)
+THUNDERHEAD_BUILD_TIME=$(date -u +%Y%m%dT%H%M%S) cargo build --release -p thunderhead
 ```
 
-The result is one executable, `backend/thunderhead`. The stamped build time is what `GET /api/version` reports and what the UI shows under the chat header.
-
-> The binary is not fully static: CGO links it against `libX11` and `libXtst` (present on any X11 system). Everything else — including the font — is embedded.
+The result is one executable, `backend/target/release/thunderhead`. The stamped build time is what `GET /api/version` reports and what the UI shows under the chat header.
 
 ### Benchmarks
 
-`./bench.sh` from the repo root measures the engine on synthetic, deterministic inputs (full
-observation of a desktop and of a browser page, the page-text prober, the letter reader, region
-entropy, prompt resolution, semantic parsing, a whole observe/act/verify task, the revision
-ledger) and prints machine info + a Go benchmark table, then the parallel unit-test wall time.
-It also records the baseline and explains how a port to another language would be compared —
-see [BENCHMARKS.md](BENCHMARKS.md). The feasibility assessment for moving the backend to Rust is
-in [RUST-PORT-ASSESSMENT.md](RUST-PORT-ASSESSMENT.md).
+`./bench.sh` from the repo root runs the engine benchmarks (`cargo bench -p th-engine`, release build) on synthetic, deterministic inputs (full observation of a desktop and of a browser page, the page-text prober, the letter reader, region entropy, prompt resolution, semantic parsing, a whole observe/act/verify task, the revision ledger); the numbers vs the original Go baseline are in [BENCHMARKS.md](BENCHMARKS.md).
 
 ### Runtime
 
-On the target machine you need an X11 display (a real session or `Xvfb` + any desktop/WM, see [Headless VM](#headless-vm)) and the X11 runtime libraries (`libx11-6`, `libxtst6`; installed together with X11). These CLI tools are optional but help the engine when present: `wmctrl`, `xdotool`, `xclip`, `x11-utils`, `x11-xserver-utils`.
+On the target machine you need an X11 display (a real session or `Xvfb` + any desktop/WM, see [Headless VM](#headless-vm)). X11 is spoken over the X socket directly (`x11rb`), so no X11 development headers are needed at runtime. These CLI tools are optional but help the engine when present: `wmctrl`, `xdotool`, `xclip`, `x11-utils`, `x11-xserver-utils`.
 
 ```bash
-./thunderhead \
+./target/release/thunderhead \
   -display=:2 \
   -ip=127.0.0.1 -port=8080
 ```

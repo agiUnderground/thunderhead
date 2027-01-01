@@ -219,7 +219,7 @@ pub fn seed_entropy_and_structure(g: &Graph) {
         // What the sign is made of as geometric primitives (strokes across and
         // down, diagonals, dots): the sign reader reads it off the concept.
         if let Some(sh) = glyph_shape(r) {
-            opts.push(attr("glyphShape", json!(sh)));
+            opts.push(attr("glyphShape", glyph_shape_json(sh)));
         }
         opts.push(aliases([r.to_string()]));
         opts.push(assumed(0.5));
@@ -363,6 +363,34 @@ pub fn seed_entropy_and_structure(g: &Graph) {
     }
 }
 
+/// The glyph shape as the JSON object Go stores in the `glyphShape`
+/// attribute (its `Diag` field carries the json tag `diagonals`; the
+/// Rust struct's derived key is `diag`, so the object is built here with the
+/// Go key names and omitempty flags).
+fn glyph_shape_json(sh: &GlyphShape) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("hStrokes".to_string(), json!(sh.h));
+    m.insert("vStrokes".to_string(), json!(sh.v));
+    m.insert("diagonals".to_string(), json!(sh.diag));
+    m.insert("dots".to_string(), json!(sh.dots));
+    if sh.any_axes {
+        m.insert("anyAxes".to_string(), json!(true));
+    }
+    m.insert("arms".to_string(), json!(sh.arms));
+    if sh.any_diag {
+        m.insert("anyDiag".to_string(), json!(true));
+    }
+    if sh.any_dots {
+        m.insert("anyDots".to_string(), json!(true));
+    }
+    if sh.dot {
+        m.insert("dot".to_string(), json!(true));
+    }
+    m.insert("aspectLo".to_string(), json!(sh.aspect_lo));
+    m.insert("aspectHi".to_string(), json!(sh.aspect_hi));
+    Value::Object(m)
+}
+
 /// The concept-id suffix of a glyph rune (`symbolID`).
 pub fn symbol_id(r: char) -> String {
     if r >= '0' && r <= '9' {
@@ -408,5 +436,46 @@ pub fn rgb_args(hex: &str) -> Vec<Value> {
     match parse_hex_color(hex) {
         None => Vec::new(),
         Some(c) => vec![json!(c.r), json!(c.g), json!(c.b)],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The glyph shape attribute carries the Go JSON keys (the `Diag` field
+    /// of the Go struct is tagged `diagonals`, not `diag`).
+    #[test]
+    fn glyph_shape_json_uses_go_keys() {
+        let sh = glyph_shape('×').expect("× has a shape");
+        let v = glyph_shape_json(sh);
+        assert_eq!(v["diagonals"], json!(2));
+        assert_eq!(v["hStrokes"], json!(0));
+        assert_eq!(v["vStrokes"], json!(0));
+        assert_eq!(v["dots"], json!(0));
+        assert_eq!(v["arms"], json!(0));
+        assert_eq!(v["aspectLo"], json!(0.6));
+        assert_eq!(v["aspectHi"], json!(1.6));
+        assert!(v.get("diag").is_none(), "no Rust-only key");
+        assert!(v.get("anyAxes").is_none(), "omitempty false");
+        let star = glyph_shape('*').expect("* has a shape");
+        let v = glyph_shape_json(star);
+        assert_eq!(v["anyAxes"], json!(true));
+        assert_eq!(v["anyDots"], json!(true));
+        assert_eq!(v["arms"], json!(2));
+        let dot = glyph_shape('.').expect(". has a shape");
+        let v = glyph_shape_json(dot);
+        assert_eq!(v["dot"], json!(true));
+        assert!(v.get("anyAxes").is_none());
+    }
+
+    /// Dumps the glyph reference table to `$TH_DUMP_REF` for a diff against
+    /// the Go reference (no-op without the env var).
+    #[test]
+    fn dump_glyph_reference() {
+        let Ok(path) = std::env::var("TH_DUMP_REF") else { return };
+        let t = glyph_reference().expect("reference table");
+        std::fs::write(&path, serde_json::to_string_pretty(&*t).unwrap()).unwrap();
+        eprintln!("wrote {path}");
     }
 }

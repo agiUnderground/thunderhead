@@ -37,7 +37,8 @@ pub fn tab_is_new_tab_label(label: &str) -> bool {
 /// Reports whether a tab's label shows no readable title (a narrow or shaded
 /// tab the reader gets only a stray letter from).
 pub fn tab_label_blank(label: &str) -> bool {
-    reader_norm(label).replace(' ', "").chars().count() <= 1
+    // Go measures `len()` in bytes.
+    reader_norm(label).replace(' ', "").len() <= 1
 }
 
 /// Reports whether a browser window's title names the new-tab page (the

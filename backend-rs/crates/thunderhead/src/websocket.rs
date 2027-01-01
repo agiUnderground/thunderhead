@@ -104,7 +104,8 @@ async fn handle_socket(socket: WebSocket, hub: Arc<WsHub>, client_ip: String) {
                     }
                 }
                 _ = ticker.tick() => {
-                    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                    // Go's `time.Now().Format("2006-01-02 15:04:05")`: local time.
+                    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
                     if tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Text(now.into())))
                         .await
                         .map(|r| r.is_err())
@@ -141,7 +142,10 @@ pub async fn ws_video_handler(
     query: axum::extract::RawQuery,
 ) -> Response {
     let params = parse_query(query.0.as_deref().unwrap_or(""));
-    let fps = params.get("fps").and_then(|v| v.parse::<i32>().ok());
+    let fps = params
+        .get("fps")
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|n| n.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
     let engine_view = params.get("engine").map(|v| v == "1").unwrap_or(false);
     let pixels = params.get("pixels").map(|v| v == "1").unwrap_or(false);
     // tungstenite panics when max_write_buffer_size <= write_buffer_size
@@ -188,6 +192,9 @@ async fn handle_video_socket(
     let display = th_config::display();
     let mut ticker = tokio::time::interval(video.frame_interval());
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // `tokio::time::interval` fires immediately; Go's `time.NewTicker` waits
+    // one interval before its first tick.
+    ticker.tick().await;
     let mut last_err_log: Option<std::time::Instant> = None;
     loop {
         tokio::select! {
@@ -197,6 +204,8 @@ async fn handle_video_socket(
                         if video.apply_control_text(text.as_str()) {
                             ticker = tokio::time::interval(video.frame_interval());
                             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                            // skip the immediate tick of the fresh interval (Go's Reset waits one period)
+                            ticker.tick().await;
                         }
                     }
                     Some(Ok(Message::Binary(_))) | Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}

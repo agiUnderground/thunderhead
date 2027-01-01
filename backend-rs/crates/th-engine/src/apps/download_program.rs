@@ -8,9 +8,8 @@
 //! that domain.
 //!
 //! Ported here: the Wikipedia lookup, the domain/URL helpers, the link
-//! scoring helpers below them and `Runner::run_sub_request`. The download
-//! flow itself (`Runner::downloadProgramStep`, `waitForNewDownload`, ...) is
-//! still to be ported.
+//! scoring helpers below them, `Runner::run_sub_request` and the download
+//! flow itself (`Runner::download_program_step`, `wait_for_new_download`, …).
 
 use crate::*;
 use regex::Regex;
@@ -686,8 +685,8 @@ impl Runner {
         if !in_index && !package_index_present_fn(&tool) {
             if !self.refresh_package_index_bounded(ctx, &tool) {
                 notes.push(format!(
-                    "the {tool} package index is empty and refreshing it did not finish within {:?}",
-                    INDEX_UPDATE_BUDGET
+                    "the {tool} package index is empty and refreshing it did not finish within {}",
+                    go_duration_string(INDEX_UPDATE_BUDGET)
                 ));
                 return (false, Ok(()));
             }
@@ -722,8 +721,8 @@ impl Runner {
             "act.update",
             "",
             &format!(
-                "refresh the {tool} package index (at most {:?}) before trying the download again",
-                INDEX_UPDATE_BUDGET
+                "refresh the {tool} package index (at most {}) before trying the download again",
+                go_duration_string(INDEX_UPDATE_BUDGET)
             ),
         );
         if self.update_package_index_bounded(ctx, INDEX_UPDATE_BUDGET) {
@@ -734,8 +733,8 @@ impl Runner {
             "act.update",
             "",
             &format!(
-                "the package index was not refreshed within {:?}: not waiting longer",
-                INDEX_UPDATE_BUDGET
+                "the package index was not refreshed within {}: not waiting longer",
+                go_duration_string(INDEX_UPDATE_BUDGET)
             ),
         );
         false
@@ -1109,9 +1108,58 @@ impl Runner {
     }
 }
 
+/// Go's `time.Duration.String()` for the durations the messages print
+/// ("1m15s", "20s"): hours, minutes and seconds with Go's fraction trimming.
+pub(crate) fn go_duration_string(d: Duration) -> String {
+    let nanos = d.as_nanos();
+    if nanos == 0 {
+        return "0s".to_string();
+    }
+    if nanos < 1_000 {
+        return format!("{nanos}ns");
+    }
+    if nanos < 1_000_000 {
+        return trim_go_fraction(nanos as f64 / 1_000.0, "µs");
+    }
+    if nanos < 1_000_000_000 {
+        return trim_go_fraction(nanos as f64 / 1_000_000.0, "ms");
+    }
+    let total_secs = d.as_secs_f64();
+    let hours = (total_secs / 3600.0).floor() as u64;
+    let mins = ((total_secs - hours as f64 * 3600.0) / 60.0).floor() as u64;
+    let secs = total_secs - hours as f64 * 3600.0 - mins as f64 * 60.0;
+    let mut out = String::new();
+    if hours > 0 {
+        out.push_str(&hours.to_string());
+        out.push('h');
+    }
+    if hours > 0 || mins > 0 {
+        out.push_str(&mins.to_string());
+        out.push('m');
+    }
+    out.push_str(&trim_go_fraction(secs, "s"));
+    out
+}
+
+/// A number with Go's trailing-zero trimming (`1.5`, `15`, `0`) plus its unit.
+fn trim_go_fraction(v: f64, unit: &str) -> String {
+    let mut s = format!("{v:.9}");
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    format!("{s}{unit}")
+}
+
 /// Runs a command and returns its combined output, or `None` when it fails,
 /// cannot start or does not finish within `timeout` (Go's
 /// `exec.CommandContext(ctx, …).CombinedOutput()` with a timeout context).
+/// The pipes are drained while the command runs (as Go's `CombinedOutput`
+/// does), so a command printing more than a pipe buffer never blocks.
 fn run_command_timeout(ctx: &Ctx, args: &[&str], timeout: Duration) -> Option<String> {
     let (first, rest) = args.split_first()?;
     let mut child = std::process::Command::new(first)
@@ -1120,16 +1168,29 @@ fn run_command_timeout(ctx: &Ctx, args: &[&str], timeout: Duration) -> Option<St
         .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
+    fn drain<R: std::io::Read + Send + 'static>(
+        r: Option<R>,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+            }
+            buf
+        })
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let out = child.wait_with_output().ok()?;
+                let mut text =
+                    String::from_utf8_lossy(&stdout.join().unwrap_or_default()).to_string();
+                text.push_str(&String::from_utf8_lossy(&stderr.join().unwrap_or_default()));
                 if !status.success() {
                     return None;
                 }
-                let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-                text.push_str(&String::from_utf8_lossy(&out.stderr));
                 return Some(text);
             }
             Ok(None) => {
@@ -1691,6 +1752,17 @@ pub fn pick_generic_download_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_duration_string_matches_go() {
+        // Go's `time.Duration.String()`: "1m15s" for indexUpdateBudget.
+        assert_eq!(go_duration_string(INDEX_UPDATE_BUDGET), "1m15s");
+        assert_eq!(go_duration_string(Duration::from_secs(20)), "20s");
+        assert_eq!(go_duration_string(Duration::from_secs(3661)), "1h1m1s");
+        assert_eq!(go_duration_string(Duration::from_millis(1500)), "1.5s");
+        assert_eq!(go_duration_string(Duration::from_millis(500)), "500ms");
+        assert_eq!(go_duration_string(Duration::ZERO), "0s");
+    }
 
     #[test]
     fn wiki_json_readers() {

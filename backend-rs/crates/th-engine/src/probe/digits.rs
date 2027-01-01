@@ -744,6 +744,7 @@ pub struct GlyphShape {
     #[serde(rename = "vStrokes")]
     pub v: i32,
     /// Diagonals inked.
+    #[serde(rename = "diagonals")]
     pub diag: i32,
     /// Dots besides the strokes.
     pub dots: i32,

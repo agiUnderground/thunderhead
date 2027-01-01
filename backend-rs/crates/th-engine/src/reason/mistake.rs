@@ -119,11 +119,10 @@ impl Runner {
         if cmds.is_empty() {
             return false;
         }
-        let act = match self.deps.actuator.clone() {
-            Some(a) => a,
-            None => return false,
-        };
-        if act.run(ctx, &cmds[0]).is_err() {
+        if self.deps.actuator.is_none() {
+            return false;
+        }
+        if self.act_run(ctx, &cmds[0]).is_err() {
             return false;
         }
         let deadline = scaled_deadline(Duration::from_secs(6));

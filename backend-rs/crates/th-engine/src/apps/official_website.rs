@@ -80,7 +80,8 @@ pub fn official_website_request(g: &Graph, text: &str) -> Option<Resolution> {
             .trim_matches(|c: char| " ,;:".contains(c))
             .trim()
             .to_string();
-        if n.is_empty() || n.contains("./") {
+        // Go: `strings.ContainsAny(n, "./")` — any one of the two characters.
+        if n.is_empty() || n.contains('.') || n.contains('/') {
             continue; // an address ("videolan.org website") is the usual site request
         }
         let tokens = tokenize(&n);

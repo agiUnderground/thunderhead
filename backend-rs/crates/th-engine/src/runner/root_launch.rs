@@ -137,15 +137,14 @@ pub fn program_refuses_root(probe: &str, check: &str) -> (bool, String) {
     if probe.is_empty() || check.is_empty() {
         return (false, String::new());
     }
-    let out = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("{probe} 2>&1"))
-        .output();
+    // The probe is given 20 s (Go's `context.WithTimeout(20*time.Second)`): a
+    // launcher that hangs on a missing display must not hold the task.
+    let ctx = Ctx::background().with_timeout(Duration::from_secs(20));
+    let out = run_shell_command(&ctx, &format!("{probe} 2>&1"));
     let said = match out {
         Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
         Err(_) => return (false, String::new()),
     };
     let hit = said.to_lowercase().contains(&check.to_lowercase());
-    let _ = Duration::ZERO;
     (hit, first_line(&said))
 }
