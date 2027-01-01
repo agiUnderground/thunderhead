@@ -1084,7 +1084,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // described: a custom look prober built on the fly from the colour,
     // shape and size, scoped by the context (the web page, the window the
     // request names, else the whole screen).
-    if let Some(res) = look_resolution(g, &text, &tokens, rc) {
+    if let Some(res) = look_resolution(Some(g), &text, &tokens, rc) {
         return with_semantics(g, &text, Some(res));
     }
 

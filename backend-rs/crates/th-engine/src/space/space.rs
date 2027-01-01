@@ -1528,6 +1528,45 @@ impl Space {
         }
     }
 
+    /// The key around a digit glyph: from the pad's layout as it was read
+    /// around it (the keys' size, else the grid's pitch), a rectangle of a
+    /// key's size centred on the glyph (Go `padCellAround` in padlayout.go).
+    pub fn pad_cell_around(&self, obs: &Observation, glyph: Rect) -> Option<Rect> {
+        let (cx, cy) = glyph.center();
+        let mut xs: Vec<i32> = Vec::new();
+        let mut ys: Vec<i32> = Vec::new();
+        for d in 0..=9 {
+            for e in obs.evidence_all(&format!("desktop.button-digit-{}", d)) {
+                let (x, y) = e.rect.center();
+                xs.push(x);
+                ys.push(y);
+            }
+        }
+        // The pitch is the closest spacing of the glyphs (adjacent keys): the
+        // smallest difference that is at least a key's worth, so a missing
+        // row does not double the pitch.
+        let pitch = |mut v: Vec<i32>| -> i32 {
+            v.sort_unstable();
+            let mut best = 0i32;
+            for i in 1..v.len() {
+                for j in (0..i).rev() {
+                    let d = v[i] - v[j];
+                    if (18..=640).contains(&d) && (best == 0 || d < best) {
+                        best = d;
+                    }
+                }
+            }
+            best
+        };
+        let px = pitch(xs);
+        let py = pitch(ys);
+        if px == 0 || py == 0 {
+            return None;
+        }
+        let (bw, bh) = (px * 80 / 100, py * 80 / 100);
+        Some(Rect::new(cx - bw / 2, cy - bh / 2, cx - bw / 2 + bw, cy - bh / 2 + bh))
+    }
+
     /// Reports whether the desktop image is remembered at all. Lock-free:
     /// evidence is read while the space is locked elsewhere.
     pub fn any_background_known(&self) -> bool {

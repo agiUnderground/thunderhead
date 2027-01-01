@@ -1443,11 +1443,11 @@ pub fn band_labels_on_own_ground(px: &Pixels, band: Rect, depth: i32) -> Vec<Rec
     }
     let mut out: Vec<Rect> = Vec::new();
     let mut glyphs: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
-    let mut flush = |glyphs: &mut Vec<(i32, i32, i32, i32, i32)>, out: &mut Vec<Rect>| {
+    let flush = |glyphs: &mut Vec<(i32, i32, i32, i32, i32)>, out: &mut Vec<Rect>| {
         // Glyphs close together are one label: a tab's favicon and title, an
         // address; a lone glyph wide enough is one too (the new-tab "+").
         let mut group: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
-        let mut emit = |group: &mut Vec<(i32, i32, i32, i32, i32)>, out: &mut Vec<Rect>| {
+        let emit = |group: &mut Vec<(i32, i32, i32, i32, i32)>, out: &mut Vec<Rect>| {
             if group.is_empty() {
                 return;
             }
@@ -1624,7 +1624,7 @@ pub fn ink_run_gap(px: &Pixels, r: Rect, bg: Rgb, gap_max: i32) -> Rect {
     let mut best_w = 0;
     let mut start = -1;
     let mut last = -1;
-    let mut close_run = |start: &mut i32, last: &mut i32, best: &mut Rect, best_w: &mut i32| {
+    let close_run = |start: &mut i32, last: &mut i32, best: &mut Rect, best_w: &mut i32| {
         if *start >= 0 && *last - *start + 1 > *best_w {
             *best_w = *last - *start + 1;
             *best = Rect::new(r.x0 + *start, r.y0, r.x0 + *last + 1, r.y1);
@@ -2720,7 +2720,7 @@ pub fn page_run_lines(
         false
     };
     let mut out: Vec<Rect> = Vec::new();
-    let mut add = |ya: i32, yb: i32, out: &mut Vec<Rect>| {
+    let add = |ya: i32, yb: i32, out: &mut Vec<Rect>| {
         let h = yb - ya;
         if h < 4 || h > 48 {
             return;
@@ -2827,7 +2827,7 @@ pub fn page_line_chunks(
         }
     }
     let mut out: Vec<Rect> = Vec::new();
-    let mut chunk = |a: i32, b: i32, out: &mut Vec<Rect>| {
+    let chunk = |a: i32, b: i32, out: &mut Vec<Rect>| {
         let mut a = a;
         let mut b = b;
         while a < b && !inked[a as usize] {

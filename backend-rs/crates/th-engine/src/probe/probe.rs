@@ -21,8 +21,9 @@ pub struct Pixels {
     pub(crate) prober: String,
     reads: Cell<usize>,
     /// The read happens where digits are expected (a number pad, a
-    /// calculator): small glyphs are read by their masks.
-    pub(crate) digits: bool,
+    /// calculator): small glyphs are read by their masks. A `Cell` because the
+    /// letter prober turns it on for part of a run through `&Pixels`.
+    pub(crate) digits: Cell<bool>,
     /// A numeric display: every glyph is one of the digit/operator symbols.
     pub(crate) digits_only: bool,
     /// Areas covered by another window lying over the thing being read
@@ -38,7 +39,7 @@ impl std::fmt::Debug for Pixels {
         f.debug_struct("Pixels")
             .field("prober", &self.prober)
             .field("reads", &self.reads.get())
-            .field("digits", &self.digits)
+            .field("digits", &self.digits.get())
             .field("digits_only", &self.digits_only)
             .field("hide", &self.hide.len())
             .finish()
@@ -52,11 +53,16 @@ impl Pixels {
             obs,
             prober: prober.into(),
             reads: Cell::new(0),
-            digits: false,
+            digits: Cell::new(false),
             digits_only: false,
             hide: Vec::new(),
             hide_rgb: Rgb::default(),
         }
+    }
+
+    /// Turns the "digits expected here" mode on or off for this reader.
+    pub(crate) fn set_digits(&self, on: bool) {
+        self.digits.set(on);
     }
 
     /// The observation being read.

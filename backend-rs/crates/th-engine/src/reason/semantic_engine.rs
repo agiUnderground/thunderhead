@@ -93,11 +93,15 @@ pub fn finish_semantic_task(s: &Arc<Space>, task_id: &str, request: &str, frame:
         no_sentinel: true,
         ..Default::default()
     });
-    r.ep.semantics = frame.map(Box::new);
-    let episode_id = r.ep.id.clone();
+    let episode_id = r.ep.as_ref().map(|ep| ep.id.clone()).unwrap_or_default();
+    if let Some(ep) = r.ep.as_mut() {
+        ep.semantics = frame.map(Box::new);
+    }
     r.s.memory().record_event("task-start", "", "", &format!("request: {request}"), 0);
-    let created = r.s.memory().apply_semantics(r.ep.semantics.as_deref().unwrap_or(&SemanticFrame::default()), task_id, &episode_id);
-    let msg = if msg.is_empty() { semantic_confirmation(r.ep.semantics.as_deref(), &created) } else { msg.to_string() };
+    let empty = SemanticFrame::default();
+    let semantics = r.ep.as_ref().and_then(|ep| ep.semantics.as_deref()).unwrap_or(&empty);
+    let created = r.s.memory().apply_semantics(semantics, task_id, &episode_id);
+    let msg = if msg.is_empty() { semantic_confirmation(Some(semantics), &created) } else { msg.to_string() };
     r.finish("completed", &msg)
 }
 
@@ -261,7 +265,11 @@ impl Runner {
     /// to read afterwards.
     pub fn record_task_memory(&mut self) {
         let m = self.s.memory().clone();
-        let (target, action) = match &self.ep.target {
+        let Some(ep) = self.ep.as_mut() else {
+            return;
+        };
+        let ep = &*ep;
+        let (target, action) = match &ep.target {
             Some(t) => (t.concept_id.clone(), t.action_id.clone()),
             None => (String::new(), String::new()),
         };
@@ -269,13 +277,13 @@ impl Runner {
         // did you do?" still have the last thing that was asked of the engine.
         // The last task is durable (one element, always under the same key), so
         // the question is answered after a restart too.
-        let is_question = self.ep.semantics.as_ref().is_some_and(|s| s.kind == SEM_QUESTION) || self.ep.target.as_ref().is_some_and(|t| t.action_id == "act.ask");
+        let is_question = ep.semantics.as_ref().is_some_and(|s| s.kind == SEM_QUESTION) || ep.target.as_ref().is_some_and(|t| t.action_id == "act.ask");
         if !is_question {
             m.remember_element(SemanticElement {
                 kind: ELEM_TASK.to_string(),
                 key: "last.task".to_string(),
-                text: self.ep.request.clone(),
-                value: Some(serde_json::json!({"outcome": self.ep.outcome, "summary": self.ep.summary, "conceptId": target, "actionId": action})),
+                text: ep.request.clone(),
+                value: Some(serde_json::json!({"outcome": ep.outcome, "summary": ep.summary, "conceptId": target, "actionId": action})),
                 importance: 0.5,
                 confidence: 0.9,
                 source: "engine".to_string(),
@@ -284,7 +292,7 @@ impl Runner {
                 ..Default::default()
             });
         }
-        if let Some(res) = &self.ep.target {
+        if let Some(res) = &ep.target {
             for k in ["name", "path", "query", "text", "value"] {
                 let Some(v) = res.params.get(k).and_then(|v| v.as_str()) else {
                     continue;

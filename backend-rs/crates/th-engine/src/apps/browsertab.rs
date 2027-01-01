@@ -517,7 +517,7 @@ impl Runner {
                     break;
                 }
             }
-            let Some(c) = cur.as_mut() else { break };
+            let Some(c) = cur.as_ref() else { break };
             if previous && c.tabs.len() <= 1 {
                 break; // only the active tab is left
             }
@@ -537,13 +537,13 @@ impl Runner {
                     why = "the active tab is the first one: no previous tab to close".to_string();
                     break;
                 }
-                let st2 = self.show_tab(ctx, c, target as usize, None);
-                let Some(st2) = st2 else {
+                let (st2, ok) = self.show_tab(ctx, c, target as usize);
+                if !ok {
                     why = format!("the tab {:?} could not be shown", label_at(&c.labels, target));
                     break;
-                };
-                if st2.w.id == w.id {
-                    cur = Some(st2);
+                }
+                if let Some(s2) = st2.filter(|s| s.w.id == w.id) {
+                    cur = Some(s2);
                 }
                 sleep_ctx(ctx, std::time::Duration::from_millis(150));
             } else {

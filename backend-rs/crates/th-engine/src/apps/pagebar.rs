@@ -266,7 +266,7 @@ pub fn bar_labels(px: &Pixels, band: Rect, fill: Rgb) -> Vec<BarLabel> {
     };
     let mut out: Vec<BarLabel> = Vec::new();
     let mut group: Vec<Segment> = Vec::new();
-    let mut flush = |group: &mut Vec<Segment>, out: &mut Vec<BarLabel>| {
+    let flush = |group: &mut Vec<Segment>, out: &mut Vec<BarLabel>| {
         if group.is_empty() {
             return;
         }

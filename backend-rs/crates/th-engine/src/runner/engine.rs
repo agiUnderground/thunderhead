@@ -3417,35 +3417,290 @@ impl Runner {
         }
         // Every label of a full look is read before anything is evaluated.
         if obs.read_text() {
+            // A browser page's text is read by the page text prober: find the
+            // page's own bounds first so the letter reader skips the page's
+            // labels.
             if !self.browser_windows(obs).is_empty() {
                 let _ = self.s.ensure_evidence(&Ctx::background(), obs, "web.page", 0);
                 let _ = self.s.ensure_prober(&Ctx::background(), obs, "pixel.page-text", "web.page.button", "web.page");
             }
             let _ = self.s.ensure_prober(&Ctx::background(), obs, "pixel.letters", "desktop.label", "desktop.label");
+            // The keys around the digits read, before anything is evaluated.
+            self.s.pad_keys_from_digits(obs);
         }
         let mut on_screen: Vec<Arc<Instance>> = Vec::new();
-        let mut all: Vec<Arc<Instance>> = Vec::new();
         for c in self.s.graph().concepts() {
-            if !c.salient || c.hidden {
+            if !c.salient || c.hidden || self.s.graph().anchor_concepts(&c.id).is_empty() {
                 continue;
-            }
-            if self.env_probed(&c) && !c.probers.is_empty() {
-                let _ = self.s.ensure_evidence(&Ctx::background(), obs, &c.id, 0);
             }
             let ev = self.s.new_evaluator(obs);
             for inst in ev.evaluate(&Ctx::background(), &c.id, self.s.config().max_anchors) {
                 if inst.identified {
-                    on_screen.push(inst.clone());
+                    on_screen.push(inst);
                 }
-                all.push(inst);
             }
         }
         on_screen.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
-        self.ep_mut().on_screen = on_screen.clone();
-        self.ep_mut().instances = all.clone();
+        // Everything identified is what working memory tracks. The on-screen
+        // summary below is only what the UI shows, capped.
         self.seen = on_screen.clone();
+        // The summary shows the main things on screen; text lines are capped
+        // so they never push windows and buttons out of it.
+        let mut on_screen = dedupe_kinds(on_screen);
+        on_screen = drop_same_rect(on_screen, "desktop.icon", "desktop.launcher");
+        on_screen = drop_same_rect(on_screen, C_PANEL_BUTTON, C_APPLICATIONS_BUTTON);
+        on_screen = drop_same_rect(on_screen, C_PANEL_BUTTON, "desktop.launcher");
+        on_screen = cap_kind(on_screen, "desktop.label", 4);
+        on_screen = cap_kind(on_screen, "desktop.icon", 6);
+        on_screen = cap_kind(on_screen, C_PANEL_BUTTON, 4);
+        on_screen = cap_kind(on_screen, "desktop.launcher", 6);
+        on_screen = cap_kind(on_screen, "desktop.panel", 3);
+        on_screen = cap_kind(on_screen, "desktop.cursor", 1);
+        on_screen = cap_kind(on_screen, "background", 1);
+        // Every kind of thing gets a slot before any kind gets a second one.
+        on_screen = one_of_each_kind_first(on_screen);
+        on_screen.truncate(160);
+        // Environment statistics come from frames whose probers actually ran.
+        self.s.observe_env(obs);
+        self.s.tune_from_x11(obs);
+        // Instances seen before keep their identity and history.
+        let prev_on_screen = self.ep_ref().on_screen.clone();
+        let mut on_screen: Vec<Arc<Instance>> = on_screen
+            .into_iter()
+            .map(|inst| {
+                let mut i = (*inst).clone();
+                i.first_seen = obs.at;
+                i.last_seen = obs.at;
+                i.confirmations = 1;
+                for prev in &prev_on_screen {
+                    if prev.concept_id == i.concept_id && prev.rect.iou(&i.rect) >= 0.7 {
+                        i.first_seen = prev.first_seen;
+                        i.confirmations = prev.confirmations + 1;
+                    }
+                }
+                Arc::new(i)
+            })
+            .collect();
+        on_screen.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
+        self.ep_mut().on_screen = on_screen.clone();
         self.s.set_seen_on_screen(on_screen);
-        self.s.memory().sync_observation(obs.at, &all, Some(self.s.graph()));
+        // Keys are the buttons around their digits; the digit buttons the
+        // letter reader did not read are placed by the pad's layout.
+        self.s.pad_keys_from_digits(obs);
+        self.s.infer_pad_digits(obs);
+        let seen = self.seen.clone();
+        self.s.memory().sync_observation(obs.at, &seen, Some(self.s.graph()));
+        if spike {
+            self.event(
+                "spike",
+                "",
+                "",
+                &format!("entropy {:.3} ≥ {:.3}: concepts revalidated", entropy, self.s.config().entropy_spike),
+            );
+        }
+        if let Some(t) = self.ep_ref().target.as_ref().map(|t| t.concept_id.clone()) {
+            self.evaluate_target(obs, &t);
+        }
+        // Keys are the buttons around their digits — on every full look,
+        // spike or not.
+        self.s.pad_keys_from_digits(obs);
+        self.s.infer_pad_digits(obs);
+    }
+}
+
+/// Keeps one instance per concept per place (the same key seen on consecutive
+/// frames is one key, not three): the most posterior one.
+pub fn dedupe_kinds(list: Vec<Arc<Instance>>) -> Vec<Arc<Instance>> {
+    let mut out: Vec<Arc<Instance>> = Vec::with_capacity(list.len());
+    for inst in list {
+        let mut dup: Option<usize> = None;
+        for (i, o) in out.iter().enumerate() {
+            if o.concept_id == inst.concept_id && o.rect.iou(&inst.rect) >= 0.6 {
+                dup = Some(i);
+                break;
+            }
+        }
+        match dup {
+            None => out.push(inst),
+            Some(i) => {
+                if inst.posterior > out[i].posterior || inst.confirmations > out[i].confirmations {
+                    out[i] = inst;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Drops the instances of a concept that lie on the same thing as an instance
+/// of another (the dock's icon under its launcher): the other names the thing.
+pub fn drop_same_rect(list: Vec<Arc<Instance>>, drop: &str, keep: &str) -> Vec<Arc<Instance>> {
+    let mut out: Vec<Arc<Instance>> = Vec::with_capacity(list.len());
+    for inst in &list {
+        if inst.concept_id == drop {
+            let same = list
+                .iter()
+                .any(|k| k.concept_id == keep && k.rect.iou(&inst.rect) >= 0.5);
+            if same {
+                continue;
+            }
+        }
+        out.push(inst.clone());
+    }
+    out
+}
+
+/// Orders instances by posterior but lets the best instance of every concept
+/// come before the second of any.
+pub fn one_of_each_kind_first(list: Vec<Arc<Instance>>) -> Vec<Arc<Instance>> {
+    let mut sorted = list;
+    sorted.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
+    let mut seen_kind: HashMap<String, i32> = HashMap::new();
+    let mut first: Vec<Arc<Instance>> = Vec::new();
+    let mut rest: Vec<Arc<Instance>> = Vec::new();
+    for inst in sorted {
+        let n = seen_kind.entry(inst.concept_id.clone()).or_insert(0);
+        *n += 1;
+        if *n == 1 {
+            first.push(inst);
+        } else {
+            rest.push(inst);
+        }
+    }
+    first.extend(rest);
+    first
+}
+
+/// Whether an expectation is about the pointer's own place (a hover, a move,
+/// a tooltip under it): then the pointer stays where the action put it.
+pub fn cursor_expectation(exps: &[Arc<ExpectationState>]) -> bool {
+    exps.iter().any(|e| {
+        e.concept_id == "desktop.cursor" || e.relation == "cursor-on-acted" || e.concept_id == "desktop.tooltip"
+    })
+}
+
+impl Runner {
+    /// Whether a concept is recognized by probing the environment (its
+    /// probers are of the env kind) rather than from pixels.
+    pub fn env_probed(&self, c: &Concept) -> bool {
+        if c.probers.is_empty() {
+            return false;
+        }
+        // A concept is probed from the environment only when everything that
+        // recognizes it is the environment.
+        for pid in &c.probers {
+            match self.s.registry().get(pid) {
+                Some(p) if p.kind() == "env" => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Whether any of a concept's probers reads the environment rather than
+    /// pixels.
+    pub fn has_env_prober(&self, c: &Concept) -> bool {
+        c.probers
+            .iter()
+            .any(|pid| self.s.registry().get(pid).is_some_and(|p| p.kind() == "env"))
+    }
+
+    /// Evaluates the target concept of the episode.
+    pub fn evaluate_target(&mut self, obs: &Arc<Observation>, concept_id: &str) {
+        let mut instances = self.s.new_evaluator(obs).evaluate(&Ctx::background(), concept_id, self.s.config().max_anchors);
+        instances.truncate(6);
+        self.ep_mut().instances = instances.clone();
+        if let Some(first) = instances.first() {
+            self.ep_mut().chain = first.chain.clone();
+            if first.posterior > self.best_post {
+                self.best_post = first.posterior;
+                self.best_chain = first.chain.clone();
+                for item in &first.chain {
+                    if item.status == STATUS_FAILED {
+                        self.best_reason = format!("best candidate failed {:?} ({})", item.concept_name, item.note);
+                        break;
+                    }
+                }
+                if self.best_reason.is_empty() && !first.identified {
+                    self.best_reason = format!(
+                        "best candidate p={:.2} below threshold {:.2}",
+                        first.posterior,
+                        self.s.config().identify_threshold
+                    );
+                }
+            }
+        }
+    }
+
+    /// The instance of a concept identified on an earlier full look and kept
+    /// through frames that did not change: its belief is read again from its
+    /// evidence.
+    pub fn kept_instance(&mut self, concept_id: &str, obs: &Observation) -> Option<Arc<Instance>> {
+        let mut best: Option<Arc<Instance>> = None;
+        let prev: Vec<Arc<Instance>> = self
+            .ep_ref()
+            .on_screen
+            .iter()
+            .chain(self.seen.iter())
+            .cloned()
+            .collect();
+        for inst in prev {
+            if inst.concept_id != concept_id || !inst.identified || inst.rejected || self.was_failed(inst.rect) {
+                continue;
+            }
+            if instance_minimized(&inst) {
+                continue;
+            }
+            if !obs.same_pixels
+                && inst.anchor.as_ref().is_some_and(|a| a.detail_bool("fullyOccluded"))
+            {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| inst.log_odds > b.log_odds) {
+                best = Some(inst);
+            }
+        }
+        let best = best?;
+        let mut updated = (*best).clone();
+        if updated.log_odds > 0.0 {
+            updated.posterior = sigmoid(updated.log_odds);
+        }
+        updated.evaluated_at = Utc::now();
+        Some(Arc::new(updated))
+    }
+
+    /// Runs the probers of a concept on a frame that carried no pixel evidence
+    /// (a frame that did not change): the letter reader for what the pixels
+    /// name, the pad's layout for a calculator's keys.
+    pub fn probe_here(&mut self, ctx: &Ctx, obs: &Arc<Observation>, concept_id: &str) -> bool {
+        let Some(c) = self.s.graph().get(concept_id) else {
+            return false;
+        };
+        let mut ran = false;
+        let mut pads = false;
+        for p in &c.probers {
+            if p == "pixel.letters" {
+                obs.set_read_text(true);
+                if self.s.ensure_evidence(ctx, obs, "desktop.label", 0).is_ok() {
+                    ran = true;
+                }
+                if concept_id.starts_with("desktop.button-") {
+                    pads = true;
+                }
+            } else if self.s.ensure_evidence(ctx, obs, concept_id, 0).is_ok() {
+                ran = true;
+            }
+        }
+        if pads {
+            self.s.pad_keys_from_digits(obs);
+        }
+        self.event(
+            "recognize",
+            concept_id,
+            "",
+            &format!("the frame carried no evidence (nothing changed): looked for the {} here", c.name),
+        );
+        ran
     }
 }
 
@@ -3772,7 +4027,9 @@ pub fn sleep_ctx(ctx: &Ctx, d: Duration) -> bool {
 /// `shortName`).
 pub fn short_name(id: &str) -> String {
     if let Some(i) = id.rfind('.') {
-        return id[i + 1..].to_string();
+        if i < id.len() - 1 {
+            return id[i + 1..].to_string();
+        }
     }
     id.to_string()
 }
@@ -3783,9 +4040,10 @@ pub fn uniq_strings(input: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for s in input {
-        if seen.insert(s.clone()) {
-            out.push(s);
+        if s.is_empty() || !seen.insert(s.clone()) {
+            continue;
         }
+        out.push(s);
     }
     out
 }
@@ -3842,4 +4100,3116 @@ pub fn app_window_ids(ws: &[X11Window]) -> Vec<u32> {
 /// Rounds a number to `digits` decimal places (Go's `round`).
 pub(crate) fn round_to(v: f64, digits: i32) -> f64 {
     crate::probe::probe::round_to(v, digits)
+}
+
+// ---------------------------------------------------------------------------
+// Plans: describePlan, fillPlanCommand (Go 2311-2371)
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// Fills a command way's template for the request and keeps the filled
+    /// command in the plan (Go's `fillPlanCommand`).
+    pub fn fill_plan_command(&mut self, res: &Resolution, plan: &mut Plan) -> anyhow::Result<String> {
+        let tmpl = plan.params.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let filled = self.fill_command(res, &tmpl)?;
+        if !filled.is_empty() {
+            plan.params.insert("cmd".into(), Value::String(filled.clone()));
+        }
+        Ok(filled)
+    }
+
+    /// The text form of a way: the goal, the primitive action that performs
+    /// it and what it acts on, named as the graph names them.
+    pub fn describe_plan(&self, p: &Plan) -> String {
+        let name = |id: &str| -> String {
+            if let Some(c) = self.s.graph().get(id) {
+                if !c.name.is_empty() {
+                    return c.name.clone();
+                }
+            }
+            short_name(id)
+        };
+        let dir = p.params.get("direction").and_then(|v| v.as_str()).unwrap_or("");
+        let sp = p.params.get("speed").and_then(|v| v.as_str()).unwrap_or("");
+        let mut speed_part = String::new();
+        if !dir.is_empty() {
+            speed_part.push_str(&format!(" ({dir}"));
+            if !sp.is_empty() {
+                speed_part.push_str(&format!(", {sp}"));
+            }
+            speed_part.push(')');
+        } else if !sp.is_empty() {
+            speed_part.push_str(&format!(" ({sp})"));
+        }
+        if p.goal == p.primitive {
+            let mut text = name(&p.primitive);
+            text.push_str(&speed_part);
+            return text;
+        }
+        let mut text = format!("{} by {}", name(&p.goal), name(&p.primitive));
+        if !p.target.is_empty() {
+            text.push_str(" on ");
+            text.push_str(&name(&p.target));
+        }
+        if let Some(key) = p.params.get("key").and_then(|v| v.as_str()) {
+            if !key.is_empty() {
+                text.push_str(&format!(" (key {key})"));
+            }
+        }
+        if let Some(cmd) = p.params.get("cmd").and_then(|v| v.as_str()) {
+            if !cmd.is_empty() {
+                text.push_str(&format!(" ({cmd})"));
+            }
+        }
+        if p.params.get("where").and_then(|v| v.as_str()) == Some("outside") {
+            text.push_str(" (outside)");
+        }
+        text.push_str(&speed_part);
+        text
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Representatives, requirements, plans (Go 2393-2710)
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// Finds the target concept on something that represents it (an icon or a
+    /// launcher known to be the target).
+    pub fn recognize_representative(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        plan: &Plan,
+    ) -> (Option<Arc<Instance>>, Option<Arc<Instance>>) {
+        let mut i = 0;
+        while i < self.deps.recognize_attempts {
+            let Some(obs) = self.observe(ctx, true) else {
+                return (None, None);
+            };
+            let mut pairs = self.s.representatives(ctx, Some(&obs), &res.concept_id, &plan.target);
+            // The representative whose pattern matched best is tried first.
+            pairs.sort_by(|a, b| {
+                let ca = a.1.anchor.as_ref().map(|e| e.conf).unwrap_or(0.0);
+                let cb = b.1.anchor.as_ref().map(|e| e.conf).unwrap_or(0.0);
+                cb.partial_cmp(&ca).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for (target, rep) in pairs {
+                if self.was_failed(target.rect) {
+                    continue;
+                }
+                self.recog_ref = Some(obs.clone());
+                self.ep_mut().instances = vec![target.clone()];
+                self.ep_mut().chain = target.chain.clone();
+                let desc = self.describe_plan(plan);
+                self.subtask(
+                    2,
+                    &format!(
+                        "{} found on a {} at {} (way: {desc})",
+                        res.concept_name,
+                        rep.concept_name,
+                        fmt_rect(rep.rect)
+                    ),
+                    true,
+                    None,
+                );
+                return (Some(target), Some(rep));
+            }
+            if (plan.target == "desktop.menu-entry"
+                || plan.target == "desktop.applications-menu"
+                || self.s.graph().is_a(&plan.target, C_MENU))
+                && self.open_category(ctx, res)
+            {
+                // A category of the menu was opened: its entries are read next.
+                continue;
+            }
+            if i < self.deps.recognize_attempts - 1 && !sleep_ctx(ctx, self.deps.retry_delay) {
+                return (None, None);
+            }
+            i += 1;
+        }
+        (None, None)
+    }
+
+    /// Explains, without guessing, why a representative way could not be
+    /// used: which representatives were seen and that none is known to be the
+    /// target.
+    pub fn unknown_representative(&self, res: &Resolution, plan: &Plan) -> Vec<String> {
+        if !self.s.has_prototype_prober(&res.concept_id) {
+            return vec![format!("no {} on screen to act on", res.concept_name)];
+        }
+        let mut rep_name = plan.target.clone();
+        if let Some(c) = self.s.graph().get(&plan.target) {
+            rep_name = c.name.clone();
+        }
+        // Candidates are everything the probers proposed for the
+        // representative concept (dock items, icons), not only fully
+        // identified instances.
+        let candidates = self.representative_rects(&plan.target);
+        if candidates.is_empty() {
+            return vec![format!("no {rep_name} on screen to act on")];
+        }
+        vec![format!(
+            "none of the {} {rep_name}(s) on screen is known to be the {}",
+            candidates.len(),
+            res.concept_name
+        )]
+    }
+
+    /// Lists the rects probers proposed for a concept on the latest frame (its
+    /// own probers and those of the concepts it borrows).
+    pub fn representative_rects(&self, concept_id: &str) -> Vec<Rect> {
+        let Some(obs) = self.s.latest_frame() else {
+            return Vec::new();
+        };
+        let mut out: Vec<Rect> = Vec::new();
+        let mut seen: std::collections::HashSet<Rect> = std::collections::HashSet::new();
+        let mut cids = vec![concept_id.to_string()];
+        cids.extend(self.s.graph().anchor_concepts(concept_id));
+        for cid in cids {
+            for e in obs.evidence(&cid) {
+                if e.conf >= 0.3 && e.rect.area() > 0 && seen.insert(e.rect) {
+                    out.push(e.rect);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the concept has the pixel prototype prober.
+    pub fn has_prototype_prober(&self, concept_id: &str) -> bool {
+        self.s.has_prototype_prober(concept_id)
+    }
+
+    /// Keeps what a success showed: the pixel pattern of the thing that was
+    /// acted on (a button, an icon) and of the result it produced (the
+    /// program's window), so both are found again later.
+    pub fn learn_patterns(
+        &mut self,
+        res: &Resolution,
+        plan: &Plan,
+        inst: &Arc<Instance>,
+        rep: Option<&Arc<Instance>>,
+        exps: &[Arc<ExpectationState>],
+    ) {
+        let _ = plan;
+        let Some(recog_ref) = self.recog_ref.clone() else {
+            return;
+        };
+        let px = Pixels::new(recog_ref, "pixel.prototype");
+        let target = rep.unwrap_or(inst);
+        let mut owner = res.act_on.clone();
+        if !self.s.has_prototype_prober(&owner) {
+            owner = res.concept_id.clone();
+        }
+        if self.s.has_prototype_prober(&owner) {
+            if let Some(anchor) = &target.anchor {
+                if let Some(cr) = rect_from_details(&anchor.details) {
+                    if cr.area() > 0 {
+                        let ev = self.s.capture_prototype(&owner, &px, cr);
+                        if let Ok(true) = ev {
+                            self.event(
+                                "learn",
+                                &owner,
+                                "pixel.prototype",
+                                &format!("pattern of the {} captured ({})", target.concept_name, res.concept_name),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // The result (the program's window) is how the target is found later.
+        if self.s.has_prototype_prober(&res.concept_id) {
+            if let Some(f) = self.s.latest_frame() {
+                let pxf = Pixels::new(f, "pixel.prototype");
+                for e in exps {
+                    if e.status == "met" && !e.gone && e.rect.area() >= 8000 {
+                        if let Ok(true) = self.s.capture_prototype(&res.concept_id, &pxf, e.rect) {
+                            self.event(
+                                "learn",
+                                &res.concept_id,
+                                "pixel.prototype",
+                                &format!("pattern of the resulting {} captured for {}", e.concept_name, res.concept_name),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens what the ways need and what is not on screen: for every
+    /// requirement that the concept space knows a program command for, the
+    /// program is started and looked for. Reports whether anything was opened.
+    pub fn open_requirements(&mut self, ctx: &Ctx, plans: &[Plan], res: &Resolution, act_on: &str) -> bool {
+        let mut opened = false;
+        let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for p in plans {
+            let req = p.requires.clone();
+            if req.is_empty()
+                || tried.contains(&req)
+                || req == res.concept_id
+                || req == act_on
+                || self.on_screen(&req)
+                || self.s.plans("act.open", &req).is_empty()
+            {
+                continue;
+            }
+            tried.insert(req.clone());
+            let Some(c) = self.s.graph().get(&req) else {
+                continue;
+            };
+            let cands = self.commands_for(
+                &Resolution {
+                    concept_id: req.clone(),
+                    act_on: req.clone(),
+                    action_id: "act.open".to_string(),
+                    concept_name: c.name.clone(),
+                    ..Default::default()
+                },
+                &Plan { command: true, ..Default::default() },
+            );
+            if cands.is_empty() {
+                continue;
+            }
+            self.event(
+                "plan",
+                &res.concept_id,
+                "",
+                &format!("{} is needed first and not on screen: starting it ({})", c.name, cands[0]),
+            );
+            self.subtask(
+                2,
+                &format!("Open the {} (needed to {})", c.name.to_lowercase(), res.action_name),
+                true,
+                None,
+            );
+            let Some(act) = self.deps.actuator.clone() else {
+                return false;
+            };
+            if let Err(err) = act.run(ctx, &cands[0]) {
+                self.event("plan", &req, "", &format!("could not start {}: {err}", c.name));
+                continue;
+            }
+            for _ in 0..6 {
+                if self.on_screen(&req) {
+                    break;
+                }
+                if !sleep_ctx(ctx, Duration::from_millis(500)) {
+                    return opened;
+                }
+                self.observe(ctx, false);
+            }
+            if self.on_screen(&req) {
+                opened = true;
+                self.event("met", &req, "", &format!("the {} is on screen now", c.name.to_lowercase()));
+            }
+        }
+        opened
+    }
+
+    /// The human-observer filter on the ways to a goal: a way that names the
+    /// thing a person would use comes before the generic "act on the thing
+    /// itself" fallback (a bare click).
+    pub fn human_observer_order(&self, plans: Vec<Plan>, res: &Resolution) -> Vec<Plan> {
+        if self.deps.behind_the_scenes || plans.len() < 2 {
+            return plans;
+        }
+        // Opening a program by its own command is the way the engine knows
+        // works on every desktop; for everything else a command run on the
+        // host in the background is the last resort.
+        let program = self.s.graph().is_a(&res.act_on, "program");
+        let rank = |p: &Plan| -> i32 {
+            let host_cmd = p.command && p.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false);
+            let generic = p.scope.is_empty() && p.target.is_empty();
+            if host_cmd && !program {
+                2
+            } else if generic {
+                1
+            } else {
+                0
+            }
+        };
+        let mut out = plans;
+        out.sort_by_key(|p| rank(p));
+        out
+    }
+
+    /// Filters the ways that can be tried now.
+    pub fn usable_plans(&mut self, all: &[Plan], res: &Resolution, act_on: &str) -> Vec<Plan> {
+        let mut out: Vec<Plan> = Vec::new();
+        for p in all {
+            if p.command && self.commands_for(res, p).is_empty() {
+                let desc = self.describe_plan(p);
+                self.event(
+                    "plan",
+                    &res.concept_id,
+                    "",
+                    &format!("way {desc} skipped: no command for {} is known", res.concept_name),
+                );
+                continue;
+            }
+            if !p.requires.is_empty()
+                && !self.on_screen(&p.requires)
+                && p.requires != res.concept_id
+                && p.requires != act_on
+            {
+                let desc = self.describe_plan(p);
+                self.event(
+                    "plan",
+                    &res.concept_id,
+                    "",
+                    &format!("way {desc} skipped: needs {} on screen", p.requires),
+                );
+                continue;
+            }
+            out.push(p.clone());
+        }
+        // A way that runs the program's own installed command needs nothing
+        // found on screen first, so it leads over everything that still
+        // depends on a menu, a launcher, an application finder or a dialog.
+        let cmds_cache: Vec<(Plan, Vec<String>)> =
+            out.iter().map(|p| (p.clone(), self.commands_for(res, p))).collect();
+        let is_direct_command = |p: &Plan, cmds: &[String]| -> bool {
+            if !p.command || !p.target.is_empty() {
+                return false;
+            }
+            for c in cmds {
+                if let Some(first) = c.split_whitespace().next() {
+                    if !first.starts_with('{') && command_works_cached(first) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        // Giving the background (the desktop's surface) a color: the
+        // desktop's own command sets it; a right-click only opens its menu.
+        if res.action_id == "act.set" && is_color_setting(res) && is_background_thing(self.s.graph(), &res.concept_id) {
+            let has_cmd = out.iter().any(|p| p.primitive == "act.run" && p.command);
+            if has_cmd {
+                let mut kept = Vec::new();
+                for p in out {
+                    if p.primitive == "act.right-click" {
+                        let desc = self.describe_plan(&p);
+                        self.event(
+                            "plan",
+                            &res.concept_id,
+                            "",
+                            &format!(
+                                "way {desc} skipped: a right-click opens the desktop's menu, it does not set the color (the desktop's own command does)"
+                            ),
+                        );
+                        continue;
+                    }
+                    kept.push(p);
+                }
+                out = kept;
+            }
+        }
+        let mut direct: Vec<Plan> = Vec::new();
+        let mut rest: Vec<Plan> = Vec::new();
+        for p in out {
+            let cmds = cmds_cache
+                .iter()
+                .find(|(q, _)| q.edge_id == p.edge_id && q.primitive == p.primitive)
+                .map(|(_, c)| c.clone())
+                .unwrap_or_else(|| self.commands_for(res, &p));
+            if is_direct_command(&p, &cmds) {
+                direct.push(p);
+            } else {
+                rest.push(p);
+            }
+        }
+        direct.extend(rest);
+        direct
+    }
+
+    /// Performs a single full observation (used by the debug endpoint).
+    pub fn observe_once(&mut self, ctx: &Ctx, concept_id: &str) -> anyhow::Result<()> {
+        let Some(obs) = self.observe(ctx, true) else {
+            anyhow::bail!("capture failed");
+        };
+        if !concept_id.is_empty() {
+            self.evaluate_target(&obs, concept_id);
+        }
+        self.emit(true);
+        Ok(())
+    }
+
+    /// Maps the request to a concept and action, locally first.
+    pub fn resolve(&mut self, ctx: &Ctx) -> Option<Resolution> {
+        let mut obs = self.s.latest_frame();
+        // The site a browser open now shows (its address bar's text): the
+        // current context a request about the page is read in.
+        if obs.is_none() {
+            obs = self.observe(ctx, false); // nothing looked at yet in this process
+        }
+        let mut site = self.site_on_screen(ctx, obs.as_ref());
+        // Freshness: a browser is on screen: look at it as it is now.
+        if site.is_empty() {
+            if let Some(o) = &obs {
+                if !self.browser_windows(o).is_empty() {
+                    if let Some(fresh) = self.observe(ctx, true) {
+                        site = self.site_on_screen(ctx, Some(&fresh));
+                        obs = Some(fresh);
+                    }
+                }
+            }
+        }
+        let graph = self.s.graph().clone();
+        let obs_for_on_screen = obs.clone();
+        let memory = self.s.memory().clone();
+        let on_screen = {
+            let g = graph.clone();
+            let o = obs_for_on_screen;
+            Arc::new(move |id: &str| -> bool {
+                let Some(obs) = &o else {
+                    return false;
+                };
+                // A program is on screen when its window is: its name read in
+                // the text of a web page is page content, not the program.
+                if g.is_a(id, "program") && !program_window_on_screen(&g, obs, id) {
+                    return false;
+                }
+                !obs.evidence(id).is_empty()
+            }) as Arc<dyn Fn(&str) -> bool + Send + Sync>
+        };
+        let history = {
+            let m = memory.clone();
+            Arc::new(move |id: &str| -> f64 {
+                let mut n = 0.0;
+                for act in ["act.open", "act.click", "act.close"] {
+                    if let Some(f) = m.get_fact(&format!("verdict:{id}:{act}")) {
+                        if let Some(v) = f.value.get("approved").and_then(|v| v.as_f64()) {
+                            n += v;
+                        }
+                    }
+                }
+                n
+            }) as Arc<dyn Fn(&str) -> f64 + Send + Sync>
+        };
+        let rc = ResolveContext {
+            whole: self.deps.context.clone(),
+            site: site.clone(),
+            in_terminal: self.deps.prefer_terminal,
+            on_screen: Some(on_screen),
+            history: Some(history),
+        };
+        if let Some(mut res) = resolve_local_ctx(&graph, &self.deps.request, &rc) {
+            res.by = "local".to_string();
+            let tokens = res.tokens.join(" ");
+            self.event("resolve", &res.concept_id, "", &format!("local tokenizer: {tokens}"));
+            self.emit(true);
+            return Some(res);
+        }
+        // A question the local tokenizer could not map to an action is still
+        // a question: it is answered from memory or by looking.
+        if let Some(q) = parse_question(&self.deps.request, "", "") {
+            return Some(Resolution {
+                concept_id: "display".to_string(),
+                concept_name: "display".to_string(),
+                action_id: "act.ask".to_string(),
+                action_name: "ask".to_string(),
+                confidence: 0.6,
+                question: Some(Box::new(q)),
+                by: "local".to_string(),
+                ..Default::default()
+            });
+        }
+        let llm = self.deps.llm.clone()?;
+        if !self.s.llm_allowed() {
+            return None;
+        }
+        self.ep_mut().llm_requests += 1;
+        if let Some(hook) = self.deps.llm_requests.clone() {
+            hook(1);
+        }
+        let llm_ctx = ctx.with_timeout(Duration::from_secs(12));
+        let sem_ctx = self.s.memory().semantic_context(6);
+        let mut res = resolve_with_llm_context(
+            &llm_ctx,
+            Some(llm.as_ref()),
+            &self.deps.provider,
+            &self.deps.model,
+            &self.deps.thinking,
+            &graph,
+            &self.deps.request,
+            &sem_ctx,
+        );
+        if let Some(r) = &mut res {
+            r.by = "llm".to_string();
+            if r.semantics.is_none() {
+                let sem = semantics_for_resolution(&graph, &self.deps.request, r);
+                r.semantics = Some(Box::new(sem));
+            }
+        } else if llm_ctx.is_done() {
+            let err = anyhow::anyhow!("llm resolver timed out");
+            self.s.record_llm_failure(Some(&err));
+        }
+        res
+    }
+}
+
+/// Whether a resolution sets a color on something: a named color concept or
+/// "random".
+pub fn is_color_setting(res: &Resolution) -> bool {
+    if res.params.get("property").and_then(|v| v.as_str()) == Some("color") {
+        return true;
+    }
+    let v = res.params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+    v == "random" || v.starts_with("color.")
+}
+
+/// Whether a concept is the desktop's background (the wallpaper surface, or
+/// the desktop itself).
+pub fn is_background_thing(g: &Graph, id: &str) -> bool {
+    let mut lineage = vec![id.to_string()];
+    lineage.extend(g.lineage(id));
+    lineage.iter().any(|cid| cid == "background" || cid == "desktop.wallpaper")
+}
+
+// ---------------------------------------------------------------------------
+// recognize (Go 3285-3618) and its ranking helpers
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// Observes until an instance of the concept is identified: the best
+    /// identified one, or for the background the largest.
+    pub fn recognize(&mut self, ctx: &Ctx, concept_id: &str) -> Option<Arc<Instance>> {
+        self.selector_miss.clear();
+        if concept_id == "desktop" {
+            if let Some(inst) = self.background_instance(concept_id) {
+                return Some(inst);
+            }
+        }
+        if concept_id == "display" {
+            // The whole display is the target of object-less requests.
+            let screen = obs_rect_size(self);
+            let mut name = "display".to_string();
+            if let Some(c) = self.s.graph().get("display") {
+                name = c.name.clone();
+            }
+            let inst = Arc::new(Instance {
+                id: "display".to_string(),
+                concept_id: concept_id.to_string(),
+                concept_name: name,
+                rect: screen,
+                prior: 1.0,
+                posterior: 1.0,
+                identified: true,
+                evaluated_at: Utc::now(),
+                ..Default::default()
+            });
+            self.ep_mut().instances = vec![inst.clone()];
+            return Some(inst);
+        }
+        // A named link far down a long page: the page is scrolled down and
+        // looked at again before the pick settles for a visible link that
+        // merely shares some of its words.
+        let mut page_scrolls = 0;
+        let mut i = 0;
+        while i < self.deps.recognize_attempts {
+            let Some(obs) = self.observe(ctx, true) else {
+                return None;
+            };
+            let mut best: Option<Arc<Instance>> = None;
+            let where_ = self.selection_where();
+            let lm = obs.layers();
+            let visible_score = |inst: &Arc<Instance>| -> f64 {
+                let Some(l) = lm.owner_of_instance(inst) else {
+                    return 1.0;
+                };
+                if l.fully_occluded {
+                    return 0.0;
+                }
+                1.0 - 0.5 * l.occlusion
+            };
+            let window_like = self.s.graph().is_a(concept_id, "program")
+                || concept_id == C_WINDOW
+                || self.s.graph().is_a(concept_id, C_WINDOW);
+            let real_window = |inst: &Arc<Instance>| -> bool {
+                inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows")
+            };
+            // A described look is what the request is about: what the look
+            // prober found and how well it fits ranks the candidates first.
+            let look_target = self.s.look_target() == concept_id
+                && self.s.visual_hints().is_some_and(|h| !h.colors.is_empty());
+            let mut look_evs: Vec<Arc<Evidence>> = Vec::new();
+            let look_fit_of = |inst: &Arc<Instance>, look_evs: &[Arc<Evidence>]| -> (f64, bool) {
+                for e in look_evs {
+                    // The same thing seen another way is the thing the look
+                    // found.
+                    let overlap = e.rect.intersection(&inst.rect).area();
+                    let same = e.rect.iou(&inst.rect) >= 0.7
+                        || ((e.rect.x0 - inst.rect.x0).abs() <= 6 && (e.rect.y0 - inst.rect.y0).abs() <= 6)
+                        || (inst.rect.area() > 0 && overlap * 10 >= inst.rect.area() * 7)
+                        || (e.rect.area() > 0 && overlap * 10 >= e.rect.area() * 7);
+                    if same {
+                        let s = e.details.get("lookScore").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        return (s, true);
+                    }
+                }
+                (0.0, false)
+            };
+            let max_anchors = {
+                let m = self.s.config().max_anchors;
+                if self.s.graph().is_a(concept_id, "web.page.link") {
+                    m.max(64)
+                } else {
+                    m
+                }
+            };
+            // The request's words pick the thing acted on.
+            let sel = self.selector_words();
+            let picked = !sel.is_empty() && self.s.graph().is_a(concept_id, "web.page.element");
+            let mut candidates = 0;
+            let mut matched = false;
+            let mut text_pick: Option<Arc<Instance>> = None;
+            let mut text_pick_score = 0;
+            let mut instances = self.program_instances(ctx, &obs, concept_id, max_anchors);
+            if concept_id == "web.page.element" {
+                // "Any element of the page": the page's link, button and
+                // text-block probers each propose their elements.
+                instances = Vec::new();
+                for sub in ["web.page.link", "web.page.button", "web.page.text-block"] {
+                    instances.extend(self.program_instances(ctx, &obs, sub, max_anchors));
+                }
+            }
+            if picked && (concept_id == "web.page.button" || concept_id == "web.page.link") {
+                // A page element named by its kind may be a link of the page
+                // where the page draws no filled button (and the other way
+                // round).
+                let sib = if concept_id == "web.page.link" { "web.page.button" } else { "web.page.link" };
+                instances.extend(self.program_instances(ctx, &obs, sib, max_anchors));
+            }
+            if instances.is_empty() && i == 0 && !window_like && obs.evidence(concept_id).is_empty() {
+                // A frame that did not change since the last full look keeps
+                // no pixel evidence: what was identified on it before still is
+                // there, at the same place.
+                if let Some(inst) = self.kept_instance(concept_id, &obs) {
+                    self.event(
+                        "recognize",
+                        concept_id,
+                        "",
+                        &format!(
+                            "the screen did not change: the {} identified before is still at {}",
+                            inst.concept_name,
+                            fmt_rect(inst.rect)
+                        ),
+                    );
+                    self.ep_mut().instances = vec![inst.clone()];
+                    self.recog_ref = Some(obs.clone());
+                    return Some(inst);
+                }
+                if self.probe_here(ctx, &obs, concept_id) {
+                    instances = self.program_instances(ctx, &obs, concept_id, max_anchors);
+                }
+            }
+            if look_target {
+                for e in obs.evidence(concept_id) {
+                    if e.prober_id == "pixel.look" {
+                        look_evs.push(e);
+                    }
+                }
+            }
+            // "open the first result" / "click the second result".
+            let nth = self
+                .ep_ref()
+                .target
+                .as_ref()
+                .map(|t| int_param(&t.params, "nth"))
+                .unwrap_or(0);
+            let better = |a: &Arc<Instance>, b: &Option<Arc<Instance>>| -> bool {
+                let Some(b) = b else {
+                    return true;
+                };
+                if look_target {
+                    let (sa, oka) = look_fit_of(a, &look_evs);
+                    let (sb, okb) = look_fit_of(b, &look_evs);
+                    if oka != okb {
+                        return oka;
+                    }
+                    if oka && sa != sb {
+                        return sa > sb;
+                    }
+                }
+                // A window the window manager lists is the window itself; a
+                // word read on it is only a fragment of it.
+                if window_like && real_window(a) != real_window(b) {
+                    return real_window(a);
+                }
+                // With no place named, the window in front of the person (the
+                // active one) is the window meant.
+                if where_.is_empty() && real_window(a) && real_window(b) {
+                    let ia = a.anchor.as_ref().is_some_and(|x| x.detail_bool("active"));
+                    let ib = b.anchor.as_ref().is_some_and(|x| x.detail_bool("active"));
+                    if ia != ib {
+                        return ia;
+                    }
+                }
+                // A visible instance is preferred to one hidden behind another
+                // layer.
+                let (va, vb) = (visible_score(a), visible_score(b));
+                if (va - vb).abs() > 0.05 {
+                    return va > vb;
+                }
+                // The instance whose own text names what the request asks for
+                // comes first; between equally named ones, reading order.
+                let (na, nb) = (self.instance_text_match(a), self.instance_text_match(b));
+                if na != nb {
+                    return na > nb;
+                } else if na > 0 && ((a.rect.y0 - b.rect.y0).abs() > 6 || (a.rect.x0 - b.rect.x0).abs() > 6) {
+                    if (a.rect.y0 - b.rect.y0).abs() > 6 {
+                        return a.rect.y0 < b.rect.y0;
+                    }
+                    return a.rect.x0 < b.rect.x0;
+                }
+                // The instance where the request says it is comes first.
+                let (ka, kb) = (corner_score(&where_, a.rect, &obs), corner_score(&where_, b.rect, &obs));
+                if ka != kb {
+                    return ka > kb;
+                }
+                // Then what was named or learned over what merely looks the
+                // part.
+                let (ta, tb) = (anchor_trust(a.anchor.as_deref()), anchor_trust(b.anchor.as_deref()));
+                if ta != tb {
+                    return ta > tb;
+                }
+                a.posterior > b.posterior
+            };
+            let mut nth_cands: Vec<Arc<Instance>> = Vec::new();
+            for inst in instances {
+                if !inst.identified || self.was_failed(inst.rect) || instance_minimized(&inst) {
+                    continue;
+                }
+                if nth != 0 && self.s.graph().is_a(&inst.concept_id, "web.page.link") {
+                    nth_cands.push(inst);
+                    continue;
+                }
+                candidates += 1;
+                if picked {
+                    // The words of the request pick the candidate.
+                    let n = self.instance_text_match(&inst);
+                    if n > 0 {
+                        matched = true;
+                        // The candidate whose own reading names what was asked
+                        // for beats one that merely shares words with it.
+                        let mut score = n;
+                        if self.phrase_match(&inst) {
+                            score += 1000;
+                        }
+                        if text_pick.is_none()
+                            || score > text_pick_score
+                            || (score == text_pick_score && better(&inst, &text_pick))
+                        {
+                            text_pick = Some(inst.clone());
+                            text_pick_score = score;
+                        }
+                    }
+                }
+                // An icon on the desktop is never inside a panel: what the
+                // pixels took for the icon there is a launcher.
+                if self.s.graph().is_a(&inst.concept_id, "desktop.icon")
+                    && !self.s.graph().is_a(&inst.concept_id, "desktop.launcher")
+                    && self.covered_by_panel(&obs, inst.rect)
+                {
+                    self.event(
+                        "recognize",
+                        &inst.concept_id,
+                        "",
+                        &format!(
+                            "{} at {} lies in a panel: a launcher, not the desktop's icon",
+                            inst.concept_name,
+                            fmt_rect(inst.rect)
+                        ),
+                    );
+                    continue;
+                }
+                // An icon hidden behind a window is not an icon on the desktop.
+                if self.s.graph().is_a(&inst.concept_id, "desktop.icon")
+                    && inst.anchor.as_ref().is_some_and(|a| a.detail_bool("fullyOccluded"))
+                {
+                    self.event(
+                        "recognize",
+                        &inst.concept_id,
+                        "",
+                        &format!(
+                            "{} at {} lies behind a window: not an icon shown on the desktop",
+                            inst.concept_name,
+                            fmt_rect(inst.rect)
+                        ),
+                    );
+                    continue;
+                }
+                if concept_id == C_WINDOW && self.bogus_window(&obs, &inst) {
+                    continue;
+                }
+                if concept_id == "background" {
+                    if best.as_ref().is_none_or(|b| inst.rect.area() > b.rect.area()) {
+                        best = Some(inst);
+                    }
+                    continue;
+                }
+                // Something the way is to bring on screen is taken fresh when
+                // it can be: what existed before is not the dialog a key
+                // opened.
+                let stale = !self.before.is_empty() && self.existed_before(inst.rect);
+                let best_stale = best.as_ref().is_some_and(|b| self.existed_before(b.rect));
+                if best.is_none()
+                    || (stale != best_stale && !stale)
+                    || (stale == best_stale && better(&inst, &best))
+                {
+                    best = Some(inst);
+                }
+            }
+            if nth != 0 && !nth_cands.is_empty() {
+                best = pick_nth_instance(&nth_cands, nth);
+            } else if picked {
+                // "download the link hello-2.12.tar.gz" on a long listing: a
+                // visible link that only shares some words is not the one
+                // named. When the named link is not on screen the page is
+                // scrolled down and read again.
+                if self.s.graph().is_a(concept_id, "web.page.link")
+                    && !sel.is_empty()
+                    && (text_pick.is_none() || !self.phrase_match(text_pick.as_ref().expect("checked")))
+                    && page_scrolls < 4
+                {
+                    if self.scroll_page_down(ctx, &obs) {
+                        page_scrolls += 1;
+                        continue;
+                    }
+                }
+                if let Some(tp) = &text_pick {
+                    if !self.phrase_match(tp) && contains_page_anchor(&sel) && !self.anchor_words_matched(tp) {
+                        // The named version is not among the links on the page:
+                        // the nearest one (another version) is not clicked in
+                        // its place.
+                        self.selector_miss = format!(
+                            "no {} matching {:?} on the page: a visible link with other words was not taken for it",
+                            short_name(concept_id),
+                            sel.join(" ")
+                        );
+                        self.event("recognize", concept_id, "", &self.selector_miss.clone());
+                        return None;
+                    }
+                }
+                if best.is_some() && !matched {
+                    let mut kind = short_name(concept_id);
+                    if let Some(c) = self.s.graph().get(concept_id) {
+                        if !c.name.is_empty() {
+                            let low = c.name.to_lowercase();
+                            kind = low.strip_prefix("page ").unwrap_or(&low).to_string();
+                        }
+                    }
+                    let things = if candidates == 1 { kind.clone() } else { format!("{kind}s") };
+                    self.selector_miss = format!(
+                        "no {kind} matching {:?} on the page ({candidates} {things} seen, none reads as that)",
+                        sel.join(" ")
+                    );
+                    self.event("recognize", concept_id, "", &self.selector_miss.clone());
+                    return None;
+                }
+                if text_pick.is_some() {
+                    best = text_pick;
+                }
+            }
+            if let Some(best) = best {
+                self.ep_mut().instances = vec![best.clone()];
+                self.recog_ref = Some(obs.clone());
+                return Some(best);
+            }
+            // A desktop icon hidden behind the windows on the workspace: the
+            // desktop is shown and the icon is looked for again.
+            if i == 0 && self.s.graph().is_a(concept_id, "desktop.icon") && self.uncover_desktop(ctx) {
+                continue;
+            }
+            if i < self.deps.recognize_attempts - 1 && !sleep_ctx(ctx, self.deps.retry_delay) {
+                return None;
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Whether an attempt already failed at this place.
+    pub fn was_failed(&self, rect: Rect) -> bool {
+        self.failed.iter().any(|r| r.iou(&rect) >= 0.5)
+    }
+
+    /// The "where" the request named for the action (Go's `selectionWhere`).
+    pub fn selection_where(&self) -> String {
+        let Some(ep) = self.ep.as_ref() else {
+            return String::new();
+        };
+        let Some(t) = ep.target.as_ref() else {
+            return String::new();
+        };
+        match t.action_id.as_str() {
+            "act.move" | "act.drag" => t.params.get("where").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            "act.center" | "act.resize" | "act.tile" | "act.cover" | "act.maximize" => String::new(),
+            _ => t.params.get("where").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        }
+    }
+}
+
+/// Picks the nth (1-based; -1 the last) link row of a page in reading order:
+/// top to bottom, left to right within a row.
+pub fn pick_nth_instance(cands: &[Arc<Instance>], nth: i32) -> Option<Arc<Instance>> {
+    if cands.is_empty() {
+        return None;
+    }
+    let headings: Vec<Arc<Instance>> = cands
+        .iter()
+        .filter(|c| c.anchor.as_ref().is_some_and(|a| a.detail_bool("heading")))
+        .cloned()
+        .collect();
+    let pool: &[Arc<Instance>] = if headings.is_empty() { cands } else { &headings };
+    let band = |y: i32| -> i32 { y / 12 };
+    // One row per line of text: the leftmost word of each.
+    let mut rows: Vec<(Arc<Instance>, String, i32)> = Vec::new();
+    for c in pool {
+        let mut key = c.anchor.as_ref().map(|a| a.detail_string("line")).unwrap_or_default();
+        if key.is_empty() {
+            key = format!("y{}", band(c.rect.y0));
+        }
+        let mut placed = false;
+        for (inst, k, _) in rows.iter_mut() {
+            if *k == key {
+                if c.rect.x0 < inst.rect.x0 {
+                    *inst = c.clone();
+                }
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            rows.push((c.clone(), key, band(c.rect.y0)));
+        }
+    }
+    rows.sort_by(|a, b| {
+        if a.2 != b.2 {
+            a.2.cmp(&b.2)
+        } else {
+            a.0.rect.x0.cmp(&b.0.rect.x0)
+        }
+    });
+    if nth < 0 {
+        return rows.last().map(|r| r.0.clone());
+    }
+    if nth as usize > rows.len() {
+        return None;
+    }
+    Some(rows[(nth - 1) as usize].0.clone())
+}
+
+/// Ranks what proposed an instance: a name read on screen or a learned
+/// pattern is specific; a generic shape prober proposes many things.
+pub fn anchor_trust(a: Option<&Evidence>) -> i32 {
+    let Some(a) = a else {
+        return 0;
+    };
+    match a.prober_id.as_str() {
+        "x11.windows" => 5, // the window manager's account outranks any pixel guess
+        "pixel.letters" | "pixel.prototype" => 3,
+        "pixel.cover" => 2,
+        "pixel.panel-items" | "pixel.popup" | "pixel.frame" | "pixel.regions" => 1,
+        _ => 1,
+    }
+}
+
+/// Grades how well a rect lies in the screen region a request named (1 when
+/// nothing was named).
+pub fn corner_score(where_: &str, r: Rect, obs: &Observation) -> f64 {
+    if where_.is_empty() || r.area() == 0 {
+        return 1.0;
+    }
+    let (cx, cy) = r.center();
+    let fx = cx as f64 / obs.w.max(1) as f64;
+    let fy = cy as f64 / obs.h.max(1) as f64;
+    match where_ {
+        "top-left" => 1.0 - (fx + fy) / 2.0,
+        "top-right" => 1.0 - ((1.0 - fx) + fy) / 2.0,
+        "bottom-left" => 1.0 - (fx + (1.0 - fy)) / 2.0,
+        "bottom-right" => 1.0 - ((1.0 - fx) + (1.0 - fy)) / 2.0,
+        "top" => 1.0 - fy,
+        "bottom" => fy,
+        "left" => 1.0 - fx,
+        "right" => fx,
+        "middle" | "center" => 1.0 - ((fx - 0.5).abs() + (fy - 0.5).abs()),
+        _ => 1.0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// webSearch, desktop selection, background, composition (Go 3681-4154)
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// Looks a question or a name up on the web: the browser is opened (or
+    /// brought forward) and the search engine's page for the words is shown.
+    pub fn web_search(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
+        let query = res.params.get("query").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if query.is_empty() {
+            return Err(self.fail(ctx, "no words were given to search the web for"));
+        }
+        let u = format!("https://duckduckgo.com/?q={}", url_encode(&query));
+        self.event("plan", "web.search-engine", "browser", &format!("web search for {query:?}: {u}"));
+        // The browser already shows this search's results: the search is done.
+        let shown = self.browser_address(ctx);
+        if shown.to_lowercase().contains("duckduckgo.com") && address_has_query(&shown, &query) {
+            self.event(
+                "judge",
+                "web.search-engine",
+                "browser",
+                &format!("the browser already shows the search results for {query:?}"),
+            );
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("searched the web for {query:?}: the browser shows the search engine's results"),
+            );
+        }
+        if let Err(err) = self.run_sub_request(ctx, &format!("go to {u}"), &format!("searching the web for {query}")) {
+            return Err(self.fail(ctx, &format!("the web search for {query:?} did not open: {err}")));
+        }
+        self.finish(
+            STATUS_COMPLETED,
+            &format!("searched the web for {query:?}: the browser shows the search engine's results"),
+        )
+    }
+
+    /// Clicks on an empty spot of the desktop so a just dragged icon is no
+    /// longer selected: its label returns to its normal colours.
+    pub fn clear_desktop_selection(&mut self, ctx: &Ctx) {
+        let Some(act) = self.deps.actuator.clone() else {
+            return;
+        };
+        let obs = match self.action_observation() {
+            Some(o) => o,
+            None => match self.observe(ctx, false) {
+                Some(o) => o,
+                None => return,
+            },
+        };
+        let mut busy: Vec<Rect> = Vec::new();
+        for w in x11_windows_of(&obs) {
+            if w.app() && !w.minimized && w.width > 0 && w.height > 0 {
+                busy.push(w.rect().pad(8));
+            }
+        }
+        for id in [C_ICON, "desktop.panel", "desktop.launcher"] {
+            for e in obs.evidence(id) {
+                busy.push(e.rect.pad(24));
+            }
+        }
+        let free = |x: i32, y: i32| -> bool { !busy.iter().any(|b| b.contains_point(x, y)) };
+        let mut spot = Point::new(-1, -1);
+        for c in [
+            Point::new(obs.w - 80, obs.h - 80),
+            Point::new(obs.w / 2, obs.h - 120),
+            Point::new(obs.w - 120, obs.h / 2),
+            Point::new(obs.w / 4, obs.h - 80),
+            Point::new(80, obs.h - 80),
+            Point::new(obs.w - 80, 80),
+        ] {
+            if free(c.x, c.y) {
+                spot = c;
+                break;
+            }
+        }
+        if spot.x < 0 {
+            // A coarse grid across the screen: the first empty spot.
+            let mut y = obs.h / 6;
+            while y < obs.h - 40 && spot.x < 0 {
+                let mut x = obs.w / 6;
+                while x < obs.w - 40 && spot.x < 0 {
+                    if free(x, y) {
+                        spot = Point::new(x, y);
+                    }
+                    x += 48;
+                }
+                y += 48;
+            }
+        }
+        if spot.x < 0 {
+            self.event("act", "desktop", "", "no empty spot of the desktop was found to clear the icon's selection");
+            return;
+        }
+        if act.move_to(ctx, spot.x, spot.y).is_err() {
+            return;
+        }
+        sleep_ctx(ctx, Duration::from_millis(60));
+        if act.click(ctx, spot.x, spot.y).is_ok() {
+            self.event(
+                "act",
+                "desktop",
+                "",
+                &format!(
+                    "clicked the empty desktop at ({},{}) to clear the icon's selection highlight",
+                    spot.x, spot.y
+                ),
+            );
+            sleep_ctx(ctx, Duration::from_millis(120));
+        }
+    }
+
+    /// A spot of desktop background not covered by any identified concept:
+    /// where "right click the desktop" happens.
+    pub fn background_instance(&mut self, concept_id: &str) -> Option<Arc<Instance>> {
+        let screen = obs_rect_size(self);
+        let lm = self.action_observation().map(|o| o.layers());
+        let covered = |x: i32, y: i32, on_screen: &[Arc<Instance>]| -> bool {
+            if let Some(lm) = &lm {
+                if let Some(top) = lm.top_opaque_at(x, y) {
+                    if top.kind != LAYER_DESKTOP {
+                        return true;
+                    }
+                }
+            }
+            for inst in on_screen {
+                if inst.concept_id == "desktop.cursor" || inst.concept_id == concept_id {
+                    continue;
+                }
+                if inst.rect.pad(24).contains_point(x, y) {
+                    return true;
+                }
+            }
+            false
+        };
+        let (cx, cy) = screen.center();
+        let mut name = concept_id.to_string();
+        if let Some(c) = self.s.graph().get(concept_id) {
+            name = c.name.clone();
+        }
+        let on_screen = self.ep_ref().on_screen.clone();
+        let found = |x: i32, y: i32| -> Option<Instance> {
+            if x < screen.x0 + 20
+                || x >= screen.x1 - 20
+                || y < screen.y0 + 20
+                || y >= screen.y1 - 20
+                || covered(x, y, &on_screen)
+            {
+                return None;
+            }
+            Some(Instance {
+                id: "desktop".to_string(),
+                concept_id: concept_id.to_string(),
+                concept_name: name.clone(),
+                rect: Rect::new(x - 20, y - 20, x + 20, y + 20),
+                prior: 1.0,
+                posterior: 1.0,
+                identified: true,
+                evaluated_at: Utc::now(),
+                ..Default::default()
+            })
+        };
+        for p in [
+            (cx, cy),
+            (screen.x0 + screen.w() / 5, cy),
+            (screen.x1 - screen.w() / 5, cy),
+            (cx, screen.y0 + screen.h() / 4),
+            (cx, screen.y1 - screen.h() / 4),
+            (screen.x0 + screen.w() / 3, screen.y0 + screen.h() / 3),
+            (screen.x1 - screen.w() / 3, screen.y1 - screen.h() / 3),
+        ] {
+            if let Some(inst) = found(p.0, p.1) {
+                let inst = Arc::new(inst);
+                self.ep_mut().instances = vec![inst.clone()];
+                return Some(inst);
+            }
+        }
+        // With windows, panels, icons and menus occupying the usual spots,
+        // scan the screen for any uncovered patch nearest the centre.
+        let mut best_dist = i32::MAX;
+        let mut bx = 0;
+        let mut by = 0;
+        let mut y = screen.y0 + 28;
+        while y < screen.y1 {
+            let mut x = screen.x0 + 28;
+            while x < screen.x1 {
+                if covered(x, y, &on_screen)
+                    || covered(x - 12, y, &on_screen)
+                    || covered(x + 12, y, &on_screen)
+                    || covered(x, y - 12, &on_screen)
+                    || covered(x, y + 12, &on_screen)
+                {
+                    x += 24;
+                    continue;
+                }
+                let d = (x - cx).abs() + (y - cy).abs();
+                if d < best_dist {
+                    best_dist = d;
+                    bx = x;
+                    by = y;
+                }
+                x += 24;
+            }
+            y += 24;
+        }
+        if best_dist != i32::MAX {
+            if let Some(inst) = found(bx, by) {
+                let inst = Arc::new(inst);
+                self.ep_mut().instances = vec![inst.clone()];
+                return Some(inst);
+            }
+        }
+        None
+    }
+
+    /// Among the identified instances of a concept on the recognition frame,
+    /// one that contains an instance of the part the way acts on.
+    pub fn instance_with_part(&mut self, ctx: &Ctx, concept_id: &str, plan: &Plan) -> Option<Arc<Instance>> {
+        let mut part = plan.target.clone();
+        if part.is_empty() {
+            part = plan.scope.clone();
+        }
+        let Some(recog_ref) = self.recog_ref.clone() else {
+            return None;
+        };
+        if part.is_empty() {
+            return None;
+        }
+        let mut best: Option<Arc<Instance>> = None;
+        let cands = self.program_instances(ctx, &recog_ref, concept_id, 12);
+        let where_ = self.selection_where();
+        let is_active = |i: &Arc<Instance>| -> bool {
+            i.anchor.as_ref().is_some_and(|a| a.detail_bool("active"))
+        };
+        for inst in cands {
+            if !inst.identified || self.was_failed(inst.rect) || instance_minimized(&inst) {
+                continue;
+            }
+            if concept_id == C_WINDOW && self.bogus_window(&recog_ref, &inst) {
+                continue;
+            }
+            let mut within = self.s.extent_on(ctx, Some(&recog_ref), &inst);
+            within.y0 = 0.max(within.y0 - 60);
+            if self.s.find_inside(ctx, Some(&recog_ref), &part, within).is_some() {
+                // The instance where the request says it is comes first; with
+                // no place named, the window in front (active); only then the
+                // largest.
+                let Some(b) = &best else {
+                    best = Some(inst);
+                    continue;
+                };
+                let ka = corner_score(&where_, inst.rect, &recog_ref);
+                let kb = corner_score(&where_, b.rect, &recog_ref);
+                if ka != kb {
+                    if ka > kb {
+                        best = Some(inst);
+                    }
+                } else if is_active(&inst) != is_active(b) {
+                    if is_active(&inst) {
+                        best = Some(inst);
+                    }
+                } else if inst.rect.area() > b.rect.area() {
+                    best = Some(inst);
+                }
+            }
+        }
+        best
+    }
+
+    /// Reports a "window" the pixels describe but that is not one: the panel
+    /// with its task list read as a header over a window, or the whole screen
+    /// read as a window. The window manager's own windows are never bogus.
+    pub fn bogus_window(&self, obs: &Observation, inst: &Instance) -> bool {
+        if inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows") {
+            return false;
+        }
+        if self.covered_by_panel(obs, inst.rect) {
+            return true;
+        }
+        if inst.rect.w() >= obs.w * 95 / 100 && inst.rect.h() >= obs.h * 95 / 100 {
+            return true;
+        }
+        // A strip as wide as the screen and only a header high is a panel or
+        // a header read as a window, not a window.
+        inst.rect.h() < 110 && inst.rect.w() >= obs.w * 60 / 100
+    }
+
+    /// The frame the current action's target was recognized on (or the latest
+    /// frame when recognition did not keep one).
+    pub fn action_observation(&self) -> Option<Arc<Observation>> {
+        self.recog_ref.clone().or_else(|| self.s.latest_frame())
+    }
+
+    /// The WM window (from the pre-action list) that best matches the acted
+    /// rectangle.
+    pub fn acted_window_id(&self, inst: &Instance) -> u32 {
+        if self.x11_before.is_empty() {
+            return 0;
+        }
+        let mut best = 0u32;
+        let mut best_area = 0;
+        for w in &self.x11_before {
+            if !w.app() || w.minimized || w.id == 0 {
+                continue;
+            }
+            let a = w.rect().intersection(&inst.rect).area();
+            if a > best_area {
+                best = w.id;
+                best_area = a;
+            }
+        }
+        best
+    }
+
+    /// Whether the window that was acted on is still present in the window
+    /// manager's list of the current frame.
+    pub fn acted_window_still_listed(&self, obs: &Observation, inst: &Instance) -> bool {
+        let id = self.acted_window_id(inst);
+        if id == 0 {
+            return false;
+        }
+        x11_windows_of(obs).iter().any(|w| w.id == id && !w.minimized)
+    }
+
+    /// Whether the acted concept is still present but hidden behind another
+    /// layer: a covered dialog is not a closed dialog.
+    pub fn occluded_not_gone(&self, obs: &Observation, inst: &Instance, concept_id: &str) -> bool {
+        if self.acted_window_id(inst) != 0 {
+            // With a WM list, presence is ground truth: still listed = open.
+            return self.acted_window_still_listed(obs, inst);
+        }
+        let lm = obs.layers();
+        let Some(l) = lm.owner_of_instance(inst) else {
+            return false;
+        };
+        if !layer_concept_matches(concept_id, &l.kind) {
+            return false;
+        }
+        l.inferred || l.occlusion > 0.02 || l.fully_occluded
+    }
+
+    /// Finds a clickable point of `target_rect` that is not under an opaque
+    /// layer above the target's own layer. When no part is visible it returns
+    /// false and a human-readable reason.
+    pub fn visible_target_point(
+        &self,
+        obs: &Observation,
+        inst: &Instance,
+        sub: Option<&Arc<Instance>>,
+        acted: Option<&Arc<Instance>>,
+        target_rect: Rect,
+        cx: i32,
+        cy: i32,
+    ) -> (Point, String, bool) {
+        let pt = Point::new(cx, cy);
+        let lm = obs.layers();
+        // The layer the instance belongs to owns the rectangle: the window the
+        // evidence was read from (its layer annotation) or the window
+        // manager's id.
+        let mut owner = lm.owner_of_instance(inst);
+        if let Some(sub) = sub {
+            if self.rep.as_ref().is_some_and(|r| Arc::ptr_eq(r, sub)) {
+                owner = lm.owner_of_instance(sub);
+            }
+        }
+        if owner.is_none() {
+            if let Some(acted) = acted {
+                owner = lm.owner_of_instance(acted);
+            }
+        }
+        if let Some(found) = lm.click_point_for(target_rect, owner, Some(pt)) {
+            return (found, String::new(), true);
+        }
+        let Some(owner) = owner else {
+            return (pt, String::new(), true);
+        };
+        let occ = lm.occluders(target_rect, Some(owner));
+        let names: Vec<String> = occ
+            .iter()
+            .map(|o| if o.title.is_empty() { o.kind.clone() } else { o.title.clone() })
+            .collect();
+        if !names.is_empty() {
+            return (
+                pt,
+                format!("the {} is fully covered by {}", inst.concept_name, names.join(", ")),
+                false,
+            );
+        }
+        (pt, format!("the {} has no visible part", inst.concept_name), false)
+    }
+
+    /// Performs the action of a way and waits for its expectation. A pointer
+    /// action that changed nothing at all — the screen is exactly as it was —
+    /// is sent once more before the attempt is given up.
+    pub fn act_and_verify(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        plan: &Plan,
+        inst: &Arc<Instance>,
+        attempt: i32,
+    ) -> (bool, Attempt) {
+        let (ok, att) = self.act_and_verify_once(ctx, res, plan, inst, attempt);
+        if ok || !att.no_effect || ctx.is_done() || self.deps.actuator.is_none() {
+            return (ok, att);
+        }
+        self.event(
+            "recover",
+            &res.concept_id,
+            "",
+            &format!(
+                "{} changed nothing at all (only the focus may have been taken): the same action is sent once more",
+                plan.primitive
+            ),
+        );
+        let (ok2, mut att2) = self.act_and_verify_once(ctx, res, plan, inst, attempt);
+        if !ok2 && att2.note.is_empty() {
+            att2.note = att.note.clone();
+        }
+        (ok2, att2)
+    }
+}
+
+/// Whether the plan aims the pointer at the target before or while acting.
+/// Key and command-only ways do not have a click point (Go's
+/// `Plan.UsesPointer`).
+pub fn plan_uses_pointer(pl: &Plan) -> bool {
+    match pl.primitive.as_str() {
+        "act.move" | "act.click" | "act.double-click" | "act.right-click" | "act.scroll" => true,
+        "act.type" => pl.params.get("key").and_then(|v| v.as_str()).is_none_or(|k| k.is_empty()),
+        _ => false,
+    }
+}
+
+/// Whether a layer kind matches a concept (Go's `layerConceptMatches`).
+pub fn layer_concept_matches(concept_id: &str, kind: &str) -> bool {
+    match concept_id {
+        C_WINDOW | "program" => kind == LAYER_WINDOW || kind == LAYER_DIALOG,
+        "desktop.dialog" => kind == LAYER_DIALOG,
+        C_MENU | "desktop.context-menu" | "desktop.dropdown" | "desktop.applications-menu" => {
+            kind == LAYER_MENU || kind == LAYER_CONTEXT_MENU || kind == LAYER_WINDOW_MENU || kind == LAYER_POPUP
+        }
+        C_PANEL | "desktop.dock" => kind == LAYER_PANEL,
+        C_ICON => kind == LAYER_ICON,
+        _ => true,
+    }
+}
+
+/// Percent-encodes a search query the way Go's `url.QueryEscape` does.
+pub(crate) fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// actAndVerifyOnce (Go 4154-4928)
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// Performs the action of one plan on one instance and waits for its
+    /// expectation.
+    pub fn act_and_verify_once(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        plan: &Plan,
+        inst: &Arc<Instance>,
+        attempt: i32,
+    ) -> (bool, Attempt) {
+        self.set_phase(PHASE_ACT);
+        self.last_geom = None;
+        let mut att = Attempt {
+            index: attempt,
+            instance_id: inst.id.clone(),
+            rect: inst.rect,
+            posterior: round_to(inst.posterior, 3),
+            action_id: plan.primitive.clone(),
+            at: Utc::now(),
+            chain: inst.chain.clone(),
+            plan_edge: plan.edge_id.clone(),
+            goal: plan.goal.clone(),
+            concept_id: inst.concept_id.clone(),
+            ..Default::default()
+        };
+        // The screen may have changed since the instance was recognized: check
+        // the target against a fresh frame before aiming.
+        self.interrupted = None;
+        self.interrupt_dismissed = false;
+        // Changing the background's color: if windows cover the desktop,
+        // minimize them first.
+        if plan.primitive == "act.run"
+            && is_color_setting(res)
+            && (is_background_thing(self.s.graph(), &res.concept_id)
+                || is_background_thing(self.s.graph(), &res.act_on))
+            && plan.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            self.uncover_desktop_for_background(ctx);
+        }
+        let mut inst = inst.clone();
+        let (fresh, note, ok) = self.revalidate_instance(ctx, &inst.concept_id, &inst);
+        if !ok {
+            att.outcome = "error".to_string();
+            att.note = note.clone();
+            self.event("revalidate", &inst.concept_id, "", &note);
+            return (false, att);
+        } else if !note.is_empty() {
+            self.event("revalidate", &inst.concept_id, "", &note);
+            if let Some(f) = fresh {
+                inst = f;
+                att.rect = inst.rect;
+                att.instance_id = inst.id.clone();
+            }
+        }
+        // Acting on a window: what is acted on is the whole window the window
+        // manager knows, never a word read on it.
+        if plan.primitive == "act.drag" {
+            if let Some(f) = self.s.latest_frame() {
+                if let Some(up) = self.window_instance_for(&f, &inst) {
+                    if !Arc::ptr_eq(&up, &inst) {
+                        inst = up;
+                        att.rect = inst.rect;
+                        att.instance_id = inst.id.clone();
+                    }
+                }
+            }
+        }
+        if let Some(t) = plan.params.get("text").and_then(|v| v.as_str()) {
+            if !t.is_empty() {
+                att.text = t.to_string();
+            }
+        } else if let Some(t) = res.params.get("text").and_then(|v| v.as_str()) {
+            if !t.is_empty() {
+                att.text = t.to_string();
+            }
+        }
+        let (mut cx, mut cy) = inst.rect.center();
+        let mut target_rect = inst.rect;
+        let mut sub: Option<Arc<Instance>> = None;
+        self.plan = plan.clone();
+        self.before = self.windows_before();
+        self.x11_before = Vec::new();
+        if let Some(f) = self.s.latest_frame() {
+            self.x11_before = x11_windows_of(&f);
+            att.window_id = window_acted_on(&f, inst.rect);
+        }
+        // The window manager's application windows just before the action.
+        att.windows_before = app_window_ids(&self.x11_before);
+        if let Some(rep) = self.rep.clone() {
+            if !plan.target.is_empty() {
+                // The way acts on the representative (icon/launcher) of the
+                // target. A target found inside what represents it is acted on
+                // where it is, not in the middle of the menu.
+                if !(rep.rect.pad(6).contains_point(cx, cy) && inst.rect.area() < rep.rect.area() / 2) {
+                    sub = Some(rep.clone());
+                    target_rect = rep.rect;
+                    let (sx, sy) = rep.rect.center();
+                    cx = sx;
+                    cy = sy;
+                }
+            }
+        } else if !plan.target.is_empty() && plan.target != res.concept_id {
+            // The way acts on a part of the target (e.g. its close button).
+            let mut within = self.s.extent_on(ctx, self.recog_ref.as_ref(), &inst);
+            within.y0 = 0.max(within.y0 - 60); // the title bar is above the client area
+            if inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows") {
+                // A window the window manager lists has exact geometry: its
+                // own parts lie on it or in its header band.
+                within = inst.rect;
+                within.y0 = 0.max(within.y0 - 60);
+            }
+            let found = self.s.find_inside(ctx, self.recog_ref.as_ref(), &plan.target, within);
+            if let Some(s) = &found {
+                let (scx, scy) = s.rect.center();
+                if !within.pad(80).contains_point(scx, scy) {
+                    // A part far outside the thing it should be on is another
+                    // window's.
+                    self.event(
+                        "act",
+                        &plan.target,
+                        "",
+                        &format!(
+                            "the {} found at {} is outside the {} at {}: not used",
+                            short_name(&plan.target),
+                            fmt_rect(s.rect),
+                            res.concept_name,
+                            fmt_rect(inst.rect)
+                        ),
+                    );
+                    sub = None;
+                } else {
+                    sub = Some(s.clone());
+                }
+            }
+            if sub.is_none() {
+                // A window the window manager lists can be maximized by its id
+                // when its maximize button cannot be read from the pixels.
+                if plan.target == "desktop.window-button.maximize" && res.action_id == "act.maximize" {
+                    let wid = x11_window_id_of(&inst);
+                    if wid != 0 && self.maximize_window_by_id(ctx, wid) {
+                        att.outcome = "met".to_string();
+                        att.note = format!(
+                            "maximized through the window manager (id {wid}): its maximize button could not be read on screen"
+                        );
+                        let n = att.note.clone();
+                        self.event("act", &inst.concept_id, "x11.windows", &n);
+                        return (true, att);
+                    }
+                }
+                att.outcome = "error".to_string();
+                att.note = match self.s.graph().get(&plan.target) {
+                    Some(c) => format!("no {} found inside the {}", c.name, res.concept_name),
+                    None => format!("no {} found inside the {}", plan.target, res.concept_name),
+                };
+                let n = att.note.clone();
+                self.event("act", &plan.target, "", &n);
+                return (false, att);
+            }
+            let s = sub.as_ref().expect("checked");
+            target_rect = s.rect;
+            let (sx, sy) = s.rect.center();
+            cx = sx;
+            cy = sy;
+        }
+        // If the acted instance (or its sub-target) probed a specific empty
+        // clickRect, aim there instead of the bounding-box center.
+        let acted = sub.clone().unwrap_or_else(|| inst.clone());
+        if let Some(anchor) = &acted.anchor {
+            if let Some(m) = anchor.details.get("clickRect").and_then(|v| v.as_object()) {
+                let cr = Rect::new(
+                    m.get("x0").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    m.get("y0").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    m.get("x1").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    m.get("y1").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                );
+                if !cr.is_empty() {
+                    target_rect = cr;
+                    let (ccx, ccy) = cr.center();
+                    cx = ccx;
+                    cy = ccy;
+                }
+            }
+        }
+        if plan.params.get("where").and_then(|v| v.as_str()) == Some("outside") {
+            let (ox, oy) = outside_point(inst.rect, obs_rect_size(self));
+            cx = ox;
+            cy = oy;
+        } else if plan_uses_pointer(plan) {
+            // A target may be partially covered: aim at a visible fragment
+            // instead of clicking through the covering layer.
+            if let Some(obs) = self.action_observation() {
+                let (pt, note, ok) = self.visible_target_point(
+                    &obs,
+                    &inst,
+                    sub.as_ref(),
+                    Some(&acted),
+                    target_rect,
+                    cx,
+                    cy,
+                );
+                if ok {
+                    if pt.x != cx || pt.y != cy {
+                        self.event(
+                            "act",
+                            &inst.concept_id,
+                            "pixel.layers",
+                            &format!(
+                                "{} is partly covered: aiming at its visible part ({},{}) instead of ({},{})",
+                                inst.concept_name, pt.x, pt.y, cx, cy
+                            ),
+                        );
+                    }
+                    cx = pt.x;
+                    cy = pt.y;
+                } else if !note.is_empty() {
+                    att.outcome = "error".to_string();
+                    att.note = note.clone();
+                    self.event("act", &inst.concept_id, "pixel.layers", &note);
+                    return (false, att);
+                }
+            }
+        }
+        self.subtask(
+            3,
+            &format!("{}: {} at ({},{})", plan.goal, plan.primitive, cx, cy),
+            true,
+            None,
+        );
+        self.last_acted = inst.rect;
+        // The acted thing as it is right before the action (a plain capture,
+        // no probing): the reference for what the action changed.
+        self.act_ref = None;
+        if let Some(cap) = self.deps.capture.clone() {
+            if let Ok(img) = cap(ctx) {
+                let reference = Observation::new_shared(0, Some(img), None);
+                reference.set_space(self.s.clone());
+                self.act_ref = Some(reference);
+            }
+        }
+        let mut act_start = Utc::now();
+        let mut params = plan.params.clone();
+        let mut act_err: Option<anyhow::Error> = None;
+        let mut payload: Map<String, Value> = Map::new();
+        let mut drag_desc = String::new();
+        let mut typed_in_terminal = false;
+        let mut waited_ms: i64 = 0;
+        let act = self.deps.actuator.clone();
+        match plan.primitive.as_str() {
+            "act.move" => {
+                if let Some(a) = &act {
+                    if let Err(e) = a.move_to(ctx, cx, cy) {
+                        act_err = Some(e);
+                    }
+                }
+                payload = action_payload("mouseMove", cx, cy);
+            }
+            "act.double-click" => {
+                if let Some(a) = &act {
+                    if let Err(e) = a.double_click(ctx, cx, cy) {
+                        act_err = Some(e);
+                    }
+                }
+                payload = action_payload("mouseClickLeftDouble", cx, cy);
+            }
+            "act.right-click" => {
+                if let Some(a) = &act {
+                    if let Err(e) = a.right_click(ctx, cx, cy) {
+                        act_err = Some(e);
+                    }
+                }
+                payload = action_payload("mouseClickRight", cx, cy);
+            }
+            "act.scroll" => {
+                let mut amount = -3;
+                let dir = res.params.get("direction").and_then(|v| v.as_str()).unwrap_or("");
+                let speed = res.params.get("speed").and_then(|v| v.as_str()).unwrap_or("");
+                if dir == "up" {
+                    amount = 3;
+                }
+                let n = int_param(&res.params, "dy");
+                if n != 0 {
+                    // "scroll down 300 pixels": about 80 px per wheel click.
+                    amount = (-n / 80).clamp(-20, 20);
+                }
+                // The speed is the size of the step.
+                if !speed.is_empty() {
+                    let step = match speed {
+                        "very slowly" => 1,
+                        "slowly" => 2,
+                        "fast" => 6,
+                        _ => 3,
+                    };
+                    amount = if amount < 0 { -step } else { step };
+                    params.insert("speed".into(), Value::String(speed.to_string()));
+                }
+                if !dir.is_empty() {
+                    params.insert("direction".into(), Value::String(dir.to_string()));
+                }
+                if let Some(a) = &act {
+                    if let Err(e) = a.scroll(ctx, cx, cy, amount) {
+                        act_err = Some(e);
+                    }
+                }
+                payload = action_payload("scrollSmooth", cx, cy);
+                payload.insert("duration".into(), Value::from(amount));
+            }
+            "act.drag" => {
+                drag_desc.clear();
+                // A window the window manager lists: its geometry is set
+                // through the window manager — the same result as dragging its
+                // frame, done exactly, and the frame is read back.
+                let mut geom_applied = false;
+                if let Some(obs_g) = self.action_observation() {
+                    if let Some(w) = self.x11_window_for(&obs_g, &inst) {
+                        let mut work = desktop_work_area(&obs_g);
+                        if work.is_empty() {
+                            work = obs_rect_size(self);
+                        }
+                        let placed = place_target_free(res, plan, w.rect(), work, &obs_g, w.id);
+                        match placed {
+                            Ok(target) => match self.apply_window_geometry(ctx, &obs_g, w.id, target, res) {
+                                Ok(g) => {
+                                    self.last_geom = Some(g.clone());
+                                    geom_applied = true;
+                                    drag_desc = format!(
+                                        "{}: window manager placed the frame at ({},{}) {}x{}",
+                                        plan.goal,
+                                        g.actual.x0,
+                                        g.actual.y0,
+                                        g.actual.w(),
+                                        g.actual.h()
+                                    );
+                                    let (gx, gy) = g.actual.center();
+                                    cx = gx;
+                                    cy = gy;
+                                    payload = action_payload("windowGeometry", cx, cy);
+                                }
+                                Err(e) if !is_geometry_failed(&e) => act_err = Some(e),
+                                Err(_) => {}
+                            },
+                            Err(e) if is_already_there(&e) => {
+                                self.event(
+                                    "act",
+                                    &inst.concept_id,
+                                    "",
+                                    &format!("{}: already there ({e})", plan.goal),
+                                );
+                                att.outcome = "met".to_string();
+                                att.note = "already there".to_string();
+                                return (true, att);
+                            }
+                            Err(e) if !is_no_target(&e) => act_err = Some(e),
+                            Err(_) => {}
+                        }
+                    }
+                }
+                if !geom_applied && act_err.is_none() {
+                    match self.drag_geometry(res, plan, &inst) {
+                        Err(e) if is_already_there(&e) => {
+                            // How a person would see it: the window is already
+                            // where it was asked to be.
+                            self.event(
+                                "act",
+                                &inst.concept_id,
+                                "",
+                                &format!("{}: already there ({e})", plan.goal),
+                            );
+                            att.outcome = "met".to_string();
+                            att.note = "already there".to_string();
+                            return (true, att);
+                        }
+                        Err(e) => act_err = Some(e),
+                        Ok((gx, gy, tx, ty)) => {
+                            drag_desc = format!("{}: drag ({gx},{gy}) → ({tx},{ty})", plan.goal);
+                            cx = gx;
+                            cy = gy;
+                            if let Some(a) = &act {
+                                if let Err(e) = a.drag_to(ctx, gx, gy, tx, ty) {
+                                    act_err = Some(e);
+                                }
+                            }
+                            payload = action_payload("dragSmooth", cx, cy);
+                        }
+                    }
+                }
+            }
+            "act.run" => {
+                let mut plan_filled = plan.clone();
+                let filled = self.fill_plan_command(res, &mut plan_filled);
+                let mut cmd = String::new();
+                match filled {
+                    Err(e) => act_err = Some(e),
+                    Ok(c) => cmd = c,
+                }
+                if act_err.is_none() && cmd.is_empty() {
+                    act_err = Some(anyhow::anyhow!("no command to run"));
+                } else if act_err.is_none() {
+                    let host = params.get("host").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if host && self.deps.prefer_terminal && self.terminal_for_command(ctx).is_some() {
+                        // The command is typed in the terminal, where the user
+                        // sees it run.
+                        cmd = root_browser_flags(&cmd);
+                        let term = self.terminal_for_command(ctx).expect("checked").rect();
+                        let tx = term.x0 + term.w() / 2;
+                        let ty = term.y1 - 24.max(term.h() / 10);
+                        self.event(
+                            "act",
+                            "desktop.terminal",
+                            "x11.windows",
+                            &format!("command typed in the terminal at ({tx},{ty}): {cmd}"),
+                        );
+                        if let Some(a) = &act {
+                            let _ = a.click(ctx, tx, ty);
+                        }
+                        sleep_ctx(ctx, Duration::from_millis(150));
+                        if let Some(a) = &act {
+                            act_err = a.type_text(ctx, &cmd).err();
+                            if act_err.is_none() {
+                                act_err = a.tap_key(ctx, "enter", None).err();
+                            }
+                        }
+                        if act_err.is_none() {
+                            // What the command prints comes after the echo of
+                            // the command itself.
+                            sleep_ctx(ctx, Duration::from_millis(300));
+                            self.typed_ref = self.observe(ctx, false);
+                            self.typed_rect = term;
+                        }
+                        typed_in_terminal = true;
+                    } else if host {
+                        // A browser started as root needs --no-sandbox.
+                        cmd = root_browser_flags(&cmd);
+                        if let Some(a) = &act {
+                            if params.get("verify").and_then(|v| v.as_str()) == Some("exit") {
+                                act_err = a.run_sync(ctx, &cmd).err();
+                            } else {
+                                act_err = a.run(ctx, &cmd).err();
+                            }
+                        }
+                    } else if looks_like_shell_script(&cmd) {
+                        // The desktop's run dialog is not a shell: a compound
+                        // command runs on the host instead.
+                        self.event(
+                            "act",
+                            "desktop.run-dialog",
+                            "",
+                            &format!("the run dialog is not a shell: the command is run on the host instead: {cmd}"),
+                        );
+                        if let Some(a) = &act {
+                            act_err = a.run_sync(ctx, &cmd).err();
+                        }
+                    } else {
+                        // Typed where the desktop runs commands: its field has
+                        // the focus. The field is selected first so the command
+                        // replaces what was there.
+                        if self.act_on_run_dialog(plan, &inst) {
+                            if let Some(a) = &act {
+                                let _ = a.tap_key(ctx, "a", Some(&["ctrl".to_string()]));
+                            }
+                        }
+                        if let Some(a) = &act {
+                            act_err = a.type_text(ctx, &cmd).err();
+                            if act_err.is_none() {
+                                act_err = a.tap_key(ctx, "enter", None).err();
+                            }
+                        }
+                    }
+                }
+                payload = Map::new();
+                payload.insert("action".into(), Value::String("runCommand".into()));
+                payload.insert("actionSequenceId".into(), Value::from(3));
+                payload.insert("inputString".into(), Value::String(cmd.clone()));
+                if params.get("verify").and_then(|v| v.as_str()) == Some("exit") {
+                    payload.insert("exitOk".into(), Value::Bool(act_err.is_none()));
+                }
+            }
+            "act.type" => {
+                let mut text = res.params.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if let Some(t) = params.get("text").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                    if !t.is_empty() {
+                        let mut t = t;
+                        // "{name}" is the thing's own name as a person would
+                        // type it to find it.
+                        if t.contains("{name}") {
+                            let mut n = res.concept_name.clone();
+                            for suffix in [" settings", " program", " window"] {
+                                if let Some(stripped) = n.strip_suffix(suffix) {
+                                    n = stripped.to_string();
+                                }
+                            }
+                            t = t.replace("{name}", &n);
+                            params.insert("text".into(), Value::String(t.clone()));
+                        }
+                        // A web address typed into a field.
+                        if t.contains("{url}") || t.contains("{domain}") {
+                            if let Ok(filled) = self.fill_command(res, &t) {
+                                t = filled;
+                                params.insert("text".into(), Value::String(t.clone()));
+                            }
+                        }
+                        text = t;
+                    }
+                }
+                if text.is_empty() {
+                    if let Some(name) = res.params.get("name").and_then(|v| v.as_str()) {
+                        text = name.to_string(); // the name of the thing being created
+                    }
+                }
+                if text.is_empty() {
+                    act_err = Some(anyhow::anyhow!("nothing to type was said"));
+                } else if !plan_key_sequence(&params).is_empty() {
+                    // A way that opens the field with keys, then types and
+                    // presses Enter.
+                    let mut keys = plan_key_sequence(&params);
+                    if params.get("target").and_then(|v| v.as_str()) == Some("browser.url-bar")
+                        && browser_new_tab_wanted(&self.deps.request)
+                        && !keys.iter().any(|k| k == "ctrl+t")
+                    {
+                        keys.insert(0, "ctrl+t".to_string());
+                    }
+                    self.ensure_focused(ctx, &inst);
+                    for key in &keys {
+                        if let Some((k, m)) = normalize_key(key) {
+                            if let Some(a) = &act {
+                                act_err = a.tap_key(ctx, &k, m.as_deref()).err();
+                            }
+                        } else {
+                            act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
+                        }
+                        if act_err.is_some() {
+                            break;
+                        }
+                        sleep_ctx(ctx, Duration::from_millis(300));
+                    }
+                    if act_err.is_none() {
+                        sleep_ctx(ctx, Duration::from_millis(250));
+                        if let Some(a) = &act {
+                            act_err = a.type_text(ctx, &text).err();
+                            if act_err.is_none() && params.get("enter").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                act_err = a.tap_key(ctx, "enter", None).err();
+                            }
+                        }
+                    }
+                } else if let Some(key) = params.get("key").and_then(|v| v.as_str()).filter(|k| !k.is_empty()) {
+                    // A way that opens a field with a key, then types: ensure
+                    // the target window has keyboard focus first.
+                    self.ensure_focused(ctx, &inst);
+                    if let Some((k, m)) = normalize_key(key.trim_start_matches('+')) {
+                        if let Some(a) = &act {
+                            act_err = a.tap_key(ctx, &k, m.as_deref()).err();
+                        }
+                    } else {
+                        act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
+                    }
+                    if act_err.is_none() {
+                        sleep_ctx(ctx, Duration::from_millis(350));
+                        if let Some(a) = &act {
+                            act_err = a.type_text(ctx, &text).err();
+                            if act_err.is_none() && params.get("enter").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                act_err = a.tap_key(ctx, "enter", None).err();
+                            }
+                        }
+                    }
+                } else if let Some(a) = &act {
+                    match a.click(ctx, cx, cy) {
+                        Err(e) => act_err = Some(e),
+                        Ok(()) => {
+                            act_err = a.type_text(ctx, &text).err();
+                            if act_err.is_none() && params.get("enter").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                act_err = a.tap_key(ctx, "enter", None).err();
+                            }
+                        }
+                    }
+                }
+                payload = action_payload("printString", cx, cy);
+                payload.insert("inputString".into(), Value::String(text));
+            }
+            "act.key" => {
+                let raw_key = params.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let mut key = raw_key.clone();
+                let mut mods: Vec<String> = Vec::new();
+                match normalize_key(&raw_key) {
+                    Some((k, m)) => {
+                        // A way may name a combination or a bare key.
+                        key = k;
+                        mods = m.unwrap_or_default();
+                    }
+                    None => key = raw_key.trim_start_matches('+').to_string(),
+                }
+                if key.is_empty() {
+                    key = res.params.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                }
+                if mods.is_empty() {
+                    if let Some(Value::Array(m)) = params.get("mods") {
+                        mods = m.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                    }
+                }
+                if mods.is_empty() {
+                    if let Some(Value::Array(m)) = res.params.get("mods") {
+                        mods = m.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                    }
+                }
+                if key.is_empty() {
+                    act_err = Some(anyhow::anyhow!("no key was named"));
+                } else {
+                    // Keys go to whichever window has focus: focus the target
+                    // window first when acting on a specific window/program.
+                    if key != "esc" {
+                        self.ensure_focused(ctx, &inst);
+                    }
+                    if let Some(a) = &act {
+                        let m = if mods.is_empty() { None } else { Some(mods.as_slice()) };
+                        act_err = a.tap_key(ctx, &key, m).err();
+                    }
+                }
+                let mut parts = mods.clone();
+                parts.push(key.clone());
+                payload = Map::new();
+                payload.insert("action".into(), Value::String("keyTap".into()));
+                payload.insert("actionSequenceId".into(), Value::from(3));
+                payload.insert("keyTapString".into(), Value::String(parts.join("+")));
+            }
+            "act.wait" => {
+                payload = Map::new();
+                payload.insert("action".into(), Value::String("wait".into()));
+                payload.insert("actionSequenceId".into(), Value::from(3));
+                payload.insert("duration".into(), Value::from(0.3));
+                let ms = int_param(&res.params, "ms");
+                if ms > 0 {
+                    // Wait as long as the request asked, in small steps so a
+                    // cancel is seen at once.
+                    let end = Instant::now() + Duration::from_millis(ms as u64);
+                    while Instant::now() < end && ctx.is_live() {
+                        let left = end.saturating_duration_since(Instant::now());
+                        sleep_ctx(ctx, left.min(Duration::from_millis(250)));
+                    }
+                    if ctx.is_live() {
+                        waited_ms = ms as i64;
+                        payload.insert("duration".into(), Value::from(ms as f64 / 1000.0));
+                    }
+                } else {
+                    sleep_ctx(ctx, Duration::from_millis(300));
+                }
+            }
+            _ => {
+                if let Some(a) = &act {
+                    act_err = a.click(ctx, cx, cy).err();
+                }
+                if act_err.is_none() && !inst.rect.is_empty() {
+                    self.s.memory().set_fact(
+                        "focused.rect",
+                        &inst.concept_id,
+                        serde_json::json!(format!("{} {} {} {}", inst.rect.x0, inst.rect.y0, inst.rect.x1, inst.rect.y1)),
+                        0.9,
+                        "action",
+                        Duration::from_secs(30),
+                    );
+                }
+                payload = action_payload("mouseClickLeft", cx, cy);
+            }
+        }
+        self.report_action(3, payload.clone());
+        if let Some(k) = payload.get("keyTapString").and_then(|v| v.as_str()) {
+            let desc = format!("{}: {k}", plan.goal);
+            self.event("act", &inst.concept_id, "", &desc);
+            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &desc);
+        } else if plan.primitive == "act.run" {
+            let input = payload.get("inputString").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let desc = format!("{}: {input}", plan.goal);
+            self.event("act", &inst.concept_id, "", &desc);
+            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &desc);
+        } else {
+            let mut desc = format!("{}: {} at ({cx},{cy})", plan.goal, plan.primitive);
+            if !drag_desc.is_empty() {
+                desc = drag_desc.clone();
+            }
+            self.event("act", &inst.concept_id, "", &desc);
+            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &desc);
+        }
+        if act_err.is_none() && plan.params.get("thenClick").and_then(|v| v.as_str()) == Some("fm.new-folder-entry") {
+            // A second click follows the first: the entry its menu offers.
+            sleep_ctx(ctx, Duration::from_millis(700));
+            if let Some(obs) = self.observe(ctx, false) {
+                if ctx.is_live() {
+                    if let Some(entry) = self.recognize(ctx, "fm.new-folder-entry") {
+                        if let Some(a) = &act {
+                            let (ex, ey) = entry.rect.center();
+                            act_err = a.click(ctx, ex, ey).err();
+                            self.record_action(
+                                &entry.concept_id,
+                                &entry.concept_name,
+                                &format!("{}: {} chosen at ({ex},{ey})", plan.goal, entry.concept_name),
+                            );
+                        }
+                    } else {
+                        act_err = Some(anyhow::anyhow!("no Create Folder entry in the context menu"));
+                    }
+                }
+            }
+        }
+        if act_err.is_none()
+            && matches!(plan.params.get("thenType").and_then(|v| v.as_str()), Some("name") | Some("password"))
+        {
+            // A control that opens a name field (New Folder) or a lock screen.
+            let mut text = res.params.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if plan.params.get("thenType").and_then(|v| v.as_str()) == Some("password") {
+                text = desktop_password();
+            } else if text.is_empty() {
+                text = "New Folder".to_string();
+            }
+            sleep_ctx(ctx, Duration::from_millis(350));
+            if let Some(a) = &act {
+                if !text.is_empty() {
+                    act_err = a.type_text(ctx, &text).err();
+                }
+                if act_err.is_none() {
+                    act_err = a.tap_key(ctx, "enter", None).err();
+                }
+            }
+        }
+        if let Some(e) = act_err {
+            att.outcome = "error".to_string();
+            att.note = e.to_string();
+            self.subtask(3, &format!("{} failed: {e}", plan.goal), false, None);
+            return (false, att);
+        }
+        let act_dur = Utc::now() - act_start;
+        self.subtask(
+            3,
+            &format!("{} done in {:?}", plan.primitive, act_dur),
+            false,
+            None,
+        );
+        // The expectation clock starts when the action is done.
+        act_start = Utc::now();
+        // An icon dropped on the desktop stays selected: a click on the empty
+        // desktop clears the selection.
+        if plan.primitive == "act.drag" && self.s.graph().is_a(&inst.concept_id, "desktop.icon") {
+            self.clear_desktop_selection(ctx);
+        }
+        let mut exps = self.expectations(res, plan, &inst);
+        if typed_in_terminal {
+            // A command typed in a terminal is confirmed by what it is for.
+            let real: Vec<Arc<ExpectationState>> =
+                exps.iter().filter(|e| e.concept_id != "change").cloned().collect();
+            if !real.is_empty() {
+                exps = real;
+            } else if let Some(c) = self.s.graph().get("desktop.output") {
+                exps = vec![Arc::new(ExpectationState {
+                    concept_id: "desktop.output".to_string(),
+                    concept_name: format!("{} after the command", c.name),
+                    relation: "in-terminal".to_string(),
+                    min_ms: 300,
+                    max_ms: 8000,
+                    rect: self.typed_rect,
+                    ..Default::default()
+                })];
+            }
+        }
+        if waited_ms > 0 {
+            // The wait itself is the confirmation: the requested time passed.
+            let name = format!("waited {}", wait_label(waited_ms));
+            let e = Arc::new(ExpectationState {
+                concept_id: "time".to_string(),
+                concept_name: name.clone(),
+                min_ms: 0,
+                max_ms: waited_ms,
+                status: "met".to_string(),
+                actual_ms: waited_ms,
+                posterior: 1.0,
+                ..Default::default()
+            });
+            self.event_nums("met", &e.concept_id, "time", &name, &[e.min_ms, e.max_ms, e.actual_ms]);
+            exps = vec![e];
+        }
+        let exit_verified = plan.primitive == "act.run"
+            && plan.params.get("verify").and_then(|v| v.as_str()) == Some("exit")
+            && !typed_in_terminal;
+        if exit_verified {
+            // The command's exit status is the confirmation.
+            let mut name = "command exited 0".to_string();
+            if let Some(c) = self.s.graph().get("change") {
+                name = format!("{} (command exited 0)", c.name);
+            }
+            let e = Arc::new(ExpectationState {
+                concept_id: "change".to_string(),
+                concept_name: name.clone(),
+                min_ms: 0,
+                max_ms: 500,
+                status: "met".to_string(),
+                actual_ms: (Utc::now() - act_start).num_milliseconds(),
+                posterior: 1.0,
+                ..Default::default()
+            });
+            self.event_nums("met", &e.concept_id, "", &name, &[e.min_ms, e.max_ms, e.actual_ms]);
+            exps = vec![e];
+        }
+        self.ep_mut().expectations = exps.clone();
+        self.set_phase(PHASE_VERIFY);
+        let mut names: Vec<String> = Vec::new();
+        for e in exps.iter_mut() {
+            if e.optional {
+                // A dialog the way opens: expected, never awaited on its own.
+                let mut ev = (**e).clone();
+                ev.status = "optional".to_string();
+                *e = Arc::new(ev);
+                let nm = format!("{} expected", e.concept_name);
+                names.push(nm);
+                self.event_nums("expect", &e.concept_id, "", &format!("{} is expected (a dialog the way opens; not awaited on its own)", e.concept_name), &[0, 0, 0]);
+                continue;
+            }
+            let mut ev = (**e).clone();
+            ev.status = "waiting".to_string();
+            *e = Arc::new(ev);
+            let what = if e.gone { format!("{} gone", e.concept_name) } else { e.concept_name.clone() };
+            names.push(format!("{what} in {:.1}–{:.1}s", e.min_ms as f64 / 1000.0, e.max_ms as f64 / 1000.0));
+            self.event_nums("expect", &e.concept_id, "", &what, &[e.min_ms, e.max_ms, 0]);
+        }
+        self.ep_mut().expectations = exps.clone();
+        self.subtask(4, &format!("Verify {}", names.join(", ")), true, None);
+        let mut met = exit_verified || self.verify(ctx, res, &exps, &inst, act_start);
+        if !met && plan.primitive == "act.click" && self.page_click(res, &inst) {
+            // The page did not change because the click started a download:
+            // the file landing in the Downloads folder is the result.
+            if let Some(path) = new_download_since(act_start) {
+                let base = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let actual = (Utc::now() - act_start).num_milliseconds();
+                let e = Arc::new(ExpectationState {
+                    concept_id: "file".to_string(),
+                    concept_name: format!("downloaded file {base}"),
+                    relation: "downloaded".to_string(),
+                    status: "met".to_string(),
+                    actual_ms: actual,
+                    posterior: 1.0,
+                    ..Default::default()
+                });
+                exps.push(e);
+                self.ep_mut().expectations = exps.clone();
+                self.s.memory().set_fact(
+                    "last.downloaded",
+                    "file",
+                    serde_json::json!(path),
+                    0.95,
+                    "action",
+                    Duration::from_secs(30 * 60),
+                );
+                self.event_nums(
+                    "met",
+                    "file",
+                    "",
+                    &format!("the click started a download: the file landed in Downloads: {base}"),
+                    &[0, 0, actual],
+                );
+                met = true;
+            }
+        }
+        // A program that has just been installed or started for the first time
+        // takes longer to put up its window: wait for it rather than trying
+        // the next way while the program is still starting.
+        let mut open_prog = res.act_on.clone();
+        if open_prog.is_empty() {
+            open_prog = res.concept_id.clone();
+        }
+        if !met
+            && !exit_verified
+            && self.interrupted.is_none()
+            && res.action_id == "act.open"
+            && self.s.graph().is_a(&open_prog, "program")
+            && !self.s.graph().is_a(&open_prog, "C_WINDOW")
+            && plan.primitive == "act.run"
+            && self.program_process_running(&open_prog)
+        {
+            self.event(
+                "explore",
+                &open_prog,
+                "",
+                &format!("the {}'s process is running but its window is not up yet: waiting for it (up to 45s)", res.concept_name),
+            );
+            self.subtask(
+                4,
+                &format!("Waiting for the {} window to come up", res.concept_name),
+                true,
+                None,
+            );
+            if self.wait_for_program_window(ctx, &open_prog, Duration::from_secs(45)) {
+                met = true;
+                let now = (Utc::now() - act_start).num_milliseconds();
+                let mut updated = exps.clone();
+                for e in updated.iter_mut() {
+                    if e.status == "waiting" || e.status == "missed" {
+                        let mut ev = (**e).clone();
+                        ev.status = "met".to_string();
+                        ev.actual_ms = now;
+                        *e = Arc::new(ev);
+                        self.event_nums(
+                            "met",
+                            &e.concept_id,
+                            "x11.windows",
+                            &format!("{} on screen after the slow start", e.concept_name),
+                            &[e.min_ms, e.max_ms, now],
+                        );
+                    }
+                }
+                exps = updated;
+                self.ep_mut().expectations = exps.clone();
+            }
+        }
+        // A pointer action after which the screen is exactly as it was: the
+        // press may have been taken only to focus the window. The caller
+        // retries the same action once.
+        if !met
+            && self.interrupted.is_none()
+            && matches!(plan.primitive.as_str(), "act.click" | "act.double-click" | "act.right-click")
+        {
+            if let Some(cur) = self.observe(ctx, false) {
+                if let Some(rr) = &self.recog_ref {
+                    if cur.w == rr.w && cur.h == rr.h {
+                        if sentinel_diff(&cur, rr) == 0 && !box_changed(&cur, rr, inst.rect.pad(8)) {
+                            att.no_effect = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !met {
+            if let Some(intr) = self.interrupted.clone() {
+                // Something the plan did not open appeared while waiting: the
+                // attempt says so; the caller retries the way in the new state.
+                att.outcome = "interrupted".to_string();
+                att.note = intr.note.clone();
+                for e in exps.iter_mut() {
+                    if e.status == "waiting" {
+                        let mut ev = (**e).clone();
+                        ev.status = "missed".to_string();
+                        *e = Arc::new(ev);
+                    }
+                }
+                self.ep_mut().expectations = exps.clone();
+                self.s.memory().record_event(
+                    "interrupted",
+                    &intr.concept,
+                    &intr.concept,
+                    &intr.note,
+                    (Utc::now() - act_start).num_milliseconds(),
+                );
+                return (false, att);
+            }
+        }
+        let mut mistake = String::new();
+        if !met
+            && self.host_actuator
+            && matches!(
+                plan.primitive.as_str(),
+                "act.click" | "act.double-click" | "act.right-click" | "act.drag"
+            )
+            && pointer_grabbed()
+        {
+            // Nothing on screen reacts while another client holds the pointer.
+            self.event("judge", "", "", "the pointer is grabbed by another client: clicks go nowhere; ending the stale grab");
+            if !release_pointer_grab(ctx, self.raw.as_deref()) {
+                let de = self.active_de();
+                self.event("recover", "", "", &format!("the grab holds after Escape: restarting the window manager ({de})"));
+                restart_window_manager(&de);
+                sleep_ctx(ctx, Duration::from_millis(2500));
+                self.failed.clear();
+            }
+            return (false, att);
+        }
+        if !met {
+            // A miss is the expected state not being observed; a mistake is an
+            // unwanted state being caused instead.
+            let m = self.correct_mistake(ctx, res, plan);
+            mistake = m.0;
+        }
+        // A closed window is one that is gone: the expected change may have
+        // been met while the window itself still stands.
+        if met && (res.action_id == "act.close" || res.action_id == "act.minimize") {
+            if let Some(again) = self.observe(ctx, true) {
+                let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                // The window manager follows the closed window by its id.
+                let mut closed_id_gone = false;
+                if !x11_windows_of(&again).is_empty() || !self.x11_before.is_empty() {
+                    for e in &exps {
+                        if !e.gone || e.window_id == 0 || e.status != "met" {
+                            continue;
+                        }
+                        closed_id_gone = true;
+                        for w in x11_windows_of(&again) {
+                            if w.id == e.window_id {
+                                closed_id_gone = false;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if closed_id_gone {
+                    self.event(
+                        "met",
+                        &res.concept_id,
+                        "x11.windows",
+                        "the window is gone from the window manager's list; anything standing at its place is another window",
+                    );
+                } else {
+                    let ev = self.s.new_evaluator(&again);
+                    for inst2 in ev.evaluate(ctx, &res.concept_id, 8) {
+                        if inst2.identified && inst2.rect.iou(&inst.rect) >= 0.5 {
+                            // Stacked windows: the one closed revealed another
+                            // at the same place.
+                            if let Some(r) = &reference {
+                                if r.w == again.w
+                                    && r.h == again.h
+                                    && interior_replaced(&again, r, inst2.rect)
+                                {
+                                    self.event(
+                                        "met",
+                                        &res.concept_id,
+                                        "",
+                                        "the window closed: another window underneath (different interior) now stands at its place",
+                                    );
+                                    continue;
+                                }
+                            }
+                            met = false;
+                            let exp_note = format!(
+                                "the {} is still on screen after {} (a dialog may be asking for confirmation)",
+                                res.concept_name, res.action_name
+                            );
+                            for e in exps.iter_mut() {
+                                let mut ev = (**e).clone();
+                                ev.status = "missed".to_string();
+                                *e = Arc::new(ev);
+                            }
+                            self.ep_mut().expectations = exps.clone();
+                            self.event("guard", &res.concept_id, "", &exp_note);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if met {
+            att.outcome = "met".to_string();
+            if let Some(e) = exps.iter().find(|e| e.status == "met") {
+                att.latency_ms = e.actual_ms;
+            }
+            self.s.memory().record_event(
+                "goal-met",
+                &res.concept_id,
+                &res.concept_name,
+                &format!("{} {} confirmed", res.action_name, res.concept_name),
+                att.latency_ms,
+            );
+            if res.action_id == "act.open" && res.concept_id != "display" {
+                self.s.memory().set_fact(
+                    "last.opened",
+                    &res.concept_id,
+                    serde_json::json!(res.concept_name),
+                    0.95,
+                    "action",
+                    Duration::ZERO,
+                );
+            }
+            if res.action_id == "act.create" {
+                if let Some(name) = res.params.get("name").and_then(|v| v.as_str()) {
+                    if !name.is_empty() {
+                        self.s.memory().set_fact(
+                            "last.created",
+                            &res.concept_id,
+                            serde_json::json!(name),
+                            0.95,
+                            "action",
+                            Duration::ZERO,
+                        );
+                    }
+                }
+            }
+            self.subtask(
+                4,
+                &format!("Expected {} observed after {}ms", names.join(", "), att.latency_ms),
+                false,
+                None,
+            );
+        } else {
+            att.outcome = "missed".to_string();
+            if self.act_on_run_dialog(plan, &inst) {
+                if let Some(a) = &act {
+                    let _ = a.tap_key(ctx, "esc", None); // the run dialog stays open otherwise
+                }
+                self.event("explore", "desktop.run-dialog", "", "run dialog dismissed after the launch was not confirmed");
+            }
+            let mut notes: Vec<String> = Vec::new();
+            for e in &exps {
+                if e.status == "missed" {
+                    notes.push(format!("{} not confirmed within {:.1}s", e.concept_name, e.max_ms as f64 / 1000.0));
+                }
+            }
+            att.note = notes.join("; ");
+            if att.note.is_empty() {
+                att.note = "canceled".to_string();
+            }
+            if !mistake.is_empty() {
+                att.note.push_str("; ");
+                att.note.push_str(&mistake);
+            }
+            let dur = (Utc::now() - act_start).num_milliseconds();
+            let note = att.note.clone();
+            self.s.memory().record_event("goal-missed", &res.concept_id, &res.concept_name, &note, dur);
+            self.subtask(4, &note, false, None);
+        }
+        (met, att)
+    }
+}
+
+/// A UI action payload with its pointer coordinates.
+fn action_payload(action: &str, cx: i32, cy: i32) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("action".into(), Value::String(action.to_string()));
+    m.insert("actionSequenceId".into(), Value::from(3));
+    let mut coords = Map::new();
+    coords.insert("x".into(), Value::from(cx));
+    coords.insert("y".into(), Value::from(cy));
+    m.insert("coordinates".into(), Value::Object(coords));
+    m
+}
+
+/// Whether an expectation with this relation was already derived.
+pub fn has_expectation_rel(exps: &[Arc<ExpectationState>], rel: &str) -> bool {
+    exps.iter().any(|e| e.relation == rel)
+}
+
+/// An integer parameter of a plan or a resolution.
+pub fn int_param(params: &HashMap<String, Value>, key: &str) -> i32 {
+    match params.get(key) {
+        Some(Value::Number(n)) => n.as_f64().map(|f| f as i32).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// expectations (Go 4950-5290)
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// Derives the expected consequences of the goal (or of the primitive
+    /// that performs it) from the target concept's lineage. Without any, the
+    /// screen must merely change.
+    pub fn expectations(&mut self, res: &Resolution, plan: &Plan, inst: &Arc<Instance>) -> Vec<Arc<ExpectationState>> {
+        // Downloading a file from a page: the click starts a download and the
+        // file lands in the downloads folder.
+        if plan.primitive == "act.click" && self.page_click(res, inst) {
+            return vec![
+                Arc::new(ExpectationState {
+                    concept_id: "file".to_string(),
+                    concept_name: "downloaded file".to_string(),
+                    relation: "downloaded".to_string(),
+                    group: "page-click".to_string(),
+                    min_ms: 300,
+                    max_ms: 180000,
+                    ..Default::default()
+                }),
+                Arc::new(ExpectationState {
+                    concept_id: res.concept_id.clone(),
+                    concept_name: "the page loaded".to_string(),
+                    relation: "content-changed".to_string(),
+                    group: "page-click".to_string(),
+                    min_ms: 150,
+                    max_ms: 20000,
+                    ..Default::default()
+                }),
+            ];
+        }
+        let mut out: Vec<Arc<ExpectationState>> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let g = self.s.graph().clone();
+        let mut lineage = g.lineage(&res.concept_id);
+        for cid in g.lineage(&res.act_on) {
+            if cid != res.concept_id && !g.is_a(&res.concept_id, &cid) {
+                lineage.push(cid);
+            }
+        }
+        // Acting on a target through one of its parts also brings the
+        // expectations of that part.
+        if !plan.scope.is_empty() && g.has_part_to(&res.act_on, &plan.scope) {
+            lineage.push(plan.scope.clone());
+        }
+        for cid in &lineage {
+            for e in g.out(cid, REL_EXPECT) {
+                let after = e
+                    .meta_strings("after")
+                    .iter()
+                    .any(|a| a == &res.action_id || a == &plan.primitive);
+                let gone = e.meta_bool("gone") || e.to == "not-exist";
+                if plan.primitive == "act.drag" && e.to == "desktop.tooltip" {
+                    continue; // a hover shows a tooltip; a drag is judged by where the thing lands
+                }
+                let key = format!("{}|{}|{}", e.to, gone, e.meta_string("spatial"));
+                if !after || seen.contains(&key) {
+                    continue;
+                }
+                seen.insert(key);
+                let mut state = ExpectationState {
+                    concept_id: e.to.clone(),
+                    relation: e.meta_string("spatial"),
+                    group: e.meta_string("group"),
+                    gone,
+                    min_ms: e.meta_float("minMs") as i64,
+                    max_ms: e.meta_float("maxMs") as i64,
+                    ..Default::default()
+                };
+                if let Some(c) = g.get(&e.to) {
+                    state.concept_name = c.name.clone();
+                }
+                // "want" is the text the expected thing must show after the
+                // action.
+                state.want = e.meta_string("want");
+                state.may_hold = e.meta_bool("mayHold");
+                if gone {
+                    state.concept_id = res.concept_id.clone();
+                    state.concept_name = res.concept_name.clone();
+                    state.relation.clear();
+                }
+                if state.max_ms <= 0 {
+                    state.max_ms = 3000;
+                }
+                if state.min_ms < 0 {
+                    state.min_ms = 0;
+                }
+                // Nothing is instant: the window of the look is at least as
+                // long as the thing takes to appear.
+                if let Some((dmin, dmax)) = self.s.duration_ms(&state.concept_id) {
+                    if state.min_ms < dmin {
+                        state.min_ms = dmin;
+                    }
+                    if state.max_ms < dmax {
+                        state.max_ms = dmax;
+                    }
+                }
+                // A thing with an inner state takes time to do what it is for.
+                let mut for_cids = vec![res.concept_id.clone(), res.act_on.clone(), plan.scope.clone()];
+                for_cids.extend(g.lineage(&res.act_on));
+                for cid2 in for_cids {
+                    for f in g.out(&cid2, REL_DESIGNED_FOR) {
+                        let fmin = f.meta_float("minMs") as i64;
+                        let fmax = f.meta_float("maxMs") as i64;
+                        if fmax > 0 {
+                            if state.min_ms < fmin {
+                                state.min_ms = fmin;
+                            }
+                            if state.max_ms < fmax {
+                                state.max_ms = fmax;
+                            }
+                        }
+                    }
+                }
+                // An expectation has to be something the screen can confirm: a
+                // concept with no prober at all has no pixels of its own.
+                if state.relation.is_empty()
+                    && !state.gone
+                    && state.concept_id != "change"
+                    && state.concept_id != "time"
+                    && g.anchor_concepts(&state.concept_id).is_empty()
+                {
+                    let nm = state.concept_name.clone();
+                    self.event(
+                        "expect",
+                        &state.concept_id,
+                        "",
+                        &format!("{nm} is not something the screen shows (no prober): not awaited"),
+                    );
+                    continue;
+                }
+                out.push(Arc::new(state));
+            }
+        }
+        // Opening a site in a browser: what confirms it is the site the
+        // browser's address bar shows now.
+        if (res.action_id == "act.open" || res.action_id == "act.click") && g.is_a(&res.concept_id, "web.site") {
+            let mut dom = res.params.get("domain").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if dom.is_empty() {
+                dom = res.params.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            }
+            if !dom.is_empty() {
+                out.retain(|e| !(e.concept_id == "browser.tab" && e.relation == "content-changed"));
+                out.push(Arc::new(ExpectationState {
+                    concept_id: "web.site".to_string(),
+                    concept_name: res.concept_name.clone(),
+                    relation: "site-shown".to_string(),
+                    want: dom,
+                    min_ms: 250,
+                    max_ms: 15000,
+                    ..Default::default()
+                }));
+            }
+        }
+        if res.action_id == "act.set" {
+            // Setting a property: the value must be observed on the thing that
+            // was set, whatever way did it.
+            let property = res.params.get("property").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut want_hex = String::new();
+            if let Some(v) = res.params.get("value").and_then(|v| v.as_str()) {
+                if !v.is_empty() && v != res.concept_id {
+                    if v == "random" {
+                        self.event(
+                            "expect",
+                            &res.concept_id,
+                            "",
+                            &format!("the {} is given a random color: its own pixels changing color confirm it", res.concept_name),
+                        );
+                    } else if let Some(c) = g.get(v) {
+                        want_hex = c.attr_string("rgb");
+                        // A value the screen can show is looked for on the thing
+                        // that was set; a state has no pixels of its own.
+                        if property != "color" && !g.anchor_concepts(v).is_empty() {
+                            let mut min_ms = 300;
+                            let mut max_ms = 6000;
+                            if plan.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                min_ms = 500;
+                                max_ms = 8000;
+                            }
+                            out.push(Arc::new(ExpectationState {
+                                concept_id: v.to_string(),
+                                concept_name: c.name.clone(),
+                                relation: "on-target".to_string(),
+                                min_ms,
+                                max_ms,
+                                ..Default::default()
+                            }));
+                        }
+                    }
+                }
+            }
+            if property == "color" || !want_hex.is_empty() {
+                // Giving something a color: the color where the thing is has
+                // to change — and, when a named color was asked for, to be that
+                // color.
+                let mut min_ms = 200;
+                let mut max_ms = 6000;
+                if plan.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    min_ms = 400;
+                    max_ms = 8000;
+                }
+                let mut area = inst.rect;
+                if is_background_thing(&g, &res.concept_id) || is_background_thing(&g, &res.act_on) {
+                    // The desktop's surface is the whole screen between the
+                    // windows.
+                    area = obs_rect_size(self);
+                }
+                let mut exp = ExpectationState {
+                    concept_id: res.concept_id.clone(),
+                    concept_name: format!("{} color changed", res.concept_name),
+                    relation: "color-changed".to_string(),
+                    rect: area,
+                    want_color: want_hex.clone(),
+                    min_ms,
+                    max_ms,
+                    ..Default::default()
+                };
+                if let Some(v) = res.params.get("value").and_then(|v| v.as_str()) {
+                    if !v.is_empty() && v != "random" {
+                        if let Some(c) = g.get(v) {
+                            exp.concept_id = v.to_string();
+                            exp.concept_name = c.name.clone();
+                        }
+                    }
+                }
+                out.push(Arc::new(exp));
+            }
+        }
+        if plan.primitive == "act.drag" {
+            if let Some(exp) = self.drag_expectation(res, plan, inst) {
+                out.push(exp);
+            }
+        }
+        // Opening a named program is confirmed by a window of that program.
+        if res.action_id == "act.open" && g.is_a(&res.act_on, "program") && res.act_on != "program" {
+            out = out
+                .into_iter()
+                .map(|e| {
+                    if e.concept_id == C_WINDOW && e.relation.is_empty() && !e.gone {
+                        let mut ev = (*e).clone();
+                        ev.relation = "window-of".to_string();
+                        ev.target = res.act_on.clone();
+                        ev.concept_name = format!("{} window", res.concept_name);
+                        Arc::new(ev)
+                    } else {
+                        e
+                    }
+                })
+                .collect();
+        }
+        // Maximizing is confirmed by the window filling the screen; minimizing
+        // by the window no longer being shown.
+        if plan.primitive == "act.click"
+            && plan.target == "desktop.window-button.maximize"
+            && res.action_id == "act.maximize"
+        {
+            out.push(Arc::new(ExpectationState {
+                concept_id: C_WINDOW.to_string(),
+                concept_name: format!("{} filling the screen", res.concept_name),
+                relation: "fills-screen".to_string(),
+                min_ms: 200,
+                max_ms: 3000,
+                ..Default::default()
+            }));
+        }
+        if plan.primitive == "act.click" && plan.target == "desktop.window-button.minimize" {
+            out.push(Arc::new(ExpectationState {
+                concept_id: C_WINDOW.to_string(),
+                concept_name: res.concept_name.clone(),
+                gone: true,
+                hidden: true,
+                min_ms: 100,
+                max_ms: 2500,
+                ..Default::default()
+            }));
+        }
+        // A window the window manager knows is followed by its id.
+        let recog_ref = self.recog_ref.clone();
+        out = out
+            .into_iter()
+            .map(|e| {
+                if !e.gone {
+                    return e;
+                }
+                let mut ev = (*e).clone();
+                ev.hidden = ev.hidden || res.action_id == "act.minimize";
+                if let Some(anchor) = &inst.anchor {
+                    let id = anchor.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    if id != 0 {
+                        ev.window_id = id;
+                        return Arc::new(ev);
+                    }
+                }
+                if let Some(rr) = &recog_ref {
+                    ev.window_id = window_acted_on(rr, inst.rect);
+                }
+                Arc::new(ev)
+            })
+            .collect();
+        if plan.primitive == "act.click"
+            && plan.target == "desktop.window-button.shade"
+            && res.action_id == "act.shade"
+        {
+            // Rolled up: the window is still there, only as high as its header.
+            out.push(Arc::new(ExpectationState {
+                concept_id: C_WINDOW.to_string(),
+                concept_name: format!("{} rolled up to its header", res.concept_name),
+                relation: "header-only".to_string(),
+                min_ms: 150,
+                max_ms: 3000,
+                rect: inst.rect,
+                ..Default::default()
+            }));
+        }
+        if res.action_id == "act.restore" {
+            // Restored: the window is no longer maximized.
+            let mut e = ExpectationState {
+                concept_id: C_WINDOW.to_string(),
+                concept_name: format!("{} no longer maximized", res.concept_name),
+                relation: "unmaximized".to_string(),
+                min_ms: 150,
+                max_ms: 3000,
+                rect: inst.rect,
+                ..Default::default()
+            };
+            let id = x11_window_id_of(inst);
+            if id != 0 {
+                e.window_id = id;
+            } else if let Some(rr) = &recog_ref {
+                e.window_id = window_acted_on(rr, inst.rect);
+            }
+            out.push(Arc::new(e));
+        }
+        if (plan.goal == "act.resize" || res.action_id == "act.resize") && !has_expectation_rel(&out, "resized") {
+            // Resizing is confirmed by the window's size actually changing.
+            let w = int_param(&res.params, "width");
+            let hw = int_param(&res.params, "height");
+            let mut target = inst.rect;
+            if w > 100 || hw > 80 {
+                target = Rect::new(
+                    inst.rect.x0,
+                    inst.rect.y0,
+                    inst.rect.x0 + w.max(inst.rect.w()),
+                    inst.rect.y0 + hw.max(inst.rect.h()),
+                );
+            }
+            let lower = format!("{} {}", self.deps.context, self.deps.request).to_lowercase();
+            let shrink = res.params.get("direction").and_then(|v| v.as_str()) == Some("smaller")
+                || (w == 0 && hw == 0 && lower.contains("smaller"));
+            out.push(Arc::new(ExpectationState {
+                concept_id: C_WINDOW.to_string(),
+                concept_name: format!("{} resized", res.concept_name),
+                relation: "resized".to_string(),
+                rect: target,
+                min_ms: 200,
+                max_ms: 3000,
+                posterior: bool_f(shrink),
+                ..Default::default()
+            }));
+        }
+        if plan.primitive == "act.move" && out.is_empty() {
+            let mut about_cursor = g.is_a(&res.act_on, "desktop.cursor");
+            for w in &res.tokens {
+                if w == "mouse" || w == "cursor" || w == "pointer" {
+                    about_cursor = true;
+                }
+            }
+            if about_cursor {
+                if let Some(c) = g.get("desktop.cursor") {
+                    out.push(Arc::new(ExpectationState {
+                        concept_id: "desktop.cursor".to_string(),
+                        concept_name: format!("{} at {}", c.name, res.concept_name),
+                        relation: "cursor-on-acted".to_string(),
+                        min_ms: 0,
+                        max_ms: 1000,
+                        ..Default::default()
+                    }));
+                }
+            } else if let Some(mut exp) = self.drag_expectation(res, plan, inst) {
+                // Moving the cursor is not moving the window: what must be
+                // seen is the thing where the request wanted it.
+                let mut ev = (*exp).clone();
+                ev.min_ms = 200;
+                ev.max_ms = 2500;
+                exp = Arc::new(ev);
+                out.push(exp);
+            }
+        }
+        if out.is_empty() {
+            if let Some(c) = g.get("change") {
+                out.push(Arc::new(ExpectationState {
+                    concept_id: "change".to_string(),
+                    concept_name: c.name.clone(),
+                    min_ms: 50,
+                    max_ms: 1500,
+                    ..Default::default()
+                }));
+            }
+        }
+        // A way that opens a dialog says so (meta "expect" on its means edge):
+        // the dialog is expected, not an interruption, and not awaited on its
+        // own.
+        for dlg in plan_expected_dialogs(plan) {
+            let mut name = "dialog".to_string();
+            if let Some(c) = g.get(&dlg) {
+                if !c.name.is_empty() {
+                    name = c.name.clone();
+                }
+            }
+            out.push(Arc::new(ExpectationState {
+                concept_id: dlg,
+                concept_name: name,
+                group: plan_expect_group(plan),
+                optional: true,
+                status: "optional".to_string(),
+                ..Default::default()
+            }));
+        }
+        out
+    }
+}
+
+/// Lists the dialog concepts a way declared it opens: the meta "expect" on
+/// its means edge (one concept id or a list of them).
+pub fn plan_expected_dialogs(plan: &Plan) -> Vec<String> {
+    let Some(v) = plan.params.get("expect") else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |s: &str| {
+        let s = s.trim();
+        if !s.is_empty() {
+            out.push(s.to_string());
+        }
+    };
+    match v {
+        Value::String(x) => {
+            for p in x.split(',') {
+                add(p);
+            }
+        }
+        Value::Array(list) => {
+            for s in list {
+                if let Some(ss) = s.as_str() {
+                    add(ss);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The group a way's expected dialog belongs to ("dialog" unless the way said
+/// otherwise): expectations of one group are alternatives.
+pub fn plan_expect_group(plan: &Plan) -> String {
+    match plan.params.get("expectGroup").and_then(|v| v.as_str()) {
+        Some(g) if !g.is_empty() => g.to_string(),
+        _ => "dialog".to_string(),
+    }
 }

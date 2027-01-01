@@ -1473,7 +1473,7 @@ pub fn semantic_roles(_g: &Graph, text: &str, tokens: &[SemToken], res: Option<&
     }
     let n = int_param(&params, "count");
     if n > 0 {
-        r.quantity = n;
+        r.quantity = i64::from(n);
     } else if res.is_some_and(|res| res.action_id == "act.close" || res.action_id == "act.minimize" || res.action_id == "act.open") {
         r.quantity = extract_count(&tokenize(text)) as i64;
     }
@@ -2206,7 +2206,7 @@ pub fn bare_thing_clause(text: &str) -> bool {
     }
     // A conditional clause ("if the terminal is open, close it") is a step of
     // its own, never a bare thing the first clause's verb carries onto.
-    if split_conditional_clause(text).is_some() {
+    if split_conditional_clause(text).3 {
         return false;
     }
     if calc_expr(text).is_some() {
@@ -2290,7 +2290,7 @@ impl Runner {
                 }
             }
         }
-        if !self.ep.on_screen.is_empty() {
+        if self.ep.as_ref().is_some_and(|ep| !ep.on_screen.is_empty()) {
             return self.on_screen("desktop.web-browser");
         }
         !self.s.memory().present("desktop.web-browser", self.s.graph()).is_empty()

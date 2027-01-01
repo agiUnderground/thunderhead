@@ -307,7 +307,7 @@ impl ConceptMemory {
     }
 }
 
-fn question_words() -> &'static [&'static str] {
+pub fn question_words() -> &'static [&'static str] {
     &[
         "what", "when", "where", "which", "who", "how", "why", "do", "did", "does", "was", "were", "are", "am", "have",
         "has", "had", "will", "would", "can", "could", "remember", "recall", "know", "tell", "show", "remind", "again",
@@ -315,7 +315,7 @@ fn question_words() -> &'static [&'static str] {
     ]
 }
 
-fn re_question_start() -> &'static Regex {
+pub fn re_question_start() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"(?i)^\s*(what|when|where|who|which|how|did|do|does|is|are|was|were|can|could|would|will|list|tell|show)\b")
