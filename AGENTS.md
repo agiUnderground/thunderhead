@@ -2,7 +2,8 @@
 
 - Never read, open, or inspect files in `assets/demos/` or `assets/img/` unless explicitly requested by the user.
 - Exclude `assets/demos/` and `assets/img/` from file searches, directory traversals, and context gathering.
-- Runtime data does not live in the repository: config is in `~/.config/thunderhead/`, data in `~/.local/share/thunderhead/`, state/logs in `~/.local/state/thunderhead/`, cache in `~/.cache/thunderhead/` (XDG base directories).
+- **Never read, open, inspect, print or otherwise pull into context any real credentials or config file that holds them** — `~/.config/thunderhead/config.json` (and any other `config.json` / `*.local.json` / `.env` / provider config that exists on the machine), `~/.git-credentials`, tokens, API keys, `data/` databases or logs — unless the user explicitly asks you to look at that file. Do not `cat`/`grep`/`sed` them, do not paste them into commands, logs, commit messages, notes or web pages, and do not copy their values anywhere (even to "check" a format — use `config.example.json` or a throwaway file you create with fake keys). When a task touches config handling, work with `config.example.json`, a `t.TempDir()` copy, or the code that parses it — never the live user config.
+- Runtime data does not live in the repository: config is in `~/.config/thunderhead/`, data in `~/.local/share/thunderhead/`, state/logs in `~/.local/state/thunderhead/`, cache in `~/.cache/thunderhead/` (XDG base directories). Treat those directories like user home data: read only what a task explicitly needs (never secrets).
 
 # Testing
 
