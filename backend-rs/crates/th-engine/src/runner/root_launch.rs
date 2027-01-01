@@ -47,7 +47,7 @@ pub struct RootRefusal {
 impl Runner {
     /// Finds the refusal recorded for a program (its own, or the one of the
     /// kind it is).
-    pub fn known_root_refusal(&self, act_on: &str) -> Option<RootRefusal> {
+    pub fn known_root_refusal(&mut self, act_on: &str) -> Option<RootRefusal> {
         let g = self.s.graph();
         let mut lineage = vec![act_on.to_string()];
         lineage.extend(g.lineage(act_on));

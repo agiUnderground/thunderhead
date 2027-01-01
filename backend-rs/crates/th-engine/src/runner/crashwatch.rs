@@ -217,7 +217,7 @@ fn tick(
         actuator: Some(actuator.clone()),
         ..Default::default()
     });
-    let ok = r.recover_crashed_tab(ctx, obs);
+    let ok = r.recover_crashed_tab(ctx, Some(obs));
     s.set_current_episode(prev);
     if !ok {
         return;

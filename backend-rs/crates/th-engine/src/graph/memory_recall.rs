@@ -406,7 +406,7 @@ impl Runner {
     /// semantic memory — never by looking at the screen for an action to take.
     /// Returns None when the message is not such a question (or when the
     /// question path already answers it).
-    pub fn memory_recall_answer(&self) -> Option<String> {
+    pub fn memory_recall_answer(&mut self) -> Option<String> {
         let m = self.s.memory();
         let req = self.deps.request.trim().to_string();
         if req.is_empty() {
@@ -442,7 +442,7 @@ impl Runner {
     /// answerFromMemory reports an answer read from memory as the task's
     /// result: the question and answer are kept (so "what did I just ask?"
     /// has an answer) and the answer is shown on the desktop when it can be.
-    pub fn answer_from_memory(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+    pub fn answer_from_memory(&mut self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
         let mut text = text.to_string();
         self.event("judge", "display", "", "a question about memory: answered from the task memory and what was kept");
         {
@@ -482,6 +482,7 @@ impl Runner {
 mod tests {
     use super::*;
     use crate::test_support::{FakeReporter, new_test_space};
+    use std::sync::Arc;
 
     /// Reads a message and keeps what it states, as Engine.Run does for a
     /// message that only asks to remember something (Go's `applyRemember`).
@@ -552,7 +553,7 @@ mod tests {
             ("where is my project folder?", "/root/projects"),
             ("do you remember my meeting?", "meeting"),
         ] {
-            let r = runner(&s, q);
+            let mut r = runner(&s, q);
             let ans = r.memory_recall_answer();
             if q.starts_with("do you remember") {
                 // "do you remember ..." is a memory question of the question
@@ -573,12 +574,12 @@ mod tests {
         }
         // A question about something never remembered is left to the question
         // path (the screen): it is not answered from an unrelated remembered name.
-        let r = runner(&s, "what is the background color?");
+        let mut r = runner(&s, "what is the background color?");
         if let Some(ans) = r.memory_recall_answer() {
             panic!("unrelated question answered from memory: {:?}", ans);
         }
         // "what did you do?" is answered from the task memory, not the screen.
-        let r = runner(&s, "what did you do so far?");
+        let mut r = runner(&s, "what did you do so far?");
         if let Some(ans) = r.memory_recall_answer() {
             panic!("nothing was done yet, but got {:?}", ans);
         }
@@ -590,7 +591,7 @@ mod tests {
         apply_remember(&s, "remember that my favorite color is blue");
         apply_remember(&s, "remember that my favorite color is red");
 
-        let r = runner(&s, "what is my favorite color?");
+        let mut r = runner(&s, "what is my favorite color?");
         let ans = r.memory_recall_answer();
         let ok = ans.is_some();
         let ans = ans.unwrap_or_default();
@@ -625,7 +626,7 @@ mod tests {
         let ans = m.recent_work_answer(true);
         assert!(ans.contains("You asked me to open a terminal"), "what was I doing = {:?}", ans);
         // The runner answers it from memory without looking at the screen.
-        let r = runner(&s, "what did you do?");
+        let mut r = runner(&s, "what did you do?");
         let got = r.memory_recall_answer();
         assert!(
             got.as_deref().map(|g| g.contains("open a terminal")).unwrap_or(false),

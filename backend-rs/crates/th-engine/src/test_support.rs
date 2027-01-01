@@ -2324,3 +2324,1097 @@ fn test_sentinel_entropy_report_and_tuning() {
     let foci = sent.foci();
     assert_eq!(foci.len(), 1, "foci = {foci:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Fake desktops for the window-closing and window-geometry tests
+// (Go's close_scoped_test.go `fakeDesktop` and windowgeom_test.go `wdDesktop`)
+// ---------------------------------------------------------------------------
+
+/// The rectangle the synthetic screen draws a window's close button in (the
+/// rightmost of the three header buttons; Go's `closeButtonRect`).
+pub fn close_button_rect(r: Rect) -> Rect {
+    Rect::new(r.x1 - 32, r.y0 + 2, r.x1 - 4, r.y0 + 26)
+}
+
+/// One window of the window-closing fake desktop (Go's `closeWin`).
+#[derive(Clone, Debug, Default)]
+pub struct CloseWin {
+    pub id: i32,
+    pub title: String,
+    pub class: String,
+    pub instance: String,
+    pub rect: Rect,
+    pub minimized: bool,
+    /// The window manager's type ("NORMAL" when empty: UTILITY, DIALOG…).
+    pub wtype: String,
+}
+
+/// A small stateful desktop for window-closing tests (Go's `fakeDesktop`):
+/// the engine's clicks on a window's close button, Alt+F4 on the focused
+/// window and the window manager's close command really close the window, so
+/// every action can be checked against what is left open.
+pub struct FakeDesktop {
+    wins: Mutex<Vec<CloseWin>>,
+}
+
+impl FakeDesktop {
+    /// A desktop holding `wins`.
+    pub fn new(wins: Vec<CloseWin>) -> Arc<FakeDesktop> {
+        Arc::new(FakeDesktop { wins: Mutex::new(wins) })
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<CloseWin>> {
+        self.wins.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// The windows left open.
+    pub fn wins(&self) -> Vec<CloseWin> {
+        self.lock().clone()
+    }
+    /// The synthetic screen of the desktop.
+    pub fn screen(&self) -> Arc<Frame> {
+        let mut sc = new_synth_screen(1920, 1080).with_panel();
+        for w in self.lock().iter() {
+            if !w.minimized {
+                sc = sc.with_window(w.rect);
+            }
+        }
+        Arc::new(sc.img)
+    }
+    /// The window manager's window list (the host's spelling).
+    pub fn windows_json(&self) -> String {
+        let wins = self.lock();
+        let mut list: Vec<Value> = Vec::new();
+        for w in wins.iter() {
+            let state: Vec<&str> = if w.minimized { vec!["_NET_WM_STATE_HIDDEN"] } else { Vec::new() };
+            let wtype = if w.wtype.is_empty() { "NORMAL" } else { w.wtype.as_str() };
+            list.push(json!({
+                "id": w.id,
+                "title": w.title,
+                "class": w.class,
+                "instance": w.instance,
+                "visible": !w.minimized,
+                "state": state,
+                "position": {"x": w.rect.x0, "y": w.rect.y0},
+                "size": {"width": w.rect.w(), "height": w.rect.h()},
+                "windowType": wtype,
+            }));
+        }
+        json!({"windows": list}).to_string()
+    }
+    fn remove_locked(wins: &mut Vec<CloseWin>, id: i32) -> bool {
+        if let Some(i) = wins.iter().position(|w| w.id == id) {
+            wins.remove(i);
+            return true;
+        }
+        false
+    }
+    /// Removes the window with `id` (true when it was open).
+    pub fn remove(&self, id: i32) -> bool {
+        FakeDesktop::remove_locked(&mut self.lock(), id)
+    }
+    /// Whether the window with `id` is still open.
+    pub fn has(&self, id: i32) -> bool {
+        self.lock().iter().any(|w| w.id == id)
+    }
+    /// Applies a click: on a visible window's close button that window
+    /// closes, anywhere else nothing happens.
+    pub fn on_click(&self, x: i32, y: i32) {
+        let mut wins = self.lock();
+        let id = wins
+            .iter()
+            .find(|w| !w.minimized && close_button_rect(w.rect).pad(2).contains_point(x, y))
+            .map(|w| w.id);
+        if let Some(id) = id {
+            FakeDesktop::remove_locked(&mut wins, id);
+        }
+    }
+    /// Applies a window-manager close command by window id.
+    pub fn on_command(&self, cmd: &str) {
+        let mut wins = self.lock();
+        if let Some(m) = re_wmctrl_close().captures(cmd) {
+            if let Ok(id) = i32::from_str_radix(&m[1], 16) {
+                FakeDesktop::remove_locked(&mut wins, id);
+            }
+        }
+        if let Some(m) = re_xdotool_close().captures(cmd) {
+            if let Ok(id) = m[1].parse::<i32>() {
+                FakeDesktop::remove_locked(&mut wins, id);
+            }
+        }
+    }
+}
+
+fn re_wmctrl_close() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"wmctrl -i -c 0x([0-9a-fA-F]+)").expect("static regex"))
+}
+
+fn re_xdotool_close() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"xdotool windowclose ([0-9]+)").expect("static regex"))
+}
+
+/// Applies the engine's actions to a [`FakeDesktop`] (Go's `desktopActuator`).
+pub struct DesktopActuator {
+    inner: Arc<FakeActuator>,
+    d: Arc<FakeDesktop>,
+}
+
+impl DesktopActuator {
+    /// A new actuator acting on `d`.
+    pub fn new(d: Arc<FakeDesktop>) -> Arc<DesktopActuator> {
+        Arc::new(DesktopActuator { inner: FakeActuator::new(), d })
+    }
+    /// The left clicks recorded.
+    pub fn clicks(&self) -> Vec<(i32, i32)> {
+        self.inner.clicks()
+    }
+    /// The keys recorded.
+    pub fn keys(&self) -> Vec<String> {
+        self.inner.keys()
+    }
+    /// The double clicks recorded.
+    pub fn double_clicks(&self) -> Vec<(i32, i32)> {
+        self.inner.double_clicks()
+    }
+    /// The right clicks recorded.
+    pub fn right_clicks(&self) -> Vec<(i32, i32)> {
+        self.inner.right_clicks()
+    }
+    /// The commands recorded.
+    pub fn commands(&self) -> Vec<String> {
+        self.inner.commands()
+    }
+}
+
+impl Actuator for DesktopActuator {
+    fn click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        let _ = self.inner.click(ctx, x, y);
+        self.d.on_click(x, y);
+        Ok(())
+    }
+    fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.double_click(ctx, x, y)
+    }
+    fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.right_click(ctx, x, y)
+    }
+    fn move_to(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.move_to(ctx, x, y)
+    }
+    fn type_text(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+        self.inner.type_text(ctx, text)
+    }
+    fn tap_key(&self, ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+        self.inner.tap_key(ctx, key, mods)
+    }
+    fn scroll(&self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+        self.inner.scroll(ctx, x, y, amount)
+    }
+    fn drag_to(&self, ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+        self.inner.drag_to(ctx, x, y, to_x, to_y)
+    }
+    fn run(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        let _ = self.inner.run(ctx, command);
+        self.d.on_command(command);
+        Ok(())
+    }
+    fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        let _ = self.inner.run_sync(ctx, command);
+        self.d.on_command(command);
+        Ok(())
+    }
+}
+
+/// Runs a closing request against the fake desktop (Go's `runCloseRequest`).
+pub fn run_close_request(d: &Arc<FakeDesktop>, request: &str) -> (Arc<FakeReporter>, Arc<DesktopActuator>) {
+    init_test_scale();
+    let s = new_test_space();
+    let act = DesktopActuator::new(d.clone());
+    let rep = FakeReporter::new();
+    let cap: CaptureFn = {
+        let d = d.clone();
+        Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+    };
+    let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+        let d = d.clone();
+        Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+    };
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s),
+        task_id: "close-test".to_string(),
+        request: request.to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(cap),
+        windows: Some(wins),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        max_time: Duration::from_secs(120),
+        ..Default::default()
+    });
+    let _ = r.run(&Ctx::background());
+    (rep, act)
+}
+
+/// The visible application windows of a window list JSON (Go's
+/// `visibleAppWindowsFromJSON`).
+pub fn visible_app_windows_from_json(js: &str) -> Vec<X11Window> {
+    let obs = Observation::new_shared(0, None, None);
+    obs.set_windows(js);
+    x11_windows_of(&obs)
+        .into_iter()
+        .filter(|w| w.app() && !w.minimized)
+        .collect()
+}
+
+// ---- A fake desktop with real window-manager behaviour (Go: wdDesktop) ----
+
+/// A line of text drawn on a fake window (read by the letter reader).
+#[derive(Clone, Debug, Default)]
+pub struct WdText {
+    pub text: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// A button drawn on a fake window with a readable caption.
+#[derive(Clone, Debug, Default)]
+pub struct WdButton {
+    pub label: String,
+    pub rect: Rect,
+    pub positive: bool,
+}
+
+/// One window of the fake desktop: the window manager's record of it (frame
+/// geometry, maximized state, minimum size) and what its pixels look like.
+#[derive(Clone, Debug, Default)]
+pub struct WdWin {
+    pub id: u32,
+    pub title: String,
+    pub class: String,
+    pub instance: String,
+    pub rect: Rect,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    pub minimized: bool,
+    /// The frame before maximizing.
+    pub saved: Rect,
+    /// The window manager's minimum frame size.
+    pub min_w: i32,
+    pub min_h: i32,
+    pub active: bool,
+    pub stack_rank: i32,
+    /// The header is drawn without window buttons (unfocused theme).
+    pub no_buttons: bool,
+    /// Closing it raises the program's own confirmation dialog first.
+    pub confirm_close: bool,
+    /// Closing it raises the editor's "Save changes?" dialog (the document's
+    /// name as shown: "Untitled 1", "notes.txt").
+    pub save_dialog: String,
+    /// A crash reporter: its Close button closes it, Restart/Send do not.
+    pub crash_dialog: bool,
+    /// The window manager's type ("normal" when empty; "dialog" for a dialog).
+    pub kind: String,
+    /// For a dialog window: the id of the window it asks about.
+    pub dialog_of: u32,
+    /// Virtual desktop the window is on (0-based).
+    pub desktop: i32,
+    /// Readable text lines drawn on the window (a dialog's words).
+    pub texts: Vec<WdText>,
+    /// Readable buttons drawn on the window (a dialog's answers).
+    pub buttons: Vec<WdButton>,
+}
+
+struct WdState {
+    wins: Vec<WdWin>,
+    docks: Vec<Rect>,
+    dialog_clicks: Vec<String>,
+    cur_desktop: i32,
+}
+
+/// A fake desktop with real window-manager behaviour (Go's `wdDesktop`).
+pub struct WdDesktop {
+    st: Mutex<WdState>,
+    w: i32,
+    h: i32,
+    top_panel_h: i32,
+    ndesktops: i32,
+}
+
+impl WdDesktop {
+    /// A 1920×1080 desktop with a 27px top panel.
+    pub fn new() -> Arc<WdDesktop> {
+        Arc::new(WdDesktop {
+            st: Mutex::new(WdState { wins: Vec::new(), docks: Vec::new(), dialog_clicks: Vec::new(), cur_desktop: 0 }),
+            w: 1920,
+            h: 1080,
+            top_panel_h: 27,
+            ndesktops: 0,
+        })
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, WdState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Adds a window, returning its id (Go: `d.add(&wdWin{…})`).
+    pub fn add(&self, mut w: WdWin) -> u32 {
+        let mut st = self.lock();
+        if w.stack_rank == 0 {
+            w.stack_rank = st.wins.len() as i32 + 1;
+        }
+        let id = w.id;
+        st.wins.push(w);
+        id
+    }
+    /// The window with `id`, when present.
+    pub fn by_id(&self, id: u32) -> Option<WdWin> {
+        self.lock().wins.iter().find(|w| w.id == id).cloned()
+    }
+    /// Applies `f` to the window with `id`.
+    pub fn update(&self, id: u32, f: impl FnOnce(&mut WdWin)) {
+        if let Some(w) = self.lock().wins.iter_mut().find(|w| w.id == id) {
+            f(w);
+        }
+    }
+    /// The ids of the windows currently listed.
+    pub fn ids(&self) -> Vec<u32> {
+        self.lock().wins.iter().map(|w| w.id).collect()
+    }
+    /// The window titles currently listed.
+    pub fn titles(&self) -> Vec<String> {
+        self.lock().wins.iter().map(|w| w.title.clone()).collect()
+    }
+    /// The captions of the dialog buttons clicked, in order.
+    pub fn dialog_clicks(&self) -> Vec<String> {
+        self.lock().dialog_clicks.clone()
+    }
+    fn desktop_count(&self) -> i32 {
+        if self.ndesktops > 0 { self.ndesktops } else { 4 }
+    }
+    fn remove_locked(st: &mut WdState, id: u32) {
+        if let Some(i) = st.wins.iter().position(|w| w.id == id) {
+            st.wins.remove(i);
+        }
+    }
+    /// The desktop's docks (panel/dock windows the window manager lists).
+    pub fn set_docks(&self, docks: Vec<Rect>) {
+        self.lock().docks = docks;
+    }
+    /// The synthetic screen: the top panel, the docks and every non-minimized
+    /// window.
+    pub fn screen(&self) -> Arc<Frame> {
+        let st = self.lock();
+        let mut sc = new_synth_screen(self.w as u32, self.h as u32);
+        if self.top_panel_h > 0 {
+            sc = sc.with_panel();
+        }
+        for r in &st.docks {
+            fill(&mut sc.img, *r, PANEL_COLOR);
+        }
+        for w in &st.wins {
+            if w.minimized {
+                continue;
+            }
+            draw_wd_window(&mut sc.img, w, self.w, self.h);
+        }
+        Arc::new(sc.img)
+    }
+    /// The window manager's window list (its own spelling with `state`,
+    /// `stackRank`, `desktop`, plus the docks).
+    pub fn windows_json(&self) -> String {
+        let st = self.lock();
+        let mut list: Vec<Value> = Vec::new();
+        for w in &st.wins {
+            let mut state: Vec<&str> = Vec::new();
+            if w.maximized {
+                state.push("_NET_WM_STATE_MAXIMIZED_VERT");
+                state.push("_NET_WM_STATE_MAXIMIZED_HORZ");
+            }
+            if w.fullscreen {
+                state.push("_NET_WM_STATE_FULLSCREEN");
+            }
+            if w.minimized {
+                state.push("_NET_WM_STATE_HIDDEN");
+            }
+            let kind = if w.kind.is_empty() { "normal" } else { w.kind.as_str() };
+            list.push(json!({
+                "id": w.id,
+                "title": w.title,
+                "class": w.class,
+                "instance": w.instance,
+                "type": kind,
+                "x": w.rect.x0,
+                "y": w.rect.y0,
+                "width": w.rect.w(),
+                "height": w.rect.h(),
+                "visible": !w.minimized,
+                "active": w.active,
+                "state": state,
+                "stackRank": w.stack_rank,
+                "desktop": w.desktop,
+            }));
+        }
+        for (i, r) in st.docks.iter().enumerate() {
+            list.push(json!({
+                "id": 90000 + i as u32,
+                "title": "panel",
+                "class": "panel",
+                "instance": "panel",
+                "type": "dock",
+                "x": r.x0,
+                "y": r.y0,
+                "width": r.w(),
+                "height": r.h(),
+                "visible": true,
+                "stackRank": 50 + i as i32,
+            }));
+        }
+        json!({"windows": list, "desktop": st.cur_desktop, "desktops": self.desktop_count()}).to_string()
+    }
+}
+
+/// Draws one window of the fake desktop: its body, header, text lines,
+/// buttons and (unless `no_buttons`) the three header buttons (Go's
+/// `drawWDWindow`).
+pub fn draw_wd_window(img: &mut Frame, w: &WdWin, sw: i32, sh: i32) {
+    let vis = w.rect.clamp(sw, sh);
+    if vis.is_empty() {
+        return;
+    }
+    fill(img, vis, WINDOW_BODY);
+    let hdr = Rect::new(vis.x0, vis.y0, vis.x1, vis.y1.min(vis.y0 + 28)).clamp(sw, sh);
+    if hdr.area() > 0 {
+        fill(img, hdr, WINDOW_HEADER);
+    }
+    for t in &w.texts {
+        draw_wd_text(img, 18, &t.text, t.x, t.y);
+    }
+    for b in &w.buttons {
+        fill(img, b.rect, BUTTON_FACE);
+        draw_wd_text(img, 15, &b.label, b.rect.x0 + 8, b.rect.y0 + 5);
+    }
+    if w.no_buttons {
+        return;
+    }
+    // three buttons: minimize, maximize, close (rightmost), as the synth
+    // screen draws them
+    for (i, bx) in [w.rect.x1 - 96, w.rect.x1 - 64, w.rect.x1 - 32].into_iter().enumerate() {
+        let br = Rect::new(bx, w.rect.y0 + 2, bx + 28, w.rect.y0 + 26).clamp(sw, sh);
+        if br.is_empty() {
+            continue;
+        }
+        fill(img, br, BUTTON_FACE);
+        let (gx, gy) = (bx + 9, w.rect.y0 + 9);
+        match i {
+            0 => {
+                fill(img, Rect::new(gx, gy + 8, gx + 10, gy + 10), TEXT_DARK);
+            }
+            1 => {
+                fill(img, Rect::new(gx, gy, gx + 10, gy + 2), TEXT_DARK);
+                fill(img, Rect::new(gx, gy + 8, gx + 10, gy + 10), TEXT_DARK);
+                fill(img, Rect::new(gx, gy, gx + 2, gy + 10), TEXT_DARK);
+                fill(img, Rect::new(gx + 8, gy, gx + 10, gy + 10), TEXT_DARK);
+            }
+            _ => {
+                for k in 0..10 {
+                    fill(img, Rect::new(gx + k, gy + k, gx + k + 1, gy + k + 1), TEXT_DARK);
+                    fill(img, Rect::new(gx + 9 - k, gy + k, gx + 10 - k, gy + k + 1), TEXT_DARK);
+                }
+            }
+        }
+    }
+}
+
+/// The embedded face's metrics at `px` pixels: `(ascent_ceil, height_ceil)`
+/// (Go's `face.Metrics().Ascent.Ceil()` / `Height.Ceil()`).
+fn test_face_metrics(px: f32) -> (i32, i32) {
+    let Ok(font) = FontArc::try_from_vec(TEST_FONT.to_vec()) else {
+        return (0, 0);
+    };
+    let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    let height_unscaled = {
+        let h = font.height_unscaled();
+        if h > 0.0 { h } else { 1.0 }
+    };
+    let scale = PxScale::from(px * height_unscaled / em);
+    let scaled = font.as_scaled(scale);
+    (scaled.ascent().ceil() as i32, scaled.height().ceil() as i32)
+}
+
+/// Paints a line of text on the fake desktop with a real font (Go's
+/// `drawWDText`), returning the text's box.
+pub fn draw_wd_text(img: &mut Frame, px: i32, text: &str, x: i32, y: i32) -> Rect {
+    let Ok(font) = FontArc::try_from_vec(TEST_FONT.to_vec()) else {
+        return Rect::default();
+    };
+    let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    let height_unscaled = {
+        let h = font.height_unscaled();
+        if h > 0.0 { h } else { 1.0 }
+    };
+    let scale = PxScale::from(px as f32 * height_unscaled / em);
+    let scaled = font.as_scaled(scale);
+    let asc = scaled.ascent().ceil() as i32;
+    draw_text_at(img, text, px as f32, x, y + asc, [20, 20, 20, 255]);
+    // Measure the drawn width like Go's Drawer.MeasureString.
+    let mut pen = 0.0f32;
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if let Some(p) = prev {
+            pen += scaled.kern(font.glyph_id(p), font.glyph_id(c));
+        }
+        pen += scaled.h_advance(font.glyph_id(c));
+        prev = Some(c);
+    }
+    Rect::new(x - 2, y, x + pen.ceil() as i32 + 2, y + scaled.height().ceil() as i32 + 6)
+}
+
+fn re_wd(cell: &'static OnceLock<regex::Regex>, pat: &str) -> &'static regex::Regex {
+    cell.get_or_init(|| regex::Regex::new(pat).expect("static regex"))
+}
+
+fn re_wd_to_desk() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"wmctrl -i -r 0x([0-9a-fA-F]+) -t ([0-9]+)")
+}
+fn re_wd_xd_to_desk() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"xdotool set_desktop_for_window ([0-9]+) ([0-9]+)")
+}
+fn re_wd_switch() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"wmctrl -s ([0-9]+)")
+}
+fn re_wd_xd_switch() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"xdotool set_desktop ([0-9]+)")
+}
+fn re_wd_unmax() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"wmctrl -i -r 0x([0-9a-fA-F]+) -b remove,([a-z_,]+)")
+}
+fn re_wd_max() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"wmctrl -i -r 0x([0-9a-fA-F]+) -b add,maximized_vert,maximized_horz")
+}
+fn re_wd_edge() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"wmctrl -i -r 0x([0-9a-fA-F]+) -e 0,(-?[0-9]+),(-?[0-9]+),(-?[0-9]+),(-?[0-9]+)")
+}
+fn re_wd_act() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"wmctrl -i -a 0x([0-9a-fA-F]+)")
+}
+fn re_wd_close() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"wmctrl -i -c 0x([0-9a-fA-F]+)")
+}
+fn re_wd_xd_close() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"xdotool windowclose ([0-9]+)")
+}
+fn re_wd_xd_size() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"xdotool windowsize ([0-9]+) ([0-9]+) ([0-9]+)")
+}
+fn re_wd_xd_move() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    re_wd(&RE, r"xdotool windowmove ([0-9]+) (-?[0-9]+) (-?[0-9]+)")
+}
+
+fn parse_hex_id(s: &str) -> Option<u32> {
+    u32::from_str_radix(s, 16).ok()
+}
+
+/// Applies one window-manager / xdotool command to the fake desktop (Go's
+/// `(d *wdDesktop) onCommand`).
+fn wd_on_command(st: &mut WdState, d_w: i32, d_h: i32, cmd: &str) {
+    // Moving a window to another workspace and switching workspaces.
+    for m in re_wd_to_desk().captures_iter(cmd) {
+        if let Some(id) = parse_hex_id(&m[1]) {
+            if let Some(w) = st.wins.iter_mut().find(|w| w.id == id) {
+                w.desktop = m[2].parse().unwrap_or(0);
+            }
+        }
+    }
+    for m in re_wd_xd_to_desk().captures_iter(cmd) {
+        if let Ok(id) = m[1].parse::<u32>() {
+            if let Some(w) = st.wins.iter_mut().find(|w| w.id == id) {
+                w.desktop = m[2].parse().unwrap_or(0);
+            }
+        }
+    }
+    if let Some(m) = re_wd_switch().captures(cmd) {
+        st.cur_desktop = m[1].parse().unwrap_or(0);
+    }
+    for m in re_wd_xd_switch().captures_iter(cmd) {
+        st.cur_desktop = m[1].parse().unwrap_or(0);
+    }
+    for m in re_wd_unmax().captures_iter(cmd) {
+        let Some(id) = parse_hex_id(&m[1]) else { continue };
+        let Some(w) = st.wins.iter_mut().find(|w| w.id == id) else { continue };
+        let props = format!(",{},", &m[2]);
+        let was = w.maximized || w.fullscreen;
+        if props.contains(",maximized_vert,") || props.contains(",maximized_horz,") {
+            w.maximized = false;
+        }
+        if props.contains(",fullscreen,") {
+            w.fullscreen = false;
+        }
+        if was && !w.maximized && !w.fullscreen && !w.saved.is_empty() {
+            w.rect = w.saved;
+        }
+    }
+    if let Some(m) = re_wd_max().captures(cmd) {
+        if let Some(id) = parse_hex_id(&m[1]) {
+            if let Some(w) = st.wins.iter_mut().find(|w| w.id == id) {
+                if !w.maximized {
+                    w.saved = w.rect;
+                    w.maximized = true;
+                    w.rect = Rect::new(0, 27, d_w, d_h - 27);
+                }
+            }
+        }
+    }
+    if let Some(m) = re_wd_edge().captures(cmd) {
+        if let Some(id) = parse_hex_id(&m[1]) {
+            if let Some(w) = st.wins.iter_mut().find(|w| w.id == id) {
+                let x: i32 = m[2].parse().unwrap_or(0);
+                let y: i32 = m[3].parse().unwrap_or(0);
+                let mut wd: i32 = m[4].parse().unwrap_or(0);
+                let mut ht: i32 = m[5].parse().unwrap_or(0);
+                w.maximized = false;
+                w.fullscreen = false;
+                if w.min_w > 0 && wd < w.min_w {
+                    wd = w.min_w;
+                }
+                if w.min_h > 0 && ht < w.min_h {
+                    ht = w.min_h;
+                }
+                w.rect = Rect::new(x, y, x + wd, y + ht);
+            }
+        }
+    } else if let Some(m) = re_wd_xd_size().captures(cmd) {
+        if let Ok(id) = m[1].parse::<u32>() {
+            if let Some(w) = st.wins.iter_mut().find(|w| w.id == id) {
+                let mut wd: i32 = m[2].parse().unwrap_or(0);
+                let mut ht: i32 = m[3].parse().unwrap_or(0);
+                w.maximized = false;
+                w.fullscreen = false;
+                if w.min_w > 0 && wd < w.min_w {
+                    wd = w.min_w;
+                }
+                if w.min_h > 0 && ht < w.min_h {
+                    ht = w.min_h;
+                }
+                w.rect.x1 = w.rect.x0 + wd;
+                w.rect.y1 = w.rect.y0 + ht;
+            }
+        }
+    }
+    if let Some(m) = re_wd_xd_move().captures(cmd) {
+        if let Ok(id) = m[1].parse::<u32>() {
+            if let Some(w) = st.wins.iter_mut().find(|w| w.id == id) {
+                let x: i32 = m[2].parse().unwrap_or(0);
+                let y: i32 = m[3].parse().unwrap_or(0);
+                w.rect = Rect::new(x, y, x + w.rect.w(), y + w.rect.h());
+            }
+        }
+    }
+    for m in re_wd_act().captures_iter(cmd) {
+        if let Some(id) = parse_hex_id(&m[1]) {
+            for w in st.wins.iter_mut() {
+                if w.id == id {
+                    w.minimized = false; // wmctrl -a de-iconifies the window as it activates it
+                }
+                w.active = w.id == id;
+            }
+        }
+    }
+    if let Some(m) = re_wd_close().captures(cmd) {
+        if let Some(id) = parse_hex_id(&m[1]) {
+            wd_close_requested(st, id);
+        }
+    }
+    if let Some(m) = re_wd_xd_close().captures(cmd) {
+        if let Ok(id) = m[1].parse::<u32>() {
+            wd_close_requested(st, id);
+        }
+    }
+}
+
+/// Closes a window the way the window manager or its own close button does:
+/// a window with work still running puts up its confirmation dialog instead
+/// of closing (Go's `(d *wdDesktop) closeRequested`).
+fn wd_close_requested(st: &mut WdState, id: u32) {
+    let Some(w) = st.wins.iter().find(|w| w.id == id).cloned() else { return };
+    if w.dialog_of != 0 {
+        // the dialog's own close button cancels it
+        WdDesktop::remove_locked(st, id);
+        return;
+    }
+    if w.confirm_close {
+        wd_open_close_dialog(st, &w);
+        return;
+    }
+    if !w.save_dialog.is_empty() {
+        wd_open_save_dialog(st, &w);
+        return;
+    }
+    WdDesktop::remove_locked(st, id);
+}
+
+/// Puts up the editor's "Save changes?" dialog for `w`, as Mousepad does for
+/// a modified document: Cancel / Discard Changes / Save (Go's `openSaveDialog`).
+fn wd_open_save_dialog(st: &mut WdState, w: &WdWin) {
+    if st.wins.iter().any(|o| o.dialog_of == w.id) {
+        return;
+    }
+    let dlg = Rect::new(w.rect.x0 + 150, w.rect.y0 + 120, w.rect.x0 + 640, w.rect.y0 + 330);
+    let cancel = Rect::new(dlg.x0 + 60, dlg.y1 - 56, dlg.x0 + 160, dlg.y1 - 16);
+    let discard = Rect::new(dlg.x0 + 180, dlg.y1 - 56, dlg.x0 + 340, dlg.y1 - 16);
+    let save = Rect::new(dlg.x0 + 360, dlg.y1 - 56, dlg.x0 + 470, dlg.y1 - 16);
+    let untitled = w.save_dialog.to_lowercase().starts_with("untitled");
+    let dw = WdWin {
+        id: 900 + w.id,
+        title: "Save changes?".to_string(),
+        class: w.class.clone(),
+        instance: w.instance.clone(),
+        kind: "dialog".to_string(),
+        rect: dlg,
+        dialog_of: w.id,
+        active: true,
+        stack_rank: 40,
+        texts: vec![
+            WdText {
+                text: format!("Save changes to document \"{}\" before closing?", w.save_dialog),
+                x: dlg.x0 + 24,
+                y: dlg.y0 + 44,
+            },
+            WdText {
+                text: "If you don't save, changes will be permanently lost.".to_string(),
+                x: dlg.x0 + 24,
+                y: dlg.y0 + 82,
+            },
+        ],
+        buttons: vec![
+            WdButton { label: "Cancel".to_string(), rect: cancel, positive: false },
+            WdButton { label: "Discard Changes".to_string(), rect: discard, positive: true },
+            WdButton { label: "_Save".to_string(), rect: save, positive: !untitled },
+        ],
+        ..Default::default()
+    };
+    st.wins.push(dw);
+    let id = 900 + w.id;
+    for o in st.wins.iter_mut() {
+        o.active = o.id == id;
+    }
+}
+
+/// Puts up the program's close-confirmation dialog for `w`: the "Warning"
+/// dialog with its "Close window? There is still a process running." text and
+/// its Cancel / Close Window answers (Go's `openCloseDialog`).
+fn wd_open_close_dialog(st: &mut WdState, w: &WdWin) {
+    if st.wins.iter().any(|o| o.dialog_of == w.id) {
+        return;
+    }
+    let dlg = Rect::new(w.rect.x0 + 150, w.rect.y0 + 120, w.rect.x0 + 590, w.rect.y0 + 320);
+    let cancel = Rect::new(dlg.x0 + 170, dlg.y1 - 56, dlg.x0 + 270, dlg.y1 - 16);
+    let close_btn = Rect::new(dlg.x0 + 290, dlg.y1 - 56, dlg.x0 + 430, dlg.y1 - 16);
+    let dw = WdWin {
+        id: 900 + w.id,
+        title: "Warning".to_string(),
+        class: w.class.clone(),
+        instance: w.instance.clone(),
+        rect: dlg,
+        dialog_of: w.id,
+        active: true,
+        stack_rank: 40,
+        texts: vec![
+            WdText { text: "Close window?".to_string(), x: dlg.x0 + 24, y: dlg.y0 + 44 },
+            WdText {
+                text: "There is still a process running.".to_string(),
+                x: dlg.x0 + 24,
+                y: dlg.y0 + 82,
+            },
+        ],
+        buttons: vec![
+            WdButton { label: "Cancel".to_string(), rect: cancel, positive: false },
+            WdButton { label: "Close Window".to_string(), rect: close_btn, positive: true },
+        ],
+        ..Default::default()
+    };
+    st.wins.push(dw);
+    let id = 900 + w.id;
+    for o in st.wins.iter_mut() {
+        o.active = o.id == id;
+    }
+}
+
+/// Applies a click on the fake desktop (Go's `(a *wdActuator) Click`).
+fn wd_click(d: &WdDesktop, x: i32, y: i32) {
+    let mut st = d.lock();
+    // a dialog's answer button: the positive one closes the window it asks
+    // about; the negative one only closes the dialog (leaves the window open)
+    let mut clicked: Option<(u32, String, bool, u32, bool)> = None;
+    let mut dialog_close = false;
+    for w in st.wins.iter() {
+        if w.minimized || (w.dialog_of == 0 && !w.crash_dialog) {
+            continue;
+        }
+        for b in w.buttons.iter() {
+            if b.rect.contains_point(x, y) {
+                clicked = Some((w.id, b.label.clone(), b.positive, w.dialog_of, w.crash_dialog));
+                break;
+            }
+        }
+        if clicked.is_some() {
+            break;
+        }
+        // the dialog's own close button cancels the close it asks about
+        if close_button_rect(w.rect).pad(2).contains_point(x, y) {
+            dialog_close = true;
+            break;
+        }
+    }
+    if let Some((id, label, positive, comp, crash)) = clicked {
+        st.dialog_clicks.push(label);
+        if crash {
+            if positive {
+                WdDesktop::remove_locked(&mut st, id); // "Close" closes the reporter; Restart/Send do not
+            }
+            return;
+        }
+        WdDesktop::remove_locked(&mut st, id);
+        if positive {
+            WdDesktop::remove_locked(&mut st, comp);
+        }
+        return;
+    }
+    if dialog_close {
+        let id = st
+            .wins
+            .iter()
+            .find(|w| !w.minimized && (w.dialog_of != 0 || w.crash_dialog) && close_button_rect(w.rect).pad(2).contains_point(x, y))
+            .map(|w| w.id)
+            .unwrap_or(0);
+        st.dialog_clicks.push("(dialog close)".to_string());
+        if id != 0 {
+            WdDesktop::remove_locked(&mut st, id);
+        }
+        return;
+    }
+    // a click on a window's close button closes it (or raises its own
+    // confirmation dialog first, as xfce4-terminal does with a running process)
+    let close_id = st
+        .wins
+        .iter()
+        .find(|w| !w.minimized && !w.no_buttons && w.dialog_of == 0 && close_button_rect(w.rect).pad(2).contains_point(x, y))
+        .map(|w| w.id);
+    if let Some(id) = close_id {
+        wd_close_requested(&mut st, id);
+        return;
+    }
+    // a click inside a window focuses it
+    let focus_id = st.wins.iter().find(|w| !w.minimized && w.rect.contains_point(x, y)).map(|w| w.id);
+    if let Some(id) = focus_id {
+        for o in st.wins.iter_mut() {
+            o.active = o.id == id;
+        }
+    }
+}
+
+/// Applies a key press on the fake desktop: Alt+F4 closes the focused window,
+/// Enter answers the active dialog with its default (positive) button (Go's
+/// `(a *wdActuator) TapKey` extra behaviour).
+fn wd_tap_key(d: &WdDesktop, key: &str, mods: Option<&[String]>) {
+    if key == "f4" {
+        if let Some(m) = mods {
+            if m.iter().any(|x| x == "alt") {
+                let mut st = d.lock();
+                if let Some(id) = st.wins.iter().find(|w| w.active).map(|w| w.id) {
+                    wd_close_requested(&mut st, id);
+                }
+                return;
+            }
+        }
+    }
+    if key == "enter" {
+        let mut st = d.lock();
+        if let Some((id, comp)) = st
+            .wins
+            .iter()
+            .find(|w| w.dialog_of != 0 && w.active)
+            .map(|w| (w.id, w.dialog_of))
+        {
+            st.dialog_clicks.push("(enter)".to_string());
+            WdDesktop::remove_locked(&mut st, id);
+            WdDesktop::remove_locked(&mut st, comp);
+        }
+    }
+}
+
+/// Applies the engine's actions to a [`WdDesktop`] (Go's `wdActuator`).
+pub struct WdActuator {
+    inner: Arc<FakeActuator>,
+    d: Arc<WdDesktop>,
+}
+
+impl WdActuator {
+    /// A new actuator acting on `d`.
+    pub fn new(d: Arc<WdDesktop>) -> Arc<WdActuator> {
+        Arc::new(WdActuator { inner: FakeActuator::new(), d })
+    }
+    /// The left clicks recorded.
+    pub fn clicks(&self) -> Vec<(i32, i32)> {
+        self.inner.clicks()
+    }
+    /// The keys recorded.
+    pub fn keys(&self) -> Vec<String> {
+        self.inner.keys()
+    }
+    /// The double clicks recorded.
+    pub fn double_clicks(&self) -> Vec<(i32, i32)> {
+        self.inner.double_clicks()
+    }
+    /// The right clicks recorded.
+    pub fn right_clicks(&self) -> Vec<(i32, i32)> {
+        self.inner.right_clicks()
+    }
+    /// The commands recorded.
+    pub fn commands(&self) -> Vec<String> {
+        self.inner.commands()
+    }
+    /// The drags recorded.
+    pub fn drags(&self) -> Vec<[i32; 4]> {
+        self.inner.drags()
+    }
+    /// The texts typed.
+    pub fn typed(&self) -> Vec<String> {
+        self.inner.typed()
+    }
+}
+
+impl Actuator for WdActuator {
+    fn click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        let _ = self.inner.click(ctx, x, y);
+        wd_click(&self.d, x, y);
+        Ok(())
+    }
+    fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        let _ = self.inner.double_click(ctx, x, y);
+        wd_click(&self.d, x, y);
+        Ok(())
+    }
+    fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.right_click(ctx, x, y)
+    }
+    fn move_to(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.move_to(ctx, x, y)
+    }
+    fn type_text(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+        self.inner.type_text(ctx, text)
+    }
+    fn tap_key(&self, ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+        let _ = self.inner.tap_key(ctx, key, mods);
+        wd_tap_key(&self.d, key, mods);
+        Ok(())
+    }
+    fn scroll(&self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+        self.inner.scroll(ctx, x, y, amount)
+    }
+    fn drag_to(&self, ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+        self.inner.drag_to(ctx, x, y, to_x, to_y)
+    }
+    fn run(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        let _ = self.inner.run(ctx, command);
+        wd_on_command(&mut self.d.lock(), self.d.w, self.d.h, command);
+        Ok(())
+    }
+    fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        let _ = self.inner.run_sync(ctx, command);
+        wd_on_command(&mut self.d.lock(), self.d.w, self.d.h, command);
+        Ok(())
+    }
+}
+
+/// Runs a request against the fake desktop (Go's `runWD`).
+pub fn run_wd(d: &Arc<WdDesktop>, request: &str) -> (Arc<FakeReporter>, Arc<WdActuator>, Runner) {
+    init_test_scale();
+    let s = new_test_space();
+    let act = WdActuator::new(d.clone());
+    let rep = FakeReporter::new();
+    let cap: CaptureFn = {
+        let d = d.clone();
+        Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+    };
+    let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+        let d = d.clone();
+        Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+    };
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s),
+        task_id: "wd".to_string(),
+        request: request.to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(cap),
+        windows: Some(wins),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        max_time: Duration::from_secs(120),
+        ..Default::default()
+    });
+    let _ = r.run(&Ctx::background());
+    (rep, act, r)
+}
+
+/// An actuator that does nothing the desktop would react to: the window
+/// stays open whatever the engine tries (Go's `stuckActuator`).
+pub struct StuckActuator {
+    inner: Arc<WdActuator>,
+}
+
+impl StuckActuator {
+    /// Wraps `inner` (its recorded actions still accumulate for the other
+    /// operations).
+    pub fn new(inner: Arc<WdActuator>) -> Arc<StuckActuator> {
+        Arc::new(StuckActuator { inner })
+    }
+}
+
+impl Actuator for StuckActuator {
+    fn click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.double_click(ctx, x, y)
+    }
+    fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.right_click(ctx, x, y)
+    }
+    fn move_to(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.inner.move_to(ctx, x, y)
+    }
+    fn type_text(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+        self.inner.type_text(ctx, text)
+    }
+    fn tap_key(&self, _ctx: &Ctx, _key: &str, _mods: Option<&[String]>) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn scroll(&self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+        self.inner.scroll(ctx, x, y, amount)
+    }
+    fn drag_to(&self, ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+        self.inner.drag_to(ctx, x, y, to_x, to_y)
+    }
+    fn run(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+        anyhow::bail!("commands disabled in this test")
+    }
+    fn run_sync(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+        anyhow::bail!("commands disabled in this test")
+    }
+}

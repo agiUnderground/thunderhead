@@ -7,7 +7,10 @@
 
 use crate::*;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use chrono::Utc;
 
 use regex::Regex;
 
@@ -180,7 +183,7 @@ impl Runner {
         let Some(rd) = act.filter(|a| a.can_read()) else {
             return Err("the actuator cannot read a command's output".to_string());
         };
-        let out = match rd.read(ctx, &read) {
+        let out: String = match rd.read(ctx, &read) {
             Ok(o) => o,
             Err(err) => return Err(format!("readback failed: {err}")),
         };

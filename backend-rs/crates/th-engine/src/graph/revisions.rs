@@ -1837,7 +1837,7 @@ mod tests {
     }
 
     #[test]
-    fn working_memory_fact_versioning() {
+    fn working_memory_fact_versioning_in_space() {
         use crate::test_support::new_test_space;
         let s = new_test_space();
         let clk = FakeClock::new(utc(2026, 5, 1, 12, 0, 0));

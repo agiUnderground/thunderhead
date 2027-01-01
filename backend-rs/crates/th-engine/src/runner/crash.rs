@@ -7,6 +7,11 @@
 
 use crate::*;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+
 impl Runner {
     /// Returns the crashed-tab instance identified on the frame and the restore
     /// button of the crash page, when they are there (Go's `crashPageOn`).

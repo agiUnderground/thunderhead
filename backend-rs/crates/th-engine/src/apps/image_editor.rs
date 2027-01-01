@@ -110,7 +110,11 @@ impl Runner {
             .actuator
             .clone()
             .ok_or_else(|| anyhow::anyhow!("nothing to press keys with"))?;
-        let m = if mods.is_empty() { None } else { Some(mods.as_slice()) };
+        let m = if mods.is_empty() {
+            None
+        } else {
+            Some(mods.as_slice())
+        };
         act.tap_key(ctx, &keys[keys.len() - 1], m)
     }
 
@@ -122,7 +126,10 @@ impl Runner {
             "act",
             "desktop.dialog",
             "x11.windows",
-            &format!("the editor's welcome screen ({:?}) is closed first (Escape)", w.title),
+            &format!(
+                "the editor's welcome screen ({:?}) is closed first (Escape)",
+                w.title
+            ),
         );
         self.focus_window(ctx, w);
         self.last_action_at = Utc::now();
@@ -169,7 +176,8 @@ impl Runner {
             return (false, Ok(()));
         }
         let g = self.s.graph();
-        let is_document = act_on == "media.image-document" || g.is_a(act_on, "media.image-document");
+        let is_document =
+            act_on == "media.image-document" || g.is_a(act_on, "media.image-document");
         let is_canvas = act_on == "media.canvas" || g.is_a(act_on, "media.canvas");
         let mut is_shape = g.is_a(act_on, "geo.dot")
             || g.is_a(act_on, "geo.line")
@@ -217,7 +225,10 @@ impl Runner {
                         "act",
                         &p,
                         "",
-                        &format!("no {name} is open: it is opened first, for the {}", res.action_name),
+                        &format!(
+                            "no {name} is open: it is opened first, for the {}",
+                            res.action_name
+                        ),
                     );
                     let run_ok = match self.deps.actuator.clone() {
                         Some(act) => act.run(ctx, &cmd).is_ok(),
@@ -288,16 +299,20 @@ impl Runner {
             };
             self.maximize_opened_window(ctx, Some(&target));
             let cur = self.observe(ctx, false);
-            if let Some(c) = cur.as_deref().and_then(|o| {
-                window_by_id(&x11_windows_of(o), win.id).cloned()
-            }) {
+            if let Some(c) = cur
+                .as_deref()
+                .and_then(|o| window_by_id(&x11_windows_of(o), win.id).cloned())
+            {
                 win = c;
             }
         }
         if res.action_id == "act.create" {
             return (true, self.new_image_in(ctx, res, win, &editor, &name));
         }
-        (true, self.draw_shape_in(ctx, res, win, &editor, &name, &shape))
+        (
+            true,
+            self.draw_shape_in(ctx, res, win, &editor, &name, &shape),
+        )
     }
 
     /// Finds the shape a request names ("draw a rectangle on the canvas")
@@ -539,9 +554,10 @@ impl Runner {
                 return Err(e);
             }
             let cur = self.observe(ctx, false);
-            if let Some(c) = cur.as_deref().and_then(|o| {
-                window_by_id(&x11_windows_of(o), win.id).cloned()
-            }) {
+            if let Some(c) = cur
+                .as_deref()
+                .and_then(|o| window_by_id(&x11_windows_of(o), win.id).cloned())
+            {
                 win = c;
                 self.focus_window(ctx, &win);
             }
@@ -586,13 +602,17 @@ impl Runner {
         }
         // A rectangle a third of the canvas, in its middle.
         let (gx, gy) = (canvas.x0 + canvas.w() / 3, canvas.y0 + canvas.h() / 3);
-        let (tx, ty) = (canvas.x0 + 2 * canvas.w() / 3, canvas.y0 + 2 * canvas.h() / 3);
+        let (tx, ty) = (
+            canvas.x0 + 2 * canvas.w() / 3,
+            canvas.y0 + 2 * canvas.h() / 3,
+        );
         let drag_ok = match self.deps.actuator.clone() {
             Some(act) => act.drag_to(ctx, gx, gy, tx, ty),
             None => Err(anyhow::anyhow!("nothing to drag with")),
         };
         if let Err(e) = drag_ok {
-            let msg = format!("the {shape_name} could not be dragged out on the {name} canvas: {e}");
+            let msg =
+                format!("the {shape_name} could not be dragged out on the {name} canvas: {e}");
             return Err(self.fail(ctx, &msg));
         }
         sleep_ctx(ctx, Duration::from_millis(500));
@@ -791,11 +811,7 @@ pub fn edge_marks(obs: Option<&Observation>, r: Rect) -> Option<f64> {
         return None;
     }
     let share = differ as f64 / total as f64;
-    if share >= 0.04 {
-        Some(share)
-    } else {
-        None
-    }
+    if share >= 0.04 { Some(share) } else { None }
 }
 
 /// An editor's welcome window ("Welcome to GIMP 3.2.2"), shown on the first
@@ -813,6 +829,8 @@ pub fn welcome_dialog(obs: Option<&Observation>, _editor: &str) -> Option<X11Win
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::*;
+
     use std::sync::Arc;
 
     fn fill_rect(img: &mut Frame, r: Rect, c: [u8; 4]) {
@@ -825,7 +843,10 @@ mod tests {
 
     fn seeded_runner() -> Runner {
         let s = Space::new_space(None, "", Config::default()).expect("the seeded space opens");
-        Runner::new(RunnerDeps { space: Some(s), ..Default::default() })
+        Runner::new(RunnerDeps {
+            space: Some(s),
+            ..Default::default()
+        })
     }
 
     const GIMP_WINDOWS: &str = concat!(
@@ -872,8 +893,14 @@ mod tests {
         assert!(tool.contains("rectangle"), "tool = {tool:?}");
         assert_eq!(r.tool_key_for_shape("geo.triangle", "app.gimp").0, "");
         let progs = r.image_editor_programs();
-        assert!(progs.iter().any(|p| p == "app.gimp"), "image editors = {progs:?}");
-        assert!(!progs.iter().any(|p| p == "app.vlc"), "VLC is not an image editor");
+        assert!(
+            progs.iter().any(|p| p == "app.gimp"),
+            "image editors = {progs:?}"
+        );
+        assert!(
+            !progs.iter().any(|p| p == "app.vlc"),
+            "VLC is not an image editor"
+        );
     }
 
     #[test]
@@ -882,7 +909,9 @@ mod tests {
         let img = Frame::filled(1920, 1080, [255, 255, 255, 255]);
         let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
         obs.set_windows(GIMP_WINDOWS);
-        let (win, editor) = r.image_editor_window(Some(&obs)).expect("the editor's window");
+        let (win, editor) = r
+            .image_editor_window(Some(&obs))
+            .expect("the editor's window");
         assert_eq!(editor, "app.gimp");
         assert_eq!(win.id, 1);
         assert_eq!(win.title, "GNU Image Manipulation Program");
@@ -926,14 +955,27 @@ mod tests {
         assert!(!titled_untitled(&titled, 8));
         let mut minimized = titled.clone();
         minimized[0].minimized = true;
-        assert!(!titled_untitled(&minimized, 7), "a minimized window is not on screen");
+        assert!(
+            !titled_untitled(&minimized, 7),
+            "a minimized window is not on screen"
+        );
     }
 
     #[test]
     fn canvas_rect_finds_the_light_canvas() {
-        let win = X11Window { x: 0, y: 27, width: 1920, height: 1053, ..X11Window::default() };
+        let win = X11Window {
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            ..X11Window::default()
+        };
         let mut img = Frame::filled(1920, 1080, [60, 60, 60, 255]);
-        fill_rect(&mut img, Rect::new(300, 200, 1500, 900), [255, 255, 255, 255]);
+        fill_rect(
+            &mut img,
+            Rect::new(300, 200, 1500, 900),
+            [255, 255, 255, 255],
+        );
         let obs = Observation::new(0, Some(Arc::new(img)), None);
         let (c, light) = canvas_rect(Some(&obs), &win);
         assert!(light, "a white canvas must be found (got {c:?})");
@@ -954,7 +996,10 @@ mod tests {
         let r = Rect::new(400, 300, 800, 600);
         let plain = Frame::filled(1920, 1080, [255, 255, 255, 255]);
         let obs = Observation::new(0, Some(Arc::new(plain)), None);
-        assert!(edge_marks(Some(&obs), r).is_none(), "a plain canvas shows marks");
+        assert!(
+            edge_marks(Some(&obs), r).is_none(),
+            "a plain canvas shows marks"
+        );
         assert!(edge_marks(None, r).is_none());
         let mut img = Frame::filled(1920, 1080, [255, 255, 255, 255]);
         let black = [0, 0, 0, 255];
@@ -970,6 +1015,140 @@ mod tests {
         }
         let obs = Observation::new(0, Some(Arc::new(img)), None);
         let share = edge_marks(Some(&obs), r).expect("the dashed outline shows marks");
-        assert!((0.05..=0.5).contains(&share), "dashed outline share = {share}");
+        assert!(
+            (0.05..=0.5).contains(&share),
+            "dashed outline share = {share}"
+        );
+    }
+
+    /// VLC refuses to run as root: the concept space knows the refusal, the
+    /// probe and the fix — and the fix is not taken for a way of opening or
+    /// installing VLC (it is scoped to its own action)
+    /// (Go: TestVlcRootRefusalKnowledge).
+    #[test]
+    fn vlc_root_refusal_knowledge() {
+        let g = seed_graph();
+        let mut found = false;
+        for e in g.out("app.vlc", REL_DONE_BY) {
+            if e.meta_string("action") != ROOT_REFUSAL_ACTION {
+                continue;
+            }
+            found = true;
+            assert!(
+                e.meta_string("check")
+                    .contains("not supposed to be run as root"),
+                "check = {:?}, want VLC's refusal text",
+                e.meta_string("check")
+            );
+            let cmd = e.meta_string("cmd");
+            assert!(
+                cmd.contains("geteuid/getppid") && cmd.contains("/usr/bin/vlc"),
+                "fix = {cmd:?}, want the documented geteuid -> getppid switch on the launcher"
+            );
+            assert_eq!(e.meta_string("probe"), "vlc --version");
+        }
+        assert!(found, "no root-refusal knowledge for VLC");
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        for act in ["act.open", "act.install"] {
+            let res = Resolution {
+                concept_id: "app.vlc".into(),
+                act_on: "app.vlc".into(),
+                action_id: act.into(),
+                ..Default::default()
+            };
+            for c in r.commands_for(
+                &res,
+                &Plan {
+                    command: true,
+                    ..Default::default()
+                },
+            ) {
+                assert!(
+                    !c.contains("sed "),
+                    "the root fix {c:?} is listed as a {act} command of VLC"
+                );
+            }
+        }
+        let rr = r
+            .known_root_refusal("app.vlc")
+            .expect("knownRootRefusal(app.vlc)");
+        assert!(
+            !rr.fix.is_empty() && !rr.probe.is_empty() && !rr.check.is_empty(),
+            "knownRootRefusal(app.vlc) = {rr:?}"
+        );
+        assert!(
+            r.known_root_refusal("app.gimp").is_none(),
+            "GIMP is not known to refuse root"
+        );
+    }
+
+    /// The probe reads the refusal from what the program prints
+    /// (Go: TestProgramRefusesRootProbe).
+    #[test]
+    fn program_refuses_root_probe() {
+        let (refused, said) = program_refuses_root(
+            "echo 'VLC is not supposed to be run as root. Sorry.'; exit 1",
+            "not supposed to be run as root",
+        );
+        assert!(refused, "refused = {refused}, said {said:?}");
+        assert!(
+            said.contains("not supposed to be run as root"),
+            "said = {said:?}"
+        );
+        let (refused, _) = program_refuses_root(
+            "echo 'VLC version 3.0.23 Vetinari'",
+            "not supposed to be run as root",
+        );
+        assert!(!refused, "a version banner is not a refusal");
+        let (refused, _) = program_refuses_root("", "x");
+        assert!(!refused, "no probe: nothing refused");
+    }
+
+    /// A program with no refusal recorded, or not root: nothing stands in the
+    /// way and nothing is run (Go: TestAllowRootLaunchNothingKnown).
+    #[test]
+    fn allow_root_launch_nothing_known() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let gimp = Resolution {
+            concept_id: "app.gimp".into(),
+            concept_name: "GIMP".into(),
+            ..Default::default()
+        };
+        let why = r.allow_root_launch(&Ctx::background(), &gimp, "app.gimp");
+        assert!(why.is_empty(), "GIMP has no root refusal, yet: {why:?}");
+        let none = Resolution {
+            concept_id: "app.nosuchprogram".into(),
+            concept_name: "nosuchprogram".into(),
+            ..Default::default()
+        };
+        let why = r.allow_root_launch(&Ctx::background(), &none, "app.nosuchprogram");
+        assert!(why.is_empty(), "unknown program: {why:?}");
+    }
+
+    /// A button read on GIMP's header while its welcome dialog lies over it is
+    /// the dialog's: it is not clicked (Go: TestButtonOfAnotherWindow).
+    #[test]
+    fn button_of_another_window_is_not_the_editors_own() {
+        let ws = gimp_ws();
+        assert!(
+            button_of_another_window(&ws, 1, Rect::new(712, 33, 732, 53)),
+            "the welcome dialog's close button was taken for GIMP's own"
+        );
+        assert!(
+            !button_of_another_window(&ws, 1, Rect::new(762, 32, 782, 52)),
+            "GIMP's own maximize button, right of the dialog, was taken for another window's"
+        );
+        assert!(
+            !button_of_another_window(&ws, 2, Rect::new(712, 33, 732, 53)),
+            "a window's own button is not another window's"
+        );
     }
 }

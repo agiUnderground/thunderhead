@@ -10,6 +10,7 @@
 use crate::*;
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
 /// One request on a path (Go's `planStep`).
 #[derive(Clone, Debug, Default)]

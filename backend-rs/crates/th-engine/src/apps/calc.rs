@@ -16,7 +16,8 @@ use serde_json::Value;
 use crate::*;
 
 const CALC_NUM: &str = r"([0-9]+(?:\.[0-9]+)?)";
-const CALC_OP_WORD: &str = r"(?:\+|plus|plus sign|-|minus|−|\*|x|×|times|multiplied by|/|÷|over|divided by)";
+const CALC_OP_WORD: &str =
+    r"(?:\+|plus|plus sign|-|minus|−|\*|x|×|times|multiplied by|/|÷|over|divided by)";
 
 fn calc_expr_re() -> &'static Regex {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -127,23 +128,20 @@ fn re_calc_spaces() -> &'static Regex {
 }
 
 fn re_calc_divided_by() -> &'static Regex {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\bdivided\s+by\b").expect("static regex")
-    });
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bdivided\s+by\b").expect("static regex"));
     &RE
 }
 
 fn re_calc_multiplied_by() -> &'static Regex {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\bmultiplied\s+by\b").expect("static regex")
-    });
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmultiplied\s+by\b").expect("static regex"));
     &RE
 }
 
 fn re_calc_smaller() -> &'static Regex {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)smaller|less|lowest|smallest").expect("static regex")
-    });
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)smaller|less|lowest|smallest").expect("static regex"));
     &RE
 }
 
@@ -328,7 +326,10 @@ impl Runner {
     /// the pixels identified, else typed), = pressed, and the result read
     /// from the display.
     pub fn calculate(&mut self, ctx: &Ctx, expr: &str) -> anyhow::Result<CalcResult> {
-        let mut res = CalcResult { expr: expr.to_string(), ..CalcResult::default() };
+        let mut res = CalcResult {
+            expr: expr.to_string(),
+            ..CalcResult::default()
+        };
         let want = calc_value(expr).unwrap_or(0.0);
         res.value = want;
         let win = self.find_calculator(ctx)?;
@@ -402,7 +403,11 @@ impl Runner {
             // a key press landed on the wrong key (or the display was
             // misread). Done again the other way — by keyboard when the keys
             // were pressed, by the keys when typed — and read once more.
-            let how = if !by_keys { "on the keys" } else { "by keyboard" };
+            let how = if !by_keys {
+                "on the keys"
+            } else {
+                "by keyboard"
+            };
             self.event(
                 "judge",
                 "calc.series",
@@ -503,7 +508,7 @@ impl Runner {
     }
 
     /// Where the calculator's display is on a frame.
-    pub fn calc_display(&self, obs: &Observation) -> Rect {
+    pub fn calc_display(&self, obs: &Arc<Observation>) -> Rect {
         let mut cands: Vec<Rect> = Vec::new();
         for e in obs.evidence("calc.display") {
             if e.conf >= 0.4 {
@@ -584,7 +589,10 @@ impl Runner {
                     concept_name: "calculator".to_string(),
                     ..Resolution::default()
                 };
-                let plan = Plan { command: true, ..Plan::default() };
+                let plan = Plan {
+                    command: true,
+                    ..Plan::default()
+                };
                 for c in self.commands_for(&target, &plan) {
                     if !c.contains('{') {
                         cmd = c;
@@ -627,6 +635,7 @@ impl Runner {
             evaluated_at: Utc::now(),
             ..Instance::default()
         };
+        let inst = Arc::new(inst);
         self.ensure_focused(ctx, &inst);
         sleep_ctx(ctx, Duration::from_millis(500)); // the window takes focus a moment after the click
         Ok(w)
@@ -654,7 +663,10 @@ impl Runner {
         }
         let rect = key_rect(obs, &calc_key_concept("="));
         if !rect.is_empty() {
-            keys.push(CalcKey { name: "equals".to_string(), rect });
+            keys.push(CalcKey {
+                name: "equals".to_string(),
+                rect,
+            });
         } else {
             return None;
         }
@@ -822,7 +834,12 @@ impl Runner {
     /// Clears the calculator's display once: the all-clear key where its
     /// pixels identify it, else the keyboard's Escape (the key a person
     /// presses to clear an entry). It returns what did the clearing.
-    fn clear_calc_display(&mut self, ctx: &Ctx, win: &X11Window, obs: Option<&Observation>) -> String {
+    fn clear_calc_display(
+        &mut self,
+        ctx: &Ctx,
+        win: &X11Window,
+        obs: Option<&Observation>,
+    ) -> String {
         let Some(act) = self.deps.actuator.clone() else {
             return String::new();
         };
@@ -1031,14 +1048,16 @@ impl Runner {
             // A key was missed (or the display misread): done once the other
             // way — by keyboard when the keys were pressed, on the keys when
             // typed.
-            let how = if !by_keys { "on the keys" } else { "by keyboard" };
+            let how = if !by_keys {
+                "on the keys"
+            } else {
+                "by keyboard"
+            };
             self.event(
                 "judge",
                 "desktop.calculator",
                 "",
-                &format!(
-                    "the display reads {display:?}, not {seq}: pressing it again {how}"
-                ),
+                &format!("the display reads {display:?}, not {seq}: pressing it again {how}"),
             );
             let mut again: anyhow::Result<()> = Ok(());
             if by_keys {
@@ -1079,8 +1098,9 @@ impl Runner {
                 "",
                 &format!("press {seq}: the display reads {display:?}, not {seq}"),
             );
-            let msg =
-                format!("the calculator's display reads {display:?} after pressing {seq}, not {seq}");
+            let msg = format!(
+                "the calculator's display reads {display:?} after pressing {seq}, not {seq}"
+            );
             return Err(self.fail(ctx, &msg));
         }
         self.event_nums(
@@ -1476,7 +1496,9 @@ pub(crate) fn calculator_concept(g: &Graph, id: &str) -> bool {
     }
     // A key of the calculator's pad ("<action> the <key> on the calculator"
     // resolves to the key, the calculator being where it is).
-    if id.starts_with("desktop.button-") && (g.is_a(id, "desktop.press-button") || id == "desktop.button") {
+    if id.starts_with("desktop.button-")
+        && (g.is_a(id, "desktop.press-button") || id == "desktop.button")
+    {
         return true;
     }
     false
@@ -1548,7 +1570,11 @@ pub fn calc_key_effect(key: &str, display: &str, v: f64) -> (f64, bool, String) 
     match key {
         "desktop.button-op-sqrt" => {
             if v < 0.0 {
-                return (0.0, false, "a negative number has no square root".to_string());
+                return (
+                    0.0,
+                    false,
+                    "a negative number has no square root".to_string(),
+                );
             }
             (v.sqrt(), true, format!("the square root of {display}"))
         }
@@ -1677,7 +1703,11 @@ mod tests {
             ("how much is 5 * 5?", "5*5"),
         ];
         for (input, want) in yes {
-            assert_eq!(calc_expr(input).as_deref(), Some(*want), "calc_expr({input:?})");
+            assert_eq!(
+                calc_expr(input).as_deref(),
+                Some(*want),
+                "calc_expr({input:?})"
+            );
         }
         for input in [
             "open calc",
@@ -1688,7 +1718,11 @@ mod tests {
             "change background to random color",
             "how much is it",
         ] {
-            assert_eq!(calc_expr(input), None, "calc_expr({input:?}) should not be a calculation");
+            assert_eq!(
+                calc_expr(input),
+                None,
+                "calc_expr({input:?}) should not be a calculation"
+            );
         }
     }
 
@@ -1728,10 +1762,17 @@ mod tests {
             "open the calculator",
             "calculate the area of 5 x 5",
         ] {
-            assert_eq!(calc_expr(input), None, "calc_expr({input:?}) should not be a calculation");
+            assert_eq!(
+                calc_expr(input),
+                None,
+                "calc_expr({input:?}) should not be a calculation"
+            );
         }
         // A number pressed after a key lead is still pressed, not calculated.
-        assert_eq!(calc_press_sequence("type 100 on the calc").as_deref(), Some("100"));
+        assert_eq!(
+            calc_press_sequence("type 100 on the calc").as_deref(),
+            Some("100")
+        );
     }
 
     #[test]
@@ -1766,7 +1807,11 @@ mod tests {
             ("enter 42.5 on the calculator", "42.5"),
             ("press 77832", "77832"),
         ] {
-            assert_eq!(calc_press_sequence(input).as_deref(), Some(want), "calc_press_sequence({input:?})");
+            assert_eq!(
+                calc_press_sequence(input).as_deref(),
+                Some(want),
+                "calc_press_sequence({input:?})"
+            );
         }
         for input in [
             "press 12 plus 34 on the calculator",
@@ -1774,12 +1819,22 @@ mod tests {
             "clear the calculator",
             "press escape",
         ] {
-            assert_eq!(calc_press_sequence(input), None, "calc_press_sequence({input:?})");
+            assert_eq!(
+                calc_press_sequence(input),
+                None,
+                "calc_press_sequence({input:?})"
+            );
         }
         // An expression pressed on the calculator is a calculation, the
         // calculator being where the keys are pressed, not part of it.
-        assert_eq!(calc_expr("press 12 plus 34 on the calculator").as_deref(), Some("12+34"));
-        assert_eq!(calc_expr("press 4 + 4 on the calculator").as_deref(), Some("4+4"));
+        assert_eq!(
+            calc_expr("press 12 plus 34 on the calculator").as_deref(),
+            Some("12+34")
+        );
+        assert_eq!(
+            calc_expr("press 4 + 4 on the calculator").as_deref(),
+            Some("4+4")
+        );
     }
 
     #[test]
@@ -1787,19 +1842,51 @@ mod tests {
         for (text, want_key, want_operand) in [
             ("take the square root", "desktop.button-op-sqrt", ""),
             ("square root of 16", "desktop.button-op-sqrt", "16"),
-            ("what is the square root of 144", "desktop.button-op-sqrt", "144"),
-            ("calculate the square root of 2", "desktop.button-op-sqrt", "2"),
+            (
+                "what is the square root of 144",
+                "desktop.button-op-sqrt",
+                "144",
+            ),
+            (
+                "calculate the square root of 2",
+                "desktop.button-op-sqrt",
+                "2",
+            ),
             ("press percent", "desktop.button-op-percent", ""),
-            ("press plus minus on the calculator", "desktop.button-op-negate", ""),
+            (
+                "press plus minus on the calculator",
+                "desktop.button-op-negate",
+                "",
+            ),
             ("negate the number", "desktop.button-op-negate", ""),
             ("compute sqrt of 81", "desktop.button-op-sqrt", "81"),
-            ("take the square root of the result", "desktop.button-op-sqrt", ""),
+            (
+                "take the square root of the result",
+                "desktop.button-op-sqrt",
+                "",
+            ),
         ] {
-            assert_eq!(calc_unary_key_request(text), want_key, "calc_unary_key_request({text:?})");
-            assert_eq!(calc_key_operand(text), want_operand, "calc_key_operand({text:?})");
+            assert_eq!(
+                calc_unary_key_request(text),
+                want_key,
+                "calc_unary_key_request({text:?})"
+            );
+            assert_eq!(
+                calc_key_operand(text),
+                want_operand,
+                "calc_key_operand({text:?})"
+            );
         }
-        for text in ["open the calculator", "calculate 5 + 5", "what is the square root of this"] {
-            assert_eq!(calc_unary_key_request(text), "", "calc_unary_key_request({text:?})");
+        for text in [
+            "open the calculator",
+            "calculate 5 + 5",
+            "what is the square root of this",
+        ] {
+            assert_eq!(
+                calc_unary_key_request(text),
+                "",
+                "calc_unary_key_request({text:?})"
+            );
         }
     }
 
@@ -1810,7 +1897,10 @@ mod tests {
         let (v, ok, _) = calc_key_effect("desktop.button-op-negate", "7", 7.0);
         assert!(ok && v == -7.0);
         let (_, ok, why) = calc_key_effect("desktop.button-op-sqrt", "-4", -4.0);
-        assert!(!ok && !why.is_empty(), "the square root of a negative number must be refused");
+        assert!(
+            !ok && !why.is_empty(),
+            "the square root of a negative number must be refused"
+        );
         let (_, ok, _) = calc_key_effect("desktop.button-op-percent", "200", 200.0);
         assert!(!ok, "the percent key's meaning is the calculator's own");
         let (v, ok, _) = calc_key_effect("desktop.button-op-backspace", "123", 123.0);
@@ -1820,9 +1910,18 @@ mod tests {
         let (v, ok, _) = calc_key_effect("desktop.button-op-all-clear", "123", 123.0);
         assert!(ok && v == 0.0);
         assert_eq!(calc_key_keyboard("desktop.button-op-sqrt", "16"), "r");
-        assert_eq!(calc_key_keyboard("desktop.button-op-percent", "16"), "shift+5");
-        assert_eq!(calc_key_keyboard("desktop.button-op-all-clear", "16"), "Escape");
-        assert_eq!(calc_key_keyboard("desktop.button-op-backspace", "16"), "BackSpace");
+        assert_eq!(
+            calc_key_keyboard("desktop.button-op-percent", "16"),
+            "shift+5"
+        );
+        assert_eq!(
+            calc_key_keyboard("desktop.button-op-all-clear", "16"),
+            "Escape"
+        );
+        assert_eq!(
+            calc_key_keyboard("desktop.button-op-backspace", "16"),
+            "BackSpace"
+        );
         assert_eq!(calc_key_keyboard("desktop.button-op-negate", "16"), "minus");
         assert_eq!(calc_key_keyboard("desktop.button-op-negate", "-16"), "");
     }
@@ -1840,8 +1939,18 @@ mod tests {
     #[test]
     fn compare_results_answers_the_biggest_or_smallest() {
         let results = vec![
-            CalcResult { expr: "5+5".into(), value: 10.0, display: "10".into(), verified: true },
-            CalcResult { expr: "3*3".into(), value: 9.0, display: "9".into(), verified: true },
+            CalcResult {
+                expr: "5+5".into(),
+                value: 10.0,
+                display: "10".into(),
+                verified: true,
+            },
+            CalcResult {
+                expr: "3*3".into(),
+                value: 9.0,
+                display: "9".into(),
+                verified: true,
+            },
         ];
         assert_eq!(
             compare_results(&results, "which one is bigger"),
@@ -1878,10 +1987,22 @@ mod tests {
         assert!(!calculator_concept(&g, "desktop.button-digit-7"));
         assert!(!calculator_concept(&g, "desktop.terminal"));
         assert!(!calculator_concept(&g, ""));
-        g.add_edge("desktop.button-digit-7", "desktop.press-button", REL_IS_A, 0.95, Default::default());
+        g.add_edge(
+            "desktop.button-digit-7",
+            "desktop.press-button",
+            REL_IS_A,
+            0.95,
+            Default::default(),
+        );
         assert!(calculator_concept(&g, "desktop.button-digit-7"));
         // A kind of the calculator is the calculator too.
-        g.add_edge("app.galcalculator", "app.calculator", REL_IS_A, 0.95, Default::default());
+        g.add_edge(
+            "app.galcalculator",
+            "app.calculator",
+            REL_IS_A,
+            0.95,
+            Default::default(),
+        );
         assert!(calculator_concept(&g, "app.galcalculator"));
     }
 
@@ -1931,5 +2052,1228 @@ mod calc_expr_tests {
                 None => panic!("calcExpr({text:?}) = None, want {want:?}"),
             }
         }
+    }
+}
+
+/// The calculator's own end-to-end tests (Go: calc_work_test.go and
+/// calculator_fixes_test.go).
+#[cfg(test)]
+mod calc_work_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    // ---- the synthetic calculator desktop (Go: close_scoped_test.go's
+    // fakeDesktop + calculator_fixes_test.go's calcActuator) ----------------
+
+    #[derive(Clone, Debug)]
+    struct CalcWin {
+        id: u32,
+        title: String,
+        class: String,
+        instance: String,
+        rect: Rect,
+        minimized: bool,
+    }
+
+    impl CalcWin {
+        fn new(id: u32, title: &str, class: &str, instance: &str, rect: Rect) -> CalcWin {
+            CalcWin {
+                id,
+                title: title.into(),
+                class: class.into(),
+                instance: instance.into(),
+                rect,
+                minimized: false,
+            }
+        }
+        fn xcalc(id: u32, rect: Rect) -> CalcWin {
+            CalcWin::new(id, "Calculator", "XCalc", "xcalc", rect)
+        }
+    }
+
+    #[derive(Default)]
+    struct CalcDesktop {
+        wins: Vec<CalcWin>,
+    }
+
+    impl CalcDesktop {
+        fn new(wins: Vec<CalcWin>) -> Arc<Mutex<CalcDesktop>> {
+            Arc::new(Mutex::new(CalcDesktop { wins }))
+        }
+        fn screen(&self) -> Arc<Frame> {
+            let mut sc = new_synth_screen(1920, 1080).with_panel();
+            for w in &self.wins {
+                if !w.minimized {
+                    sc = sc.with_window(w.rect);
+                }
+            }
+            Arc::new(sc.img)
+        }
+        fn windows_json(&self) -> String {
+            let wins: Vec<serde_json::Value> = self
+                .wins
+                .iter()
+                .map(|w| {
+                    serde_json::json!({
+                        "id": w.id,
+                        "title": w.title,
+                        "class": w.class,
+                        "instance": w.instance,
+                        "visible": !w.minimized,
+                        "state": if w.minimized { vec!["_NET_WM_STATE_HIDDEN"] } else { Vec::<&str>::new() },
+                        "position": {"x": w.rect.x0, "y": w.rect.y0},
+                        "size": {"width": w.rect.w(), "height": w.rect.h()},
+                        "windowType": "NORMAL",
+                    })
+                })
+                .collect();
+            serde_json::json!({"windows": wins}).to_string()
+        }
+        fn remove(&mut self, id: u32) -> bool {
+            if let Some(i) = self.wins.iter().position(|w| w.id == id) {
+                self.wins.remove(i);
+                true
+            } else {
+                false
+            }
+        }
+        fn has(&self, id: u32) -> bool {
+            self.wins.iter().any(|w| w.id == id)
+        }
+        fn calc_wins(&self) -> usize {
+            self.wins
+                .iter()
+                .filter(|w| w.class == "XCalc" || w.title.to_lowercase().contains("calculator"))
+                .count()
+        }
+        /// The rectangle the synthetic screen draws a window's close button
+        /// in (the rightmost of the three header buttons).
+        fn close_button_rect(r: Rect) -> Rect {
+            Rect::new(r.x1 - 32, r.y0 + 2, r.x1 - 4, r.y0 + 26)
+        }
+        /// Applies a click: on a visible window's close button that window
+        /// closes, anywhere else nothing happens.
+        fn on_click(&mut self, x: i32, y: i32) {
+            let mut hit = None;
+            for w in &self.wins {
+                if w.minimized {
+                    continue;
+                }
+                if CalcDesktop::close_button_rect(w.rect)
+                    .pad(2)
+                    .contains_point(x, y)
+                {
+                    hit = Some(w.id);
+                    break;
+                }
+            }
+            if let Some(id) = hit {
+                self.remove(id);
+            }
+        }
+        /// Applies a window-manager close command by window id.
+        fn on_command(&mut self, cmd: &str) {
+            const WMCTRL: &str = "wmctrl -i -c 0x";
+            if let Some(i) = cmd.find(WMCTRL) {
+                let rest = &cmd[i + WMCTRL.len()..];
+                let hex: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+                if let Ok(id) = u32::from_str_radix(&hex, 16) {
+                    self.remove(id);
+                }
+            }
+            const XDOTOOL: &str = "xdotool windowclose ";
+            if let Some(i) = cmd.find(XDOTOOL) {
+                let rest = &cmd[i + XDOTOOL.len()..];
+                let num: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(id) = num.parse::<u32>() {
+                    self.remove(id);
+                }
+            }
+        }
+    }
+
+    type OnRun = Arc<dyn Fn(&str) + Send + Sync>;
+
+    /// `calcActuator` drives the fake desktop for the calculator tests: a
+    /// launch command may add a window (onRun), a click may close one (the
+    /// desktop), and every action is recorded for the assertions.
+    struct CalcActuator {
+        desk: Arc<Mutex<CalcDesktop>>,
+        clicks: Mutex<Vec<(i32, i32)>>,
+        commands: Mutex<Vec<String>>,
+        keys: Mutex<Vec<String>>,
+        on_run: Mutex<Option<OnRun>>,
+    }
+
+    impl CalcActuator {
+        fn new(desk: Arc<Mutex<CalcDesktop>>) -> Arc<CalcActuator> {
+            Arc::new(CalcActuator {
+                desk,
+                clicks: Mutex::new(Vec::new()),
+                commands: Mutex::new(Vec::new()),
+                keys: Mutex::new(Vec::new()),
+                on_run: Mutex::new(None),
+            })
+        }
+        fn clicks(&self) -> Vec<(i32, i32)> {
+            self.clicks.lock().unwrap().clone()
+        }
+        fn commands(&self) -> Vec<String> {
+            self.commands.lock().unwrap().clone()
+        }
+        fn keys(&self) -> Vec<String> {
+            self.keys.lock().unwrap().clone()
+        }
+        fn set_on_run(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+            *self.on_run.lock().unwrap() = Some(Arc::new(f));
+        }
+    }
+
+    impl Actuator for CalcActuator {
+        fn click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.clicks.lock().unwrap().push((x, y));
+            self.desk.lock().unwrap().on_click(x, y);
+            Ok(())
+        }
+        fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.click(ctx, x, y)
+        }
+        fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.click(ctx, x, y)
+        }
+        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn type_text(&self, _ctx: &Ctx, _text: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn tap_key(&self, _ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(m) = mods {
+                parts.extend(m.iter().cloned());
+            }
+            parts.push(key.to_string());
+            self.keys.lock().unwrap().push(parts.join("+"));
+            Ok(())
+        }
+        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drag_to(
+            &self,
+            _ctx: &Ctx,
+            _x0: i32,
+            _y0: i32,
+            _x1: i32,
+            _y1: i32,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run(&self, _ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.commands.lock().unwrap().push(command.to_string());
+            self.desk.lock().unwrap().on_command(command);
+            let f = self.on_run.lock().unwrap().clone();
+            if let Some(f) = f {
+                f(command);
+            }
+            Ok(())
+        }
+        fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.run(ctx, command)
+        }
+    }
+
+    /// `calcLaunchActuator` adds one calculator window each time a program
+    /// that opens a calculator is started.
+    fn calc_launch_actuator(desk: Arc<Mutex<CalcDesktop>>) -> Arc<CalcActuator> {
+        let act = CalcActuator::new(desk.clone());
+        let next = Arc::new(Mutex::new(0u32));
+        let d = desk.clone();
+        act.set_on_run(move |cmd: &str| {
+            if !cmd.contains("calc") {
+                return;
+            }
+            let mut n = next.lock().unwrap();
+            *n += 1;
+            let id = 100 + *n;
+            d.lock()
+                .unwrap()
+                .wins
+                .push(CalcWin::xcalc(id, Rect::new(700, 300, 900, 600)));
+        });
+        act
+    }
+
+    /// `geomActuator` applies the window manager's geometry command
+    /// (wmctrl -e) to the fake desktop: placing a window really moves it
+    /// there.
+    struct GeomActuator {
+        inner: Arc<CalcActuator>,
+    }
+
+    impl Actuator for GeomActuator {
+        fn click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.click(ctx, x, y)
+        }
+        fn double_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.double_click(ctx, x, y)
+        }
+        fn right_click(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.right_click(ctx, x, y)
+        }
+        fn move_to(&self, ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            self.inner.move_to(ctx, x, y)
+        }
+        fn type_text(&self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+            self.inner.type_text(ctx, text)
+        }
+        fn tap_key(&self, ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+            self.inner.tap_key(ctx, key, mods)
+        }
+        fn scroll(&self, ctx: &Ctx, x: i32, y: i32, amount: i32) -> anyhow::Result<()> {
+            self.inner.scroll(ctx, x, y, amount)
+        }
+        fn drag_to(&self, ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+            self.inner.drag_to(ctx, x, y, to_x, to_y)
+        }
+        fn run(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.inner.run(ctx, command);
+            // wmctrl -i -r 0x<id> -e 0,<x>,<y>,<w>,<h>
+            if let Some(i) = command.find("wmctrl -i -r 0x") {
+                let rest = &command[i + "wmctrl -i -r 0x".len()..];
+                let hex: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+                if let Some(j) = command.find(" -e 0,") {
+                    let nums: Vec<i32> = command[j + " -e 0,".len()..]
+                        .split(',')
+                        .filter_map(|s| {
+                            s.split_whitespace()
+                                .next()
+                                .and_then(|n| n.parse::<i32>().ok())
+                        })
+                        .collect();
+                    if nums.len() >= 4
+                        && let Ok(id) = u32::from_str_radix(&hex, 16)
+                    {
+                        let (x, y, w, h) = (nums[0], nums[1], nums[2], nums[3]);
+                        if let Some(win) = self
+                            .inner
+                            .desk
+                            .lock()
+                            .unwrap()
+                            .wins
+                            .iter_mut()
+                            .find(|w| w.id == id)
+                        {
+                            win.rect = Rect::new(x, y, x + w, y + h);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            self.run(ctx, command)
+        }
+    }
+
+    fn calc_runner(
+        s: &Arc<Space>,
+        desk: Arc<Mutex<CalcDesktop>>,
+        act: Arc<dyn Actuator>,
+        request: &str,
+        windows: Option<Arc<dyn Fn() -> String + Send + Sync>>,
+    ) -> (Arc<FakeReporter>, Runner) {
+        let rep = FakeReporter::new();
+        let d = desk.clone();
+        let d2 = desk.clone();
+        let win_fn: Arc<dyn Fn() -> String + Send + Sync> =
+            windows.unwrap_or_else(move || Arc::new(move || d2.lock().unwrap().windows_json()));
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "calc-test".into(),
+            request: request.to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(d.lock().unwrap().screen()))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(win_fn()))),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(120),
+            ..Default::default()
+        });
+        (rep, r)
+    }
+
+    fn run_calc_request(
+        s: &Arc<Space>,
+        desk: Arc<Mutex<CalcDesktop>>,
+        act: Arc<CalcActuator>,
+        request: &str,
+    ) -> (Arc<FakeReporter>, Runner) {
+        let (rep, mut r) = calc_runner(s, desk, act, request, None);
+        let _ = r.run(&Ctx::background());
+        (rep, r)
+    }
+
+    // ---- the machine's clock and the calc display reader -------------------
+
+    /// `drawCalcScreen` draws a calculator window with a display reading
+    /// `display` and a dark keypad under it, so the display's light box is
+    /// found where it is and the digits read back as drawn.
+    fn draw_calc_screen(display: &str) -> (Arc<Frame>, Rect, Rect) {
+        let win = Rect::new(700, 300, 1100, 800);
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(win)
+            .img;
+        let dark = [0x30, 0x30, 0x30, 0xff];
+        let white = [0xff, 0xff, 0xff, 0xff];
+        // Dark margin inside the window, a white display box, a dark keypad.
+        fill(
+            &mut img,
+            Rect::new(win.x0 + 2, win.y0 + 34, win.x1 - 2, win.y1 - 2),
+            dark,
+        );
+        let disp = Rect::new(win.x0 + 20, win.y0 + 50, win.x1 - 20, win.y0 + 150);
+        fill(&mut img, disp, white);
+        // The keys: light blocks so the display's light box ends at its border.
+        for row in 0..4 {
+            for col in 0..4 {
+                let x0 = win.x0 + 20 + col * 95;
+                let y0 = win.y0 + 170 + row * 80;
+                fill(
+                    &mut img,
+                    Rect::new(x0, y0, x0 + 80, y0 + 65),
+                    [0x90, 0x90, 0x90, 0xff],
+                );
+            }
+        }
+        draw_calc_digits(&mut img, disp, display);
+        (Arc::new(img), win, disp)
+    }
+
+    /// `drawCalcDigits` writes a number right-aligned in a display box.
+    fn draw_calc_digits(img: &mut Frame, disp: Rect, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let size = 30.0f32;
+        let width = text.chars().count() as i32 * 18;
+        let mut x = disp.x1 - 16 - width;
+        if x < disp.x0 + 8 {
+            x = disp.x0 + 8;
+        }
+        let baseline = disp.y0 + (disp.h() + 20) / 2;
+        draw_text_at(img, text, size, x, baseline, [0, 0, 0, 255]);
+    }
+
+    fn calc_session_wins(win: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":42,"title":"Calculator","class":"XCalc","instance":"xcalc","type":"normal","state":[],"x":{},"y":{},"width":{},"height":{}}}]}}"#,
+            win.x0,
+            win.y0,
+            win.w(),
+            win.h()
+        )
+    }
+
+    /// A fake Session that reads and acts on a synthetic desktop, and records
+    /// the input a calculation sends.
+    struct CalcTestSession {
+        img: Arc<dyn Fn() -> Arc<Frame> + Send + Sync>,
+        wins: Arc<dyn Fn() -> String + Send + Sync>,
+        act: Option<Arc<dyn Actuator>>,
+    }
+
+    impl Session for CalcTestSession {
+        fn capture_screenshot(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
+            Ok((self.img)())
+        }
+        fn windows_json(&self, _ctx: &Ctx) -> anyhow::Result<String> {
+            Ok((self.wins)())
+        }
+        fn cursor_position(&self) -> (i32, i32) {
+            (0, 0)
+        }
+        fn task_actuator(&self) -> Option<Arc<dyn Actuator>> {
+            self.act.clone()
+        }
+        fn is_host(&self) -> bool {
+            false
+        }
+    }
+
+    /// `runCalcSessionTask` runs one request on a synthetic calculator desktop
+    /// whose display reads `display`, returning the reporter's end state, what
+    /// was sent to the calculator, and the engine's error (a task that fails
+    /// honestly returns one).
+    fn run_calc_session_task(
+        display: &str,
+        message: &str,
+    ) -> (Arc<FakeReporter>, Arc<CalcActuator>, anyhow::Result<()>) {
+        let (img, win, _) = draw_calc_screen(display);
+        let act = CalcActuator::new(CalcDesktop::new(Vec::new()));
+        let wins = calc_session_wins(win);
+        let sess = CalcTestSession {
+            img: Arc::new(move || img.clone()),
+            wins: Arc::new(move || wins.clone()),
+            act: Some(act.clone()),
+        };
+        let s = new_test_space();
+        set_default(Some(s.clone()));
+        let rep = FakeReporter::new();
+        let mut task = Task {
+            id: "calc-work".into(),
+            message: message.into(),
+            ..Default::default()
+        };
+        let deps = Dependencies {
+            reporter: Some(rep.clone()),
+            session: Some(Arc::new(sess)),
+            ..Default::default()
+        };
+        let err = Engine::new().run(&Ctx::background(), &mut task, &deps);
+        set_default(None);
+        (rep, act, err)
+    }
+
+    // ---- the tests ---------------------------------------------------------
+
+    /// "clear the calculator" is the calculator's own clear action on the
+    /// calculator (its display is where the clear is seen)
+    /// (Go: TestClearCalculatorResolvesToClear).
+    #[test]
+    fn clear_calculator_resolves_to_clear() {
+        let s = new_test_space();
+        let g = s.graph();
+        let res = resolve_local(g, "clear the calculator").expect("clear the calculator resolves");
+        assert_eq!(res.action_id, "act.clear");
+        assert!(
+            calculator_concept(g, &res.act_on) || calculator_concept(g, &res.concept_id),
+            "clear the calculator resolved to {:?}/{:?}, not the calculator",
+            res.act_on,
+            res.concept_id
+        );
+        assert!(calculator_concept(g, "app.calculator"));
+        assert!(calculator_concept(g, "desktop.calculator"));
+        assert!(!calculator_concept(g, "desktop.terminal"));
+    }
+
+    /// A calculator window (a big light surface with rows of large text on its
+    /// keypad) is not a lock screen: a big text or a field inside an
+    /// application window is the window's own, not a lock screen's clock or
+    /// password field — while the same big text over the bare desktop still is
+    /// one (Go: TestCalculatorWindowIsNotALockScreen).
+    #[test]
+    fn calculator_window_is_not_a_lock_screen() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).img; // a bare uniform desktop
+        let label = Rect::new(886, 649, 1172, 680);
+        let big = Evidence {
+            concept_id: "desktop.label".into(),
+            prober_id: "pixel.text".into(),
+            conf: 0.8,
+            rect: label,
+            details: std::collections::HashMap::from([(
+                "text".to_string(),
+                serde_json::json!("789/sqrt"),
+            )]),
+            ..Default::default()
+        };
+        // Inside a window: the window's own text, not a lock screen.
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            r#"{"windows":[]}"#,
+            Point::default(),
+            true,
+            Duration::ZERO,
+        );
+        obs.add(Evidence {
+            concept_id: C_WINDOW.into(),
+            prober_id: "pixel.window".into(),
+            conf: 0.95,
+            rect: Rect::new(849, 425, 1200, 836),
+            ..Default::default()
+        });
+        obs.add(big.clone());
+        let scope = Scope {
+            space: Some(s.clone()),
+            concept_id: "de.lock-screen".into(),
+            ..Default::default()
+        };
+        let evs = probe(&LockScreenProber, &obs, scope.clone());
+        assert!(
+            evs.is_empty(),
+            "a calculator window was taken for a lock screen: {evs:?}"
+        );
+        // The same big text on the bare desktop (no window): a lock screen.
+        let obs2 = s.new_observation(
+            Some(Arc::new(img)),
+            r#"{"windows":[]}"#,
+            Point::default(),
+            true,
+            Duration::ZERO,
+        );
+        obs2.add(big);
+        let evs = probe(&LockScreenProber, &obs2, scope);
+        assert!(
+            !evs.is_empty(),
+            "a big centred text over the desktop was not taken for a lock screen"
+        );
+    }
+
+    /// "clear the calculator" presses the clear key (or the keyboard's Escape)
+    /// on the calculator and verifies its display reads 0
+    /// (Go: TestClearCalculatorShowsZero).
+    #[test]
+    fn clear_calculator_shows_zero() {
+        let (rep, act, err) = run_calc_session_task("0", "clear the calculator");
+        if let Err(e) = err {
+            panic!("clear the calculator: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains('0'),
+            "detail = {:?}, want the cleared display (0)",
+            rep.detail()
+        );
+        assert!(
+            !act.clicks().is_empty() || !act.commands().is_empty(),
+            "nothing was sent to the calculator: clicks={:?} commands={:?}",
+            act.clicks(),
+            act.commands()
+        );
+    }
+
+    /// "press 77832 on the calculator" presses every digit in order — each its
+    /// own key press — and the display reading 77832 confirms it
+    /// (Go: TestPressNumberOnCalculatorPressesEveryDigitInOrder).
+    #[test]
+    fn press_number_on_calculator_presses_every_digit_in_order() {
+        let (rep, act, err) = run_calc_session_task("77832", "press 77832 on the calculator");
+        if let Err(e) = err {
+            panic!("press 77832: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("77832"),
+            "detail = {:?}, want it to report the display reads 77832",
+            rep.detail()
+        );
+        // The digit keys were sent one at a time, in the order pressed.
+        let mut digits = String::new();
+        for c in act.commands() {
+            let f: Vec<&str> = c.split_whitespace().collect();
+            if f.len() == 4
+                && f[0] == "xdotool"
+                && f[1] == "key"
+                && f[2] == "--clearmodifiers"
+                && f[3].len() == 1
+                && f[3].chars().all(|d| d.is_ascii_digit())
+            {
+                digits.push_str(f[3]);
+            }
+        }
+        assert_eq!(
+            digits,
+            "77832",
+            "digit keys pressed (commands: {:?})",
+            act.commands()
+        );
+    }
+
+    /// A display that does not show the number pressed is not reported as
+    /// pressed (Go: TestPressNumberOnCalculatorFailsWhenDisplayDiffers).
+    #[test]
+    fn press_number_on_calculator_fails_when_display_differs() {
+        let (rep, _act, err) = run_calc_session_task("12345", "press 77832 on the calculator");
+        assert!(
+            err.is_err() && rep.status() != STATUS_COMPLETED,
+            "status = {:?} ({:?}), want broken: the display reads 12345, not 77832",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("12345"),
+            "detail = {:?}, want it to say what the display read",
+            rep.detail()
+        );
+    }
+
+    /// Two calculator windows tiled side by side: the left one takes the left
+    /// half, the right one the right half, adjacent — neither is maximized (the
+    /// human-observer stage never maximizes a calculator)
+    /// (Go: TestTileTwoCalculatorsSideBySide).
+    #[test]
+    fn tile_two_calculators_side_by_side() {
+        let desk = CalcDesktop::new(vec![
+            CalcWin::new(
+                1,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(789, 365, 1130, 742),
+            ),
+            CalcWin::new(
+                2,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(849, 425, 1190, 802),
+            ),
+        ]);
+        let inner = calc_launch_actuator(desk.clone());
+        let act: Arc<dyn Actuator> = Arc::new(GeomActuator { inner });
+        let s = new_test_space();
+        let (rep, mut r) = calc_runner(
+            &s,
+            desk.clone(),
+            act,
+            "place the two calculator windows side by side",
+            None,
+        );
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("tile: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("left half") && rep.detail().contains("right half"),
+            "detail = {:?}, want both halves reported",
+            rep.detail()
+        );
+        let d = desk.lock().unwrap();
+        let mut left = None;
+        let mut right = None;
+        for w in &d.wins {
+            if w.rect.x0 == 0 && w.rect.w() == 960 {
+                left = Some(w.clone());
+            }
+            if w.rect.x0 == 960 && w.rect.w() == 960 {
+                right = Some(w.clone());
+            }
+        }
+        let (Some(left), Some(right)) = (left, right) else {
+            panic!(
+                "windows not tiled left/right: {:?}",
+                d.wins.iter().map(|w| w.rect).collect::<Vec<_>>()
+            );
+        };
+        assert!(
+            right.rect.x0 == left.rect.x1 && left.rect.y0 == 27 && right.rect.y1 == 1080,
+            "windows not adjacent halves: left {:?} right {:?}",
+            left.rect,
+            right.rect
+        );
+        drop(d);
+        // The human-observer stage was not triggered: nothing was maximized.
+        for ev in &r.episode().timeline {
+            assert!(
+                !ev.note.contains("maximiz"),
+                "a calculator was maximized: {ev:?}"
+            );
+        }
+    }
+
+    /// With the two calculators tiled side by side, "close the right
+    /// calculator" closes the one in the right half and leaves the left one
+    /// (Go: TestCloseRightCalculatorClosesTheRightOne).
+    #[test]
+    fn close_right_calculator_closes_the_right_one() {
+        let desk = CalcDesktop::new(vec![
+            CalcWin::new(
+                1,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(0, 27, 960, 1080),
+            ),
+            CalcWin::new(
+                2,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(960, 27, 1920, 1080),
+            ),
+        ]);
+        let act = CalcActuator::new(desk.clone());
+        let s = new_test_space();
+        let (rep, _r) = run_calc_request(&s, desk.clone(), act, "close the right calculator");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let d = desk.lock().unwrap();
+        assert!(
+            d.has(1) && !d.has(2),
+            "windows left: {:?}, want only the left one (id 1)",
+            d.wins
+        );
+    }
+
+    /// A calculator window is recognized by the window manager's word
+    /// (app.calculator), not only its twin desktop.calculator
+    /// (Go: TestProgramNamedByPrefersTheSpecificTwin).
+    #[test]
+    fn program_named_by_prefers_the_specific_twin() {
+        let s = new_test_space();
+        let w = X11Window {
+            title: "Calculator".into(),
+            class: "XCalc".into(),
+            instance: "xcalc".into(),
+            ..Default::default()
+        };
+        assert_eq!(program_named_by(s.graph(), &w), "app.calculator");
+        // The window is a window of app.calculator by the window manager's own
+        // list, without any pixel recognition of its parts.
+        let img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(700, 300, 900, 600))
+            .img;
+        let wins = r#"{"windows":[{"id":42,"title":"Calculator","class":"XCalc","instance":"xcalc","type":"normal","state":[],"x":700,"y":300,"width":200,"height":300}]}"#;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            wins,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let insts = s
+            .new_evaluator(&obs)
+            .evaluate_direct(&Ctx::background(), "app.calculator", 12);
+        assert!(
+            insts.first().is_some_and(|i| i.identified),
+            "EvaluateDirect(app.calculator) on an XCalc window = {insts:?}, want identified"
+        );
+    }
+
+    /// "open calculator" with a calculator window already on screen opens
+    /// nothing: it is already so (Go: TestOpenCalculatorWhenAlreadyOpenOpensNothing).
+    #[test]
+    fn open_calculator_when_already_open_opens_nothing() {
+        let desk = CalcDesktop::new(vec![CalcWin::xcalc(1, Rect::new(700, 300, 900, 600))]);
+        let act = calc_launch_actuator(desk.clone());
+        let s = new_test_space();
+        let (rep, _r) = run_calc_request(&s, desk.clone(), act.clone(), "open calculator");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().to_lowercase().contains("already so"),
+            "detail = {:?}, want 'already so'",
+            rep.detail()
+        );
+        assert!(
+            act.commands().is_empty(),
+            "started the calculator again although it was open: commands = {:?}",
+            act.commands()
+        );
+        assert_eq!(
+            desk.lock().unwrap().calc_wins(),
+            1,
+            "calculator windows, want the one that was there"
+        );
+    }
+
+    /// A calculator that appears only after the verification window has passed
+    /// is not launched a second time: the window is the goal reached
+    /// (Go: TestOpenCalculatorDoesNotRelaunchWhenTheWindowIsLate).
+    #[test]
+    fn open_calculator_does_not_relaunch_when_the_window_is_late() {
+        let desk = CalcDesktop::new(Vec::new());
+        let act = calc_launch_actuator(desk.clone());
+        let s = new_test_space();
+        // One verification window short enough to miss the window once.
+        for e in s.graph().out("app.calculator", REL_EXPECT) {
+            if e.to == C_WINDOW {
+                s.graph().update_edge(&e.id, |e| {
+                    e.meta.insert("minMs".to_string(), serde_json::json!(5));
+                    e.meta.insert("maxMs".to_string(), serde_json::json!(30));
+                });
+            }
+        }
+        // The window manager lists the launched window only on the third look
+        // after the launch (the verification poll sees the launch too early;
+        // the look that follows the missed verification finds it).
+        let launches = Arc::new(Mutex::new(0usize));
+        let l2 = launches.clone();
+        let d = desk.clone();
+        act.set_on_run(move |cmd: &str| {
+            if !cmd.contains("calc") {
+                return;
+            }
+            let mut n = l2.lock().unwrap();
+            *n += 1;
+            let id = 100 + *n as u32;
+            d.lock()
+                .unwrap()
+                .wins
+                .push(CalcWin::xcalc(id, Rect::new(700, 300, 900, 600)));
+        });
+        let looks = Arc::new(Mutex::new(0usize));
+        let l3 = looks.clone();
+        let l4 = launches.clone();
+        let d2 = desk.clone();
+        let win_fn: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || {
+            let mut n = l3.lock().unwrap();
+            *n += 1;
+            if *l4.lock().unwrap() == 0 || *n < 3 {
+                return r#"{"windows":[]}"#.to_string();
+            }
+            d2.lock().unwrap().windows_json()
+        });
+        let (rep, mut r) = calc_runner(
+            &s,
+            desk.clone(),
+            act.clone(),
+            "open calculator",
+            Some(win_fn),
+        );
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("open calculator: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert_eq!(
+            *launches.lock().unwrap(),
+            1,
+            "launched more than once (commands {:?})",
+            act.commands()
+        );
+        assert_eq!(desk.lock().unwrap().calc_wins(), 1, "calculator windows");
+    }
+
+    /// "open 2 calculators" is two calculators open in all: with one already
+    /// open, one more is started — never two more
+    /// (Go: TestOpenTwoCalculatorsCountsTheOneAlreadyOpen).
+    #[test]
+    fn open_two_calculators_counts_the_one_already_open() {
+        let desk = CalcDesktop::new(vec![CalcWin::xcalc(1, Rect::new(600, 300, 800, 600))]);
+        let act = calc_launch_actuator(desk.clone());
+        let s = new_test_space();
+        let (rep, _r) = run_calc_request(&s, desk.clone(), act.clone(), "open 2 calculators");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert_eq!(
+            act.commands().len(),
+            1,
+            "want 1 launch (one calculator was already open), commands = {:?}",
+            act.commands()
+        );
+        assert_eq!(desk.lock().unwrap().calc_wins(), 2, "calculator windows");
+    }
+
+    /// "close 4 instances of calculator" with five open closes exactly four
+    /// and leaves one — even when the instances lie exactly on one another
+    /// (Go: TestCloseFourOfFiveCalculatorInstancesLeavesOne).
+    #[test]
+    fn close_four_of_five_calculator_instances_leaves_one() {
+        let stack = Rect::new(789, 365, 1130, 742);
+        let desk = CalcDesktop::new(vec![
+            CalcWin::xcalc(14, Rect::new(0, 27, 1920, 1053)),
+            CalcWin::xcalc(10, stack),
+            CalcWin::xcalc(11, stack),
+            CalcWin::xcalc(12, stack),
+            CalcWin::xcalc(13, stack),
+        ]);
+        let act = calc_launch_actuator(desk.clone());
+        let s = new_test_space();
+        let (rep, _r) = run_calc_request(&s, desk.clone(), act, "close 4 instances of calculator");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let left = desk.lock().unwrap().calc_wins();
+        assert_eq!(
+            left,
+            1,
+            "calculator windows still open, want exactly 1 (detail {:?})",
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("4 window(s)"),
+            "detail = {:?}, want it to report the 4 windows closed",
+            rep.detail()
+        );
+    }
+
+    /// The same with the five instances at different places (no stacking):
+    /// four are closed and one is left, never all
+    /// (Go: TestCloseFourOfFiveSeparateCalculatorInstancesLeavesOne).
+    #[test]
+    fn close_four_of_five_separate_calculator_instances_leaves_one() {
+        let desk = CalcDesktop::new(vec![
+            CalcWin::xcalc(1, Rect::new(80, 80, 380, 460)),
+            CalcWin::xcalc(2, Rect::new(480, 80, 780, 460)),
+            CalcWin::xcalc(3, Rect::new(880, 80, 1180, 460)),
+            CalcWin::xcalc(4, Rect::new(80, 560, 380, 940)),
+            CalcWin::xcalc(5, Rect::new(480, 560, 780, 940)),
+        ]);
+        let act = calc_launch_actuator(desk.clone());
+        let s = new_test_space();
+        let (rep, mut r) = calc_runner(
+            &s,
+            desk.clone(),
+            act,
+            "close 4 instances of calculator",
+            None,
+        );
+        let _ = r.run(&Ctx::background());
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert_eq!(
+            desk.lock().unwrap().calc_wins(),
+            1,
+            "calculator windows still open, want 1 (detail {:?})",
+            rep.detail()
+        );
+    }
+
+    /// Opening a calculator does not maximize its window: a calculator is a
+    /// small utility a person leaves at the size it opens at
+    /// (Go: TestOpenCalculatorIsNotMaximized).
+    #[test]
+    fn open_calculator_is_not_maximized() {
+        let s = new_test_space();
+        let before = Arc::new(new_synth_screen(1920, 1080).with_panel().img);
+        let after = Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_window(Rect::new(700, 300, 1000, 700))
+                .img,
+        );
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![before, after]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let a2 = act.clone();
+        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(
+            move |_ctx: &Ctx| {
+                if a2.commands().is_empty() {
+                    return Ok(r#"{"windows":[]}"#.to_string());
+                }
+                Ok(r#"{"windows":[{"id":7,"title":"Calculator","class":"XCalc","instance":"xcalc","type":"normal","state":[],"x":700,"y":300,"width":300,"height":400}]}"#.to_string())
+            },
+        );
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "calc-max".into(),
+            request: "open calculator".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("open calculator: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "the calculator window was clicked (maximized?): clicks = {:?}",
+            act.clicks()
+        );
+        let found = r
+            .episode()
+            .timeline
+            .iter()
+            .any(|ev| ev.kind == "judge" && ev.note.contains("small utility"));
+        assert!(
+            found,
+            "the human-observer stage did not leave the calculator at its opened size: {:?}",
+            r.episode().timeline
+        );
+    }
+
+    /// "open calc and calc how much 5 * 5" splits into its two clauses
+    /// (Go: TestCalcClauseSplitsFromOpenCalc).
+    #[test]
+    fn calc_clause_splits_from_open_calc() {
+        for (text, want) in [
+            (
+                "open calc and calc how much 5 * 5",
+                vec!["open calc", "calc how much 5 * 5"],
+            ),
+            (
+                "open calculator and calculate 5 + 5",
+                vec!["open calculator", "calculate 5 + 5"],
+            ),
+            (
+                "open calc then how much is 5 times 5",
+                vec!["open calc", "how much is 5 times 5"],
+            ),
+            (
+                "open calculator and how much 5 * 5",
+                vec!["open calculator", "how much 5 * 5"],
+            ),
+            (
+                "open calculator and calc how much is 5 * 5",
+                vec!["open calculator", "calc how much is 5 * 5"],
+            ),
+        ] {
+            assert_eq!(clauses(text), want, "clauses({text:?})");
+        }
+    }
+
+    /// "open calc and calc how much 5 * 5" is two steps: the calculator is
+    /// opened (here already on screen, so nothing is started) and the
+    /// calculation is done on that calculator: the display reads 25 and the
+    /// task ends completed (Go: TestOpenCalcAndCalcHowMuchFiveTimesFive).
+    #[test]
+    fn open_calc_and_calc_how_much_five_times_five() {
+        let (img, win, _) = draw_calc_screen("25");
+        let wins = calc_session_wins(win);
+        let act = CalcActuator::new(CalcDesktop::new(Vec::new()));
+        let sess = CalcTestSession {
+            img: Arc::new(move || img.clone()),
+            wins: Arc::new(move || wins.clone()),
+            act: Some(act.clone()),
+        };
+        let s = new_test_space();
+        set_default(Some(s.clone()));
+        let rep = FakeReporter::new();
+        let mut task = Task {
+            id: "calc-chain".into(),
+            message: "open calc and calc how much 5 * 5".into(),
+            ..Default::default()
+        };
+        let deps = Dependencies {
+            reporter: Some(rep.clone()),
+            session: Some(Arc::new(sess)),
+            ..Default::default()
+        };
+        let res = Engine::new().run(&Ctx::background(), &mut task, &deps);
+        set_default(None);
+        if let Err(e) = res {
+            panic!("task failed: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("25"),
+            "detail = {:?}, want the result 25 on the calculator's display",
+            rep.detail()
+        );
+        assert!(
+            !act.clicks().is_empty() || !act.commands().is_empty(),
+            "nothing was sent to the calculator: clicks={:?} commands={:?}",
+            act.clicks(),
+            act.commands()
+        );
+    }
+
+    /// The galculator window as it is on screen: the menu bar is read as one
+    /// label; the display box lies below it and the number on it is read from
+    /// there (Go: TestGalculatorDisplayBoxBelowMenuBar).
+    #[test]
+    fn galculator_display_box_below_menu_bar() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = base.join(
+            "../../../backend/internal/execution-engine/concept-space/v1/testdata/galculator.png",
+        );
+        let Ok(img) = image::open(&path) else {
+            return; // the sample image is not present: skipped, as in Go
+        };
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let frame = Frame::from_rgba(w, h, rgba.into_raw());
+        let s = new_test_space();
+        let wins = r#"{"windows":[{"id":42,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":795,"y":369,"width":333,"height":377}]}"#;
+        let obs = s.new_observation(
+            Some(Arc::new(frame)),
+            wins,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        for cid in ["desktop.calculator", "desktop.label", "calc.display"] {
+            if let Err(e) = s.ensure_evidence(&ctx, &obs, cid, 0) {
+                panic!("ensureEvidence({cid}): {e}");
+            }
+        }
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let disp = r.calc_display(&obs);
+        let got = read_display(&obs, disp);
+        assert_eq!(
+            got, "0",
+            "the display at {disp:?} reads {got:?}, want 0 (the number on the galculator display)"
+        );
+        assert!(
+            disp.h() <= 120 && disp.w() >= 200,
+            "display box {disp:?} is not the display (the upper light box under the menu bar)"
+        );
     }
 }

@@ -841,7 +841,6 @@ pub fn is_resume_request(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::{FakeReporter, TempDir, new_test_space};
-    use std::time::Duration;
 
     fn meta() -> RevisionMeta {
         RevisionMeta::default()
@@ -1155,7 +1154,7 @@ mod tests {
         let msg = "remember that the printer is on the second floor";
         let frame = parse_semantics(s.graph(), msg);
         assert!(semantic_only_kind(&frame), "frame kind = {}, want semantic-only", frame.kind);
-        finish_semantic_task(&s, "t-remember", msg, Some(frame), "").expect("finish_semantic_task");
+        crate::finish_semantic_task(&s, "t-remember", msg, Some(frame), "").expect("finish_semantic_task");
         let ins = s.memory().elements_of_kind(ELEM_INSTRUCTION);
         assert!(
             ins.len() == 1 && ins[0].text.contains("printer") && ins[0].tier == TIER_LONG,
@@ -1168,13 +1167,13 @@ mod tests {
             "timeline not bracketed: {:?}",
             tl
         );
-        let note = tl[tl.len() - 1].note.clone();
+        let note = tl[tl.len() - 1].summary.clone();
         assert!(note.contains("Remembered"), "confirmation = {:?}", note);
 
         // A goal statement creates a goal and answers without acting.
         let msg2 = "my goal is to organize my files";
         let frame2 = parse_semantics(s.graph(), msg2);
-        finish_semantic_task(&s, "t-goal", msg2, Some(frame2), "").expect("finish_semantic_task(goal)");
+        crate::finish_semantic_task(&s, "t-goal", msg2, Some(frame2), "").expect("finish_semantic_task(goal)");
         let long = s.memory().long_term_goals();
         assert!(
             long.len() == 1 && long[0].title.contains("organize my files"),
@@ -1182,7 +1181,7 @@ mod tests {
             long
         );
         let tl = s.memory().snapshot().timeline;
-        let note2 = tl[tl.len() - 1].note.clone();
+        let note2 = tl[tl.len() - 1].summary.clone();
         assert!(note2.contains("Goal noted"), "goal confirmation = {:?}", note2);
     }
 

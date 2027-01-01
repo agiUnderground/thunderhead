@@ -17,6 +17,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// Tolerance in pixels when comparing a window frame with its target
+/// (mirrors `GEOM_TOLERANCE` in `ui/windowgeom.rs`).
+const GEOM_TOLERANCE: i32 = 24;
+
 // Task statuses (identical strings to th-task's STATUS_*).
 /// The task finished successfully.
 pub const STATUS_COMPLETED: &str = "completed";
@@ -178,7 +182,7 @@ pub struct RunnerDeps {
     pub thinking: String,
 
     pub capture: Option<Arc<dyn Fn(&Ctx) -> anyhow::Result<Arc<Frame>> + Send + Sync>>,
-    pub cursor: Option<Box<dyn Fn() -> Option<Point> + Send + Sync>>,
+    pub cursor: Option<Arc<dyn Fn() -> Option<Point> + Send + Sync>>,
     pub windows: Option<Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync>>,
     pub actuator: Option<Arc<dyn Actuator>>,
     /// The time budget of a task: rounds of trying stop here.
@@ -636,7 +640,7 @@ impl Engine {
             cdeps.reporter = Some(chain.reporter());
             let mut results: Vec<String> = Vec::new();
             let mut last: Option<Resolution> = None;
-            let mut last_created: Option<created_thing> = None;
+            let mut last_created: Option<CreatedThing> = None;
             // "open terminal and update packages": the terminal the request
             // opened is where its commands are run, visibly.
             let mut in_terminal = false;
@@ -746,9 +750,11 @@ impl Engine {
                 // the condition is checked right before its step.
                 let mut report_clause = orig_clause.clone();
                 let mut cond_note = String::new();
-                if let Some((action, cond, negate)) = split_conditional_clause(&clause) {
+                let (cond_action, cond, negate, has_cond) = split_conditional_clause(&clause);
+                if has_cond {
+                    let win_deps = condition_deps(deps);
                     let (holds, subj_name, why, ok) =
-                        condition_holds_now(ctx, &s, deps, &cond, negate, &action);
+                        condition_holds_now(ctx, &s, win_deps.as_ref(), &cond, negate, &cond_action);
                     if ok {
                         if !holds {
                             let sub = subgoal_for(
@@ -772,7 +778,7 @@ impl Engine {
                         }
                         // The condition holds: do the step it guards, on the
                         // thing the condition is about.
-                        let mut act = action.clone();
+                        let mut act = cond_action.clone();
                         if has_bare_pronoun(&act) && !subj_name.is_empty() {
                             act = replace_pronoun(&act, &subj_name);
                         } else if !subj_name.is_empty()
@@ -805,13 +811,13 @@ impl Engine {
                 // "search what is vlc, go to its official website": a
                 // possessive ("its website") is the thing the step before was
                 // about.
-                if let Some(eff) = possessive_request(&clause, &resolution_subject(s.graph(), last.as_ref())) {
+                if let Some(eff) = possessive_request(&clause, &resolution_subject(Some(s.graph().as_ref()), last.as_ref())) {
                     logf(format!("clause {clause:?} read as {eff:?} (possessive from the step before)"));
                     clause = eff;
                     c_frame = parse_semantics(s.graph(), &clause);
                 }
                 // "search for linux kernel, open the official website".
-                let subj = resolution_subject(s.graph(), last.as_ref());
+                let subj = resolution_subject(Some(s.graph().as_ref()), last.as_ref());
                 if !subj.is_empty() && bare_official_site(&clause) {
                     let eff = with_official_site_of(&clause, &subj);
                     if eff != clause {
@@ -825,7 +831,7 @@ impl Engine {
                 // its own is done on the same thing.
                 if has_bare_pronoun(&clause) {
                     let tgt = pronoun_target(&clause, last.as_ref(), last_created.as_ref());
-                    if !tgt.is_empty() && !clause_owns_pronoun_object(s.graph(), &clause) {
+                    if !tgt.is_empty() && !clause_owns_pronoun_object(Some(s.graph().as_ref()), &clause) {
                         clause = replace_pronoun(&clause, &tgt);
                         c_frame = parse_semantics(s.graph(), &clause);
                     }
@@ -903,11 +909,11 @@ impl Engine {
                     if let Some(r) = &res_ok {
                         if r_names_terminal(&s, Some(r)) {
                             in_terminal = true;
-                        } else if res_names_other_program(&s, Some(r)) {
+                        } else if res_names_other_program(Some(s.as_ref()), Some(r)) {
                             in_terminal = false;
                         }
                         last = Some(r.clone());
-                        if let Some(made) = created_thing_from(&s, Some(r)) {
+                        if let Some(made) = created_thing_from(Some(s.as_ref()), Some(r)) {
                             last_created = Some(made);
                         }
                     }
@@ -1385,9 +1391,9 @@ fn windows_fn(sess: &Arc<dyn Session>) -> Arc<dyn Fn(&Ctx) -> anyhow::Result<Str
 
 /// The cursor as the X server reports it, when the session answers (Go's
 /// `sessionCursor`).
-pub(crate) fn session_cursor(sess: &Arc<dyn Session>) -> Box<dyn Fn() -> Option<Point> + Send + Sync> {
+pub(crate) fn session_cursor(sess: &Arc<dyn Session>) -> Arc<dyn Fn() -> Option<Point> + Send + Sync> {
     let sess = sess.clone();
-    Box::new(move || {
+    Arc::new(move || {
         let (x, y) = sess.cursor_position();
         Some(Point::new(x, y))
     })
@@ -1422,7 +1428,7 @@ pub fn calc_runner(
         reporter: rep,
         no_sentinel: true,
         capture: Some(Arc::new(host_capture)),
-        cursor: Some(Box::new(|| host_cursor())),
+        cursor: Some(Arc::new(|| host_cursor())),
         windows: Some(Arc::new(host_windows)),
         actuator: Some(Arc::new(HostActuator)),
         host_x11: true,
@@ -1788,7 +1794,7 @@ impl Runner {
             deps.recognize_attempts = 3;
         }
         if deps.cursor.is_none() {
-            deps.cursor = Some(Box::new(|| None));
+            deps.cursor = Some(Arc::new(|| None));
         }
         if deps.emit.is_none() {
             if let Some(rep) = deps.reporter.clone() {
@@ -1954,7 +1960,7 @@ impl Runner {
                     action_id: "act.ask".to_string(),
                     action_name: "ask".to_string(),
                     confidence: 0.9,
-                    question: Some(Box::new(q.clone())),
+                    question: Some(q.clone()),
                     by: "local".to_string(),
                     ..Default::default()
                 });
@@ -1974,7 +1980,7 @@ impl Runner {
                     action_id: "act.ask".to_string(),
                     action_name: "ask".to_string(),
                     confidence: 0.5,
-                    question: Some(Box::new(q.clone())),
+                    question: Some(q.clone()),
                     by: "local".to_string(),
                     ..Default::default()
                 });
@@ -1988,13 +1994,13 @@ impl Runner {
                 return err;
             }
             self.subtask(1, "Request could not be mapped to a concept", false, None);
-            return self.fail(
+            return Err(self.fail(
                 ctx,
                 &format!(
                     "could not map the request to a known concept; known targets: {}",
                     self.taskable_names().join(", ")
                 ),
-            );
+            ));
         };
         // What the request names by state is bound to what earlier steps made.
         self.bind_artifact_context(&mut res);
@@ -2057,7 +2063,7 @@ impl Runner {
             if let Some(blocked) = self.s.memory().constraint_blocks(&res.action_id, &act_on) {
                 let why = format!("not done: it would break what you asked me to keep ({:?})", blocked.text);
                 self.event("judge", &res.concept_id, "", &why);
-                return self.fail(ctx, &why);
+                return Err(self.fail(ctx, &why));
             }
         }
         // Before anything is tried: can this be at all, and what would a
@@ -2151,7 +2157,7 @@ impl Runner {
             return err;
         }
         // Working with the file system ("go to downloads", "list all dirs").
-        let (did, err) = self.filesystem_step(ctx, &res);
+        let (did, err) = self.filesystem_step(ctx, Some(&res));
         if did {
             return err;
         }
@@ -2165,12 +2171,12 @@ impl Runner {
             return err;
         }
         // A language's interactive prompt ("open python repl").
-        let (did, err) = self.interpreter_step(ctx, &res);
+        let (did, err) = self.interpreter_step(ctx, Some(&res));
         if did {
             return err;
         }
         // A program that runs inside a terminal (vim, neovim, nano, htop).
-        let (did, err) = self.terminal_program_step(ctx, &res);
+        let (did, err) = self.terminal_program_step(ctx, Some(&res));
         if did {
             return err;
         }
@@ -2180,7 +2186,7 @@ impl Runner {
             return err;
         }
         // Downloading a program.
-        let (did, err) = self.download_program_step(ctx, &res);
+        let (did, err) = self.download_program_step(ctx, Some(&res));
         if did {
             return err;
         }
@@ -2553,7 +2559,11 @@ impl Runner {
         // A browser tab that crashed shows its crash page: restore it.
         self.recover_crashed_tab(ctx, obs0.clone());
         // A crash reporter left on screen by a crashed program is closed.
-        if self.dismiss_stray_crash_reporters(ctx, obs0.as_ref().unwrap_or(&Arc::new(Observation::new_shared(0, None, None)))) {
+        let stray_reporter = match obs0.as_ref() {
+            Some(o) => self.dismiss_stray_crash_reporters(ctx, o),
+            None => false,
+        };
+        if stray_reporter {
             if let Some(obs) = self.observe(ctx, false) {
                 let _ = obs;
             } else if ctx.is_done() {
@@ -2563,7 +2573,10 @@ impl Runner {
         // Backward-chain from the target goal to the current observed state:
         // rank plans by expected utility.
         let de = self.active_de();
-        let goal_plans = self.s.backward_plan(&res, &|id| self.on_screen(id), &de);
+        let goal_plans = {
+            let on_screen = |id: &str| self.on_screen(id);
+            self.s.backward_plan(Some(&res), Some(&on_screen), &de)
+        };
         if !goal_plans.is_empty() {
             let ranked: Vec<Plan> = goal_plans.iter().map(|gp| gp.primary.clone()).collect();
             plans = self.human_observer_order(ranked, &res);
@@ -2657,7 +2670,7 @@ impl Runner {
                 }
                 // A terminal-hosted program the path just installed is opened
                 // now: in a terminal, confirmed by its screen there.
-                let (did, err) = self.terminal_program_step(ctx, &res);
+                let (did, err) = self.terminal_program_step(ctx, Some(&res));
                 if did {
                     return err;
                 }
@@ -2867,7 +2880,7 @@ impl Runner {
                             }
                         }
                         if inst.is_none() {
-                            let mut why = self.unknown_representative(ctx, &res, &plan);
+                            let mut why = self.unknown_representative(&res, &plan);
                             if !self.selector_miss.is_empty() {
                                 // The words of the request matched nothing on
                                 // the page: that is the answer.
@@ -3004,7 +3017,7 @@ impl Runner {
                         if let Some(f) = self.observe(ctx, false) {
                             let left = x11_windows_of(&f)
                                 .into_iter()
-                                .filter(|w| w.app() && self.window_names_program(w, act_on.clone()))
+                                .filter(|w| w.app() && self.window_names_program(w, &act_on))
                                 .count();
                             if left == 0 {
                                 return self.finish(
@@ -3041,7 +3054,9 @@ impl Runner {
                     let mut inst = inst;
                     if plan.primitive == "act.drag" {
                         if let Some(rr) = self.recog_ref.clone() {
-                            inst = self.window_instance_for(&rr, &inst);
+                            if let Some(wi) = self.window_instance_for(&rr, &inst) {
+                                inst = wi;
+                            }
                         }
                         inst = self.restore_if_maximized(ctx, &res, &inst);
                     }
@@ -3087,7 +3102,7 @@ impl Runner {
                                     Duration::ZERO,
                                 );
                             }
-                            self.maximize_opened_window(ctx, &res);
+                            self.maximize_opened_window(ctx, Some(&res));
                             let desc = self.describe_plan(&plan);
                             return self.finish(
                                 STATUS_COMPLETED,
@@ -3106,7 +3121,7 @@ impl Runner {
                         // window is made to fill the screen the way a person
                         // does it.
                         if res.action_id == "act.open" {
-                            self.maximize_opened_window(ctx, &res);
+                            self.maximize_opened_window(ctx, Some(&res));
                         }
                         // A downloaded file that is important is checked before
                         // it is used: its checksum and publisher's signature.
@@ -3231,7 +3246,7 @@ impl Runner {
         if timed_out() {
             notes.push(format!("gave up after {} of trying", fmt_duration_secs(self.deps.max_time)));
         }
-        self.fail(ctx, &format!("{goal} did not succeed: {}", uniq_strings(notes).join("; ")))
+        Err(self.fail(ctx, &format!("{goal} did not succeed: {}", uniq_strings(notes).join("; "))))
     }
 }
 
@@ -3394,7 +3409,7 @@ impl Runner {
             // Working memory follows what is on screen even when nothing
             // moved: last-seen times stay fresh and anything no longer
             // identified is marked gone.
-            self.s.memory().sync_observation(obs.at, &seen, Some(self.s.graph()));
+            self.s.memory().sync_observation(obs.at, &seen, self.s.graph());
             // A panel and an open menu keep their pixel evidence on the frame
             // too: their probers are cheap.
             for id in [C_PANEL, C_MENU, "de.lock-screen"] {
@@ -3492,7 +3507,7 @@ impl Runner {
         self.s.pad_keys_from_digits(obs);
         self.s.infer_pad_digits(obs);
         let seen = self.seen.clone();
-        self.s.memory().sync_observation(obs.at, &seen, Some(self.s.graph()));
+        self.s.memory().sync_observation(obs.at, &seen, self.s.graph());
         if spike {
             self.event(
                 "spike",
@@ -4623,7 +4638,7 @@ impl Runner {
                 action_id: "act.ask".to_string(),
                 action_name: "ask".to_string(),
                 confidence: 0.6,
-                question: Some(Box::new(q)),
+                question: Some(q),
                 by: "local".to_string(),
                 ..Default::default()
             });
@@ -4831,7 +4846,7 @@ impl Runner {
                 .as_ref()
                 .map(|t| int_param(&t.params, "nth"))
                 .unwrap_or(0);
-            let better = |a: &Arc<Instance>, b: &Option<Arc<Instance>>| -> bool {
+            let better = |r: &Runner, a: &Arc<Instance>, b: &Option<Arc<Instance>>| -> bool {
                 let Some(b) = b else {
                     return true;
                 };
@@ -4867,7 +4882,7 @@ impl Runner {
                 }
                 // The instance whose own text names what the request asks for
                 // comes first; between equally named ones, reading order.
-                let (na, nb) = (self.instance_text_match(a), self.instance_text_match(b));
+                let (na, nb) = (r.instance_text_match(a), r.instance_text_match(b));
                 if na != nb {
                     return na > nb;
                 } else if na > 0 && ((a.rect.y0 - b.rect.y0).abs() > 6 || (a.rect.x0 - b.rect.x0).abs() > 6) {
@@ -4912,7 +4927,7 @@ impl Runner {
                         }
                         if text_pick.is_none()
                             || score > text_pick_score
-                            || (score == text_pick_score && better(&inst, &text_pick))
+                            || (score == text_pick_score && better(self, &inst, &text_pick))
                         {
                             text_pick = Some(inst.clone());
                             text_pick_score = score;
@@ -4969,7 +4984,7 @@ impl Runner {
                 let best_stale = best.as_ref().is_some_and(|b| self.existed_before(b.rect));
                 if best.is_none()
                     || (stale != best_stale && !stale)
-                    || (stale == best_stale && better(&inst, &best))
+                    || (stale == best_stale && better(self, &inst, &best))
                 {
                     best = Some(inst);
                 }
@@ -5666,11 +5681,9 @@ impl Runner {
             return (false, att);
         } else if !note.is_empty() {
             self.event("revalidate", &inst.concept_id, "", &note);
-            if let Some(f) = fresh {
-                inst = f;
-                att.rect = inst.rect;
-                att.instance_id = inst.id.clone();
-            }
+            inst = fresh;
+            att.rect = inst.rect;
+            att.instance_id = inst.id.clone();
         }
         // Acting on a window: what is acted on is the whole window the window
         // manager knows, never a word read on it.
@@ -6142,7 +6155,7 @@ impl Runner {
                     for key in &keys {
                         if let Some((k, m)) = normalize_key(key) {
                             if let Some(a) = &act {
-                                act_err = a.tap_key(ctx, &k, m.as_deref()).err();
+                                act_err = a.tap_key(ctx, &k, if m.is_empty() { None } else { Some(m.as_slice()) }).err();
                             }
                         } else {
                             act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
@@ -6167,7 +6180,7 @@ impl Runner {
                     self.ensure_focused(ctx, &inst);
                     if let Some((k, m)) = normalize_key(key.trim_start_matches('+')) {
                         if let Some(a) = &act {
-                            act_err = a.tap_key(ctx, &k, m.as_deref()).err();
+                            act_err = a.tap_key(ctx, &k, if m.is_empty() { None } else { Some(m.as_slice()) }).err();
                         }
                     } else {
                         act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
@@ -6203,7 +6216,7 @@ impl Runner {
                     Some((k, m)) => {
                         // A way may name a combination or a bare key.
                         key = k;
-                        mods = m.unwrap_or_default();
+                        mods = m;
                     }
                     None => key = raw_key.trim_start_matches('+').to_string(),
                 }
@@ -6439,10 +6452,11 @@ impl Runner {
         self.ep_mut().expectations = exps.clone();
         self.subtask(4, &format!("Verify {}", names.join(", ")), true, None);
         let mut met = exit_verified || self.verify(ctx, res, &mut exps, &inst, act_start);
-        if !met && plan.primitive == "act.click" && self.page_click(res, &inst) {
+        if !met && plan.primitive == "act.click" && self.page_click(res, Some(inst.as_ref())) {
             // The page did not change because the click started a download:
             // the file landing in the Downloads folder is the result.
-            if let Some(path) = new_download_since(act_start) {
+            let (path, has_dl) = new_download_since(act_start);
+            if has_dl {
                 let base = std::path::Path::new(&path)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -6771,7 +6785,7 @@ impl Runner {
     pub fn expectations(&mut self, res: &Resolution, plan: &Plan, inst: &Arc<Instance>) -> Vec<Arc<ExpectationState>> {
         // Downloading a file from a page: the click starts a download and the
         // file lands in the downloads folder.
-        if plan.primitive == "act.click" && self.page_click(res, inst) {
+        if plan.primitive == "act.click" && self.page_click(res, Some(inst.as_ref())) {
             return vec![
                 Arc::new(ExpectationState {
                     concept_id: "file".to_string(),
@@ -7458,7 +7472,8 @@ impl Runner {
                     if relation == "downloaded" {
                         // A downloaded file: a new file in the downloads folder
                         // whose size has stopped growing.
-                        if let Some(path) = new_download_since(act_start) {
+                        let (path, has_dl) = new_download_since(act_start);
+            if has_dl {
                             let base = std::path::Path::new(&path)
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
@@ -7646,7 +7661,8 @@ impl Runner {
                                 }
                             }
                         }
-                        if let Ok(why) = browser_changed(&obs, reference.as_ref(), box_) {
+                        let (bchanged, why) = browser_changed(&obs, reference.as_deref(), box_);
+                        if bchanged {
                             let mut e = (*cur).clone();
                             e.status = "met".to_string();
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
@@ -7688,8 +7704,8 @@ impl Runner {
                                     }
                                 }
                                 let loaded = already
-                                    || reference.as_ref().is_some_and(|r| page_loaded_since(&obs, r, page));
-                                let mut settled = prev_look.as_ref().is_none_or(|pl| page_settled(&obs, pl, page));
+                                    || page_loaded_since(&obs, reference.as_deref(), page);
+                                let mut settled = page_settled(&obs, prev_look.as_deref(), page);
                                 // A page that keeps animating never settles: once
                                 // the address bar has shown the site for a few
                                 // seconds and the page has loaded, the site is
@@ -7790,7 +7806,13 @@ impl Runner {
                                 ww = X11Window { x: box_.x0, y: box_.y0, width: box_.w(), height: box_.h(), ..Default::default() };
                             }
                             let cur_pos = self.deps.cursor.as_ref().and_then(|c| c());
-                            let changed = editor_ink_changed(reference, &obs, editor_body_band(&ww), cur_pos, cur_pos.is_some());
+                            let changed = editor_ink_changed(
+                                Some(reference.as_ref()),
+                                Some(obs.as_ref()),
+                                editor_body_band(&ww),
+                                cur_pos.unwrap_or_else(|| Point::new(0, 0)),
+                                cur_pos.is_some(),
+                            );
                             if changed >= 30 {
                                 let mut e = (*cur).clone();
                                 e.status = "met".to_string();
@@ -7810,9 +7832,10 @@ impl Runner {
                             // page load does.
                             let reference = reference.as_ref().expect("checked");
                             let page = browser_page_area(&obs, inst.rect);
-                            if page.w() >= 100 && page.h() >= 60 && page_loaded_since(&obs, reference, page) {
+                            if page.w() >= 100 && page.h() >= 60 && page_loaded_since(&obs, Some(reference), page) {
                                 if res.action_id == "act.click" || res.action_id == "act.download" {
-                                    if let Some(path) = new_download_since(act_start) {
+                                    let (path, has_dl) = new_download_since(act_start);
+            if has_dl {
                                         let base = std::path::Path::new(&path)
                                             .file_name()
                                             .map(|n| n.to_string_lossy().into_owned())
@@ -7834,7 +7857,7 @@ impl Runner {
                                         work[idx] = Arc::new(e);
                                         continue;
                                     }
-                                    if self.is_page_download(res, inst) {
+                                    if self.is_page_download(res, Some(inst.as_ref())) {
                                         continue;
                                     }
                                 }
@@ -9792,4 +9815,13 @@ pub fn step_submitted_with_enter(g: &Graph, last: Option<&Resolution>) -> bool {
 /// pointer for it would drive the real desktop (Go's `hostPointer`).
 pub fn host_pointer(a: &Option<Arc<dyn Actuator>>) -> bool {
     a.as_ref().is_some_and(|a| a.is_host())
+}
+
+/// The runner dependencies a conditional clause check reads the window list
+/// from: the engine's session (Go passes the engine's `*Dependencies` to
+/// `conditionHoldsNow`, whose Rust port takes `Option<&RunnerDeps>`).
+fn condition_deps(deps: &Dependencies) -> Option<RunnerDeps> {
+    let sess = deps.session.clone()?;
+    let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(move |ctx: &Ctx| sess.windows_json(ctx));
+    Some(RunnerDeps { windows: Some(windows), ..Default::default() })
 }

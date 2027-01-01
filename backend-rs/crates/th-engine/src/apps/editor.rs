@@ -629,7 +629,7 @@ pub fn find_button_label(labels: &[FmLabel], want: &str) -> Option<FmLabel> {
             if yl >= 6 {
                 need = yl - 2;
             }
-            if yl >= 3 && lcs_len(&x, &y) >= need {
+            if yl >= 3 && lcs_len(&x, &y) as i32 >= need {
                 score += 5;
                 continue;
             }
@@ -985,7 +985,7 @@ impl Runner {
 
     /// The editor's command with the file to open: the first installed
     /// editor command the graph knows ("mousepad '/root/a.txt'").
-    fn editor_command_for(&self, path: &str) -> String {
+    fn editor_command_for(&mut self, path: &str) -> String {
         let res = Resolution {
             concept_id: "desktop.text-editor".to_string(),
             concept_name: "text editor".to_string(),

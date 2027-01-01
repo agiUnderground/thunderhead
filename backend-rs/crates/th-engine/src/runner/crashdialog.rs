@@ -15,6 +15,11 @@
 
 use crate::*;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+
 /// A crash-reporter dialog found on screen: the window the window manager
 /// lists, the words read on it, and its Close button.
 #[derive(Clone, Debug, Default)]
@@ -168,8 +173,10 @@ impl Runner {
                 continue;
             }
             let mut cd = CrashReporter { win: w, text, close_btn: Rect::default(), has_btn: false };
-            cd.close_btn = crash_close_button(obs, &labels);
-            cd.has_btn = !cd.close_btn.is_empty();
+            if let Some(r) = crash_close_button(obs, &labels) {
+                cd.close_btn = r;
+                cd.has_btn = true;
+            }
             out.push(cd);
         }
         out
