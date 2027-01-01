@@ -12274,3 +12274,1238 @@ mod r3ah_engine_tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Live end-to-end tests (Go kernelflow_live_test.go + scenarios_live_test.go,
+// build tag `live`): they drive a running backend over HTTP on a real X11
+// desktop. Ignored by default — set `TH_LIVE_URL` and run with `--ignored`.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+    use std::time::Instant;
+
+    /// Reads an environment variable as an integer, `def` when unset or not a
+    /// number (Go `envInt`).
+    fn env_int(name: &str, def: i64) -> i64 {
+        match std::env::var(name) {
+            Ok(v) if !v.trim().is_empty() => v.trim().parse::<i64>().unwrap_or(def),
+            _ => def,
+        }
+    }
+
+    /// The first object of a JSON value: the map itself, or the first map of
+    /// an array (Go `flatten`).
+    fn flatten(v: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        match v {
+            serde_json::Value::Object(m) => m.clone(),
+            serde_json::Value::Array(items) => {
+                for e in items {
+                    if let serde_json::Value::Object(m) = e {
+                        return m.clone();
+                    }
+                }
+                serde_json::Map::new()
+            }
+            _ => serde_json::Map::new(),
+        }
+    }
+
+    /// The task id a `/llm-input` response names (Go `firstTaskID`).
+    fn first_task_id(m: &serde_json::Map<String, serde_json::Value>) -> String {
+        m.get("taskId").and_then(|v| v.as_str()).unwrap_or("").to_string()
+    }
+
+    /// One JSON request against the live backend, the response decoded (Go
+    /// `httpJSON`).
+    fn http_json(
+        cl: &reqwest::blocking::Client,
+        method: &str,
+        url: &str,
+        body: Option<&serde_json::Value>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
+        let mut req = cl.request(m, url);
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let resp = req.send().map_err(|e| anyhow::anyhow!("{method} {url}: {e}"))?;
+        let status = resp.status();
+        let data = resp.text().map_err(|e| anyhow::anyhow!("{method} {url}: {e}"))?;
+        if !status.is_success() {
+            anyhow::bail!("{method} {url}: {}", data.trim());
+        }
+        serde_json::from_str(&data).map_err(|e| anyhow::anyhow!("{method} {url}: {e}"))
+    }
+
+    /// A JSON GET of `base + path`, decoded into `T` (Go `getJSON`).
+    fn get_json<T: serde::de::DeserializeOwned>(cl: &reqwest::blocking::Client, url: &str) -> anyhow::Result<T> {
+        let v = http_json(cl, "GET", url, None)?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// Escapes a query-string value (Go `url.QueryEscape`).
+    fn query_escape(s: &str) -> String {
+        let mut out = String::new();
+        for b in s.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+                b' ' => out.push('+'),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+        out
+    }
+
+    /// `s` cut to at most `n` bytes (Go `truncate`).
+    fn truncate(s: &str, n: usize) -> String {
+        if s.len() > n {
+            let mut end = n;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s[..end].to_string()
+        } else {
+            s.to_string()
+        }
+    }
+
+    // ---- TestLiveKernelFlow -------------------------------------------------
+
+    /// One episode of the kernel task as `/concept-space/state` reports it (Go
+    /// `kernelEpisode`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    #[allow(dead_code)]
+    struct KernelEpisode {
+        task_id: String,
+        request: String,
+        outcome: String,
+        summary: String,
+        timeline: Vec<KernelTimelineEvent>,
+        plans: Vec<KernelPlanNote>,
+    }
+
+    /// One timeline event of an episode.
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct KernelTimelineEvent {
+        #[serde(rename = "type")]
+        kind: String,
+        concept: String,
+        note: String,
+    }
+
+    /// One plan the episode recorded.
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    #[allow(dead_code)]
+    struct KernelPlanNote {
+        primitive: String,
+        scope: String,
+        target: String,
+        note: String,
+    }
+
+    /// The whole kernel task, end to end, against a running backend on a fresh
+    /// desktop (a disposable container is best):
+    ///
+    /// `TH_LIVE_URL=http://172.18.0.5:8080 cargo test -p th-engine --lib live_tests::live_kernel_flow -- --ignored --nocapture`
+    ///
+    /// "open a browser, go to kernel.org, download latest stable kernel, unpack
+    /// the downloaded archive, go to the unpacked folder and list files there"
+    /// must finish completed, and every step must be done the way a person
+    /// would (the human-observer filter): the browser window opens and is
+    /// maximised; the site is opened in a new tab through the browser's
+    /// address bar (not by a command); the kernel is downloaded by clicking
+    /// the link on the page; the downloaded source is checked (its signature
+    /// and checksum) before it is unpacked — in a visible terminal; the
+    /// unpacked folder is shown in the file manager and its files are listed.
+    ///
+    /// Environment: `TH_LIVE_URL` (default http://localhost:8080),
+    /// `TH_LIVE_TIMEOUT` (seconds the whole task may take, default 2400),
+    /// `TH_LIVE_OUT` (where the report goes, default
+    /// testdata/results/live/kernel-<time>).
+    const KERNEL_FLOW_PROMPT: &str = "open a browser, go to kernel.org, download latest stable kernel, unpack the downloaded archive, go to the unpacked folder and list files there";
+
+    /// Go `TestLiveKernelFlow` (kernelflow_live_test.go, build tag `live`).
+    #[test]
+    #[ignore = "needs a live desktop: drives a running backend over TH_LIVE_URL"]
+    fn live_kernel_flow() {
+        let mut base = std::env::var("TH_LIVE_URL").unwrap_or_default();
+        if base.is_empty() {
+            base = "http://localhost:8080".to_string();
+        }
+        let base = base.trim_end_matches('/').to_string();
+        let timeout = std::time::Duration::from_secs(env_int("TH_LIVE_TIMEOUT", 2400).max(0) as u64);
+        let cl = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("http client");
+
+        let m = http_json(
+            &cl,
+            "POST",
+            &format!("{base}/llm-input"),
+            Some(&json!({
+                "text": KERNEL_FLOW_PROMPT,
+                "sessionId": "kernel-flow",
+                "executionEngine": "Concept space",
+            })),
+        )
+        .unwrap_or_else(|e| panic!("send the task: {e}"));
+        let task_id = first_task_id(&flatten(&m));
+        if task_id.is_empty() {
+            panic!("no task was queued: {m}");
+        }
+        eprintln!("task {task_id} queued");
+
+        let mut status = String::new();
+        let mut detail = String::new();
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let v = http_json(&cl, "GET", &format!("{base}/execution-state"), None)
+                .unwrap_or_else(|e| panic!("execution-state: {e}"));
+            if let Some(st) = v.as_object() {
+                for tk in as_slice(st.get("tasks")) {
+                    if let Some(tm) = tk.as_object() {
+                        if tm.get("id").and_then(|x| x.as_str()) == Some(task_id.as_str()) {
+                            status = tm.get("status").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            detail = tm.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        }
+                    }
+                }
+            }
+            if status == "completed" || status == "broken" || status == "canceled" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        if status.is_empty() {
+            panic!("task {task_id} did not finish within {timeout:?}");
+        }
+        eprintln!("task {task_id} -> {status}: {detail}");
+        if status != "completed" {
+            panic!("the kernel task ended {status}: {detail}");
+        }
+
+        // The steps in the episodes' timelines: each one done the way a person
+        // would.
+        let v = http_json(&cl, "GET", &format!("{base}/concept-space/state"), None)
+            .unwrap_or_else(|e| panic!("concept-space/state: {e}"));
+        let eps = kernel_episodes_of(&v, &task_id);
+        if eps.is_empty() {
+            panic!("no episodes recorded for task {task_id}");
+        }
+        let mut notes: Vec<String> = Vec::new();
+        for ep in &eps {
+            for ev in &ep.timeline {
+                notes.push(format!("{} {} {}", ev.kind, ev.concept, ev.note));
+            }
+        }
+        let saw = |sub: &[&str]| -> bool {
+            notes.iter().any(|n| sub.iter().all(|s| n.contains(*s)))
+        };
+
+        // 1. The opened browser window is maximised (the human-observer stage).
+        assert!(
+            saw(&["human-observer stage", "maximized"]),
+            "the browser window was not maximised after it opened:\n{}",
+            clip_notes(&notes)
+        );
+        // 2. The site is opened in the browser's own address bar (a new tab,
+        //    the URL typed there), not by running a command that opens the URL.
+        let mut site_used_address_bar = false;
+        let mut site_used_command = false;
+        for ep in &eps {
+            if !ep.request.to_lowercase().contains("kernel.org") {
+                continue;
+            }
+            if ep.summary.contains("open by run a command") {
+                site_used_command = true;
+            }
+            for ev in &ep.timeline {
+                let note = ev.note.to_lowercase();
+                if ev.kind == "act" && (note.contains("act.open: firefox") || note.contains("open by run a command")) {
+                    site_used_command = true;
+                }
+                if note.contains("browser address bar") || note.contains("browser.url-bar") {
+                    site_used_address_bar = true;
+                }
+            }
+        }
+        assert!(
+            site_used_address_bar && !site_used_command,
+            "go to kernel.org was not done through the browser's address bar (address bar {site_used_address_bar}, command {site_used_command}):\n{}",
+            clip_notes(&notes)
+        );
+        // 3. The kernel was downloaded by clicking the link on the page.
+        assert!(saw(&["the file landed in Downloads"]), "no download landed in Downloads:\n{}", clip_notes(&notes));
+        // 4. The downloaded source was checked: signature and checksum.
+        assert!(
+            saw(&["signature", "good"]) || saw(&["verified"]),
+            "the downloaded kernel was not verified (signature/checksum):\n{}",
+            clip_notes(&notes)
+        );
+        assert!(saw(&["checksum"]), "the checksum of the downloaded kernel was not checked:\n{}", clip_notes(&notes));
+        // 5. The archive was unpacked in a visible terminal, and the folder was
+        //    shown and its files listed.
+        assert!(
+            saw(&["unpack the downloaded archive in the terminal"]),
+            "the archive was not unpacked in the visible terminal:\n{}",
+            clip_notes(&notes)
+        );
+        assert!(
+            saw(&["file manager"]) && saw(&["files there"]),
+            "the unpacked folder was not shown in the file manager and listed (detail {detail:?}):\n{}",
+            clip_notes(&notes)
+        );
+
+        // The report on disk.
+        let mut out = std::env::var("TH_LIVE_OUT").unwrap_or_default();
+        if out.is_empty() {
+            out = format!("testdata/results/live/kernel-{}", Utc::now().format("%Y%m%d-%H%M%S"));
+        }
+        if std::fs::create_dir_all(&out).is_ok() {
+            let report = json!({
+                "task": task_id,
+                "status": status,
+                "detail": detail,
+                "notes": notes,
+                "prompt": KERNEL_FLOW_PROMPT,
+            });
+            if let Ok(b) = serde_json::to_string_pretty(&report) {
+                let _ = std::fs::write(std::path::Path::new(&out).join("kernel-flow.json"), b);
+            }
+            eprintln!("report: {out}");
+        }
+    }
+
+    /// The array at `v` (Go `asSlice`).
+    fn as_slice(v: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+        match v {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Reads the episodes of a task from the concept-space state (Go
+    /// `kernelEpisodesOf`).
+    fn kernel_episodes_of(v: &serde_json::Value, task_id: &str) -> Vec<KernelEpisode> {
+        let mut out = Vec::new();
+        let root = match v.as_object() {
+            Some(r) => r,
+            None => return out,
+        };
+        for raw in as_slice(root.get("episodes")) {
+            let Some(em) = raw.as_object() else { continue };
+            let Some(det) = em.get("detail").and_then(|d| d.as_object()) else { continue };
+            if det.get("taskId").and_then(|x| x.as_str()) != Some(task_id) {
+                continue;
+            }
+            if let Ok(ep) = serde_json::from_value::<KernelEpisode>(serde_json::Value::Object(det.clone())) {
+                if !ep.request.is_empty() {
+                    out.push(ep);
+                }
+            }
+        }
+        out
+    }
+
+    /// The last 80 notes joined for a failure message (Go `clipNotes`).
+    fn clip_notes(notes: &[String]) -> String {
+        let tail = if notes.len() > 80 { &notes[notes.len() - 80..] } else { notes };
+        tail.join("\n")
+    }
+
+    // ---- TestLiveScenarios --------------------------------------------------
+
+    /// One check of a scenario against the live desktop (Go `scenarioCheck`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct ScenarioCheck {
+        after: i64,
+        /// dir|file|absent|file_contains|file_not_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|window_geom|window_half|window_corner|desktop|dir_glob
+        kind: String,
+        path: String,
+        /// dir_glob: the folder (alias of path).
+        dir: String,
+        /// dir_glob: a file matching it is in Path.
+        glob: String,
+        text: String,
+        pattern: String,
+        class: String,
+        contains: String,
+        /// window_side / window_side_by_side: left|right
+        side: String,
+        count: i64,
+        state: String,
+        not_text: String,
+        desktop: i64,
+        /// window_geom / window_half / window_corner: the frame the window
+        /// manager lists (wmctrl -lG / xprop), compared with these.
+        x: Option<i64>,
+        y: Option<i64>,
+        width: Option<i64>,
+        height: Option<i64>,
+        min_width: Option<i64>,
+        /// top-left|top-right|bottom-left|bottom-right
+        corner: String,
+        tol: i64,
+        not_maximized: bool,
+    }
+
+    /// One scenario of the corpus (Go `scenario`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    #[allow(dead_code)]
+    struct Scenario {
+        id: String,
+        title: String,
+        setup: Vec<String>,
+        steps: Vec<String>,
+        checks: Vec<ScenarioCheck>,
+        /// The 1-based steps that are expected to end broken (a request for
+        /// something that is not there: the honest answer is a failure that
+        /// says what was missing, not a click on something else).
+        broken_steps: Vec<i64>,
+        /// Read from scenarios-sequence.json: the group meant to run back to
+        /// back without cleaning the desktop.
+        #[serde(skip)]
+        from_seq: bool,
+    }
+
+    /// The scenario corpus file (Go's anonymous `struct{ Scenarios []scenario }`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct ScenarioCorpus {
+        scenarios: Vec<Scenario>,
+    }
+
+    /// One finished step of a scenario (Go `scenarioStepResult`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct ScenarioStepResult {
+        step: String,
+        status: String,
+        detail: String,
+        seconds: f64,
+        shot: String,
+    }
+
+    /// One judged check of a scenario (Go `scenarioCheckResult`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct ScenarioCheckResult {
+        kind: String,
+        ok: bool,
+        msg: String,
+    }
+
+    /// One scenario's outcome (Go `scenarioResult`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct ScenarioResult {
+        id: String,
+        title: String,
+        steps: Vec<ScenarioStepResult>,
+        checks: Vec<ScenarioCheckResult>,
+        passed: bool,
+    }
+
+    /// A window as `/concept-space/x11` lists it (Go `x11WindowInfo`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct X11WindowInfo {
+        title: String,
+        #[serde(rename = "type")]
+        kind: String,
+        class: String,
+        instance: String,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        active: bool,
+        minimized: bool,
+        state: Vec<String>,
+        desktop: i64,
+    }
+
+    /// A rectangle as the window list reports it (Go `scenarioRect`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct ScenarioRect {
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+    }
+
+    /// The X11 state `/concept-space/x11` reports (Go `x11List`).
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct X11List {
+        desktop: i64,
+        #[serde(rename = "workArea")]
+        work_area: Option<ScenarioRect>,
+        windows: Vec<X11WindowInfo>,
+    }
+
+    fn scenario_abs_int(v: i64) -> i64 {
+        v.abs()
+    }
+
+    /// The part of the screen windows are kept in: the window manager's own
+    /// work area (`_NET_WORKAREA`) when published, else the screen (Go
+    /// `scenarioWorkArea`).
+    fn scenario_work_area(lst: &X11List) -> ScenarioRect {
+        if let Some(w) = &lst.work_area {
+            if w.width > 0 && w.height > 0 {
+                return w.clone();
+            }
+        }
+        ScenarioRect { x: 0, y: 0, width: 1920, height: 1080 }
+    }
+
+    /// The visible window of a class (the active one when there are several):
+    /// what a geometry check judges (Go `scenarioVisibleWindow`).
+    fn scenario_visible_window(ws: &[X11WindowInfo], class: &str, not_maximized: bool) -> Option<X11WindowInfo> {
+        let mut hit: Option<X11WindowInfo> = None;
+        for w in ws {
+            if skip_window_for_count(w) {
+                continue;
+            }
+            if !format!("{} {}", w.class, w.instance).to_lowercase().contains(&class.to_lowercase()) {
+                continue;
+            }
+            if not_maximized && scenario_window_maximized(w) {
+                continue;
+            }
+            let better = match &hit {
+                None => true,
+                Some(h) => w.active && !h.active,
+            };
+            if better {
+                hit = Some(w.clone());
+            }
+        }
+        hit
+    }
+
+    /// Every visible window of the class (Go `scenarioVisibleWindows`).
+    fn scenario_visible_windows(ws: &[X11WindowInfo], class: &str) -> Vec<X11WindowInfo> {
+        let mut out = Vec::new();
+        for w in ws {
+            if skip_window_for_count(w) {
+                continue;
+            }
+            if !format!("{} {}", w.class, w.instance).to_lowercase().contains(&class.to_lowercase()) {
+                continue;
+            }
+            out.push(w.clone());
+        }
+        out
+    }
+
+    fn scenario_window_maximized(w: &X11WindowInfo) -> bool {
+        w.state.iter().any(|s| s.to_uppercase().contains("MAXIMIZED"))
+    }
+
+    /// Skips the windows that are not a window of a program for counting: a
+    /// tooltip or a popup/menu surface (Go `skipWindowForCount`).
+    fn skip_window_for_count(w: &X11WindowInfo) -> bool {
+        let t = w.kind.to_lowercase();
+        if t.contains("tooltip") || t.contains("popup") || t.contains("menu") {
+            return true;
+        }
+        w.width < 120 || w.height < 80
+    }
+
+    /// Judges one check against the live desktop and the task detail (Go
+    /// `evalScenarioCheck`).
+    fn eval_scenario_check(
+        chk: &ScenarioCheck,
+        detail: &str,
+        windows: &dyn Fn() -> X11List,
+        dexec: &dyn Fn(&str) -> (String, String),
+    ) -> (bool, String) {
+        match chk.kind.as_str() {
+            "dir" | "file" | "absent" => {
+                let flag = match chk.kind.as_str() {
+                    "dir" => "-d",
+                    "file" => "-e",
+                    _ => "! -e",
+                };
+                let (out, err) = dexec(&format!("test {} {:?}", flag, chk.path));
+                if !err.is_empty() && format!("{out}{err}").contains("no TH_LIVE_CONTAINER") {
+                    return (true, format!("{} {} (skipped: no container)", chk.kind, chk.path));
+                }
+                (err.is_empty(), format!("{} {}", chk.kind, chk.path))
+            }
+            "dir_glob" => {
+                // A file matching the pattern is in the folder (a download
+                // that landed in ~/Downloads).
+                let dir = if chk.path.is_empty() { &chk.dir } else { &chk.path };
+                let (out, err) = dexec(&format!("ls -d {:?}/{} 2>/dev/null", dir, chk.glob));
+                if !err.is_empty() && format!("{out}{err}").contains("no TH_LIVE_CONTAINER") {
+                    return (true, "skipped: no container".to_string());
+                }
+                let got = truncate(out.trim(), 120);
+                (err.is_empty() && !got.is_empty(), format!("dir_glob {}/{} (got {:?})", dir, chk.glob, got))
+            }
+            "file_contains" => {
+                let (out, _) = dexec(&format!("cat {:?} 2>/dev/null", chk.path));
+                let ok = out.to_lowercase().contains(&chk.text.to_lowercase());
+                if out.contains("no TH_LIVE_CONTAINER") {
+                    return (true, "skipped: no container".to_string());
+                }
+                let got = truncate(&out, 120);
+                (ok, format!("file {} contains {:?} (got {:?})", chk.path, chk.text, got))
+            }
+            "file_not_contains" => {
+                let (out, _) = dexec(&format!("cat {:?} 2>/dev/null", chk.path));
+                if out.contains("no TH_LIVE_CONTAINER") {
+                    return (true, "skipped: no container".to_string());
+                }
+                let ok = !out.to_lowercase().contains(&chk.text.to_lowercase());
+                let got = truncate(&out, 120);
+                (ok, format!("file {} does not contain {:?} (got {:?})", chk.path, chk.text, got))
+            }
+            "detail_contains" => {
+                let mut ok = detail.to_lowercase().contains(&chk.text.to_lowercase());
+                if ok && !chk.not_text.is_empty() && detail.to_lowercase().contains(&chk.not_text.to_lowercase()) {
+                    ok = false;
+                }
+                (ok, format!("detail contains {:?} (got {:?})", chk.text, truncate(detail, 200)))
+            }
+            "detail_regex" => {
+                let re = match regex::RegexBuilder::new(&chk.pattern).case_insensitive(true).build() {
+                    Ok(re) => re,
+                    Err(e) => return (false, format!("bad pattern: {e}")),
+                };
+                (re.is_match(detail), format!("detail matches {:?} (got {:?})", chk.pattern, truncate(detail, 200)))
+            }
+            "window" => {
+                let ws = windows().windows;
+                let mut hit = false;
+                let mut titles: Vec<String> = Vec::new();
+                for w in &ws {
+                    let all = format!("{} {} {}", w.title, w.class, w.instance).to_lowercase();
+                    if all.contains(&chk.contains.to_lowercase()) {
+                        hit = true;
+                    }
+                    if !w.title.is_empty() {
+                        titles.push(w.title.clone());
+                    }
+                }
+                (hit, format!("window contains {:?} (titles: {titles:?})", chk.contains))
+            }
+            "window_count" => {
+                let ws = windows().windows;
+                let mut n = 0;
+                for w in &ws {
+                    if skip_window_for_count(w) {
+                        continue;
+                    }
+                    if format!("{} {}", w.class, w.instance).to_lowercase().contains(&chk.class.to_lowercase()) {
+                        n += 1;
+                    }
+                }
+                (n == chk.count, format!("window_count {} == {} (got {})", chk.class, chk.count, n))
+            }
+            "active_window" => {
+                let ws = windows().windows;
+                for w in &ws {
+                    if w.active && format!("{} {}", w.class, w.instance).to_lowercase().contains(&chk.class.to_lowercase()) {
+                        return (true, format!("active window is {} ({})", chk.class, w.title));
+                    }
+                }
+                let active: Vec<String> = ws
+                    .iter()
+                    .filter(|w| w.active)
+                    .map(|w| format!("{}:{}", w.class, w.title))
+                    .collect();
+                (false, format!("active window is not {} (active: {active:?})", chk.class))
+            }
+            "window_state" => {
+                let ws = windows().windows;
+                for w in &ws {
+                    if format!("{} {}", w.class, w.instance).to_lowercase().contains(&chk.class.to_lowercase()) {
+                        for s in &w.state {
+                            if s.to_uppercase().contains(&chk.state.to_uppercase()) {
+                                return (true, format!("{} state has {}", chk.class, chk.state));
+                            }
+                        }
+                    }
+                }
+                (false, format!("no {} window with state {}", chk.class, chk.state))
+            }
+            "desktop" => {
+                let d = windows().desktop;
+                (d == chk.desktop, format!("desktop == {} (got {})", chk.desktop, d))
+            }
+            "window_geom" => {
+                // A window's frame as the window manager lists it (wmctrl -lG
+                // / xprop), compared with the place/size asked for.
+                let lst = windows();
+                let Some(hit) = scenario_visible_window(&lst.windows, &chk.class, chk.not_maximized) else {
+                    let extra = if chk.not_maximized { " (not maximized)" } else { "" };
+                    return (false, format!("no {} window{} on screen", chk.class, extra));
+                };
+                let tol = if chk.tol == 0 { 40 } else { chk.tol };
+                let mut ok = true;
+                let mut diffs: Vec<String> = Vec::new();
+                let mut cmp = |name: &str, got: i64, want: Option<i64>| {
+                    if let Some(want) = want {
+                        if scenario_abs_int(got - want) > tol {
+                            ok = false;
+                        }
+                        diffs.push(format!("{name}={got} want {want}"));
+                    }
+                };
+                cmp("x", hit.x, chk.x);
+                cmp("y", hit.y, chk.y);
+                cmp("width", hit.width, chk.width);
+                cmp("height", hit.height, chk.height);
+                if let Some(min_w) = chk.min_width {
+                    if hit.width < min_w {
+                        ok = false;
+                    }
+                    diffs.push(format!("width={} want >= {min_w}", hit.width));
+                }
+                let state = if ok { "OK" } else { "MISMATCH" };
+                (
+                    ok,
+                    format!(
+                        "{} {} at ({},{}) {}x{}: {}",
+                        chk.class,
+                        state,
+                        hit.x,
+                        hit.y,
+                        hit.width,
+                        hit.height,
+                        diffs.join(", ")
+                    ),
+                )
+            }
+            "window_half" => {
+                // The user's half-screen rule: "takes exactly half of the
+                // screen" = the half on the side the window already is (the
+                // work area's left or right half) — not maximized and not
+                // merely resting on that side.
+                let lst = windows();
+                let cands = scenario_visible_windows(&lst.windows, &chk.class);
+                if cands.is_empty() {
+                    return (false, format!("no {} window on screen", chk.class));
+                }
+                let wa = scenario_work_area(&lst);
+                let mid = wa.x + wa.width / 2;
+                let tol = if chk.tol == 0 { 40 } else { chk.tol };
+                let side = chk.side.to_lowercase();
+                let on_side = |w: &X11WindowInfo| -> bool {
+                    match side.as_str() {
+                        "left" => scenario_abs_int(w.x - wa.x) <= tol && scenario_abs_int(w.x + w.width - mid) <= tol,
+                        "right" => {
+                            scenario_abs_int(w.x - mid) <= tol
+                                && scenario_abs_int(w.x + w.width - (wa.x + wa.width)) <= tol
+                        }
+                        _ => false,
+                    }
+                };
+                let mut hit = cands[0].clone();
+                for w in &cands {
+                    if on_side(w) && !scenario_window_maximized(w) {
+                        hit = w.clone();
+                        break;
+                    }
+                }
+                if scenario_window_maximized(&hit) {
+                    return (
+                        false,
+                        format!("{} at ({},{}) {}x{} is maximized", chk.class, hit.x, hit.y, hit.width, hit.height),
+                    );
+                }
+                let ok = on_side(&hit);
+                (
+                    ok,
+                    format!(
+                        "{} on the {} half (work area {}x{} at {},{}): ({},{}) {}x{}",
+                        chk.class, side, wa.width, wa.height, wa.x, wa.y, hit.x, hit.y, hit.width, hit.height
+                    ),
+                )
+            }
+            "window_corner" => {
+                let lst = windows();
+                let Some(hit) = scenario_visible_window(&lst.windows, &chk.class, chk.not_maximized) else {
+                    return (false, format!("no {} window on screen", chk.class));
+                };
+                let wa = scenario_work_area(&lst);
+                let tol = if chk.tol == 0 { 40 } else { chk.tol };
+                let corner = chk.corner.to_lowercase();
+                let mut okx = true;
+                let mut oky = true;
+                if corner.contains("left") {
+                    okx = scenario_abs_int(hit.x - wa.x) <= tol;
+                }
+                if corner.contains("right") {
+                    okx = scenario_abs_int(hit.x + hit.width - (wa.x + wa.width)) <= tol;
+                }
+                if corner.contains("top") {
+                    oky = scenario_abs_int(hit.y - wa.y) <= tol;
+                }
+                if corner.contains("bottom") {
+                    oky = scenario_abs_int(hit.y + hit.height - (wa.y + wa.height)) <= tol;
+                }
+                (
+                    okx && oky,
+                    format!(
+                        "{} in the {} corner (work area {}x{} at {},{}): ({},{}) {}x{}",
+                        chk.class, corner, wa.width, wa.height, wa.x, wa.y, hit.x, hit.y, hit.width, hit.height
+                    ),
+                )
+            }
+            "window_gone" => {
+                // No window the window manager lists (on any workspace,
+                // minimized included) matches: wmctrl -lx is the window
+                // manager's own list.
+                let (out, err) = dexec("DISPLAY=${DISPLAY:-:2} wmctrl -lx 2>/dev/null");
+                if !err.is_empty() && format!("{out}{err}").contains("no TH_LIVE_CONTAINER") {
+                    return (true, "skipped: no container".to_string());
+                }
+                let mut left: Vec<String> = Vec::new();
+                for line in out.split('\n') {
+                    let fs: Vec<&str> = split_fields(line);
+                    if fs.len() < 4 {
+                        continue;
+                    }
+                    let all = fs[2..].join(" ").to_lowercase();
+                    if all.contains(&chk.contains.to_lowercase()) {
+                        left.push(fs[2..].join(" "));
+                    }
+                }
+                (left.is_empty(), format!("no window matches {:?} (still listed: {left:?})", chk.contains))
+            }
+            "window_side" | "window_side_by_side" => {
+                let ws = windows().windows;
+                eval_window_side_check(chk, &ws)
+            }
+            "window_desktop" => {
+                // A window moved to another workspace is unmapped and drops
+                // out of the window list: wmctrl -lx lists every window with
+                // its desktop.
+                let (out, err) = dexec("DISPLAY=${DISPLAY:-:2} wmctrl -lx 2>/dev/null");
+                let mut hit: Vec<String> = Vec::new();
+                for line in out.split('\n') {
+                    let fs: Vec<&str> = split_fields(line);
+                    if fs.len() < 5 {
+                        continue;
+                    }
+                    let d: i64 = match fs[1].parse() {
+                        Ok(d) => d,
+                        Err(_) => continue,
+                    };
+                    let all = format!("{} {}", fs[3], fs[4..].join(" ")).to_lowercase();
+                    if all.contains(&chk.contains.to_lowercase()) {
+                        hit.push(format!("{}@{}", fs[4..].join(" "), d));
+                        if d == chk.desktop {
+                            return (
+                                true,
+                                format!("window {:?} on desktop {} (wmctrl: {hit:?})", chk.contains, chk.desktop),
+                            );
+                        }
+                    }
+                }
+                if !err.is_empty() && format!("{out}{err}").contains("no TH_LIVE_CONTAINER") {
+                    return (true, "skipped: no container".to_string());
+                }
+                (
+                    false,
+                    format!("window {:?} on desktop {} not found (wmctrl: {hit:?})", chk.contains, chk.desktop),
+                )
+            }
+            other => (false, format!("unknown check kind {other}")),
+        }
+    }
+
+    /// Splits a line into whitespace-separated fields (Go `strings.Fields`).
+    fn split_fields(line: &str) -> Vec<&str> {
+        line.split_whitespace().collect()
+    }
+
+    /// Judges where the windows of one class lie: "window_side" requires a
+    /// window of the class on that half of the screen (its center; not
+    /// maximized, no wider than half the screen plus a margin), and
+    /// "window_side_by_side" requires two of them — one on the left half, one
+    /// on the right — neither maximized, with the left window's right edge
+    /// close to the right window's left edge (Go `evalWindowSideCheck`).
+    fn eval_window_side_check(chk: &ScenarioCheck, ws: &[X11WindowInfo]) -> (bool, String) {
+        let mut screen_w = 1920;
+        for w in ws {
+            let x1 = w.x + w.width;
+            if x1 > screen_w {
+                screen_w = x1;
+            }
+        }
+        let mid = screen_w / 2;
+        let mut hit: Vec<X11WindowInfo> = Vec::new();
+        for w in ws {
+            if w.minimized || skip_window_for_count(w) {
+                continue;
+            }
+            if format!("{} {}", w.class, w.instance).to_lowercase().contains(&chk.class.to_lowercase()) {
+                hit.push(w.clone());
+            }
+        }
+        let maximized = |w: &X11WindowInfo| -> bool {
+            w.state.iter().any(|s| s.to_uppercase().contains("MAXIMIZED"))
+        };
+        let side = chk.side.to_lowercase();
+        if chk.kind == "window_side" {
+            for w in &hit {
+                if maximized(w) {
+                    continue;
+                }
+                let cx = w.x + w.width / 2;
+                let in_side = (side == "left" && cx < mid) || (side == "right" && cx >= mid);
+                if in_side && w.width <= screen_w * 55 / 100 {
+                    return (
+                        true,
+                        format!("{} window on the {} side at ({},{}) {}x{}", chk.class, side, w.x, w.y, w.width, w.height),
+                    );
+                }
+            }
+            return (
+                false,
+                format!("no {} window on the {} side (windows: {hit:?})", chk.class, side),
+            );
+        }
+        // window_side_by_side
+        let mut left: Option<X11WindowInfo> = None;
+        let mut right: Option<X11WindowInfo> = None;
+        for w in &hit {
+            if maximized(w) {
+                return (
+                    false,
+                    format!(
+                        "{} window at ({},{}) {}x{} is maximized (side by side must not maximize)",
+                        chk.class, w.x, w.y, w.width, w.height
+                    ),
+                );
+            }
+            let cx = w.x + w.width / 2;
+            if cx < mid && left.as_ref().map(|l| w.x < l.x).unwrap_or(true) {
+                left = Some(w.clone());
+            } else if cx >= mid && right.as_ref().map(|r| w.x > r.x).unwrap_or(true) {
+                right = Some(w.clone());
+            }
+        }
+        let (left, right) = match (left, right) {
+            (Some(l), Some(r)) => (l, r),
+            (left, right) => {
+                return (
+                    false,
+                    format!(
+                        "{} windows not side by side: left={:?} right={:?} ({hit:?})",
+                        chk.class,
+                        left.map(|l| (l.x, l.y, l.width, l.height)),
+                        right.map(|r| (r.x, r.y, r.width, r.height)),
+                    ),
+                );
+            }
+        };
+        let gap = right.x - (left.x + left.width);
+        if gap < -20 || gap > 60 {
+            return (
+                false,
+                format!(
+                    "{} windows not adjacent: left ends at {}, right starts at {} (gap {gap})",
+                    chk.class,
+                    left.x + left.width,
+                    right.x
+                ),
+            );
+        }
+        (
+            true,
+            format!(
+                "{} side by side: left ({},{}) {}x{}, right ({},{}) {}x{} (gap {gap})",
+                chk.class, left.x, left.y, left.width, left.height, right.x, right.y, right.width, right.height
+            ),
+        )
+    }
+
+    /// Complex real-world scenario corpus, run end to end against a live
+    /// backend on a real X11 desktop (a disposable container is best):
+    ///
+    /// `TH_LIVE_URL=http://172.17.0.2:8080 TH_LIVE_CONTAINER=th-live-main cargo test -p th-engine --lib live_tests::live_scenarios -- --ignored --nocapture`
+    ///
+    /// Every step is a natural-language request, as a person would type it;
+    /// after each step a screenshot is saved and the desktop state is checked
+    /// (files on disk via the container, windows via the window manager,
+    /// answers in the task detail).
+    ///
+    /// Environment: `TH_LIVE_URL` (default http://localhost:8080),
+    /// `TH_LIVE_CONTAINER` (container running the backend desktop, for file
+    /// checks via `docker exec`; empty skips them), `TH_LIVE_SCENARIOS`
+    /// (comma separated scenario ids, default all), `TH_LIVE_TIMEOUT` (seconds
+    /// per step, default 150), `TH_LIVE_OUT` (results dir), `TH_LIVE_FAIL`
+    /// ("1": fail on a failed scenario, default 0: report only), `TH_LIVE_SEQ`
+    /// ("1": non-isolated sequential mode).
+    ///
+    /// Go `TestLiveScenarios` (scenarios_live_test.go, build tag `live`).
+    #[test]
+    #[ignore = "needs a live desktop: drives a running backend over TH_LIVE_URL"]
+    fn live_scenarios() {
+        // The corpus: scenarios.json plus any scenarios-*.json (one file per
+        // area, so areas can add scenarios without editing one shared file).
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir("testdata/prompts")
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| n.starts_with("scenarios") && n.ends_with(".json"))
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        if files.is_empty() {
+            panic!("no scenario corpus found in testdata/prompts/");
+        }
+        let seq_mode = std::env::var("TH_LIVE_SEQ").map(|v| v == "1").unwrap_or(false);
+        let mut corpus: Vec<Scenario> = Vec::new();
+        for f in &files {
+            let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let is_seq = name.contains("sequence");
+            if is_seq && !seq_mode {
+                continue; // the back-to-back group runs only in sequential mode
+            }
+            let raw = std::fs::read_to_string(f)
+                .unwrap_or_else(|e| panic!("scenario corpus {}: {e}", f.display()));
+            let c: ScenarioCorpus = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("scenario corpus {}: {e}", f.display()));
+            for mut sc in c.scenarios {
+                sc.from_seq = is_seq;
+                corpus.push(sc);
+            }
+        }
+        let mut base = std::env::var("TH_LIVE_URL").unwrap_or_default();
+        if base.is_empty() {
+            base = "http://localhost:8080".to_string();
+        }
+        let base = base.trim_end_matches('/').to_string();
+        let container = std::env::var("TH_LIVE_CONTAINER").unwrap_or_default();
+        let timeout = std::time::Duration::from_secs(env_int("TH_LIVE_TIMEOUT", 150).max(0) as u64);
+        let mut out = std::env::var("TH_LIVE_OUT").unwrap_or_default();
+        if out.is_empty() {
+            out = format!("testdata/results/live/scenarios-{}", Utc::now().format("%Y%m%d-%H%M%S"));
+        }
+        if let Err(e) = std::fs::create_dir_all(&out) {
+            panic!("results dir {out}: {e}");
+        }
+        let mut want: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let Ok(list) = std::env::var("TH_LIVE_SCENARIOS") {
+            if !list.is_empty() {
+                for id in list.split(',') {
+                    want.insert(id.trim().to_string());
+                }
+            }
+        }
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("http client");
+
+        let dexec = |cmd: &str| -> (String, String) {
+            if container.is_empty() {
+                return (String::new(), "no TH_LIVE_CONTAINER".to_string());
+            }
+            match std::process::Command::new("docker")
+                .args(["exec", &container, "sh", "-c", cmd])
+                .output()
+            {
+                Ok(o) => {
+                    let mut b = o.stdout;
+                    b.extend_from_slice(&o.stderr);
+                    let text = String::from_utf8_lossy(&b).into_owned();
+                    if o.status.success() {
+                        (text, String::new())
+                    } else {
+                        (text, format!("{}", o.status))
+                    }
+                }
+                Err(e) => (String::new(), e.to_string()),
+            }
+        };
+        let windows_fn = || -> X11List {
+            let mut x: X11List = get_json(&client, &format!("{base}/concept-space/x11")).unwrap_or_default();
+            x.windows.retain(|w| !w.minimized);
+            x
+        };
+        let save_shot = |name: &str| -> String {
+            let Ok(resp) = client.get(format!("{base}/screenshot")).send() else {
+                return String::new();
+            };
+            let Ok(bytes) = resp.bytes() else {
+                return String::new();
+            };
+            let Ok(img) = image::load_from_memory(&bytes) else {
+                return String::new();
+            };
+            let path = std::path::Path::new(&out).join(name);
+            if img.save(&path).is_err() {
+                return String::new();
+            }
+            name.to_string()
+        };
+        let run_step = |session: &str, text: &str| -> ScenarioStepResult {
+            let mut res = ScenarioStepResult { step: text.to_string(), ..Default::default() };
+            let t0 = Instant::now();
+            let body = json!({"text": text, "sessionId": session, "executionEngine": "Concept space"});
+            let resp = match client.post(format!("{base}/llm-input")).json(&body).send() {
+                Ok(r) => r,
+                Err(e) => {
+                    res.status = "error".to_string();
+                    res.detail = e.to_string();
+                    res.seconds = 0.0;
+                    return res;
+                }
+            };
+            let m: serde_json::Value = resp.json().unwrap_or(serde_json::Value::Null);
+            let task_id = first_task_id(&flatten(&m));
+            let deadline = Instant::now() + timeout;
+            while !task_id.is_empty() && Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct ExecState {
+                    tasks: Vec<ExecTask>,
+                }
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct ExecTask {
+                    id: String,
+                    status: String,
+                    detail: String,
+                }
+                let st: ExecState = match get_json(&client, &format!("{base}/execution-state")) {
+                    Ok(st) => st,
+                    Err(_) => break,
+                };
+                for tk in &st.tasks {
+                    if tk.id == task_id {
+                        res.status = tk.status.clone();
+                        res.detail = tk.detail.clone();
+                    }
+                }
+                if res.status == "completed" || res.status == "broken" || res.status == "canceled" {
+                    break;
+                }
+            }
+            if !task_id.is_empty() && res.status != "completed" && res.status != "broken" && res.status != "canceled" {
+                res.status = "timeout".to_string();
+                let _ = client
+                    .post(format!("{base}/task-cancel?taskId={}", query_escape(&task_id)))
+                    .send();
+            }
+            res.seconds = t0.elapsed().as_secs_f64();
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            res
+        };
+
+        let mut results: Vec<ScenarioResult> = Vec::new();
+        for sc in &corpus {
+            if !want.is_empty() && !want.contains(&sc.id) {
+                continue;
+            }
+            // A fresh desktop per scenario: windows left by the previous
+            // scenario would change what "the window" or "how many windows"
+            // means. In the sequential mode (TH_LIVE_SEQ=1) nothing is cleaned
+            // and one session runs everything, the way a real user's desktop
+            // accumulates state.
+            if !seq_mode && !container.is_empty() && std::env::var("TH_LIVE_RESET").map(|v| v != "0").unwrap_or(true) {
+                let _ = dexec("pkill -x mousepad; pkill -x Thunar; pkill -x thunar; pkill -x xfce4-terminal; pkill -x galculator; pkill -x xfce4-settings-manager; sleep 1");
+            }
+            if !seq_mode {
+                for cmd in &sc.setup {
+                    let _ = dexec(cmd);
+                }
+            }
+            let session = if seq_mode { "live-seq".to_string() } else { format!("scen-{}", sc.id) };
+            let mut sr = ScenarioResult { id: sc.id.clone(), title: sc.title.clone(), ..Default::default() };
+            let mut ok_steps = true;
+            for (i, step) in sc.steps.iter().enumerate() {
+                let mut r = run_step(&session, step);
+                r.shot = save_shot(&format!("{}_{}.png", sc.id, i + 1));
+                if r.status != "completed" {
+                    let expected = sc.broken_steps.iter().any(|n| *n == (i as i64) + 1 && r.status == "broken");
+                    if !expected {
+                        ok_steps = false;
+                    }
+                }
+                eprintln!("[{}] step {} {:?} -> {} ({:.1}s) {}", sc.id, i + 1, step, r.status, r.seconds, r.detail);
+                sr.steps.push(r);
+            }
+            let mut ok_checks = true;
+            for chk in &sc.checks {
+                let mut after = chk.after;
+                if after == 0 || after > sr.steps.len() as i64 {
+                    after = sr.steps.len() as i64;
+                }
+                let detail = sr.steps[(after - 1) as usize].detail.clone();
+                let (ok, msg) = eval_scenario_check(chk, &detail, &windows_fn, &dexec);
+                if !ok {
+                    ok_checks = false;
+                }
+                eprintln!("[{}] check {}: {} — {}", sc.id, chk.kind, if ok { "OK" } else { "FAIL" }, msg);
+                sr.checks.push(ScenarioCheckResult { kind: chk.kind.clone(), ok, msg });
+            }
+            sr.passed = ok_steps && ok_checks;
+            results.push(sr);
+        }
+
+        // Report.
+        let pass = results.iter().filter(|r| r.passed).count();
+        let mut sb = String::new();
+        sb.push_str(&format!("# Scenario run — {}\n\n", Utc::now().format("%Y-%m-%d %H:%M")));
+        sb.push_str(&format!("{} scenarios: {} passed, {} failed\n\n", results.len(), pass, results.len() - pass));
+        for r in &results {
+            let state = if r.passed { "PASS" } else { "FAIL" };
+            sb.push_str(&format!("## {} — {} ({})\n\n", r.id, r.title, state));
+            for (i, s) in r.steps.iter().enumerate() {
+                sb.push_str(&format!("{}. `{}` — **{}** ({:.1}s): {}\n", i + 1, s.step, s.status, s.seconds, s.detail));
+                if !s.shot.is_empty() {
+                    sb.push_str(&format!("   ![]({})\n", s.shot));
+                }
+            }
+            for c in &r.checks {
+                sb.push_str(&format!("- check {} {}: {}\n", c.kind, if c.ok { "OK" } else { "FAIL" }, c.msg));
+            }
+            sb.push('\n');
+        }
+        if let Ok(b) = serde_json::to_string_pretty(&results) {
+            let _ = std::fs::write(std::path::Path::new(&out).join("results.json"), b);
+        }
+        let _ = std::fs::write(std::path::Path::new(&out).join("report.md"), &sb);
+        eprintln!(
+            "{}/{} scenarios passed; report: {}",
+            pass,
+            results.len(),
+            std::path::Path::new(&out).join("report.md").display()
+        );
+        if std::env::var("TH_LIVE_FAIL").map(|v| v == "1").unwrap_or(false) {
+            for r in &results {
+                if !r.passed {
+                    panic!("scenario {} failed: {}", r.id, r.title);
+                }
+            }
+        }
+    }
+}
