@@ -20,7 +20,10 @@ OUT=target/live-bin/main
 
 build() {
     echo "[live] building ($(date +%T))"
-    if cargo build --profile reload -p thunderhead --bin thunderhead "$@"; then
+    # The build time is the version stamp (Go: -ldflags -X buildinfo.BuildTime).
+    # A fresh value every time makes build.rs rerun and the version change.
+    if THUNDERHEAD_BUILD_TIME=$(date -u +%Y%m%dT%H%M%S) \
+        cargo build --profile reload -p thunderhead --bin thunderhead "$@"; then
         mkdir -p target/live-bin
         cp target/reload/thunderhead "$OUT.tmp"
         mv -f "$OUT.tmp" "$OUT"

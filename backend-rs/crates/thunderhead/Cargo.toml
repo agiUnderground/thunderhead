@@ -6,8 +6,12 @@ license.workspace = true
 authors.workspace = true
 description = "Thunderhead backend: HTTP + WebSocket API and the server binary"
 
+[build-dependencies]
+chrono.workspace = true
+
 [dependencies]
 axum.workspace = true
+image.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 base64.workspace = true

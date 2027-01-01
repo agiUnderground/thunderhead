@@ -844,3 +844,138 @@ mod live_prompts {
         }
     }
 }
+
+/// The concept-space inspection endpoints (port of
+/// `internal/http/concept_space.go`): graph (`all`, neighborhood + detail),
+/// debug, tunables, step, verdict/feedback validation, layers, and the state
+/// snapshot. The handlers used to answer 501 because the engine APIs were not
+/// wired in; these assertions keep them wired.
+#[test]
+fn concept_space_inspection_endpoints() {
+    let env = setup("cs-inspect");
+    let _ = &env;
+    let s = th_engine::open(":memory:", "").expect("concept space");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    th_engine::with_thread_space(&s, || {
+        rt.block_on(async {
+            // graph?all=1: the whole catalogue.
+            let uri: Uri = "/concept-space/graph?all=1".parse().expect("uri");
+            let resp =
+                crate::concept_space::concept_space_graph_handler(Method::GET, OriginalUri(uri)).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let (_, v) = body_json(resp).await;
+            assert!(
+                !v["concepts"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                "graph?all=1 returned no concepts: {v}"
+            );
+            assert!(
+                !v["edges"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                "graph?all=1 returned no edges"
+            );
+
+            // graph?concept=ID&depth=1: the neighborhood plus the detail.
+            let uri: Uri = "/concept-space/graph?concept=desktop.applications-button&depth=1"
+                .parse()
+                .expect("uri");
+            let resp =
+                crate::concept_space::concept_space_graph_handler(Method::GET, OriginalUri(uri)).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let (_, v) = body_json(resp).await;
+            assert_eq!(v["graph"]["root"], "desktop.applications-button");
+            assert!(
+                !v["graph"]["nodes"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                "graph returned no nodes"
+            );
+            assert_eq!(v["detail"]["concept"]["id"], "desktop.applications-button");
+
+            // GET only.
+            let uri: Uri = "/concept-space/graph".parse().expect("uri");
+            let resp =
+                crate::concept_space::concept_space_graph_handler(Method::POST, OriginalUri(uri)).await;
+            assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+            // debug: tunables, probers, step state.
+            let resp = crate::concept_space::concept_space_debug_handler(Method::GET).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let (_, dbg) = body_json(resp).await;
+            assert!(dbg["tunables"]["identifyThreshold"].is_number(), "tunables missing: {dbg}");
+            assert!(dbg["probers"].is_array(), "probers missing: {dbg}");
+
+            // tunables round-trip; an out-of-range value is rejected.
+            let body = Bytes::from(serde_json::to_vec(&dbg["tunables"]).expect("json"));
+            let resp =
+                crate::concept_space::concept_space_debug_tunables_handler(Method::POST, body).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let resp = crate::concept_space::concept_space_debug_tunables_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"identifyThreshold":0}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+            // step on/off.
+            let resp = crate::concept_space::concept_space_debug_step_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"enabled":false}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            // Disabled: the debug view carries no step state.
+            assert!(body_json(resp).await.1.get("step").map(|v| v.is_null()).unwrap_or(true));
+            let resp = crate::concept_space::concept_space_debug_step_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"enabled":true}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let (_, dbg) = body_json(resp).await;
+            assert_eq!(dbg["step"]["enabled"], true, "step state missing: {dbg}");
+            // Back to normal operation.
+            let resp = crate::concept_space::concept_space_debug_step_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"enabled":false}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+
+            // verdict with no episode to judge.
+            let resp = crate::concept_space::concept_space_debug_verdict_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"index":1,"success":true}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+            // feedback needs a taskId; an unknown task is rejected.
+            let resp = crate::concept_space::concept_space_feedback_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"approved":true}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let resp = crate::concept_space::concept_space_feedback_handler(
+                Method::POST,
+                Bytes::from_static(br#"{"taskId":"nope","approved":true}"#),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+            // layers without an observation yet.
+            let resp = crate::concept_space::concept_space_layers_handler(Method::GET).await;
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+            // state carries the snapshot (not null).
+            let resp = crate::concept_space::concept_space_state_handler(Method::GET).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let (_, st) = body_json(resp).await;
+            assert!(st["snapshot"]["engine"].is_object(), "snapshot missing: {st}");
+            assert!(
+                st["snapshot"]["concepts"].as_i64().unwrap_or(0) > 0,
+                "snapshot has no concepts: {st}"
+            );
+        });
+    });
+}

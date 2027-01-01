@@ -39,13 +39,13 @@ COPY . .
 # The release build of the whole dependency graph (the engine is one large
 # crate). `cargo target` lives in a cache mount so rebuilds are incremental;
 # the binary is copied out inside the same step to keep it in the layer.
-# THUNDERHEAD_BUILD_TIME is what the binary reads for its version string
-# (the Go build stamped it with -X at link time).
-ARG BUILD_TIME=unknown
-ENV THUNDERHEAD_BUILD_TIME=${BUILD_TIME}
+# The version stamp is the build time (the Go build stamped it with
+# -ldflags -X); pass --build-arg BUILD_TIME=YYYYMMDDTHHMMSS to override.
+ARG BUILD_TIME=
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release -p thunderhead --bin thunderhead \
+    THUNDERHEAD_BUILD_TIME="${BUILD_TIME:-$(date -u +%Y%m%dT%H%M%S)}" \
+      cargo build --release -p thunderhead --bin thunderhead \
     && cp target/release/thunderhead /out-thunderhead
 
 # The runtime image from ./build.sh: X11/Xfce desktop, whisper-server,

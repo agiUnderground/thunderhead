@@ -2010,6 +2010,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "futures-util",
+ "image",
  "reqwest",
  "serde",
  "serde_json",

@@ -1,15 +1,13 @@
 //! The concept-space inspection endpoints (port of
 //! `backend/internal/http/concept_space.go`).
 //!
-//! The handlers read from the process-wide concept space (`th_engine::default`).
-//! Everything that only needs the revision ledger, the entropy survey, the
-//! observation ring and the X11 snapshot is ported in full; the endpoints that
-//! need the engine's graph views, live observation runner, teaching and debug
-//! state are wired to the route and answer `501 Not Implemented` until the
-//! engine exposes those APIs (the routes and error bodies are the same shape
-//! as the rest of the API).
+//! Every endpoint is ported: the handlers read from the process-wide concept
+//! space (`th_engine::default`) — the revision ledger, the entropy survey, the
+//! observation ring and the X11 snapshot, the graph views, the live
+//! observation runner, teaching and the debug/step state.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
@@ -17,7 +15,10 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use th_engine::Space;
+use th_core::{Ctx, Point, Rect};
+use th_engine::{
+    Runner, RunnerDeps, Space, default_sentinel_config, host_capture, host_cursor, host_windows,
+};
 
 use crate::respond::{json_ok, json_raw, parse_json, raw_json, text_error, write_json_error};
 use crate::state::AppState;
@@ -31,14 +32,6 @@ fn concept_space() -> Result<Arc<Space>, Response> {
             &format!("concept space unavailable: {e}"),
         )
     })
-}
-
-/// The shared answer for endpoints whose engine API has not landed yet.
-fn not_available(what: &str) -> Response {
-    write_json_error(
-        StatusCode::NOT_IMPLEMENTED,
-        &format!("{what} is not available in this build"),
-    )
 }
 
 /// Parse a query time: RFC 3339 (with nanoseconds) or a unix timestamp,
@@ -78,7 +71,7 @@ pub async fn concept_space_state_handler(method: Method) -> Response {
         .map(|p| json!({"id": p.id(), "kind": p.kind(), "desc": p.desc()}))
         .collect();
     let body = json!({
-        "snapshot": Value::Null,
+        "snapshot": serde_json::to_value(s.snapshot(None)).unwrap_or(Value::Null),
         "episodes": episodes,
         "probers": probers,
         "conceptCount": s.graph().concept_count(),
@@ -101,8 +94,74 @@ pub async fn concept_space_goroutines_handler() -> Response {
     resp
 }
 
+/// Encodes an RGBA frame as JPEG at the given quality (Go's
+/// `jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70})`).
+fn encode_jpeg(frame: &th_core::Frame, quality: u8) -> anyhow::Result<Vec<u8>> {
+    let img = image::RgbaImage::from_raw(frame.w, frame.h, frame.data.clone())
+        .ok_or_else(|| anyhow::anyhow!("invalid frame size"))?;
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    enc.encode_image(&img).map_err(|e| anyhow::anyhow!("jpeg encode: {e}"))?;
+    Ok(out)
+}
+
+/// `?crop=x0,y0,x1,y1[&scale=N]`: a region of the frame as PNG, enlarged
+/// (nearest neighbour) — the close look at what the detectors drew. `None`
+/// when the crop is unparsable, empty or the data does not decode (the caller
+/// then answers the plain JPEG, as Go does).
+fn crop_png(data: &[u8], crop: &str, scale_in: i64) -> Option<Response> {
+    let nums: Vec<i32> = crop
+        .split(',')
+        .map(|p| p.trim().parse::<i32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if nums.len() != 4 {
+        return None;
+    }
+    let img = image::load_from_memory(data).ok()?;
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let x0 = nums[0].max(0).min(w);
+    let y0 = nums[1].max(0).min(h);
+    let x1 = nums[2].max(0).min(w);
+    let y1 = nums[3].max(0).min(h);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let scale = if scale_in > 1 && scale_in <= 8 { scale_in as u32 } else { 1 };
+    let cr = image::imageops::crop_imm(&img, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)
+        .to_image();
+    let scaled = if scale > 1 {
+        image::imageops::resize(
+            &cr,
+            cr.width() * scale,
+            cr.height() * scale,
+            image::imageops::FilterType::Nearest,
+        )
+    } else {
+        cr
+    };
+    let mut buf = Vec::new();
+    let mut cur = std::io::Cursor::new(&mut buf);
+    image::DynamicImage::ImageRgba8(scaled)
+        .write_to(&mut cur, image::ImageFormat::Png)
+        .ok()?;
+    let mut resp = buf.into_response();
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Some(resp)
+}
+
+fn header_u32(name: &'static str, v: impl ToString) -> (header::HeaderName, HeaderValue) {
+    (
+        header::HeaderName::from_static(name),
+        HeaderValue::from_str(&v.to_string()).unwrap_or(HeaderValue::from_static("0")),
+    )
+}
+
 /// `GET /concept-space/frame?id=N`: a JPEG of an observation (the latest frame
-/// when `id` is omitted).
+/// when `id` is omitted). `?overlay=1` draws what the engine sees, `?live=1`
+/// keeps a fresh capture flowing, `?crop=x0,y0,x1,y1[&scale=N]` returns an
+/// enlarged PNG of a region.
 pub async fn concept_space_frame_handler(
     State(_app): State<Arc<AppState>>,
     method: Method,
@@ -118,8 +177,16 @@ pub async fn concept_space_frame_handler(
     let q = parse_query(uri.query().unwrap_or(""));
     let live = q.get("live").map(String::as_str) == Some("1");
     let overlay = q.get("overlay").map(String::as_str) == Some("1");
-    if live || overlay {
-        return not_available("the concept-space overlay view");
+    let pixels = q.get("pixels").map(String::as_str) == Some("1");
+    let q_num = |k: &str| q.get(k).and_then(|v| v.parse::<i64>().ok());
+    if live {
+        let mut max_age = Duration::from_millis(500);
+        if let Some(v) = q_num("maxAge")
+            && v >= 60
+        {
+            max_age = Duration::from_millis(v as u64);
+        }
+        s.refresh_observation_async(max_age);
     }
     let mut obs = s.latest_frame();
     if let Some(id) = q.get("id")
@@ -128,47 +195,178 @@ pub async fn concept_space_frame_handler(
     {
         obs = Some(f);
     }
-    let Some(obs) = obs else {
+    // The live engine view has a frame even before the first observation has
+    // landed (the fresh capture alone, no overlays yet).
+    if obs.is_none() && !(live && overlay) {
         return write_json_error(StatusCode::NOT_FOUND, "no observation yet");
-    };
-    match obs.thumbnail(960) {
-        Ok(data) => {
-            let mut resp = data.into_response();
-            resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
-            resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp.headers_mut().insert(
-                header::HeaderName::from_static("x-frame-height"),
-                HeaderValue::from_str(&obs.h.to_string()).unwrap_or(HeaderValue::from_static("0")),
-            );
-            resp
-        }
-        Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
+    let data: Result<Vec<u8>, String> = if overlay && live {
+        s.live_overlay_image(pixels)
+            .and_then(|img| encode_jpeg(&img, 70))
+            .map_err(|e| e.to_string())
+    } else if overlay {
+        s.overlay(pixels).map_err(|e| e.to_string())
+    } else {
+        match &obs {
+            Some(o) => o.thumbnail(960).map_err(|e| e.to_string()),
+            None => Err("no observation yet".to_string()),
+        }
+    };
+    let data = match data {
+        Ok(d) => d,
+        Err(e) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    if let Some(crop) = q.get("crop")
+        && let Some(resp) = crop_png(&data, crop, q_num("scale").unwrap_or(1))
+    {
+        return resp;
+    }
+    let mut resp = data.into_response();
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(o) = &obs {
+        let (k, v) = header_u32("x-frame-id", o.id);
+        resp.headers_mut().insert(k, v);
+        let (k, v) = header_u32("x-frame-width", o.w);
+        resp.headers_mut().insert(k, v);
+        let (k, v) = header_u32("x-frame-height", o.h);
+        resp.headers_mut().insert(k, v);
+    }
+    resp
 }
 
-/// `GET /concept-space/graph`: the concept neighborhood.
-pub async fn concept_space_graph_handler(method: Method) -> Response {
+/// `GET /concept-space/graph?concept=ID&depth=N`: the concept neighborhood
+/// with effective probabilities, plus the concept's full state when `detail`
+/// is requested (Go's `ConceptSpaceGraphHandler`).
+pub async fn concept_space_graph_handler(
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
     if method != Method::GET {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space graph view")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let q = parse_query(uri.query().unwrap_or(""));
+    if q.get("all").map(String::as_str) == Some("1") {
+        return json_ok(&s.all_view());
+    }
+    let concept = q.get("concept").map(String::as_str).unwrap_or("");
+    let depth = q
+        .get("depth")
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|d| *d > 0 && *d <= 4)
+        .unwrap_or(2);
+    let graph = s.graph_view(concept, depth);
+    let root = graph
+        .get("root")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut resp = serde_json::Map::new();
+    resp.insert("graph".to_string(), graph);
+    if let Some(detail) = s.concept_detail(&root) {
+        if let Ok(v) = serde_json::to_value(&detail) {
+            resp.insert("detail".to_string(), v);
+        }
+    }
+    json_ok(&Value::Object(resp))
 }
 
-/// `POST /concept-space/observe`: one full observation of the live screen.
-pub async fn concept_space_observe_handler(method: Method) -> Response {
+/// `POST /concept-space/observe[?concept=ID]`: one full observation of the
+/// live screen (salient concepts plus the optional concept), without acting.
+pub async fn concept_space_observe_handler(
+    State(_app): State<Arc<AppState>>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
     if method != Method::POST {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space observe endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let q = parse_query(uri.query().unwrap_or(""));
+    let concept = q.get("concept").map(String::as_str).unwrap_or("");
+    s.start_sentinel(Arc::new(host_capture), default_sentinel_config());
+    let mut rn = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        capture: Some(Arc::new(host_capture)),
+        cursor: Some(Arc::new(host_cursor)),
+        windows: Some(Arc::new(host_windows)),
+        ..Default::default()
+    });
+    let ctx = Ctx::background().with_timeout(Duration::from_secs(20));
+    match rn.observe_once(&ctx, concept) {
+        Ok(()) => json_ok(&serde_json::to_value(s.snapshot(None)).unwrap_or(Value::Null)),
+        Err(e) => write_json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+    }
 }
 
-/// `POST /concept-space/teach`: store a rectangle's pixels as a concept's
-/// example.
-pub async fn concept_space_teach_handler(method: Method) -> Response {
+/// `POST /concept-space/teach`: stores the pixel pattern of a rectangle of the
+/// latest observation as a concept's example ("this icon is the file
+/// manager"): `{"concept":"desktop.file-manager","rect":{"x0":920,...}}`.
+pub async fn concept_space_teach_handler(method: Method, body: Bytes) -> Response {
     if method != Method::POST {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space teach endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    #[derive(serde::Deserialize, Default)]
+    struct RectReq {
+        #[serde(default)]
+        x0: i32,
+        #[serde(default)]
+        y0: i32,
+        #[serde(default)]
+        x1: i32,
+        #[serde(default)]
+        y1: i32,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct Req {
+        #[serde(default)]
+        concept: String,
+        #[serde(default)]
+        rect: RectReq,
+    }
+    let Some(req) = parse_json::<Req>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    if req.concept.is_empty() || req.rect.x1 <= req.rect.x0 || req.rect.y1 <= req.rect.y0 {
+        return write_json_error(
+            StatusCode::BAD_REQUEST,
+            "concept and a non-empty rect are required",
+        );
+    }
+    let obs = match s.latest_frame() {
+        Some(o) => o,
+        None => {
+            let ctx = Ctx::background().with_timeout(Duration::from_secs(10));
+            let img = match host_capture(&ctx) {
+                Ok(img) => img,
+                Err(e) => return write_json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+            };
+            s.new_observation(Some(img), "", Point::new(0, 0), false, Duration::ZERO)
+        }
+    };
+    let rect = Rect::new(req.rect.x0, req.rect.y0, req.rect.x1, req.rect.y1);
+    if let Err(e) = s.teach_frame(&req.concept, &obs, rect) {
+        return write_json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    if let Err(e) = s.flush() {
+        return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    json_ok(&json!({
+        "result": "taught",
+        "concept": req.concept,
+        "patterns": s.count_prototypes(&req.concept),
+    }))
 }
 
 /// `POST /concept-space/teach/import`: learn from the labeled examples in the
@@ -194,28 +392,67 @@ pub async fn concept_space_teach_import_handler(method: Method) -> Response {
     }
 }
 
-/// `GET /concept-space/debug`.
+/// `GET /concept-space/debug`: the tunables, the step state, and what every
+/// prober did on the latest frame and where.
 pub async fn concept_space_debug_handler(method: Method) -> Response {
     if method != Method::GET {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space debug endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    json_ok(&serde_json::to_value(s.debug()).unwrap_or(Value::Null))
 }
 
-/// `POST /concept-space/debug/tunables`.
-pub async fn concept_space_debug_tunables_handler(method: Method) -> Response {
+/// `POST /concept-space/debug/tunables`: applies and persists the tunables.
+pub async fn concept_space_debug_tunables_handler(method: Method, body: Bytes) -> Response {
     if method != Method::POST {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space tunables endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(t) = parse_json::<th_engine::Tunables>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    if let Err(e) = s.set_tunables(t) {
+        return write_json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    json_ok(&serde_json::to_value(s.debug()).unwrap_or(Value::Null))
 }
 
-/// `POST /concept-space/debug/step`.
-pub async fn concept_space_debug_step_handler(method: Method) -> Response {
+/// `POST /concept-space/debug/step`: `{"enabled":bool}` turns investigation
+/// on/off; `{"deny":bool}` lets a waiting engine take one step (deny: refuse
+/// the action it was about to take).
+pub async fn concept_space_debug_step_handler(method: Method, body: Bytes) -> Response {
     if method != Method::POST {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space step endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    #[derive(serde::Deserialize, Default)]
+    struct Req {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        deny: bool,
+        #[serde(default)]
+        step: bool,
+    }
+    let Some(req) = parse_json::<Req>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    if let Some(enabled) = req.enabled {
+        s.step().set(enabled);
+    }
+    if req.step || req.deny {
+        s.step().release(req.deny);
+    }
+    json_ok(&serde_json::to_value(s.debug()).unwrap_or(Value::Null))
 }
 
 /// `POST /concept-space/debug/pixels`: `{"record":bool}` starts/stops
@@ -240,7 +477,9 @@ pub async fn concept_space_debug_pixels_handler(method: Method, body: Bytes) -> 
     json_ok(&json!({"recordPixels": s.record_pixels()}))
 }
 
-/// `POST /concept-space/debug/not-agi`: `{"on":bool}`.
+/// `POST /concept-space/debug/not-agi`: `{"on":bool}` — the engine uses the
+/// desktop's own window list as ground truth to tune its pixel window
+/// detection.
 pub async fn concept_space_debug_not_agi_handler(method: Method, body: Bytes) -> Response {
     if method != Method::POST {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
@@ -261,20 +500,73 @@ pub async fn concept_space_debug_not_agi_handler(method: Method, body: Bytes) ->
     json_ok(&json!({"notAgi": s.not_agi()}))
 }
 
-/// `POST /concept-space/debug/verdict`.
-pub async fn concept_space_debug_verdict_handler(method: Method) -> Response {
+/// `POST /concept-space/debug/verdict`: the operator's judgement of an attempt
+/// (`{"index":N,"success":bool,"note"}`), which the engine adopts as if it had
+/// verified the outcome itself.
+pub async fn concept_space_debug_verdict_handler(method: Method, body: Bytes) -> Response {
     if method != Method::POST {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space verdict endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    #[derive(serde::Deserialize, Default)]
+    struct Req {
+        #[serde(default)]
+        index: i32,
+        #[serde(default)]
+        success: bool,
+        #[serde(default)]
+        note: String,
+    }
+    let Some(req) = parse_json::<Req>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    if let Err(e) = s.apply_verdict(req.index, req.success, &req.note) {
+        return write_json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    json_ok(&json!({
+        "result": "adopted",
+        "index": req.index,
+        "success": req.success,
+    }))
 }
 
-/// `POST /concept-space/feedback`.
-pub async fn concept_space_feedback_handler(method: Method) -> Response {
+/// `POST /concept-space/feedback`: the user's verdict of a finished task
+/// (`{"taskId":"...","approved":bool}`), which the engine adopts (ways and
+/// recognitions reinforced or weakened).
+pub async fn concept_space_feedback_handler(method: Method, body: Bytes) -> Response {
     if method != Method::POST {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space feedback endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    #[derive(serde::Deserialize, Default)]
+    struct Req {
+        #[serde(default, rename = "taskId")]
+        task_id: String,
+        #[serde(default)]
+        approved: bool,
+        #[serde(default)]
+        note: String,
+    }
+    let Some(req) = parse_json::<Req>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    if req.task_id.trim().is_empty() {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    }
+    if let Err(e) = s.apply_task_verdict(&req.task_id, req.approved, &req.note) {
+        return write_json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    json_ok(&json!({
+        "result": "adopted",
+        "taskId": req.task_id,
+        "approved": req.approved,
+    }))
 }
 
 /// `GET /concept-space/entropy`: the entropy map of the latest frame.
@@ -389,12 +681,27 @@ pub async fn concept_space_entropy_reference_handler(method: Method) -> Response
     }
 }
 
-/// `GET /concept-space/layers`: the z-ordered layer model of the latest frame.
+/// `GET /concept-space/layers`: the z-ordered layer model of the latest frame
+/// (what covers what, visible fragments of a split object, menus over working
+/// areas, inferred occluded windows).
 pub async fn concept_space_layers_handler(method: Method) -> Response {
     if method != Method::GET {
         return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
-    not_available("the concept-space layers endpoint")
+    let s = match concept_space() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Some(obs) = s.latest_frame() else {
+        return write_json_error(StatusCode::SERVICE_UNAVAILABLE, "no frame yet");
+    };
+    let m = obs.layers();
+    json_ok(&json!({
+        "frame": obs.id,
+        "width": m.w,
+        "height": m.h,
+        "layers": m.layers,
+    }))
 }
 
 /// `GET /concept-space/x11`: the window manager snapshot as the engine reads
