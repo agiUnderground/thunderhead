@@ -28,7 +28,12 @@ impl Runner {
     /// of the open menu (the normal ways then run).
     ///
     /// Go: `menuEntryStep` (returns `(bool, error)`).
-    pub fn menu_entry_step(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> (bool, anyhow::Result<()>) {
+    pub fn menu_entry_step(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> (bool, anyhow::Result<()>) {
         if self.deps.actuator.is_none() || ctx.is_done() {
             return (false, Ok(()));
         }
@@ -115,7 +120,8 @@ impl Runner {
             // pixels.
             let (found, lines) = self.menu_entry_by_reading(ctx, &obs, res, act_on, &menus);
             inst = found;
-            if inst.is_none() && res.params.get("menuEntry").and_then(|v| v.as_bool()) != Some(true) {
+            if inst.is_none() && res.params.get("menuEntry").and_then(|v| v.as_bool()) != Some(true)
+            {
                 // What the reader saw of the open menu is kept on the episode:
                 // a silent fall-back to the other ways hid a menu that was open
                 // and whose entry was only misread.
@@ -156,7 +162,9 @@ impl Runner {
             // no concept of its own): say so honestly instead of falling back
             // to the other ways and ending in a blank "no usable way".
             if hover
-                && (res.concept_id.is_empty() || res.concept_id == "display" || res.concept_id == "desktop")
+                && (res.concept_id.is_empty()
+                    || res.concept_id == "display"
+                    || res.concept_id == "desktop")
                 && !menu_entry_name_from_request(res).is_empty()
             {
                 let label = menu_entry_label(res);
@@ -171,7 +179,10 @@ impl Runner {
                     status: "missed".into(),
                     ..Default::default()
                 })];
-                let e = self.fail(ctx, &format!("hover over {} did not succeed: {}", label, why));
+                let e = self.fail(
+                    ctx,
+                    &format!("hover over {} did not succeed: {}", label, why),
+                );
                 return (true, Err(e));
             }
             // A hover over something that is not in the menu, or an "open" that
@@ -431,7 +442,10 @@ impl Runner {
             // match grades which of the requested names a line of text says:
             // the literal name the request gave counts highest, then the
             // concept's own name, then its other names (aliases).
-            let consider = |txt: &str, rect: Rect, best_inst: &mut Option<Arc<Instance>>, best_score: &mut i32| {
+            let consider = |txt: &str,
+                            rect: Rect,
+                            best_inst: &mut Option<Arc<Instance>>,
+                            best_score: &mut i32| {
                 let mut score = 0i32;
                 let mut best_id = String::new();
                 for id in &ids {
@@ -542,7 +556,9 @@ impl Runner {
             let mut best: Option<Arc<Instance>> = None;
             let mut best_score = 0i32;
             let names: Vec<String> = match self.s.graph().get(id) {
-                Some(c) => std::iter::once(c.name.clone()).chain(c.aliases.iter().cloned()).collect(),
+                Some(c) => std::iter::once(c.name.clone())
+                    .chain(c.aliases.iter().cloned())
+                    .collect(),
                 None => Vec::new(),
             };
             for e in obs.evidence(id) {
@@ -610,7 +626,11 @@ impl Runner {
                 "act",
                 "desktop.cursor",
                 "",
-                &format!("the pointer could not be moved into {}: {}", rect_text(target), err),
+                &format!(
+                    "the pointer could not be moved into {}: {}",
+                    rect_text(target),
+                    err
+                ),
             );
             return false;
         }
@@ -639,7 +659,12 @@ impl Runner {
     /// fresh frame read before the menu surface was recognized).
     ///
     /// Go: `menuStillOpen`.
-    pub fn menu_still_open(&mut self, ctx: &Ctx, obs: &Arc<Observation>, probed: bool) -> Vec<Rect> {
+    pub fn menu_still_open(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        probed: bool,
+    ) -> Vec<Rect> {
         self.menu_rects_for(ctx, obs, !probed)
     }
 
@@ -735,7 +760,10 @@ impl Runner {
         if !self.move_pointer_into(ctx, entry, cx, cy) {
             let e = self.fail(
                 ctx,
-                &format!("the pointer could not be placed on the {} entry of the menu to click it", label),
+                &format!(
+                    "the pointer could not be placed on the {} entry of the menu to click it",
+                    label
+                ),
             );
             return Err(e);
         }
@@ -745,7 +773,10 @@ impl Runner {
         if let Err(err) = act.click(ctx, cx, cy) {
             let e = self.fail(
                 ctx,
-                &format!("click on the {} entry of the menu did not succeed: {}", label, err),
+                &format!(
+                    "click on the {} entry of the menu did not succeed: {}",
+                    label, err
+                ),
             );
             return Err(e);
         }
@@ -799,7 +830,10 @@ impl Runner {
         self.set_phase(PHASE_VERIFY);
         self.subtask(
             4,
-            &format!("Verify the {} entry opened (window or submenu; the menu is not merely closed)", label),
+            &format!(
+                "Verify the {} entry opened (window or submenu; the menu is not merely closed)",
+                label
+            ),
             true,
             None,
         );
@@ -815,7 +849,13 @@ impl Runner {
             };
             // 1. A window the click opened (the program entry launched).
             for w in x11_windows_of(&obs) {
-                if !w.app() || w.minimized || w.title.is_empty() || wins_before.contains(&w.id) || w.width < 120 || w.height < 80 {
+                if !w.app()
+                    || w.minimized
+                    || w.title.is_empty()
+                    || wins_before.contains(&w.id)
+                    || w.width < 120
+                    || w.height < 80
+                {
                     continue;
                 }
                 if self.looks_like_menu(&self.s.new_evaluator(&obs), w.rect()) {
@@ -833,10 +873,18 @@ impl Runner {
                     "met",
                     "desktop.menu-entry",
                     "x11.windows",
-                    &format!("the {} entry opened its window: {:?} ({})", label, nw.title, nw.class),
+                    &format!(
+                        "the {} entry opened its window: {:?} ({})",
+                        label, nw.title, nw.class
+                    ),
                     &[exp.min_ms, exp.max_ms, exp.actual_ms],
                 );
-                self.subtask(4, &format!("The {} entry opened {:?}", label, nw.title), false, None);
+                self.subtask(
+                    4,
+                    &format!("The {} entry opened {:?}", label, nw.title),
+                    false,
+                    None,
+                );
                 self.s.memory().record_event(
                     "goal-met",
                     &res.concept_id,
@@ -884,7 +932,12 @@ impl Runner {
                         ),
                         &[exp.min_ms, exp.max_ms, exp.actual_ms],
                     );
-                    self.subtask(4, &format!("The {} submenu opened; the menu stayed open", label), false, None);
+                    self.subtask(
+                        4,
+                        &format!("The {} submenu opened; the menu stayed open", label),
+                        false,
+                        None,
+                    );
                     self.s.memory().record_event(
                         "goal-met",
                         &res.concept_id,
@@ -943,10 +996,19 @@ impl Runner {
                 label
             )
         } else {
-            format!("the {} entry did nothing: the menu is still open and unchanged", label)
+            format!(
+                "the {} entry did nothing: the menu is still open and unchanged",
+                label
+            )
         };
         self.ep_mut().expectations = vec![Arc::new(exp.clone())];
-        self.event_nums("missed", "desktop.menu-entry", "", &why, &[exp.min_ms, exp.max_ms, exp.actual_ms]);
+        self.event_nums(
+            "missed",
+            "desktop.menu-entry",
+            "",
+            &why,
+            &[exp.min_ms, exp.max_ms, exp.actual_ms],
+        );
         self.subtask(4, &why, false, None);
         let e = self.fail(ctx, &format!("{} did not succeed: {}", label, why));
         Err(e)
@@ -970,7 +1032,12 @@ impl Runner {
         // closes: key until no menu surface is left (the X window tree names
         // the popups even when a frame carries no pixel evidence of them).
         for _ in 0..3 {
-            self.event("act", C_MENU, "", "close the open menu (Escape) before the normal ways");
+            self.event(
+                "act",
+                C_MENU,
+                "",
+                "close the open menu (Escape) before the normal ways",
+            );
             if let Some(act) = self.deps.actuator.clone() {
                 let _ = act.tap_key(ctx, "escape", None);
             }
@@ -1009,7 +1076,10 @@ impl Runner {
         if !self.move_pointer_into(ctx, entry, cx, cy) {
             let e = self.fail(
                 ctx,
-                &format!("the pointer could not be moved onto the {} entry of the menu", label),
+                &format!(
+                    "the pointer could not be moved onto the {} entry of the menu",
+                    label
+                ),
             );
             return Err(e);
         }
@@ -1017,7 +1087,10 @@ impl Runner {
             "act",
             "desktop.menu-entry",
             "",
-            &format!("moved the pointer into the {} entry of the menu at ({},{})", label, cx, cy),
+            &format!(
+                "moved the pointer into the {} entry of the menu at ({},{})",
+                label, cx, cy
+            ),
         );
         self.s.memory().record_action(
             "desktop.menu-entry",
@@ -1048,7 +1121,10 @@ impl Runner {
             "expect",
             "desktop.menu-entry",
             "",
-            &format!("the pointer rests on the {} entry with the menu still open in 0.1–8.0s", label),
+            &format!(
+                "the pointer rests on the {} entry with the menu still open in 0.1–8.0s",
+                label
+            ),
             &[exp.min_ms, exp.max_ms, 0],
         );
         self.set_phase(PHASE_VERIFY);
@@ -1074,7 +1150,11 @@ impl Runner {
                     "desktop.menu-entry",
                     "",
                     "the menu closed when the pointer moved into the entry",
-                    &[exp.min_ms, exp.max_ms, act_start.elapsed().as_millis() as i64],
+                    &[
+                        exp.min_ms,
+                        exp.max_ms,
+                        act_start.elapsed().as_millis() as i64,
+                    ],
                 );
                 exp.status = "missed".into();
                 self.ep_mut().expectations = vec![Arc::new(exp.clone())];
@@ -1153,7 +1233,12 @@ impl Runner {
     /// moved onto it (a hover never drags the thing).
     ///
     /// Go: `hoverTarget`.
-    pub fn hover_target(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> anyhow::Result<()> {
+    pub fn hover_target(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> anyhow::Result<()> {
         let mut inst = self.recognize(ctx, act_on);
         if inst.is_none() {
             inst = self.recognize(ctx, &res.concept_id);
@@ -1184,9 +1269,17 @@ impl Runner {
             "act",
             &inst.concept_id,
             "",
-            &format!("moved the pointer onto the {} at ({},{})", res.concept_name, cx, cy),
+            &format!(
+                "moved the pointer onto the {} at ({},{})",
+                res.concept_name, cx, cy
+            ),
         );
-        self.subtask(4, &format!("Pointer moved onto the {}", res.concept_name), false, None);
+        self.subtask(
+            4,
+            &format!("Pointer moved onto the {}", res.concept_name),
+            false,
+            None,
+        );
         let msg = format!(
             "hover over {}: the pointer rests on it at ({},{})",
             res.concept_name, cx, cy
@@ -1200,9 +1293,10 @@ impl Runner {
 ///
 /// Go: `menuEntryWords`.
 const MENU_ENTRY_WORDS: &[&str] = &[
-    "open", "click", "press", "tap", "push", "hit", "hover", "hovering", "point", "rest", "move", "select",
-    "over", "on", "at", "onto", "upon", "into", "to", "the", "a", "an", "of", "in", "for", "entry", "item",
-    "menu", "submenu", "import", "mouse", "pointer", "cursor", "please", "now", "then",
+    "open", "click", "press", "tap", "push", "hit", "hover", "hovering", "point", "rest", "move",
+    "select", "over", "on", "at", "onto", "upon", "into", "to", "the", "a", "an", "of", "in",
+    "for", "entry", "item", "menu", "submenu", "import", "mouse", "pointer", "cursor", "please",
+    "now", "then",
 ];
 
 fn is_menu_entry_word(w: &str) -> bool {
@@ -1484,16 +1578,25 @@ mod tests {
     fn r5b_menu_entry_score_prefers_exact_label() {
         let got = menu_entry_score("Settings", "settings", &[]);
         let want = menu_entry_score("Settings Manager", "settings", &[]);
-        assert!(got > want, "literal score: Settings {got} vs Settings Manager {want}");
+        assert!(
+            got > want,
+            "literal score: Settings {got} vs Settings Manager {want}"
+        );
 
         let got = menu_entry_score("Settings Manager", "settings manager", &[]);
         let want = menu_entry_score("Settings", "settings manager", &[]);
-        assert!(got > want, "literal score for 'settings manager': {got} vs {want}");
+        assert!(
+            got > want,
+            "literal score for 'settings manager': {got} vs {want}"
+        );
 
         let names = vec!["settings".to_string(), "settings manager".to_string()];
         let got = menu_entry_score("Settings Editor", "settings", &names);
         let want = menu_entry_score("Settings Manager", "settings", &names);
-        assert!(got < want, "with a submenu open: Settings Editor {got} vs Settings Manager {want}");
+        assert!(
+            got < want,
+            "with a submenu open: Settings Editor {got} vs Settings Manager {want}"
+        );
     }
 
     /// The menu entry's name is the words the request used — the reply must not
@@ -1545,9 +1648,16 @@ mod tests {
             ("help", "terminal", false),
             ("log", "terminal", false),
         ] {
-            assert_eq!(word_similar(read, want), ok, "wordSimilar({read:?}, {want:?})");
+            assert_eq!(
+                word_similar(read, want),
+                ok,
+                "wordSimilar({read:?}, {want:?})"
+            );
         }
-        assert!(contains_similar_phrase(&["run", "Terrninal", "Emulator"], &["terminal"]));
+        assert!(contains_similar_phrase(
+            &["run", "Terrninal", "Emulator"],
+            &["terminal"]
+        ));
         assert!(!contains_similar_phrase(&["log", "out"], &["terminal"]));
     }
 
@@ -1558,12 +1668,31 @@ mod tests {
     #[test]
     fn r3n_submenu_texts_changed() {
         let set = |v: &[&str]| -> HashSet<String> { v.iter().map(|s| s.to_string()).collect() };
-        let before = set(&["run program", "terminal emulator", "file manager", "settings"]);
-        let noise = set(&["run program", "terrninal emulator", "file manager", "settings"]);
-        assert!(!super::submenu_texts_changed(&before, &noise), "one line read differently is not a submenu");
+        let before = set(&[
+            "run program",
+            "terminal emulator",
+            "file manager",
+            "settings",
+        ]);
+        let noise = set(&[
+            "run program",
+            "terrninal emulator",
+            "file manager",
+            "settings",
+        ]);
+        assert!(
+            !super::submenu_texts_changed(&before, &noise),
+            "one line read differently is not a submenu"
+        );
         let sub = set(&["general", "privacy", "about"]);
-        assert!(super::submenu_texts_changed(&before, &sub), "a replaced list is a submenu");
-        assert!(!super::submenu_texts_changed(&before, &before), "an unchanged menu is not a submenu");
+        assert!(
+            super::submenu_texts_changed(&before, &sub),
+            "a replaced list is a submenu"
+        );
+        assert!(
+            !super::submenu_texts_changed(&before, &before),
+            "an unchanged menu is not a submenu"
+        );
     }
 
     /// A request picking a browser tab by its name or place on the strip is the
@@ -1581,7 +1710,10 @@ mod tests {
             params: HashMap::from([("select".to_string(), Value::String("python".into()))]),
             ..Default::default()
         };
-        assert!(tab_search_is_not_a_menu_entry(&g, &tab), "click on the python tab was taken for a menu entry");
+        assert!(
+            tab_search_is_not_a_menu_entry(&g, &tab),
+            "click on the python tab was taken for a menu entry"
+        );
         let next = Resolution {
             concept_id: "browser.tab".into(),
             act_on: "browser.tab".into(),
@@ -1590,17 +1722,28 @@ mod tests {
             params: HashMap::from([("tabPos".to_string(), Value::String("next".into()))]),
             ..Default::default()
         };
-        assert!(tab_search_is_not_a_menu_entry(&g, &next), "go to the next tab was taken for a menu entry");
+        assert!(
+            tab_search_is_not_a_menu_entry(&g, &next),
+            "go to the next tab was taken for a menu entry"
+        );
         // A tab-menu entry ("click on Close other tabs") is still a menu entry.
         let close_others = Resolution {
             concept_id: "browser.tab".into(),
             act_on: "browser.tab".into(),
             action_id: "act.close-tab".into(),
-            tokens: vec!["click".into(), "close".into(), "other".into(), "tabs".into()],
+            tokens: vec![
+                "click".into(),
+                "close".into(),
+                "other".into(),
+                "tabs".into(),
+            ],
             params: HashMap::from([("others".to_string(), Value::Bool(true))]),
             ..Default::default()
         };
-        assert!(!tab_search_is_not_a_menu_entry(&g, &close_others), "Click other tabs was refused as a menu entry");
+        assert!(
+            !tab_search_is_not_a_menu_entry(&g, &close_others),
+            "Click other tabs was refused as a menu entry"
+        );
         // An entry of the open menu ("settings submenu") is unaffected.
         let entry = Resolution {
             concept_id: "desktop.menu-entry".into(),
@@ -1610,7 +1753,10 @@ mod tests {
             params: HashMap::from([("menuEntry".to_string(), Value::Bool(true))]),
             ..Default::default()
         };
-        assert!(!tab_search_is_not_a_menu_entry(&g, &entry), "a named menu entry was refused as a menu entry");
+        assert!(
+            !tab_search_is_not_a_menu_entry(&g, &entry),
+            "a named menu entry was refused as a menu entry"
+        );
     }
 
     /// A KDE launcher popup in the window manager's list (an applet popup
@@ -1620,7 +1766,15 @@ mod tests {
     /// Go: `TestKDEPopupLauncherIsAMenuSurface` (kde_panel_test.go).
     #[test]
     fn kde_popup_launcher_is_a_menu_surface() {
-        let obs = Observation::new_with_pix(1, None, None, vec![Rgb::new(0, 0, 0); 1920 * 1080], 1920, 1080, false);
+        let obs = Observation::new_with_pix(
+            1,
+            None,
+            None,
+            vec![Rgb::new(0, 0, 0); 1920 * 1080],
+            1920,
+            1080,
+            false,
+        );
         obs.set_windows(
             r#"{"windows":[
                 {"id":1,"title":"plasmashell","class":"plasmashell","instance":"plasmashell","type":"desktop","x":0,"y":0,"width":1920,"height":1080,"stackRank":1},
@@ -1668,12 +1822,21 @@ mod menuentry_suite_tests {
     /// real-text entries the letter reader reads (a "Settings" entry names
     /// the settings program). Go: `paintMenuScreen`.
     fn paint_menu_screen(raw: &[u8], entries: &[&str]) -> (Frame, HashMap<String, Rect>) {
-        let mut sc = new_synth_screen(1920, 1080).with_panel().with_applications_button();
+        let mut sc = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button();
         let menu = Rect::new(0, 27, 320, 27 + 70 + entries.len() as i32 * 36);
         fill(&mut sc.img, menu, [0xf7, 0xf7, 0xf7, 255]);
         let mut rects = HashMap::new();
         for (i, name) in entries.iter().enumerate() {
-            let r = draw_test_line(&mut sc.img, raw, 18, name, menu.x0 + 40, menu.y0 + 30 + i as i32 * 36);
+            let r = draw_test_line(
+                &mut sc.img,
+                raw,
+                18,
+                name,
+                menu.x0 + 40,
+                menu.y0 + 30 + i as i32 * 36,
+            );
             rects.insert((*name).to_string(), r);
         }
         (sc.img, rects)
@@ -1695,7 +1858,10 @@ mod menuentry_suite_tests {
         let whole = "open applications menu and then settings submenu";
         let clauses = clauses(whole);
         assert_eq!(clauses.len(), 2, "clauses = {clauses:?}");
-        let ctx = ResolveContext { whole: whole.to_string(), ..Default::default() };
+        let ctx = ResolveContext {
+            whole: whole.to_string(),
+            ..Default::default()
+        };
         let Some(res) = resolve_local_ctx(&g, &clauses[1], &ctx) else {
             panic!("{:?} -> nil", clauses[1]);
         };
@@ -1706,7 +1872,11 @@ mod menuentry_suite_tests {
             res.concept_id,
             res.action_id
         );
-        assert_eq!(res.action_id, "act.open", "{:?} resolved to action {}, want act.open", clauses[1], res.action_id);
+        assert_eq!(
+            res.action_id, "act.open",
+            "{:?} resolved to action {}, want act.open",
+            clauses[1], res.action_id
+        );
         assert!(
             res.concept_id == "desktop.settings" || res.concept_id == "app.settings",
             "{:?} resolved to {}, want the Settings entry",
@@ -1790,7 +1960,13 @@ mod menuentry_suite_tests {
             ..Default::default()
         });
         r.run(&Ctx::background()).expect("settings submenu");
-        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({}), want completed", rep.status(), rep.message());
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
         let moves = act.moves();
         let clicks = act.clicks();
         assert!(
@@ -1853,7 +2029,13 @@ mod menuentry_suite_tests {
             ..Default::default()
         });
         r.run(&Ctx::background()).expect("settings submenu");
-        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({}), want completed", rep.status(), rep.message());
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
         assert!(
             rep.detail().contains("submenu opened") && rep.detail().contains("menu stayed open"),
             "detail = {:?}, want the submenu + menu-stayed-open confirmation",
@@ -1879,7 +2061,10 @@ mod menuentry_suite_tests {
             return;
         };
         let (img1, _) = paint_menu_screen(&raw, &["Falkon", "Settings", "Help"]);
-        let closed = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+        let closed = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .img;
         let s = new_test_space();
         let act = FakeActuator::new();
         let rep = FakeReporter::new();
@@ -1912,7 +2097,12 @@ mod menuentry_suite_tests {
             rep.status(),
             rep.message()
         );
-        assert_eq!(rep.status(), STATUS_BROKEN, "status = {}, want broken", rep.status());
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {}, want broken",
+            rep.status()
+        );
         assert!(
             rep.detail().contains("closed without opening"),
             "detail = {:?}, want it to say the menu closed without opening the entry",
@@ -1958,7 +2148,13 @@ mod menuentry_suite_tests {
             ..Default::default()
         });
         r.run(&Ctx::background()).expect("settings submenu");
-        assert_eq!(rep.status(), STATUS_BROKEN, "status = {} ({}), want broken", rep.status(), rep.message());
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {} ({}), want broken",
+            rep.status(),
+            rep.message()
+        );
         assert!(
             rep.detail().to_lowercase().contains("no settings entry"),
             "detail = {:?}, want the missing entry named",
@@ -2009,8 +2205,18 @@ mod menuentry_suite_tests {
             ..Default::default()
         });
         r.run(&Ctx::background()).expect("hover over settings");
-        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({}), want completed", rep.status(), rep.message());
-        assert!(act.clicks().is_empty(), "a hover must not click: clicks = {:?}", act.clicks());
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "a hover must not click: clicks = {:?}",
+            act.clicks()
+        );
         let moves = act.moves();
         assert!(
             !moves.is_empty() && in_menu_row(rects["Settings"], moves[0].0, moves[0].1),
@@ -2027,7 +2233,10 @@ mod menuentry_suite_tests {
             return;
         };
         let (img1, _) = paint_menu_screen(&raw, &["Falkon", "Settings", "Help"]);
-        let closed = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+        let closed = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .img;
         let s = new_test_space();
         let act = FakeActuator::new();
         let rep = FakeReporter::new();
@@ -2060,7 +2269,11 @@ mod menuentry_suite_tests {
             rep.status(),
             rep.message()
         );
-        assert!(rep.detail().contains("menu closed"), "detail = {:?}", rep.detail());
+        assert!(
+            rep.detail().contains("menu closed"),
+            "detail = {:?}",
+            rep.detail()
+        );
     }
 
     /// The applications button's menu and the Application Finder are
@@ -2085,7 +2298,11 @@ mod menuentry_suite_tests {
             }),
         ];
         meet_alternatives(&mut exps);
-        assert_eq!(exps[1].status, "met", "the alternative expectation stayed {}", exps[1].status);
+        assert_eq!(
+            exps[1].status, "met",
+            "the alternative expectation stayed {}",
+            exps[1].status
+        );
         // Different groups are not alternatives.
         let mut other: Vec<Arc<ExpectationState>> = vec![
             Arc::new(ExpectationState {
@@ -2100,7 +2317,10 @@ mod menuentry_suite_tests {
             }),
         ];
         meet_alternatives(&mut other);
-        assert_eq!(other[1].status, "waiting", "an unrelated expectation was marked met");
+        assert_eq!(
+            other[1].status, "waiting",
+            "an unrelated expectation was marked met"
+        );
     }
 }
 
@@ -2124,7 +2344,11 @@ mod menuentry_fix_tests {
             ("log", "terminal", false),
         ];
         for (read, want, ok) in cases {
-            assert_eq!(word_similar(read, want), *ok, "wordSimilar({read:?}, {want:?})");
+            assert_eq!(
+                word_similar(read, want),
+                *ok,
+                "wordSimilar({read:?}, {want:?})"
+            );
         }
         assert!(
             contains_similar_phrase(&["run", "Terrninal", "Emulator"], &["terminal"]),
@@ -2141,13 +2365,33 @@ mod menuentry_fix_tests {
     /// replaced list counts as one.
     #[test]
     fn submenu_texts_changed() {
-        let set = |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
-        let before = set(&["run program", "terminal emulator", "file manager", "settings"]);
-        let noise = set(&["run program", "terrninal emulator", "file manager", "settings"]);
-        assert!(!super::submenu_texts_changed(&before, &noise), "one line read differently is not a submenu");
+        let set =
+            |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
+        let before = set(&[
+            "run program",
+            "terminal emulator",
+            "file manager",
+            "settings",
+        ]);
+        let noise = set(&[
+            "run program",
+            "terrninal emulator",
+            "file manager",
+            "settings",
+        ]);
+        assert!(
+            !super::submenu_texts_changed(&before, &noise),
+            "one line read differently is not a submenu"
+        );
         let sub = set(&["general", "privacy", "about"]);
-        assert!(super::submenu_texts_changed(&before, &sub), "a replaced list is a submenu");
-        assert!(!super::submenu_texts_changed(&before, &before), "an unchanged menu is not a submenu");
+        assert!(
+            super::submenu_texts_changed(&before, &sub),
+            "a replaced list is a submenu"
+        );
+        assert!(
+            !super::submenu_texts_changed(&before, &before),
+            "an unchanged menu is not a submenu"
+        );
     }
 
     /// Go `TestR4iMenuEntryLabelUsesTheRequestNameNotTheDisplayPlaceholder`.
@@ -2160,7 +2404,11 @@ mod menuentry_fix_tests {
             tokens: vec!["hover".into(), "over".into(), "system".into()],
             ..Default::default()
         };
-        assert_eq!(menu_entry_label(&res), "system", "want the entry named by the request (system)");
+        assert_eq!(
+            menu_entry_label(&res),
+            "system",
+            "want the entry named by the request (system)"
+        );
         let res = Resolution {
             concept_id: "display".to_string(),
             concept_name: "display".to_string(),
@@ -2210,10 +2458,16 @@ mod r5b_menuentry_tests {
     fn r5b_menu_entry_score_prefers_exact_label() {
         let got = menu_entry_score("Settings", "settings", &[]);
         let want = menu_entry_score("Settings Manager", "settings", &[]);
-        assert!(got > want, "literal score: Settings {got} vs Settings Manager {want}, want the exact line higher");
+        assert!(
+            got > want,
+            "literal score: Settings {got} vs Settings Manager {want}, want the exact line higher"
+        );
         let got = menu_entry_score("Settings Manager", "settings manager", &[]);
         let want = menu_entry_score("Settings", "settings manager", &[]);
-        assert!(got > want, "literal score for 'settings manager': {got} vs {want}, want the exact line higher");
+        assert!(
+            got > want,
+            "literal score for 'settings manager': {got} vs {want}, want the exact line higher"
+        );
         let names = vec!["settings".to_string(), "settings manager".to_string()];
         let got = menu_entry_score("Settings Editor", "settings", &names);
         let want = menu_entry_score("Settings Manager", "settings", &names);
@@ -2243,10 +2497,178 @@ mod menu_entry_bounds_tests {
             "the applications panel button was taken for an entry of the menu below it"
         );
         let entry = Rect::new(40, 80, 300, 104);
-        assert!(inside_menu(&[menu], entry), "a menu entry inside the menu was not recognized as one");
+        assert!(
+            inside_menu(&[menu], entry),
+            "a menu entry inside the menu was not recognized as one"
+        );
         assert!(
             inside_menu(&[menu], Rect::new(13, 13, 200, 40)),
             "an entry at the menu's edge was not recognized as one"
+        );
+    }
+}
+
+/// Go: r3n_fixes_test.go — the terminal opened from the open applications menu
+/// and a menu click that only read differently.
+#[cfg(test)]
+mod r3n_menu_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Paints the applications menu open under the panel's button, with
+    /// real-text entries (Go: `paintMenuScreen`).
+    fn paint_menu_screen(raw: &[u8], entries: &[&str]) -> (Frame, HashMap<String, Rect>) {
+        let mut sc = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button();
+        let menu = Rect::new(0, 27, 320, 27 + 70 + entries.len() as i32 * 36);
+        fill(&mut sc.img, menu, [0xf7, 0xf7, 0xf7, 255]);
+        let mut rects = HashMap::new();
+        for (i, name) in entries.iter().enumerate() {
+            let r = draw_test_line(
+                &mut sc.img,
+                raw,
+                18,
+                name,
+                menu.x0 + 40,
+                menu.y0 + 30 + i as i32 * 36,
+            );
+            rects.insert((*name).to_string(), r);
+        }
+        (sc.img, rects)
+    }
+
+    /// Whether a point lies on the menu row of a drawn entry (Go: `inMenuRow`).
+    fn in_menu_row(label: Rect, x: i32, y: i32) -> bool {
+        y >= label.y0 - 6 && y <= label.y1 + 6 && (0..=320).contains(&x)
+    }
+
+    /// "open a terminal" while the applications menu is open: the terminal's
+    /// own entry in the menu is clicked (the pointer moved into the item
+    /// first) and the window the click opened is the confirmation
+    /// (Go: TestOpenTerminalFromOpenApplicationsMenu).
+    #[test]
+    fn open_terminal_from_open_applications_menu() {
+        let Some(raw) = crash_page_test_font() else {
+            return;
+        };
+        let (img, rects) = paint_menu_screen(
+            &raw,
+            &["Run Program...", "Terminal Emulator", "File Manager"],
+        );
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![
+            Arc::new(img.clone()),
+            Arc::new(img.clone()),
+            Arc::new(img),
+        ]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let src_w = src.clone();
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(
+            move |_ctx: &Ctx| {
+                if src_w.acted_count() == 0 {
+                    return Ok(r#"{"windows":[]}"#.to_string());
+                }
+                Ok(r#"{"windows":[{"id":42,"title":"Terminal - root@host: /app","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":900,"height":600,"active":true}]}"#.to_string())
+            },
+        );
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r3n-menu-term".into(),
+            request: "open a terminal".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("open a terminal: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        let row = rects
+            .get("Terminal Emulator")
+            .copied()
+            .expect("Terminal Emulator row");
+        assert!(
+            !clicks.is_empty() && in_menu_row(row, clicks[0].0, clicks[0].1),
+            "clicks = {clicks:?}, detail={:?}, want a click inside the Terminal Emulator menu row {row:?}",
+            rep.detail()
+        );
+        let moves = act.moves();
+        assert!(
+            !moves.is_empty() && moves[0] == clicks[0],
+            "moves = {moves:?} clicks = {clicks:?}, want the pointer moved into the entry then clicked"
+        );
+        assert!(
+            rep.detail().contains("Terminal"),
+            "detail = {:?}, want the opened window named",
+            rep.detail()
+        );
+    }
+
+    /// A click on a menu entry that opens nothing (the menu stayed open, its
+    /// text only read differently) is not a success
+    /// (Go: TestMenuEntryClickNoiseIsNotSuccess).
+    #[test]
+    fn menu_entry_click_noise_is_not_success() {
+        let Some(raw) = crash_page_test_font() else {
+            return;
+        };
+        let (img1, _) = paint_menu_screen(&raw, &["Run Program...", "Terminal` Emulator", "Help"]);
+        let (img2, _) = paint_menu_screen(&raw, &["Run Program...", "Terminal Emulator", "Help"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img1), Arc::new(img2)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(|_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r3n-menu-noise".into(),
+            request: "settings submenu".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(3),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("settings submenu: {e}");
+        }
+        assert!(
+            !(rep.status() == STATUS_COMPLETED && rep.message().contains("submenu opened")),
+            "one line read differently was reported as a submenu: {}",
+            rep.message()
         );
     }
 }

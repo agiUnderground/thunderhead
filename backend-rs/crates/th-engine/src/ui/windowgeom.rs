@@ -5685,3 +5685,46 @@ mod window_restore_tests {
         );
     }
 }
+
+/// Go: `r3ah_fixes_test.go` — "restore the calculator" brings a minimized
+/// window back on screen and makes it the window in front.
+#[cfg(test)]
+mod r3ah_window_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// "restore the calculator" brings a minimized window back on screen and
+    /// makes it the window in front: a restored window is the active one (the
+    /// next click on its panel button then minimizes it, as a person sees it).
+    ///
+    /// Go: `TestRestoreMinimizedWindowIsShownAndActive` (r3ah_fixes_test.go).
+    #[test]
+    fn restore_minimized_window_is_shown_and_active() {
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            id: 81,
+            title: "galculator".into(),
+            class: "Galculator".into(),
+            instance: "galculator".into(),
+            rect: Rect::new(789, 365, 1130, 742),
+            minimized: true,
+            ..WdWin::default()
+        });
+        let (rep, _, _) = run_wd(&d, "restore the calculator");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let w = d.by_id(81).expect("galculator window");
+        assert!(
+            !w.minimized && w.active,
+            "after restore: minimized={} active={}; want shown and in front",
+            w.minimized,
+            w.active
+        );
+    }
+}

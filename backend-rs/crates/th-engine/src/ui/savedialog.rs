@@ -757,3 +757,236 @@ mod r5h_savedialog_tests {
         assert!(!editor_title_has_name("Untitled - Mousepad"));
     }
 }
+
+/// Go: `r5h_fixes_test.go` — the "Save changes?" dialog answered end-to-end on
+/// a fake desktop: an untitled document is never discarded unasked, a named one
+/// is saved and closed, "discard" / "save" words decide the answer, and "is
+/// the file saved?" reads the editor's title.
+#[cfg(test)]
+mod r5h_save_close_flow_tests {
+    use super::*;
+    use crate::test_support::{crash_page_test_font, run_wd, WdDesktop, WdWin, WaitScaleGuard};
+
+    /// The editor window of the r5h tests: a Mousepad window whose document is
+    /// named as `save_dialog` ("Untitled 1", "notes.txt") (Go's `r5hEditor`).
+    fn r5h_editor(id: u32, title: &str, save_dialog: &str, active: bool) -> WdWin {
+        WdWin {
+            id,
+            title: title.to_string(),
+            class: "Mousepad".to_string(),
+            instance: "mousepad".to_string(),
+            rect: Rect::new(200, 120, 1100, 800),
+            save_dialog: save_dialog.to_string(),
+            active,
+            ..Default::default()
+        }
+    }
+
+    /// "close the text editor" on an untitled document with unsaved changes:
+    /// the "Save changes?" dialog is answered Cancel — never Discard — the
+    /// editor stays open and the reply says why.
+    ///
+    /// Go: `TestR5hCloseUntitledEditorCancelsAndReports`.
+    #[test]
+    fn r5h_close_untitled_editor_cancels_and_reports() {
+        let _scale = WaitScaleGuard::new(0.15);
+        if crash_page_test_font().is_none() {
+            eprintln!("skipping: no sans font to render the dialog text");
+            return;
+        }
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        let ed = d.add(r5h_editor(301, "*Untitled 1 - Mousepad", "Untitled 1", true));
+        let (rep, _act, r) = run_wd(&d, "close the text editor");
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {:?} ({:?}), want broken (not completed): nothing was closed",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("unsaved changes") && rep.detail().contains("discard"),
+            "detail = {:?}, want the unsaved-changes note telling to save first or say discard",
+            rep.detail()
+        );
+        assert!(
+            d.by_id(ed).is_some(),
+            "the editor with unsaved changes was closed: {:?} (detail {:?})",
+            d.ids(),
+            rep.detail()
+        );
+        for id in d.ids() {
+            if let Some(w) = d.by_id(id) {
+                assert!(
+                    w.dialog_of != ed,
+                    "the Save changes? dialog is still open: {w:?}"
+                );
+            }
+        }
+        assert_eq!(
+            d.dialog_clicks(),
+            vec!["Cancel".to_string()],
+            "dialog buttons clicked = {:?}, want exactly Cancel",
+            d.dialog_clicks()
+        );
+        assert_eq!(
+            r.last_save_choice, "cancel",
+            "lastSaveChoice = {:?}, want cancel",
+            r.last_save_choice
+        );
+        // Go records whether a judge note mentions the unsaved changes and
+        // ignores it (`_ = judged`).
+        let _judged = r
+            .episode()
+            .timeline
+            .iter()
+            .any(|e| e.kind == "judge" && e.note.contains("unsaved changes"));
+    }
+
+    /// "close the editor" on a named document ("*notes.txt - Mousepad"): the
+    /// dialog is answered Save — the file is saved, then the window closes.
+    ///
+    /// Go: `TestR5hCloseNamedEditorSavesThenCloses`.
+    #[test]
+    fn r5h_close_named_editor_saves_then_closes() {
+        let _scale = WaitScaleGuard::new(0.15);
+        if crash_page_test_font().is_none() {
+            eprintln!("skipping: no sans font to render the dialog text");
+            return;
+        }
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        let ed = d.add(r5h_editor(311, "*notes.txt - Mousepad", "notes.txt", true));
+        let (rep, _act, _r) = run_wd(&d, "close the editor");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            d.by_id(ed).is_none(),
+            "the editor is still open: {:?} (detail {:?})",
+            d.ids(),
+            rep.detail()
+        );
+        assert_eq!(
+            d.dialog_clicks(),
+            vec!["_Save".to_string()],
+            "dialog buttons clicked = {:?}, want exactly Save",
+            d.dialog_clicks()
+        );
+        assert!(
+            rep.detail().contains("saved first"),
+            "detail = {:?}, want it to say the changes were saved first",
+            rep.detail()
+        );
+    }
+
+    /// "discard the changes and close the editor" answers Discard; "save and
+    /// close the editor" answers Save — both then see the window closed.
+    ///
+    /// Go: `TestR5hDiscardOrSaveThenClose`.
+    #[test]
+    fn r5h_discard_or_save_then_close() {
+        let _scale = WaitScaleGuard::new(0.15);
+        if crash_page_test_font().is_none() {
+            eprintln!("skipping: no sans font to render the dialog text");
+            return;
+        }
+        for (request, click, title) in [
+            (
+                "discard the changes and close the editor",
+                "Discard Changes",
+                "*Untitled 1 - Mousepad",
+            ),
+            (
+                "close the editor without saving",
+                "Discard Changes",
+                "*notes.txt - Mousepad",
+            ),
+            (
+                "save and close the editor",
+                "_Save",
+                "*notes.txt - Mousepad",
+            ),
+        ] {
+            let d = WdDesktop::new();
+            d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+            let ed = d.add(r5h_editor(321, title, "notes.txt", true));
+            let (rep, _act, _r) = run_wd(&d, request);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "{request:?}: status = {:?} ({:?}), want completed",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                d.by_id(ed).is_none() && d.dialog_clicks() == vec![click.to_string()],
+                "{request:?}: editor open={} dialogClicks={:?}, want it closed after clicking {click:?} (detail {:?})",
+                d.by_id(ed).is_some(),
+                d.dialog_clicks(),
+                rep.detail()
+            );
+        }
+    }
+
+    /// "is the file saved?" / "does the file have unsaved changes?" is answered
+    /// from the editor's title: the leading * marks unsaved changes.
+    ///
+    /// Go: `TestR5hIsFileSaved`.
+    #[test]
+    fn r5h_is_file_saved() {
+        if crash_page_test_font().is_none() {
+            eprintln!("skipping: no sans font");
+            return;
+        }
+        for (title, request, want, not_want) in [
+            ("*Untitled 1 - Mousepad", "is the file saved?", "No.", "Yes."),
+            (
+                "*notes.txt - Mousepad",
+                "does the file have unsaved changes?",
+                "No.",
+                "Yes.",
+            ),
+            (
+                "notes.txt - Mousepad",
+                "is the file saved?",
+                "Yes.",
+                "unsaved changes:",
+            ),
+        ] {
+            let d = WdDesktop::new();
+            d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+            d.add(r5h_editor(331, title, "", true));
+            let (rep, _act, _r) = run_wd(&d, request);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "{request:?} ({title:?}): status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            let unwanted = !not_want.is_empty()
+                && rep.detail().contains(not_want)
+                && not_want != "Yes.";
+            assert!(
+                rep.detail().starts_with(want) && !unwanted,
+                "{request:?} ({title:?}): detail = {:?}, want it to start with {want:?}",
+                rep.detail()
+            );
+        }
+        // no editor open: says so rather than guessing
+        let d = WdDesktop::new();
+        let (rep, _act, _r) = run_wd(&d, "is the file saved?");
+        assert!(
+            rep.status() == STATUS_COMPLETED && rep.detail().contains("No text editor is open"),
+            "with no editor open: status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+    }
+}

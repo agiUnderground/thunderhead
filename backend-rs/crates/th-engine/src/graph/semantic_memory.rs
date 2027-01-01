@@ -955,3 +955,59 @@ mod tests {
         let _ = s2.close();
     }
 }
+
+#[cfg(test)]
+mod constraint_undo_tests {
+    use super::*;
+    use crate::test_support::{FakeReporter, new_test_space};
+    use std::sync::Arc;
+
+    /// Go `TestConstraintWithoutConceptBlocksAnyWindow` (constraint_undo_test.go):
+    /// a standing constraint naming no concept blocks every window for its
+    /// action, and nothing else.
+    #[test]
+    fn constraint_without_concept_blocks_any_window() {
+        let s = new_test_space();
+        s.memory().remember_element(SemanticElement {
+            kind: ELEM_CONSTRAINT.to_string(),
+            text: "never close any window".to_string(),
+            importance: 0.9,
+            source: "user".to_string(),
+            tier: TIER_LONG.to_string(),
+            value: Some(serde_json::json!({"actionId": "act.close"})),
+            ..Default::default()
+        });
+        assert_eq!(
+            s.memory().constraints_for_action("act.close").len(),
+            1,
+            "constraintsForAction(act.close) = {:?}",
+            s.memory().constraints_for_action("act.close")
+        );
+        assert!(
+            s.memory().constraints_for_action("act.minimize").is_empty(),
+            "a close constraint must not forbid minimizing: {:?}",
+            s.memory().constraints_for_action("act.minimize")
+        );
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            reporter: Some(FakeReporter::new()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let w = X11Window {
+            id: 9,
+            title: "calculator".to_string(),
+            class: "Galculator".to_string(),
+            instance: "galculator".to_string(),
+            type_: "normal".to_string(),
+            width: 300,
+            height: 200,
+            ..Default::default()
+        };
+        let (c, _) = r.constraint_blocking_x11_window("act.close", &w);
+        assert!(c.is_some(), "a constraint naming no concept should block every window");
+        let (c, _) = r.constraint_blocking_x11_window("act.minimize", &w);
+        assert!(c.is_none(), "act.minimize is not forbidden by a close constraint");
+    }
+}

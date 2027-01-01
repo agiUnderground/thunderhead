@@ -3872,3 +3872,234 @@ mod r4c_calc_tests {
         );
     }
 }
+
+/// Go: `r3ah_fixes_test.go` — the calculator's display found on a resized
+/// (tall) calculator and on one whose menu row is not read as a label.
+#[cfg(test)]
+mod r3ah_calc_display_tests {
+    use super::*;
+    use crate::test_support::{
+        draw_key_label, draw_text_baseline, fill, font_file, new_synth_screen, new_test_space,
+        page_text_width,
+    };
+
+    /// The window list of the one galculator window (as the tests write it).
+    fn calc_wins(win: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":42,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":{},"y":{},"width":{},"height":{}}}]}}"#,
+            win.x0,
+            win.y0,
+            win.w(),
+            win.h()
+        )
+    }
+
+    /// A calculator resized tall (half the screen): its menu bar is the row
+    /// right under the header, not every label in the window's upper quarter —
+    /// the memory row's MS, MR, M+ are keys. The display is found above the
+    /// keys, and the number it shows is read.
+    ///
+    /// Go: `TestTallCalculatorDisplayAboveTheKeys` (r3ah_fixes_test.go).
+    #[test]
+    fn tall_calculator_display_above_the_keys() {
+        let Some(raw) = font_file("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else {
+            eprintln!("skipping: no DejaVuSans font for the tall calculator test");
+            return;
+        };
+        let win = Rect::new(960, 27, 1920, 1080);
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(win)
+            .img;
+        fill(
+            &mut img,
+            Rect::new(win.x0 + 2, win.y0 + 30, win.x1 - 2, win.y1 - 2),
+            [0xf5, 0xf5, 0xf5, 255],
+        );
+        let disp = Rect::new(win.x0 + 13, win.y0 + 63, win.x1 - 12, win.y0 + 113);
+        fill(&mut img, disp, [255, 255, 255, 255]);
+        // The menu row under the header.
+        draw_text_baseline(
+            &mut img,
+            &raw,
+            12,
+            [0, 0, 0, 255],
+            "File Edit View Calculator Help",
+            win.x0 + 13,
+            win.y0 + 49,
+        );
+        // C / AC / backspace, the memory row, then the digit grid — wide keys.
+        let x = |col: i32| win.x0 + 13 + col * 190;
+        draw_key_label(&mut img, &raw, x(3) - 40, win.y0 + 126, x(3) + 150, win.y0 + 156, "C");
+        draw_key_label(&mut img, &raw, x(3) + 200, win.y0 + 126, x(4) + 60, win.y0 + 156, "AC");
+        for (col, text) in ["(", ")", "MS", "MR", "M+"].into_iter().enumerate() {
+            let col = col as i32;
+            draw_key_label(
+                &mut img,
+                &raw,
+                x(col),
+                win.y0 + 196,
+                x(col) + 180,
+                win.y0 + 276,
+                text,
+            );
+        }
+        let rows: [&[&str]; 4] = [
+            &["7", "8", "9", "/", "sqrt"],
+            &["4", "5", "6", "*", "%"],
+            &["1", "2", "3", "-", "="],
+            &["0", ".", "+/-", "+"],
+        ];
+        for (r, row) in rows.iter().enumerate() {
+            for (c, text) in row.iter().enumerate() {
+                let (r, c) = (r as i32, c as i32);
+                let y0 = win.y0 + 300 + r * 180;
+                let mut y1 = y0 + 170;
+                if *text == "=" {
+                    y1 = y0 + 350;
+                }
+                draw_key_label(&mut img, &raw, x(c), y0, x(c) + 180, y1, text);
+            }
+        }
+        // The display's number, large, at the right.
+        let w = page_text_width(&raw, 30, "42");
+        draw_text_baseline(
+            &mut img,
+            &raw,
+            30,
+            [0, 0, 0, 255],
+            "42",
+            disp.x1 - 20 - w,
+            disp.y0 + 38,
+        );
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &calc_wins(win),
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        let _ = s.ensure_prober(&ctx, &obs, "pixel.letters", "desktop.label", "desktop.label");
+        let _ = s.ensure_evidence(&ctx, &obs, "calc.display", 0);
+        s.pad_keys_from_digits(&obs);
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "what does the calculator show?".into(),
+            ..Default::default()
+        });
+        let box_ = r.calc_display(&obs);
+        assert!(!box_.is_empty(), "no display box on the tall calculator");
+        assert!(
+            box_.y0 <= 200 && box_.y1 <= 260,
+            "display box {box_:?} lies below the display (the memory row or the keys were taken for the menu bar)"
+        );
+        let got = read_display(&obs, box_).trim().to_string();
+        assert_eq!(got, "42", "the display reads {got:?}, want 42");
+        for e in obs.evidence("ui.menu-bar") {
+            assert!(
+                e.rect.h() <= 60,
+                "the menu bar {:?} is taller than a row: the memory row's keys were taken for menu names",
+                e.rect
+            );
+        }
+    }
+
+    /// A display lighter than the window's body is found even when the menu
+    /// row above it is not read as a label: the first band of rows lighter
+    /// than the body is the display, and the digits on it read.
+    ///
+    /// Go: `TestDisplayBoxFoundAsLighterBandWithoutMenuLabels`
+    /// (r3ah_fixes_test.go).
+    #[test]
+    fn display_box_found_as_lighter_band_without_menu_labels() {
+        let Some(raw) = font_file("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else {
+            eprintln!("skipping: no DejaVuSans font for the display-band test");
+            return;
+        };
+        let win = Rect::new(960, 27, 1920, 1080);
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(win)
+            .img;
+        fill(
+            &mut img,
+            Rect::new(win.x0 + 2, win.y0 + 30, win.x1 - 2, win.y1 - 2),
+            [0xf6, 0xf5, 0xf4, 255],
+        );
+        let disp = Rect::new(win.x0 + 12, win.y0 + 61, win.x1 - 12, win.y0 + 113);
+        fill(
+            &mut img,
+            Rect::new(disp.x0 - 1, disp.y0 - 1, disp.x1 + 1, disp.y1 + 1),
+            [213, 208, 204, 255],
+        );
+        fill(&mut img, disp, [255, 255, 255, 255]);
+        // The menu row in galculator's faint grey: the reader proposes no label.
+        draw_text_baseline(
+            &mut img,
+            &raw,
+            12,
+            [146, 149, 149, 255],
+            "File Edit View Calculator Help",
+            win.x0 + 13,
+            win.y0 + 49,
+        );
+        // The display's number, large, at the right.
+        let w = page_text_width(&raw, 30, "42");
+        draw_text_baseline(
+            &mut img,
+            &raw,
+            30,
+            [0, 0, 0, 255],
+            "42",
+            disp.x1 - 20 - w,
+            disp.y0 + 38,
+        );
+        // The keys below (the pad's first row).
+        for (i, text) in ["7", "8", "9", "/", "sqrt"].into_iter().enumerate() {
+            let x0 = win.x0 + 60 + i as i32 * 184;
+            fill(
+                &mut img,
+                Rect::new(x0 - 40, win.y0 + 300, x0 + 140, win.y0 + 470),
+                [240, 239, 238, 255],
+            );
+            let tw = page_text_width(&raw, 12, text);
+            draw_text_baseline(
+                &mut img,
+                &raw,
+                12,
+                [0, 0, 0, 255],
+                text,
+                x0 + 50 + (140 - 40 - tw) / 2,
+                win.y0 + 385,
+            );
+        }
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &calc_wins(win),
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        let _ = s.ensure_prober(&ctx, &obs, "pixel.letters", "desktop.label", "desktop.label");
+        let _ = s.ensure_evidence(&ctx, &obs, "calc.display", 0);
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "what does the calculator show?".into(),
+            ..Default::default()
+        });
+        let box_ = r.calc_display(&obs);
+        assert!(!box_.is_empty(), "no display box");
+        assert!(
+            box_.y0 >= disp.y0 - 4 && box_.y1 <= disp.y1 + 4,
+            "display box {box_:?} is not the light band {disp:?} (the menu row was taken for the display)"
+        );
+        let got = read_display(&obs, box_).trim().to_string();
+        assert_eq!(got, "42", "the display reads {got:?}, want 42");
+    }
+}

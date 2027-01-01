@@ -1911,3 +1911,82 @@ mod tests {
         assert!(s.visual_hints().is_none(), "no hints should clear");
     }
 }
+
+/// Go `heap_growth_test.go` (`TestObservationHeapStaysBounded`) as a
+/// bounded-retention check: Go measures the heap after GC; Rust has no GC, so
+/// the test asserts directly that observations leaving the frame ring are
+/// dropped (nothing pins them) and that the frame ring stays bounded.
+#[cfg(test)]
+mod heap_growth_tests {
+    use super::*;
+    use crate::test_support::{
+        WINDOW_BODY, WINDOW_HEADER, TextDrawer, fill, new_synth_screen, new_test_space,
+        still_capture,
+    };
+    use std::sync::{Arc, Weak};
+    use std::time::Duration;
+
+    /// Runs a full observation over a changing screen (a window full of text
+    /// that differs from frame to frame) and keeps a weak handle on it.
+    fn observe_changing_screen(
+        s: &Arc<Space>,
+        drawer: &TextDrawer,
+        i: i32,
+        weaks: &mut Vec<Weak<Observation>>,
+    ) {
+        let mut img = new_synth_screen(960, 540).with_panel().with_applications_button().with_systray().img;
+        fill(&mut img, Rect::new(120, 60, 760, 470), WINDOW_BODY);
+        fill(&mut img, Rect::new(120, 60, 760, 88), WINDOW_HEADER);
+        for j in 0..4 {
+            let line = format!(
+                "file-{:03}-{:02}.txt  {:4}K  Jan {:2}",
+                i,
+                j,
+                (i * 7 + j * 13) % 9999,
+                j % 28 + 1
+            );
+            drawer.draw(&mut img, 140, 120 + j * 24, &line, crate::test_support::TEXT_DARK);
+        }
+        let mut rn = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            no_sentinel: true,
+            capture: Some(still_capture(Arc::new(img))),
+            ..Default::default()
+        });
+        let obs = rn.observe(&Ctx::background(), true).expect("observation");
+        weaks.push(Arc::downgrade(&obs));
+    }
+
+    /// Go `TestObservationHeapStaysBounded` (heap_growth_test.go): after the
+    /// frame ring and the caches have warmed up, more observations over
+    /// changing screens must not keep old observations alive — an observation
+    /// (its frame and RGB buffer) must never be pinned by a cache after it
+    /// leaves the frame ring.
+    #[test]
+    fn observation_heap_stays_bounded() {
+        let Some(drawer) = TextDrawer::new() else {
+            return; // no monospace font installed
+        };
+        let s = new_test_space();
+        let mut weaks: Vec<Weak<Observation>> = Vec::new();
+        let (warm, measured) = (12, 8);
+        for i in 0..warm {
+            observe_changing_screen(&s, &drawer, i, &mut weaks);
+        }
+        for i in warm..warm + measured {
+            observe_changing_screen(&s, &drawer, i, &mut weaks);
+        }
+        let alive = weaks.iter().filter(|w| w.strong_count() > 0).count();
+        let ring = s.config().frame_ring.max(1) as usize;
+        assert!(
+            alive <= ring + 2,
+            "{alive} of the {} observations are still alive after {ring} are kept in the frame ring: something pins whole frames",
+            warm + measured
+        );
+        assert!(
+            s.frames_kept() <= ring,
+            "frames kept = {}, want at most {ring}",
+            s.frames_kept()
+        );
+    }
+}

@@ -8263,76 +8263,6 @@ mod r5a_r3q_browser_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// On kernel.org's releases table "download version 6.1.197" picks the
-    /// tarball of the row whose version column reads 6.1.197 — never the
-    /// tarball of another version row, whichever row is visually better or
-    /// comes first (Go: `TestR5aKernelVersionRowPick`).
-    #[test]
-    fn r5a_kernel_version_row_pick() {
-        let s = new_test_space();
-        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
-        let res = Resolution {
-            concept_id: "web.page.link".to_string(),
-            act_on: "web.page.link".to_string(),
-            action_id: "act.download".to_string(),
-            params: std::collections::HashMap::from([(
-                "select".to_string(),
-                serde_json::json!("version 6 1 197"),
-            )]),
-            ..Default::default()
-        };
-        r.ep = Some(Episode { target: Some(Box::new(res)), ..Default::default() });
-        let link = |line: &str, word: &str, file: bool| -> Arc<Instance> {
-            let mut ev = Evidence::default();
-            ev.details.insert("text".to_string(), serde_json::json!(word));
-            ev.details.insert("word".to_string(), serde_json::json!(word));
-            ev.details.insert("line".to_string(), serde_json::json!(line));
-            ev.details.insert("file".to_string(), serde_json::json!(file));
-            Arc::new(Instance {
-                concept_id: "web.page.link".to_string(),
-                identified: true,
-                anchor: Some(Arc::new(ev)),
-                ..Default::default()
-            })
-        };
-        let exact = link("[Cmgtemn-. 6.1.197 2()2@]2-3() [tarba[t] [pgp] [patch]", "tarba[t", true);
-        let other = link("[Cmgtemn-. (k18.71 2()2@]2-23 [tarba[t] [pgp] [patch]", "tarba[t", true);
-        let other2 = link("[Cmgtemn-. 6.(k167 2()2@]2-3() [tarba[t] [pgp] [patch]", "tarba[t", true);
-        assert!(
-            r.instance_text_match(&exact) != 0,
-            "the 6.1.197 row's tarball does not match the named version"
-        );
-        assert_eq!(
-            r.instance_text_match(&other),
-            0,
-            "the 6.18.71 row's tarball matched the named 6.1.197"
-        );
-        assert_eq!(
-            r.instance_text_match(&other2),
-            0,
-            "the 6.6.167 row's tarball matched the named 6.1.197"
-        );
-        assert!(r.phrase_match(&exact), "the 6.1.197 row is not a phrase match for the named version");
-        assert!(
-            !r.phrase_match(&other) && !r.phrase_match(&other2),
-            "another version's row was taken for the named version"
-        );
-        // The tarball (a link that names a file) beats the other links on the row.
-        let pgp = link("[Cmgtemn-. 6.1.197 2()2@]2-3() [tarba[t] [pgp] [patch]", "pgp", false);
-        assert!(
-            r.instance_text_match(&exact) > r.instance_text_match(&pgp),
-            "the tarball link on the 6.1.197 row does not beat its pgp link"
-        );
-        // A row with no version reading at all (the 197 blob merged into "m")
-        // is not taken for the named version either.
-        let merged = link("[Cmgtemn-. (k1.m 2()2@]2-3() [tarba[t] [pgp]", "tarba[t", true);
-        assert_eq!(
-            r.instance_text_match(&merged),
-            0,
-            "a row whose version reads (k1.m matched 6.1.197"
-        );
-    }
-
     /// The address bar of a browser carries its own small glyphs beside the
     /// address (the tune icon, "Not secure"): the address is read alone
     /// (Go: `TestAddressBarReadingKeepsIconOutOfTheURL`).
@@ -8418,5 +8348,508 @@ mod r5a_row_pick_tests {
         // A row with no version reading at all is not taken for the named version either.
         let merged = link("[Cmgtemn-. (k1.m 2()2@]2-3() [tarba[t] [pgp]", "tarba[t", true);
         assert_eq!(r.instance_text_match(&merged), 0, "a row whose version reads (k1.m matched 6.1.197");
+    }
+}
+
+/// Go: `wide_page_test.go` — a wide page (1920 px) is read row by row: its
+/// buttons as buttons, its text rows on their own ground, and a line of words
+/// cut into word-sized rows. (The fourth test of that file,
+/// `TestStackedWindowEvidenceBelongsToTheTopWindow`, is in `probe/layers.rs`.)
+#[cfg(test)]
+mod wide_page_tests {
+    use super::*;
+    use crate::test_support::*;
+    use std::time::Duration;
+
+    /// A row of a maximised page (1920 wide) is cut into its pieces: each
+    /// filled button of the row is its own page button with the label read
+    /// against the button's own fill colour, and the page's text is read row by
+    /// row — the white text of a coloured navigation bar against the bar's
+    /// colour, the columns of a paragraph each on their own — never as one
+    /// screen-wide band.
+    ///
+    /// Go: `TestWidePageRowsReadButtonsAndText` (wide_page_test.go).
+    #[test]
+    fn test_wide_page_rows_read_buttons_and_text() {
+        let Some((img, boxes)) = wide_page_screen() else {
+            return; // no sans font installed: nothing to render
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let page = Rect::new(0, 100, 1920, 1080);
+        let evs = probe(
+            &PageTextProber,
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                rect: page,
+                concept_id: "web.page.button".into(),
+                ..Default::default()
+            },
+        );
+        let mut buttons: HashMap<String, Rect> = HashMap::new();
+        let mut blocks: Vec<String> = Vec::new();
+        for e in &evs {
+            match e.concept_id.as_str() {
+                "web.page.button" => {
+                    buttons.insert(e.detail_string("text").to_lowercase(), e.rect);
+                }
+                "web.page.text-block" => {
+                    blocks.push(e.detail_string("text").to_lowercase());
+                }
+                _ => {}
+            }
+        }
+        for (i, want) in ["amd64", "aarch64", "other"].iter().enumerate() {
+            let Some(r) = buttons.get(*want) else {
+                panic!("no page button {want:?} (buttons: {buttons:?})");
+            };
+            assert!(
+                (r.x0 - boxes[i].x0).abs() <= 4
+                    && (r.x1 - boxes[i].x1).abs() <= 4
+                    && (r.y0 - boxes[i].y0).abs() <= 4,
+                "button {want:?} rect = {r:?}, want about {:?}",
+                boxes[i]
+            );
+        }
+        let all = blocks.join(" | ");
+        assert!(
+            all.contains("freebsd") && all.contains("download"),
+            "the heading on the page was not read: {all:?}"
+        );
+        assert!(
+            all.contains("documentation"),
+            "the white text on the coloured navigation bar was not read: {all:?}"
+        );
+        assert!(
+            all.contains("hypervisor") && all.contains("filesystem"),
+            "the columns of the paragraph were not read: {all:?}"
+        );
+    }
+
+    /// A single line of text across a wide window is cut at its word gaps into
+    /// word-sized rows: no row is wider than a small multiple of its text
+    /// height.
+    ///
+    /// Go: `TestWidePageLineIsCutIntoWordSizedRows` (wide_page_test.go).
+    #[test]
+    fn test_wide_page_line_is_cut_into_word_sized_rows() {
+        let Some(raw) = crash_page_test_font() else {
+            return; // no font to render the line
+        };
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
+        let line = "the quick brown fox jumps over the lazy dog and runs away into the woods";
+        draw_page_text(&mut img, &raw, 14, [34, 34, 34, 255], line, 100, 400);
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "pixel.page-text");
+        let page = Rect::new(0, 380, 1920, 440);
+        let bg = region_color(&px, page);
+        let bands = text_bands(&px, page, bg);
+        assert!(!bands.is_empty(), "no text band found");
+        let vocab = s.words();
+        let rows = page_band_rows(&px, bands[0], bg, &vocab);
+        assert!(
+            rows.len() >= 2,
+            "a screen-wide line became {} row(s): {rows:?}",
+            rows.len()
+        );
+        let mut parts: Vec<String> = Vec::new();
+        for r in &rows {
+            assert!(!r.box_, "a word of a text line became a button: {r:?}");
+            assert!(
+                !(r.rect.w() > 14 * r.rect.h() && r.rect.w() > 200),
+                "row {:?} is wider than the cap for its line height",
+                r.rect
+            );
+            let text = read_line_text(&px, r.rect, Some(vocab.as_ref()));
+            parts.push(text.trim().to_lowercase());
+        }
+        let got = parts.join(" ");
+        for w in ["quick", "fox", "lazy", "dog", "runs", "woods"] {
+            assert!(
+                got.contains(w),
+                "the line was not read across its chunks: {got:?} (missing {w:?})"
+            );
+        }
+    }
+
+    /// A label of a wide page row spans a line of several words: reading it
+    /// trims to its ink run without cutting the line at its word spaces.
+    ///
+    /// Go: `TestInkSpansReadAWholeLineOfWords` (wide_page_test.go).
+    #[test]
+    fn test_ink_spans_read_a_whole_line_of_words() {
+        let Some(raw) = wide_page_font() else {
+            return; // no sans font installed
+        };
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
+        draw_page_text(
+            &mut img,
+            &raw,
+            14,
+            [34, 34, 34, 255],
+            "Download FreeBSD 15.2",
+            860,
+            500,
+        );
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "qa");
+        // The label as a text prober hands it over: the whole row band.
+        let label = Rect::new(852, 496, 1070, 522);
+        let vocab = s.words();
+        let spans = read_ink_spans(&obs, &px, label, &vocab);
+        let words: Vec<String> = spans.iter().map(|sp| sp.text.clone()).collect();
+        let joined = words.join(" ").to_lowercase();
+        assert!(
+            joined.contains("freebsd"),
+            "the wide label was read as {words:?}, want a word FreeBSD in it"
+        );
+    }
+}
+
+/// Go: `page_observation_test.go` — a browser page's text is read once by the
+/// page text prober and never a second time by the letter reader; no window is
+/// placed inside the page's body; a dialog over the page is still a window;
+/// and "show me where you see <word>" finds the page's words without the
+/// letter reader reading the page.
+#[cfg(test)]
+mod page_observation_tests {
+    use super::*;
+    use crate::test_support::*;
+    use std::time::{Duration, Instant};
+
+    /// A browser page's text is read by the page text prober, not a second
+    /// time by the letter reader: reading every line of a text-heavy page as a
+    /// desktop label took tens of seconds on a maximised page. The page's own
+    /// evidence — its buttons, its links and its text rows — is still read,
+    /// once.
+    ///
+    /// Go: `TestPageTextIsReadOnceAndNotByTheLetterReader`
+    /// (page_observation_test.go).
+    #[test]
+    fn test_page_text_is_read_once_and_not_by_the_letter_reader() {
+        let Some((img, boxes)) = max_browser_page_screen() else {
+            return; // no sans font installed
+        };
+        let s = new_test_space();
+        let wj = browser_x11_json(
+            7,
+            "The FreeBSD Project - Chromium",
+            "Chromium-browser",
+            true,
+            Rect::new(0, 27, 1920, 1080),
+        );
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "page".into(),
+            request: "show me where you see FreeBSD text".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(FakeActuator::new()),
+            no_sentinel: true,
+            capture: Some(still_capture(Arc::new(img))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(wj.clone()))),
+            ..Default::default()
+        });
+        let started = Instant::now();
+        let obs = r.observe(&Ctx::background(), true).expect("no observation");
+        let elapsed = started.elapsed();
+        eprintln!("full observation of the maximised page: {elapsed:?}");
+        // Generous (the box is shared by other agents' containers): a return to
+        // reading every paragraph line with the letter reader took tens of
+        // seconds on a maximised page.
+        assert!(
+            elapsed <= Duration::from_secs(60),
+            "a full observation of the page took {elapsed:?}"
+        );
+
+        // The page is known (the browser chrome prober found it), and its text
+        // was read by the page text prober.
+        let pages = obs.evidence("web.page");
+        assert!(
+            !pages.is_empty(),
+            "no web.page evidence: the page was not found"
+        );
+        let page = pages[0].rect;
+        let buttons: Vec<String> = obs
+            .evidence("web.page.button")
+            .iter()
+            .map(|e| e.detail_string("text").to_lowercase())
+            .collect();
+        let links: Vec<String> = obs
+            .evidence("web.page.link")
+            .iter()
+            .map(|e| e.detail_string("text").to_lowercase())
+            .collect();
+        let blocks: Vec<String> = obs
+            .evidence("web.page.text-block")
+            .iter()
+            .map(|e| e.detail_string("text").to_lowercase())
+            .collect();
+        let joined = buttons.join(" ");
+        for want in ["amd64", "aarch64", "other"] {
+            assert!(
+                joined.contains(want),
+                "page button {want:?} not read (buttons: {buttons:?})"
+            );
+        }
+        assert!(
+            links.join(" ").contains("documentation"),
+            "the nav bar link was not read (links: {links:?})"
+        );
+        assert!(
+            blocks.join(" ").contains("freebsd"),
+            "the page's text was not read (blocks: {blocks:?})"
+        );
+        // The button boxes are the buttons the page draws.
+        let mut hit: usize = 0;
+        for e in obs.evidence("web.page.button") {
+            for b in &boxes {
+                let inter = e.rect.intersection(b);
+                if b.pad(2).contains_rect(&inter) && inter.area() * 100 >= b.area() * 80 {
+                    hit += 1;
+                }
+            }
+        }
+        assert_eq!(
+            hit,
+            boxes.len(),
+            "{hit} of {} gold buttons were found on the page",
+            boxes.len()
+        );
+
+        // The page's labels were left to the page text prober: the letter
+        // reader did not run on a single label inside the page, and none of
+        // them was given a reading by it.
+        let mut label_ids: HashMap<String, bool> = HashMap::new();
+        for e in obs.evidence("desktop.label") {
+            label_ids.insert(e.id.clone(), true);
+            if rect_in_areas(e.rect, &[page]) {
+                let txt = e.detail_string("text");
+                assert!(
+                    txt.is_empty(),
+                    "a page label was read by the letter reader: {:?} {txt:?}",
+                    e.rect
+                );
+            }
+        }
+        let mut page_label_runs = 0;
+        for run in obs.runs() {
+            if run.prober_id != "pixel.letters"
+                || !label_ids.get(&run.scope).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            for e in obs.evidence("desktop.label") {
+                if e.id == run.scope && rect_in_areas(e.rect, &[page]) {
+                    page_label_runs += 1;
+                }
+            }
+        }
+        assert_eq!(
+            page_label_runs, 0,
+            "the letter reader ran on {page_label_runs} page label(s); the page text prober reads them"
+        );
+        // The browser's own chrome (its tab label) is still read as a label.
+        let mut tab_read = false;
+        for e in obs.evidence("desktop.label") {
+            if !rect_in_areas(e.rect, &[page]) && !e.detail_string("text").trim().is_empty() {
+                tab_read = true;
+            }
+        }
+        assert!(
+            tab_read,
+            "the browser's tab label was not read by the letter reader"
+        );
+    }
+
+    /// A box in the body of a browser page — a site's picture (the FreeBSD
+    /// daemon logo was taken for one) or a paragraph — is not a window: neither
+    /// the titlebar prober nor the header prober places a window there.
+    ///
+    /// Go: `TestNoWindowIsPlacedInsideTheBrowserPage` (page_observation_test.go).
+    #[test]
+    fn test_no_window_is_placed_inside_the_browser_page() {
+        let Some((img, _)) = max_browser_page_screen() else {
+            return; // no sans font installed
+        };
+        let s = new_test_space();
+        let wj = browser_x11_json(
+            7,
+            "The FreeBSD Project - Chromium",
+            "Chromium-browser",
+            true,
+            Rect::new(0, 27, 1920, 1080),
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            &wj,
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_host_x11(true);
+        // The picture on the page, proposed as a covered patch by another
+        // prober.
+        let picture = Rect::new(696, 236, 826, 407);
+        obs.add(Evidence::new(C_WINDOW, "pixel.cover", 0.7, picture));
+        let _ = probe(
+            &TitlebarProber,
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                concept_id: C_WINDOW.into(),
+                ..Default::default()
+            },
+        );
+        for e in obs.all_evidence() {
+            if e.prober_id == "pixel.cover" && e.concept_id == C_WINDOW {
+                panic!("the page picture stayed a window candidate: {:?}", e.rect);
+            }
+            if e.prober_id == "pixel.titlebar" && e.concept_id == C_WINDOW {
+                panic!(
+                    "the titlebar prober placed a window at {:?} inside the browser page",
+                    e.rect
+                );
+            }
+            if e.prober_id == "pixel.titlebar" && e.concept_id == "desktop.window-header" {
+                panic!(
+                    "the titlebar prober placed a window header at {:?} inside the browser page",
+                    e.rect
+                );
+            }
+        }
+        // The header prober does not make a header of the picture either.
+        let obs2 = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        obs2.set_host_x11(true);
+        let hevs = probe(
+            &HeaderProber,
+            &obs2,
+            Scope {
+                space: Some(s.clone()),
+                rect: picture,
+                concept_id: "desktop.window-header".into(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            hevs.is_empty(),
+            "the header prober found a window header in the page: {:?}",
+            hevs.iter().map(|e| e.rect).collect::<Vec<_>>()
+        );
+    }
+
+    /// A dialog the window manager lists, shown over the page, is still a
+    /// window: the page check rejects only boxes that are not windows of their
+    /// own.
+    ///
+    /// Go: `TestAWindowOverThePageIsStillAWindow` (page_observation_test.go).
+    #[test]
+    fn test_a_window_over_the_page_is_still_a_window() {
+        let Some((img, _)) = max_browser_page_screen() else {
+            return; // no sans font installed
+        };
+        let s = new_test_space();
+        // The browser window and a dialog over its page.
+        let wj = r#"{"windows":[
+            {"id":7,"title":"The FreeBSD Project - Chromium","class":"Chromium-browser","instance":"Chromium-browser","type":"normal","x":0,"y":27,"width":1920,"height":1080,"active":false,"state":[]},
+            {"id":9,"title":"Confirm","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"dialog","x":700,"y":300,"width":400,"height":200,"active":true,"state":[]}]}"#;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            wj,
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_host_x11(true);
+        let dialog = Rect::new(700, 300, 1100, 500);
+        assert!(
+            listed_window(&obs, dialog),
+            "a dialog the window manager lists was taken for page content"
+        );
+        assert!(
+            !page_body_box(&obs, Some(s.graph()), dialog),
+            "the dialog window was rejected as lying in the browser page"
+        );
+    }
+
+    /// "Show me where you see <word>" still works on a browser page without
+    /// the letter reader reading the page on every look: the page text
+    /// prober's rows supply the words (a navigation item, a paragraph line).
+    ///
+    /// Go: `TestShowMeFindsTextOnThePageWithoutTheLetterReader`
+    /// (page_observation_test.go).
+    #[test]
+    fn test_show_me_finds_text_on_the_page_without_the_letter_reader() {
+        let Some((img, _)) = max_browser_page_screen() else {
+            return; // no sans font installed
+        };
+        let s = new_test_space();
+        let wj = browser_x11_json(
+            7,
+            "The FreeBSD Project - Chromium",
+            "Chromium-browser",
+            true,
+            Rect::new(0, 27, 1920, 1080),
+        );
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "show".into(),
+            request: "show me where you see FreeBSD text on the screen".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(FakeActuator::new()),
+            no_sentinel: true,
+            capture: Some(still_capture(Arc::new(img))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(wj.clone()))),
+            ..Default::default()
+        });
+        let obs = r.observe(&Ctx::background(), true).expect("no observation");
+        // A word of the navigation bar (read on the bar's own colour).
+        let (box_, read) = r.find_text_on_screen(&Ctx::background(), &obs, "documentation");
+        assert!(
+            !box_.is_empty(),
+            "show me did not find the nav-bar word on the page"
+        );
+        assert!(
+            box_.y1 <= 200 && box_.x0 >= 250 && box_.x1 <= 700,
+            "show me boxed {box_:?} ({read:?}), want the Documentation link in the nav bar"
+        );
+        // A word of the paragraph on the page's paper.
+        let (box2, read2) = r.find_text_on_screen(&Ctx::background(), &obs, "hypervisor");
+        assert!(
+            !box2.is_empty(),
+            "show me did not find the paragraph word on the page"
+        );
+        assert!(
+            box2.y0 >= 480 && box2.y1 <= 640,
+            "show me boxed {box2:?} ({read2:?}), want the hypervisor paragraph line"
+        );
     }
 }

@@ -435,3 +435,70 @@ mod tests {
         assert_eq!(outside_point(r, screen), (975, 360));
     }
 }
+
+/// Go: `r3z_fixes_test.go` — `TestFillPlanCommandDescribesTheFilledCommand`.
+#[cfg(test)]
+mod r3z_fill_plan_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A command way is described to the user with the command it really
+    /// runs, never with its template's placeholders: "go to freebsd.org" used
+    /// to finish with "open website by run a command ({browser} {url}),
+    /// website confirmed after …" in the task detail.
+    #[test]
+    fn fill_plan_command_describes_the_filled_command() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "go to kernel.org".to_string(),
+            ..Default::default()
+        });
+        let res = resolve_local(s.graph(), "go to kernel.org")
+            .expect("go to kernel.org did not resolve");
+        let mut plan = Plan {
+            goal: "act.open".to_string(),
+            primitive: "act.run".to_string(),
+            command: true,
+            params: HashMap::from([
+                ("cmd".to_string(), Value::String("{browser} {url}".to_string())),
+                ("host".to_string(), Value::Bool(true)),
+            ]),
+            ..Default::default()
+        };
+        let cmd = r
+            .fill_plan_command(&res, &mut plan)
+            .unwrap_or_else(|e| panic!("fillPlanCommand: {e}"));
+        assert!(
+            !cmd.contains('{'),
+            "the filled command still has a placeholder: {cmd:?}"
+        );
+        let got = r.describe_plan(&plan);
+        assert!(
+            !(got.contains("{url}") || got.contains("{browser}")),
+            "the way is described with its template: {got:?}"
+        );
+        assert!(
+            got.contains("kernel.org"),
+            "describePlan = {got:?}, want the site's address"
+        );
+        assert!(
+            got.contains(&cmd),
+            "describePlan = {got:?}, want the filled command {cmd:?}"
+        );
+        // A plan with no cmd param at all is left alone.
+        let mut other = Plan {
+            goal: "act.open".to_string(),
+            primitive: "act.run".to_string(),
+            params: HashMap::new(),
+            ..Default::default()
+        };
+        r.fill_plan_command(&res, &mut other)
+            .unwrap_or_else(|e| panic!("fillPlanCommand with no template: {e}"));
+        assert!(
+            !other.params.contains_key("cmd"),
+            "a plan with no cmd got one: {:?}",
+            other.params
+        );
+    }
+}

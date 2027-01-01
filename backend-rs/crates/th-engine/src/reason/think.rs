@@ -3919,7 +3919,11 @@ fn find_app_cache() -> &'static Mutex<FindAppCache> {
 /// like `PATH`) so the machine's own installed browsers are not seen.
 fn xdg_app_dirs() -> Vec<String> {
     if let Ok(v) = std::env::var("TH_XDG_APP_DIRS") {
-        return v.split(':').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+        return v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
     }
     let mut dirs = vec![
         "/usr/share/applications".to_string(),
@@ -8450,7 +8454,11 @@ mod browser_page_nav_install_tests {
         let stale = r.package_index_stale();
         let pre = r.index_refresh_prefix();
         let built_stale = {
-            std::fs::write(dir.join("archive.ubuntu.com_ubuntu_dists_Packages.lz4"), b"x").expect("write index");
+            std::fs::write(
+                dir.join("archive.ubuntu.com_ubuntu_dists_Packages.lz4"),
+                b"x",
+            )
+            .expect("write index");
             r.package_index_stale()
         };
         let pre_built = r.index_refresh_prefix();
@@ -8458,10 +8466,19 @@ mod browser_page_nav_install_tests {
             Some(v) => unsafe { std::env::set_var("TH_APT_LISTS_DIR", v) },
             None => unsafe { std::env::remove_var("TH_APT_LISTS_DIR") },
         }
-        assert!(stale, "a directory with no package lists is not reported stale");
-        assert!(pre.starts_with("apt-get update"), "indexRefreshPrefix = {pre:?}, want the apt index refresh");
+        assert!(
+            stale,
+            "a directory with no package lists is not reported stale"
+        );
+        assert!(
+            pre.starts_with("apt-get update"),
+            "indexRefreshPrefix = {pre:?}, want the apt index refresh"
+        );
         assert!(!built_stale, "a built package index is reported stale");
-        assert_eq!(pre_built, "", "indexRefreshPrefix = {pre_built:?} with a built index, want none");
+        assert_eq!(
+            pre_built, "",
+            "indexRefreshPrefix = {pre_built:?} with a built index, want none"
+        );
     }
 }
 
@@ -8495,7 +8512,8 @@ mod think_e2e_tests {
                 .with_window(Rect::new(1200, 700, 1800, 1000))
                 .img,
         );
-        let res = resolve_local(s.graph(), "close the window at the top left corner").expect("resolved");
+        let res =
+            resolve_local(s.graph(), "close the window at the top left corner").expect("resolved");
         assert_eq!(
             res.params.get("where").and_then(|v| v.as_str()),
             Some("top-left"),
@@ -8547,16 +8565,20 @@ mod think_e2e_tests {
         let act = FakeActuator::new();
         let rep = FakeReporter::new();
         let act_w = act.clone();
-        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(move |_ctx: &Ctx| {
-            let restored = act_w.commands().iter().any(|c| {
-                c.contains("wmctrl -i -a 0x9") || c.contains("windowactivate 9") || c.contains("windowmap 9")
-            });
-            if restored {
-                Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"x":0,"y":27,"width":1920,"height":1053,"active":true}],"desktop":0,"desktops":4}"#.to_string())
-            } else {
-                Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"visible":false,"state":["_NET_WM_STATE_HIDDEN"],"x":0,"y":27,"width":1920,"height":1053}],"desktop":1,"desktops":4}"#.to_string())
-            }
-        });
+        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(
+            move |_ctx: &Ctx| {
+                let restored = act_w.commands().iter().any(|c| {
+                    c.contains("wmctrl -i -a 0x9")
+                        || c.contains("windowactivate 9")
+                        || c.contains("windowmap 9")
+                });
+                if restored {
+                    Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"x":0,"y":27,"width":1920,"height":1053,"active":true}],"desktop":0,"desktops":4}"#.to_string())
+                } else {
+                    Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"visible":false,"state":["_NET_WM_STATE_HIDDEN"],"x":0,"y":27,"width":1920,"height":1053}],"desktop":1,"desktops":4}"#.to_string())
+                }
+            },
+        );
         let img = Arc::new(new_synth_screen(1920, 1080).with_panel().img);
         let mut r = Runner::new(RunnerDeps {
             space: Some(s.clone()),
@@ -8573,7 +8595,8 @@ mod think_e2e_tests {
             max_time: Duration::from_secs(20),
             ..Default::default()
         });
-        r.run(&Ctx::background()).expect("open firefox from workspace 2");
+        r.run(&Ctx::background())
+            .expect("open firefox from workspace 2");
         assert_eq!(
             rep.status(),
             STATUS_COMPLETED,
@@ -8583,7 +8606,9 @@ mod think_e2e_tests {
         );
         let commands = act.commands();
         let restored = commands.iter().any(|c| {
-            c.contains("wmctrl -i -a 0x9") || c.contains("windowactivate 9") || c.contains("windowmap 9")
+            c.contains("wmctrl -i -a 0x9")
+                || c.contains("windowactivate 9")
+                || c.contains("windowmap 9")
         });
         assert!(
             restored,
@@ -8664,7 +8689,16 @@ mod think_e2e_tests {
         let f0 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w).img);
         let f1 = Arc::new(new_synth_screen(1920, 1080).with_panel().img); // the click closed it
         let f2 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w).img);
-        let src = FrameSource::new(vec![f0, f1, f2.clone(), f2.clone(), f2.clone(), f2.clone(), f2.clone(), f2]);
+        let src = FrameSource::new(vec![
+            f0,
+            f1,
+            f2.clone(),
+            f2.clone(),
+            f2.clone(),
+            f2.clone(),
+            f2.clone(),
+            f2,
+        ]);
         // Only a pointer action changes the fake screen (the click that closes
         // the window); the window-manager commands the engine runs by id leave
         // it as it is.
@@ -8673,16 +8707,21 @@ mod think_e2e_tests {
             let src = src.clone();
             move || src.advance()
         });
-        let act = Arc::new(ClickAdvanceActuator { inner: inner.clone(), commands: Mutex::new(Vec::new()) });
+        let act = Arc::new(ClickAdvanceActuator {
+            inner: inner.clone(),
+            commands: Mutex::new(Vec::new()),
+        });
         let rep = FakeReporter::new();
         let src_w = src.clone();
-        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(move |_ctx: &Ctx| {
-            let open = src_w.acted_count() != 1;
-            if !open {
-                return Ok(r#"{"windows":[]}"#.to_string());
-            }
-            Ok(r#"{"windows":[{"id":7,"title":"Terminal - root@host: ~","class":"xfce4-terminal","name":"xfce4-terminal","visible":true,"state":[],"position":{"x":300,"y":150},"size":{"width":700,"height":550},"windowType":"NORMAL"}]}"#.to_string())
-        });
+        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(
+            move |_ctx: &Ctx| {
+                let open = src_w.acted_count() != 1;
+                if !open {
+                    return Ok(r#"{"windows":[]}"#.to_string());
+                }
+                Ok(r#"{"windows":[{"id":7,"title":"Terminal - root@host: ~","class":"xfce4-terminal","name":"xfce4-terminal","visible":true,"state":[],"position":{"x":300,"y":150},"size":{"width":700,"height":550},"windowType":"NORMAL"}]}"#.to_string())
+            },
+        );
         let mut r = Runner::new(RunnerDeps {
             space: Some(s.clone()),
             task_id: "mistake".to_string(),
@@ -8721,7 +8760,1510 @@ mod think_e2e_tests {
         if commands.is_empty() {
             // no command known to reopen it on this machine
         } else {
-            assert!(joined.contains("reopened"), "reopened but not reported: {joined}");
+            assert!(
+                joined.contains("reopened"),
+                "reopened but not reported: {joined}"
+            );
         }
+    }
+}
+
+/// Go: `r4d_fixes_test.go` — a minimized window on another workspace is
+/// brought back by its id (`showMinimized`).
+#[cfg(test)]
+mod r4d_show_minimized_tests {
+    use super::*;
+    use crate::test_support::{FakeActuator, FakeReporter, new_synth_screen, new_test_space};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// Go: `TestR4dShowMinimizedBringsBackWindowOnOtherWorkspace`.
+    #[test]
+    fn r4d_show_minimized_brings_back_window_on_other_workspace() {
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let restored = Arc::new(AtomicBool::new(false));
+        let act_w = act.clone();
+        let restored_w = restored.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            let cmds = act_w.commands();
+            if cmds
+                .iter()
+                .any(|c| c.contains("wmctrl -i -a 0x9") || c.contains("windowactivate 9"))
+            {
+                restored_w.store(true, Ordering::SeqCst);
+            }
+            if restored_w.load(Ordering::SeqCst) {
+                return Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"x":100,"y":100,"width":800,"height":600,"active":true}],"desktop":0,"desktops":2}"#.to_string());
+            }
+            Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"visible":false,"state":["_NET_WM_STATE_HIDDEN"],"x":100,"y":100,"width":800,"height":600}],"desktop":1,"desktops":2}"#.to_string())
+        });
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let img_cap = img.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "open-ff".into(),
+            request: "open firefox".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(Arc::new(img_cap.clone())))),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(6),
+            ..Default::default()
+        });
+        // The minimized window on workspace 1 (desktop 0) while workspace 2
+        // (desktop 1) is current: show_minimized brings it back by id.
+        let (shown, via) = r.show_minimized(&Ctx::background(), "app.firefox", "Firefox");
+        assert!(
+            shown,
+            "show_minimized = false ({via}), want the window brought back from workspace 1"
+        );
+        assert!(
+            restored.load(Ordering::SeqCst),
+            "commands = {:?}, want wmctrl -i -a 0x9 / xdotool windowactivate 9",
+            act.commands()
+        );
+    }
+}
+
+/// Go: `think_test.go` — close everything, the cover prober on headerless
+/// windows, durable facts across a restart, the core workflows, the elastic
+/// desktop tasks, the backward-chaining planner, self-heal + panic recovery,
+/// stacked windows and background commands, the real-time synth prober clock,
+/// dragging to a side, and the window-header delta / lock screen.
+#[cfg(test)]
+mod think_suite_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// "close everything" closes every window on screen, not the desktop
+    /// (Go: `TestCloseEverything`).
+    #[test]
+    fn close_everything() {
+        let s = new_test_space();
+        let before = Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_window(Rect::new(400, 200, 1200, 800))
+                .with_window(Rect::new(100, 500, 500, 900))
+                .img,
+        );
+        let after = Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_window(Rect::new(100, 500, 500, 900))
+                .img,
+        );
+        let closed = Arc::new(new_synth_screen(1920, 1080).with_panel().img);
+        let src = FrameSource::new(vec![before, after.clone(), after, closed]);
+        let act = FakeActuator::new();
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let rep = FakeReporter::new();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "close-all".to_string(),
+            request: "close everything".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        assert_eq!(rep.status(), "completed", "status = {:?} ({:?})", rep.status(), rep.detail());
+        assert!(
+            act.clicks().len() + act.keys().len() >= 2,
+            "two windows needed closing: clicks={:?} keys={:?}",
+            act.clicks(),
+            act.keys()
+        );
+    }
+
+    /// A window without a header is still a window: it covers the desktop
+    /// (Go: `TestCoverProberFindsHeaderlessWindows`).
+    #[test]
+    fn cover_prober_finds_headerless_windows() {
+        let s = new_test_space();
+        let mut img = new_synth_screen(1920, 1080).img;
+        // A big uniform patch of another color, with text lines in it, no header.
+        fill(&mut img, Rect::new(600, 300, 1500, 900), WINDOW_BODY);
+        for i in 0..6 {
+            fill(
+                &mut img,
+                Rect::new(640, 340 + i * 60, 1400, 352 + i * 60),
+                TEXT_DARK,
+            );
+        }
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let ctx = Ctx::background();
+        let _ = s.ensure_evidence(&ctx, &obs, C_WINDOW, 0);
+        let cover_evidence = obs
+            .evidence(C_WINDOW)
+            .iter()
+            .filter(|e| e.prober_id == "pixel.cover")
+            .count();
+        let mut found = None;
+        for inst in s.new_evaluator(&obs).evaluate(&ctx, C_WINDOW, 8) {
+            if inst.identified && inst.rect.x0 <= 620 && inst.rect.x1 >= 1400 {
+                found = Some(inst);
+            }
+        }
+        assert!(
+            cover_evidence > 0 && found.is_some(),
+            "headerless window not found (cover evidence {cover_evidence}, instance {found:?})"
+        );
+    }
+
+    /// Durable facts survive a restart: what was learned about the environment
+    /// is back in working memory when the space is opened again, without
+    /// replaying it as news on the timeline
+    /// (Go: `TestDurableFactsSurviveRestart`).
+    #[test]
+    fn durable_facts_survive_restart() {
+        let dir = TempDir::new("durable");
+        let path = dir.path.join("space.db").to_string_lossy().to_string();
+        let s = open(&path, "1920x1080").expect("open space");
+        s.memory().set_fact("env.de", "xfce", serde_json::json!("xfce"), 0.95, "probe", Duration::ZERO);
+        s.memory().set_fact("last.opened", "program", serde_json::json!("terminal"), 0.95, "action", Duration::ZERO);
+        s.memory().set_fact(
+            "focused.rect",
+            "window",
+            serde_json::json!("1 1 2 2"),
+            0.9,
+            "action",
+            Duration::from_secs(60),
+        );
+        s.close().expect("close the store");
+        let s2 = open(&path, "1920x1080").expect("open the space again");
+        let f = s2.memory().get_fact("env.de").expect("env.de not restored");
+        assert_eq!(f.value.as_str(), Some("xfce"), "env.de");
+        let f = s2.memory().get_fact("last.opened").expect("last.opened not restored");
+        assert_eq!(f.value.as_str(), Some("terminal"), "last.opened");
+        assert!(
+            s2.memory().get_fact("focused.rect").is_none(),
+            "a short-lived fact must not be restored"
+        );
+        let snap = s2.memory().snapshot();
+        assert!(snap.timeline.is_empty(), "restored knowledge is history, not news: {:?}", snap.timeline);
+        let _ = s2.close();
+    }
+
+    /// Go: `TestCoreWorkflows` (think_test.go).
+    #[test]
+    fn core_workflows() {
+        // 1. Launching an uninstalled app fails fast with a clear message and
+        // no UI clicks.
+        {
+            let s = new_test_space();
+            let rep = FakeReporter::new();
+            let act = FakeActuator::new();
+            let t0 = std::time::Instant::now();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "uninst".to_string(),
+                request: "launch definitelynotinstalledxyz999".to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(still_capture(Arc::new(new_synth_screen(1920, 1080).img))),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert!(
+                rep.detail().contains("not installed"),
+                "expected 'not installed' refusal, got status={:?} detail={:?}",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                act.clicks().len() + act.keys().len() + act.commands().len() == 0,
+                "should not act for uninstalled app: clicks={:?} keys={:?} commands={:?}",
+                act.clicks(),
+                act.keys(),
+                act.commands()
+            );
+            assert!(
+                t0.elapsed() <= Duration::from_secs(2),
+                "uninstalled app check took too long: {:?}",
+                t0.elapsed()
+            );
+        }
+        // 2. Close N windows closes exactly N out of 3 windows.
+        {
+            let s = new_test_space();
+            let (w1, w2, w3) = (
+                Rect::new(50, 80, 550, 480),
+                Rect::new(650, 80, 1150, 480),
+                Rect::new(1250, 80, 1750, 480),
+            );
+            let f0 = Arc::new(
+                new_synth_screen(1920, 1080)
+                    .with_panel()
+                    .with_window(w1)
+                    .with_window(w2)
+                    .with_window(w3)
+                    .img,
+            );
+            let f1 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w2).with_window(w3).img);
+            let f2 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w3).img);
+            let src = FrameSource::new(vec![f0, f1.clone(), f1, f2.clone(), f2]);
+            let act = FakeActuator::new();
+            act.set_advance({
+                let src = src.clone();
+                move || src.advance()
+            });
+            let rep = FakeReporter::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "close-2".to_string(),
+                request: "close 2 windows".to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(frame_capture(&src)),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                retry_delay: Duration::from_millis(1),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert_eq!(rep.status(), "completed", "status={:?} detail={:?}", rep.status(), rep.detail());
+            assert!(
+                rep.detail().contains("closed 2 window"),
+                "expected 2 windows closed, got {:?}",
+                rep.detail()
+            );
+        }
+        // 3. Find file in filesystem finds it locally and caches in ConceptMemory.
+        {
+            let s = new_test_space();
+            let dir = TempDir::new("core-find");
+            let sub = dir.path.join("nested");
+            std::fs::create_dir_all(&sub).expect("mkdir nested");
+            let target = sub.join("target_needle.txt");
+            std::fs::write(&target, b"ok").expect("write the needle");
+            let target = target.to_string_lossy().to_string();
+            let dir_s = dir.path.to_string_lossy().to_string();
+            let rep = FakeReporter::new();
+            let act = FakeActuator::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "find-fs".to_string(),
+                request: format!("find target_needle.txt in {dir_s}"),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(still_capture(Arc::new(new_synth_screen(1920, 1080).img))),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert!(
+                rep.status() == "completed" && rep.detail().contains("target_needle.txt"),
+                "status={:?} detail={:?}",
+                rep.status(),
+                rep.detail()
+            );
+            let f = s.memory().get_fact("last.found").expect("last.found not cached in memory");
+            let found = f
+                .value
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(","))
+                .unwrap_or_default();
+            assert!(found.contains(&target), "last.found = {f:?}, want it to name {target:?}");
+        }
+        // 4. Create dir with name and path runs mkdir with exact case-preserving path.
+        {
+            let s = new_test_space();
+            let dir = TempDir::new("core-mkdir");
+            let dir_s = dir.path.to_string_lossy().to_string();
+            let rep = FakeReporter::new();
+            let act = FakeActuator::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "mk-named".to_string(),
+                request: format!("create dir with name My_Test_Dir in {dir_s}"),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(still_capture(Arc::new(new_synth_screen(1920, 1080).img))),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                max_time: Duration::from_secs(3),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            let want_path = dir.path.join("My_Test_Dir").to_string_lossy().to_string();
+            let commands = act.commands();
+            let found = commands
+                .iter()
+                .any(|c| c.contains("mkdir") && c.contains(&want_path));
+            assert!(
+                found,
+                "expected mkdir for {want_path:?}, got commands={commands:?} detail={:?}",
+                rep.detail()
+            );
+        }
+    }
+
+    /// Go: `TestElasticDesktopTasks` (think_test.go).
+    #[test]
+    fn elastic_desktop_tasks() {
+        // 1. "select an icon of the folder on the screen" resolves to
+        // desktop.icon + act.select and clicks it.
+        {
+            let s = new_test_space();
+            let res = resolve_local(s.graph(), "select an icon of the folder on the screen").expect("resolved");
+            assert!(
+                (res.action_id == "act.select" || res.action_id == "act.click") && res.concept_id == "desktop.icon",
+                "select folder icon -> {res:?}"
+            );
+            let img0 = Arc::new(
+                new_synth_screen(1920, 1080)
+                    .with_desktop_icon(Rect::new(120, 140, 168, 188))
+                    .img,
+            );
+            let mut img1 = new_synth_screen(1920, 1080)
+                .with_desktop_icon(Rect::new(120, 140, 168, 188))
+                .img;
+            fill(&mut img1, Rect::new(120, 140, 168, 188), [90, 140, 220, 255]); // selection highlight change
+            let src = FrameSource::new(vec![img0, Arc::new(img1)]);
+            let act = FakeActuator::new();
+            act.set_advance({
+                let src = src.clone();
+                move || src.advance()
+            });
+            let rep = FakeReporter::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "sel".to_string(),
+                request: "select an icon of the folder on the screen".to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(frame_capture(&src)),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                retry_delay: Duration::from_millis(1),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert!(
+                rep.status() == "completed" && !act.clicks().is_empty(),
+                "status={:?} detail={:?} clicks={:?}",
+                rep.status(),
+                rep.detail(),
+                act.clicks()
+            );
+        }
+        // 2. "show time on the panel" locates the panel clock (the panel item
+        // that reads a time), clicks it, and reports local time.
+        if let Some(raw) = crash_page_test_font() {
+            let s = new_test_space();
+            let mut img = new_synth_screen(1920, 1080).with_panel().img;
+            draw_test_line(&mut img, &raw, 14, "16:09", 1740, 5);
+            let act = FakeActuator::new();
+            let rep = FakeReporter::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "clock".to_string(),
+                request: "show time on the panel".to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(still_capture(Arc::new(img))),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert!(
+                rep.status() == "completed" && rep.detail().contains("current time:"),
+                "status={:?} detail={:?}",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                !act.clicks().is_empty() && act.clicks()[0].0 >= 1700,
+                "expected click on right panel clock, got clicks={:?}",
+                act.clicks()
+            );
+        }
+        // 3. "update packages" resolves cleanly and selects an update command.
+        {
+            let s = new_test_space();
+            let res = resolve_local(s.graph(), "update packages").expect("update packages");
+            assert!(
+                res.action_id == "act.update" || res.action_id == "act.upgrade",
+                "update packages -> {res:?}"
+            );
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "upd".to_string(),
+                request: "update packages".to_string(),
+                reporter: Some(FakeReporter::new()),
+                actuator: Some(FakeActuator::new()),
+                no_sentinel: true,
+                ..Default::default()
+            });
+            let cmds = r.commands_for(&res, &Plan { command: true, ..Default::default() });
+            assert!(!cmds.is_empty(), "no package update commands found for {res:?}");
+        }
+        // 4. KDE activeDE via ConceptMemory selects dolphin without needing kde onScreen.
+        {
+            let s = new_test_space();
+            s.memory().set_fact("env.de", "kde", serde_json::json!("kde"), 1.0, "probe", Duration::ZERO);
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "kde-fm".to_string(),
+                request: "open file manager".to_string(),
+                reporter: Some(FakeReporter::new()),
+                actuator: Some(FakeActuator::new()),
+                no_sentinel: true,
+                ..Default::default()
+            });
+            assert_eq!(r.active_de(), "kde", "active_de");
+            let res = Resolution {
+                concept_id: "desktop.file-manager".to_string(),
+                act_on: "desktop.file-manager".to_string(),
+                action_id: "act.open".to_string(),
+                ..Default::default()
+            };
+            let cmds = r.commands_for(&res, &Plan { command: true, ..Default::default() });
+            for c in &cmds {
+                assert!(
+                    !c.contains("thunar") && !c.contains("exo-open"),
+                    "xfce command {c:?} should be skipped on KDE: {cmds:?}"
+                );
+            }
+        }
+    }
+
+    /// Go: `TestBackwardChainingPlanner` (think_test.go).
+    #[test]
+    fn backward_chaining_planner() {
+        let s = new_test_space();
+        let res = resolve_local(s.graph(), "create a folder named projectA").expect("resolve create folder");
+        // When file manager is NOT on screen, backward planner expands the
+        // prerequisite step for GUI ways and ranks the fast direct mkdir way high.
+        let no_fm = |_: &str| false;
+        let plans_no_fm = s.backward_plan(Some(&res), Some(&no_fm), "kde");
+        assert!(!plans_no_fm.is_empty(), "expected backward plans for create folder");
+        let has_prereq = plans_no_fm
+            .iter()
+            .any(|gp| gp.steps.len() >= 2 && gp.steps[0].target == "desktop.file-manager");
+        assert!(
+            has_prereq,
+            "expected at least one GUI plan to backward-chain desktop.file-manager prerequisite: {plans_no_fm:?}"
+        );
+        // When file manager IS already on screen, GUI ways drop the prerequisite cost.
+        let with_fm = |id: &str| id == "desktop.file-manager";
+        let plans_with_fm = s.backward_plan(Some(&res), Some(&with_fm), "kde");
+        assert!(
+            !plans_with_fm.is_empty() && plans_with_fm[0].utility > 0.0,
+            "expected positive utility plans when FM is open: {plans_with_fm:?}"
+        );
+    }
+
+    /// A prober that panics is recovered (Go: `panicProber`).
+    struct PanicProber;
+
+    impl Prober for PanicProber {
+        fn id(&self) -> &str {
+            "test.panic"
+        }
+        fn kind(&self) -> &str {
+            "pixel"
+        }
+        fn desc(&self) -> &str {
+            "panics intentionally"
+        }
+        fn needs(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn probe(
+            &self,
+            _ctx: &Ctx,
+            _obs: &Observation,
+            _px: &Pixels,
+            _scope: &Scope,
+        ) -> anyhow::Result<Vec<Evidence>> {
+            panic!("boom");
+        }
+    }
+
+    /// Go: `TestSelfHealAndPanicRecovery` (think_test.go).
+    #[test]
+    fn self_heal_and_panic_recovery() {
+        let s = new_test_space();
+        let obs = Observation::new_shared(0, Some(Arc::new(Frame::filled(8, 8, [0, 0, 0, 255]))), None);
+        let px = Pixels::new(obs.clone(), "test.panic");
+        assert!(
+            safe_probe(&PanicProber, &Ctx::background(), &obs, &px, &Scope::default()).is_err(),
+            "expected error from recovered panic"
+        );
+        s.memory().set_fact(
+            "expired.fact",
+            "",
+            serde_json::json!("old"),
+            1.0,
+            "test",
+            Duration::from_millis(1),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(s.self_heal(), "expected SelfHeal to prune expired fact");
+        assert!(
+            s.memory().get_fact("expired.fact").is_none(),
+            "expired fact should have been removed by SelfHeal"
+        );
+        let h = s.health();
+        assert!(h.prober_panics >= 1 && h.heal_count >= 1, "unexpected health counters: {h:?}");
+    }
+
+    /// Go: `TestCloseStackedWindowsAndBackgroundCmd` (think_test.go).
+    #[test]
+    fn close_stacked_windows_and_background_cmd() {
+        // 1. Compound shell command binary extraction for Xfce/KDE backdrop commands.
+        assert_eq!(
+            command_binary("mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop"),
+            "xfconf-query",
+            "command_binary(xfce)"
+        );
+        assert_eq!(
+            command_binary("for d in $(xfconf-query -l); do xfconf-query -p $d; done"),
+            "xfconf-query",
+            "command_binary(for-loop)"
+        );
+        // 2. Closing 2 out of 3 stacked (overlapping) windows closes exactly 2
+        // and leaves the 3rd.
+        let s = new_test_space();
+        let w_rect = Rect::new(300, 150, 1000, 700);
+        let make_win = |body: [u8; 4]| -> Arc<Frame> {
+            let mut sc = new_synth_screen(1920, 1080).with_panel().with_window(w_rect);
+            fill(
+                &mut sc.img,
+                Rect::new(w_rect.x0 + 10, w_rect.y0 + 50, w_rect.x1 - 10, w_rect.y1 - 10),
+                body,
+            );
+            Arc::new(sc.img)
+        };
+        let f0 = make_win([230, 230, 230, 255]); // top window 1
+        let f1 = make_win([40, 48, 60, 255]); // stacked window 2 revealed underneath
+        let f2 = make_win([200, 220, 190, 255]); // stacked window 3 revealed underneath
+        let src = FrameSource::new(vec![f0, f1.clone(), f1, f2.clone(), f2]);
+        let act = FakeActuator::new();
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let rep = FakeReporter::new();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "close-stacked".to_string(),
+            request: "close 2 windows".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        assert!(
+            rep.status() == "completed" && rep.detail().contains("closed 2 window"),
+            "status={:?} detail={:?}",
+            rep.status(),
+            rep.detail()
+        );
+    }
+
+    /// Go: `TestRealTimeSynthProberClock` (think_test.go).
+    #[test]
+    fn real_time_synth_prober_clock() {
+        let s = new_test_space();
+        let mut sc = new_synth_screen(1920, 1080).with_panel();
+        // Draw a crisp "12:34" glyph pattern on the right side of the top panel.
+        let fg = TEXT_DARK;
+        // Two digits before the colon.
+        fill(&mut sc.img, Rect::new(1830, 8, 1836, 20), fg);
+        fill(&mut sc.img, Rect::new(1840, 8, 1848, 20), fg);
+        // Two vertical colon dots (upper + lower, gap in the centre).
+        fill(&mut sc.img, Rect::new(1853, 9, 1855, 12), fg);
+        fill(&mut sc.img, Rect::new(1853, 16, 1855, 19), fg);
+        // Two digits after the colon.
+        fill(&mut sc.img, Rect::new(1860, 8, 1868, 20), fg);
+        fill(&mut sc.img, Rect::new(1872, 8, 1880, 20), fg);
+        let obs = s.new_observation(
+            Some(Arc::new(sc.img)),
+            "",
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let ctx = Ctx::background();
+        let _ = s.ensure_evidence(&ctx, &obs, "de.panel-clock", 0);
+        let mut synth_ev: Option<Arc<Evidence>> = None;
+        for ev in obs.evidence("de.panel-clock") {
+            if ev.prober_id == "pixel.synth" {
+                synth_ev = Some(ev);
+                break;
+            }
+        }
+        let Some(synth_ev) = synth_ev else {
+            let h = synthesize_hypothesis(s.graph(), "de.panel-clock", "");
+            let px = Pixels::new(obs.clone(), "debug");
+            let ev2 = SynthProber.probe(
+                &ctx,
+                &obs,
+                &px,
+                &Scope {
+                    space: Some(s.clone()),
+                    concept_id: "de.panel-clock".to_string(),
+                    ..Default::default()
+                },
+            );
+            panic!(
+                "pixel.synth missed; h={h:?} direct=({:?}, {:?}) runs={:?}",
+                ev2.as_ref().map(|v| v.len()),
+                ev2.as_ref().err().map(|e| e.to_string()),
+                obs.runs()
+            );
+        };
+        let steps: Vec<String> = synth_ev
+            .details
+            .get("steps")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let joined = steps.join(",");
+        assert!(
+            joined.contains("colon-2dots") && joined.contains("digits-after-colon"),
+            "expected active time-pattern proof (colon-2dots + digits-after-colon), got steps={steps:?} conf={:.2} rect={:?}",
+            synth_ev.conf,
+            synth_ev.rect
+        );
+        assert!(
+            synth_ev.conf >= 0.85,
+            "expected high confidence after colon+digits proof, got {:.2}",
+            synth_ev.conf
+        );
+    }
+
+    /// Go: `TestDragToSideAndRegionClose` (think_test.go).
+    #[test]
+    fn drag_to_side_and_region_close() {
+        // 1. "drag a window to the left side of the screen" resolves to
+        // desktop.window + corner=left-center and drags it to the left edge.
+        {
+            let s = new_test_space();
+            let res = resolve_local(s.graph(), "drag a window to the left side of the screen").expect("resolved");
+            assert!(
+                res.concept_id == C_WINDOW
+                    && (res.action_id == "act.drag" || res.action_id == "act.move")
+                    && res.params.get("corner").and_then(|v| v.as_str()) == Some("left-center"),
+                "resolve drag to left side -> {res:?}"
+            );
+            let w_before = Rect::new(900, 220, 1500, 720);
+            let w_after = Rect::new(16, 220, 616, 720);
+            let f0 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w_before).img);
+            let f1 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w_after).img);
+            let src = FrameSource::new(vec![f0, f1.clone(), f1]);
+            let act = FakeActuator::new();
+            act.set_advance({
+                let src = src.clone();
+                move || src.advance()
+            });
+            let rep = FakeReporter::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "drag-left".to_string(),
+                request: "drag a window to the left side of the screen".to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(frame_capture(&src)),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                retry_delay: Duration::from_millis(1),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert_eq!(rep.status(), "completed", "status={:?} detail={:?}", rep.status(), rep.detail());
+        }
+        // 2. "close all windows at the left side of the screen" closes ONLY
+        // the left windows and never clicks or fails on the right-side window.
+        {
+            let s = new_test_space();
+            let w_l1 = Rect::new(40, 80, 520, 440);
+            let w_l2 = Rect::new(60, 520, 540, 900);
+            let w_right = Rect::new(1250, 180, 1820, 760);
+            let f0 = Arc::new(
+                new_synth_screen(1920, 1080)
+                    .with_panel()
+                    .with_window(w_l1)
+                    .with_window(w_l2)
+                    .with_window(w_right)
+                    .img,
+            );
+            let f1 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w_l2).with_window(w_right).img);
+            let f2 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w_right).img);
+            let src = FrameSource::new(vec![f0, f1.clone(), f1, f2.clone(), f2.clone(), f2]);
+            let act = FakeActuator::new();
+            act.set_advance({
+                let src = src.clone();
+                move || src.advance()
+            });
+            let rep = FakeReporter::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "close-left".to_string(),
+                request: "close all windows at the left side of the screen".to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(frame_capture(&src)),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                retry_delay: Duration::from_millis(1),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert_eq!(rep.status(), "completed", "status={:?} detail={:?}", rep.status(), rep.detail());
+            assert!(act.clicks().len() >= 2, "expected 2 left-window closes, got clicks={:?}", act.clicks());
+            for c in act.clicks() {
+                assert!(
+                    c.0 < 960,
+                    "clicked right-side window at {c:?} when asked to close only left-side windows"
+                );
+            }
+        }
+        // 3. A minor hover/focus change inside a window must NEVER falsely
+        // confirm stacked closure.
+        {
+            let s = new_test_space();
+            let w = Rect::new(300, 150, 1000, 700);
+            let f0 = Arc::new(new_synth_screen(1920, 1080).with_panel().with_window(w).img);
+            let mut f1 = new_synth_screen(1920, 1080).with_panel().with_window(w).img;
+            fill(&mut f1, Rect::new(960, 154, 992, 178), [220, 60, 60, 255]); // hover highlight on the close button only
+            let obs0 = s.new_observation(Some(f0), "", Point::new(500, 500), true, Duration::ZERO);
+            let obs1 = s.new_observation(Some(Arc::new(f1)), "", Point::new(975, 166), true, Duration::ZERO);
+            assert!(
+                !interior_replaced(&obs1, &obs0, w),
+                "hover highlight falsely triggered interior_replaced"
+            );
+        }
+    }
+
+    /// Go: `TestWindowHeaderDeltaAndLockScreen` (think_test.go).
+    #[test]
+    fn window_header_delta_and_lock_screen() {
+        // 1. A large flat-theme window (>55% of the screen, zero header
+        // contrast) is detected via corner background consensus AND gets a
+        // top-band header.
+        {
+            let s = new_test_space();
+            let mut sc = new_synth_screen(1920, 1080).with_panel();
+            let big = Rect::new(180, 70, 1740, 1010);
+            fill(&mut sc.img, big, [42, 46, 54, 255]);
+            let obs = s.new_observation(
+                Some(Arc::new(sc.img)),
+                "",
+                Point::new(960, 540),
+                true,
+                Duration::ZERO,
+            );
+            let ctx = Ctx::background();
+            let _ = s.ensure_evidence(&ctx, &obs, C_WINDOW, 0);
+            let wins = s.new_evaluator(&obs).evaluate(&ctx, C_WINDOW, 8);
+            let mut found: Option<Arc<Instance>> = None;
+            for w in &wins {
+                if w.identified && w.rect.iou(&big) > 0.7 {
+                    found = Some(w.clone());
+                    break;
+                }
+            }
+            let Some(found) = found else {
+                panic!("large flat window not detected: {wins:?}");
+            };
+            // The header must be detected at the top of the window even with
+            // zero colour contrast.
+            let _ = s.ensure_evidence(&ctx, &obs, "desktop.window-header", 0);
+            let hdr = s.find_inside(&ctx, Some(&obs), "desktop.window-header", found.rect.pad(4));
+            let ok = hdr
+                .as_ref()
+                .is_some_and(|h| h.rect.y0 <= big.y0 + 10 && h.rect.h() >= 14);
+            assert!(
+                ok,
+                "expected top-band header for flat window, got {hdr:?} (ev={})",
+                obs.evidence("desktop.window-header").len()
+            );
+        }
+        // 2. The delta-window prober detects a newly appeared rectangular
+        // cluster on a noisy/striped wallpaper with zero prior desktop memory.
+        {
+            let s = new_test_space();
+            let make_wallpaper = || -> Frame {
+                let mut img = Frame::filled(1920, 1080, [0, 0, 0, 255]);
+                for y in 0..1080 {
+                    for x in 0..1920 {
+                        img.set(
+                            x,
+                            y,
+                            [((x / 8) % 256) as u8, ((y / 6) % 256) as u8, 120, 255],
+                        );
+                    }
+                }
+                img
+            };
+            let f0 = make_wallpaper();
+            let mut f1 = make_wallpaper();
+            let win_rect = Rect::new(450, 180, 1350, 820);
+            fill(&mut f1, win_rect, [245, 245, 248, 255]);
+            let obs0 = s.new_observation(Some(Arc::new(f0)), "", Point::new(100, 100), true, Duration::ZERO);
+            let obs1 = s.new_observation(Some(Arc::new(f1)), "", Point::new(100, 100), true, Duration::ZERO);
+            obs1.set_diff_ref(Some(obs0));
+            let ctx = Ctx::background();
+            let _ = s.ensure_evidence(&ctx, &obs1, C_WINDOW, 0);
+            let found_delta = obs1
+                .evidence(C_WINDOW)
+                .iter()
+                .any(|ev| ev.prober_id == "pixel.delta-window" && ev.rect.iou(&win_rect) > 0.7);
+            assert!(
+                found_delta,
+                "delta-window prober missed new window on wallpaper: {:?}",
+                obs1.evidence(C_WINDOW)
+            );
+        }
+        // 3. The lock screen (even with a centered password box) is detected
+        // and unlocked.
+        {
+            let s = new_test_space();
+            let mut locked = new_synth_screen(1920, 1080).img;
+            fill(&mut locked, Rect::new(760, 480, 1160, 560), [240, 240, 245, 255]);
+            let unlocked = new_synth_screen(1920, 1080).with_panel().img;
+            let src = FrameSource::new(vec![Arc::new(locked), Arc::new(unlocked.clone()), Arc::new(unlocked)]);
+            let act = FakeActuator::new();
+            act.set_advance({
+                let src = src.clone();
+                move || src.advance()
+            });
+            let rep = FakeReporter::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "unlock".to_string(),
+                request: "unlock the lock screen".to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(frame_capture(&src)),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                retry_delay: Duration::from_millis(1),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert!(
+                rep.status() == "completed" && rep.detail().contains("unlocked"),
+                "status={:?} detail={:?} clicks={:?} keys={:?}",
+                rep.status(),
+                rep.detail(),
+                act.clicks(),
+                act.keys()
+            );
+        }
+    }
+}
+
+/// Go: `r3ah_fixes_test.go` — closing the panel's clock popup alone, and the
+/// panel clock being probed even when the frame's evidence is stale.
+#[cfg(test)]
+mod r3ah_think_tests {
+    use super::*;
+    use crate::test_support::{
+        CloseWin, FakeDesktop, PANEL_COLOR, close_button_rect, crash_page_test_font,
+        draw_test_line, fill, new_synth_screen, new_test_space, run_close_request,
+    };
+
+    fn close_win(id: i32, title: &str, class: &str, instance: &str, rect: Rect) -> CloseWin {
+        CloseWin {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            rect,
+            ..CloseWin::default()
+        }
+    }
+
+    /// "close the clock popup" closes the panel's popup window alone: the
+    /// calculator it overlaps stays (the popup was taken for a dialog over it,
+    /// and closing "the dialog" closed the calculator). With no popup open,
+    /// nothing is closed at all.
+    ///
+    /// Go: `TestCloseClockPopupClosesOnlyThePopup` (r3ah_fixes_test.go).
+    #[test]
+    fn close_clock_popup_closes_only_the_popup() {
+        let calc_rect = Rect::new(960, 27, 1920, 1080);
+        for request in ["close the clock popup", "close the popup", "close the calendar"] {
+            let d = FakeDesktop::new(vec![
+                close_win(1, "galculator", "Galculator", "galculator", calc_rect),
+                CloseWin {
+                    wtype: "UTILITY".into(),
+                    ..close_win(
+                        2,
+                        "xfce4-panel",
+                        "Xfce4-panel",
+                        "xfce4-panel",
+                        Rect::new(1692, 27, 1920, 183),
+                    )
+                },
+            ]);
+            let (rep, act) = run_close_request(&d, request);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "{request:?}: status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                !d.has(2),
+                "{request:?}: the popup is still open (detail {:?}, commands {:?})",
+                rep.detail(),
+                act.commands()
+            );
+            assert!(
+                d.has(1),
+                "{request:?}: the calculator under the popup was closed: clicks {:?} keys {:?} commands {:?} (detail {:?})",
+                act.clicks(),
+                act.keys(),
+                act.commands(),
+                rep.detail()
+            );
+            for c in act.clicks() {
+                assert!(
+                    !close_button_rect(calc_rect).pad(2).contains_point(c.0, c.1),
+                    "{request:?}: clicked the calculator's close button at {c:?}"
+                );
+            }
+        }
+        // Nothing to close: the calculator stays, and the answer says so.
+        let d = FakeDesktop::new(vec![close_win(
+            1,
+            "galculator",
+            "Galculator",
+            "galculator",
+            calc_rect,
+        )]);
+        let (rep, act) = run_close_request(&d, "close the clock popup");
+        assert!(
+            d.has(1),
+            "the calculator was closed with no popup open: clicks {:?} keys {:?} commands {:?}",
+            act.clicks(),
+            act.keys(),
+            act.commands()
+        );
+        assert!(
+            rep.status() == STATUS_COMPLETED && rep.detail().contains("nothing to close"),
+            "status {} detail {:?}; want it said that no popup is open",
+            rep.status(),
+            rep.detail()
+        );
+    }
+
+    /// The panel clock's own prober is run before the clock is chosen: on a
+    /// frame that did not change the concepts are kept and their probers are
+    /// not run again — and the stale pixel.synth proposal on the workspace
+    /// switcher (a panel item) was clicked as the clock while the real clock
+    /// sat at the right end of the panel.
+    ///
+    /// Go: `TestPanelClockProbedEvenWhenEvidenceIsStale` (r3ah_fixes_test.go).
+    #[test]
+    fn panel_clock_probed_even_when_evidence_is_stale() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no bold sans test font on this machine");
+            return;
+        };
+        let s = new_test_space();
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 0, 1920, 27), PANEL_COLOR);
+        for i in 0..4 {
+            fill(
+                &mut img,
+                Rect::new(1612 + i * 48, 3, 1612 + i * 48 + 42, 24),
+                [220, 220, 220, 255],
+            );
+        }
+        draw_test_line(&mut img, &raw, 10, "2026-12-31", 1820, 1);
+        draw_test_line(&mut img, &raw, 10, "20:22", 1832, 13);
+        let clock_rect = Rect::new(1816, 0, 1882, 27);
+        let sw_rect = Rect::new(1612, 0, 1802, 27);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        obs.add(Evidence::new(
+            "desktop.panel",
+            "pixel.panel",
+            0.9,
+            Rect::new(0, 0, 1920, 27),
+        ));
+        let mut sw = Evidence::new("desktop.panel-button", "pixel.panel-items", 0.9, sw_rect);
+        sw.set_detail(
+            "contentRect",
+            rect_details(Rect::new(sw_rect.x0 + 3, 0, sw_rect.x1 - 3, 27)),
+        );
+        obs.add(sw);
+        let mut clk = Evidence::new("desktop.panel-button", "pixel.panel-items", 0.9, clock_rect);
+        clk.set_detail(
+            "contentRect",
+            rect_details(Rect::new(clock_rect.x0 + 3, 0, clock_rect.x1 - 3, 27)),
+        );
+        obs.add(clk);
+        // The stale synthetic proposal left from the frame before (the switcher).
+        obs.add(Evidence::new(
+            "de.panel-clock",
+            "pixel.synth",
+            0.71,
+            Rect::new(sw_rect.x0 + 1, 0, sw_rect.x1 - 1, 27),
+        ));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let got = r
+            .panel_clock_on_panel(&ctx, &obs)
+            .unwrap_or_else(|| panic!("panelClockOnPanel found nothing"));
+        let anchor = got
+            .anchor
+            .as_ref()
+            .map(|a| a.prober_id.clone())
+            .unwrap_or_default();
+        assert!(
+            clock_rect.pad(8).overlaps(&got.rect) && got.rect.x0 >= 1700,
+            "panelClockOnPanel picked {:?} (anchor {anchor}), not the panel clock at {clock_rect:?}",
+            got.rect
+        );
+    }
+}
+
+/// Go: `compound_test.go` — the compound chains on a fake file-system desktop:
+/// clauses joined into one task, "it" meaning the folder just made, the file
+/// manager's folder as the context after the terminal, a failing middle step
+/// stopping the chain, and a chain's clauses as subgoals of the task goal.
+#[cfg(test)]
+mod compound_chain_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        set_home, FakeFsActuator, FakeFsDesktop, TempDir as HarnessTemp, TextDrawer,
+    };
+    use crate::test_support::{init_test_scale, new_test_space, FakeReporter};
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+
+    /// The session of a fake file-system desktop task: the desktop's screen and
+    /// window list and its actuator (Go's `fsSession`).
+    struct FsSess {
+        d: Arc<Mutex<FakeFsDesktop>>,
+    }
+
+    impl Session for FsSess {
+        fn capture_screenshot(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
+            let img = self.d.lock().unwrap_or_else(|e| e.into_inner()).screen();
+            Ok(Arc::new(img))
+        }
+        fn windows_json(&self, _ctx: &Ctx) -> anyhow::Result<String> {
+            Ok(self.d.lock().unwrap_or_else(|e| e.into_inner()).windows_json())
+        }
+        fn cursor_position(&self) -> (i32, i32) {
+            (960, 540)
+        }
+        fn task_actuator(&self) -> Option<Arc<dyn Actuator>> {
+            Some(Arc::new(FakeFsActuator { d: self.d.clone() }))
+        }
+        fn prepare_artifacts_dir(&self, _task_id: &str) -> anyhow::Result<String> {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let dir = std::env::temp_dir().join(format!("fs-session-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&dir)?;
+            Ok(dir.to_string_lossy().into_owned())
+        }
+    }
+
+    /// Runs a task through the engine on a fake file-system desktop (Go's
+    /// `runFSTask`): the task's error is ignored — the outcome is in the
+    /// reporter.
+    fn run_fs_task(
+        s: &Arc<Space>,
+        d: &Arc<Mutex<FakeFsDesktop>>,
+        mut task: Task,
+    ) -> Arc<FakeReporter> {
+        init_test_scale();
+        let rep = FakeReporter::new();
+        set_default(Some(s.clone()));
+        let deps = Dependencies {
+            reporter: Some(rep.clone()),
+            session: Some(Arc::new(FsSess { d: d.clone() })),
+            ..Default::default()
+        };
+        let _ = Engine::new().run(&Ctx::background(), &mut task, &deps);
+        s.stop_sentinel();
+        s.stop_crash_watch();
+        set_default(None);
+        rep
+    }
+
+    /// A fake file-system desktop with a monospace test font, or `None` when
+    /// the machine has none (Go's `newFakeFSDesktop`: it skips then).
+    fn desktop(home: &str) -> Option<Arc<Mutex<FakeFsDesktop>>> {
+        let draw = TextDrawer::new()?;
+        Some(FakeFsDesktop::new(home, draw))
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// "create a folder called work in <dir>, then create a file called
+    /// notes.txt in it": "it" is the folder just made, so the file lands
+    /// inside it.
+    ///
+    /// Go: `TestChainCreateFileInCreatedFolder` (compound_test.go).
+    #[test]
+    fn chain_create_file_in_created_folder() {
+        for second in [
+            "create a file called notes.txt in it",
+            "create a file notes.txt in it",
+        ] {
+            let home = HarnessTemp::short();
+            let Some(d) = desktop(&home.s()) else { return };
+            let s = new_test_space();
+            let msg = format!("create a folder called work in {}, then {second}", home.s());
+            let rep = run_fs_task(
+                &s,
+                &d,
+                Task {
+                    id: "ch-1".into(),
+                    message: msg.clone(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "{msg:?}: status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            let dir = std::path::Path::new(&home.s()).join("work");
+            assert!(
+                std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false),
+                "{msg:?}: the folder was not made"
+            );
+            let file = dir.join("notes.txt");
+            assert!(
+                std::fs::metadata(&file).map(|m| !m.is_dir()).unwrap_or(false),
+                "{msg:?}: the file is not in the folder: {}",
+                rep.detail()
+            );
+            let outside = std::path::Path::new(&home.s()).join("notes.txt");
+            assert!(
+                std::fs::metadata(&outside).is_err(),
+                "{msg:?}: notes.txt was made in {} instead of inside work",
+                home.s()
+            );
+        }
+    }
+
+    /// "open a file manager and create a folder called alpha, then open a
+    /// terminal and list it": the list step lists alpha (the thing the chain
+    /// made), not the terminal's own folder.
+    ///
+    /// Go: `TestChainListCreatedFolderAfterOpeningTerminal` (compound_test.go).
+    #[test]
+    fn chain_list_created_folder_after_opening_terminal() {
+        let home = HarnessTemp::short();
+        let _home_guard = set_home(&home.s());
+        let Some(d) = desktop(&home.s()) else { return };
+        let s = new_test_space();
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "ch-list".into(),
+                message: "open a file manager and create a folder called alpha, then open a terminal and list it".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let alpha = std::path::Path::new(&home.s()).join("alpha");
+        assert!(
+            std::fs::metadata(&alpha).map(|m| m.is_dir()).unwrap_or(false),
+            "the folder alpha was not made ({})",
+            rep.detail()
+        );
+        let alpha = alpha.to_string_lossy().into_owned();
+        let joined = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            joined.contains(&alpha),
+            "the terminal did not list alpha: typed {joined:?} (detail {:?})",
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains(&alpha),
+            "detail = {:?}, want the listed folder named",
+            rep.detail()
+        );
+    }
+
+    /// After "open the file manager at <dir>" the terminal is no longer the
+    /// context: "create a file called readme.txt" makes the file in the folder
+    /// the file manager shows, not a folder at the terminal and not in /app.
+    ///
+    /// Go: `TestChainTerminalThenFileManagerCreateFile` (compound_test.go).
+    #[test]
+    fn chain_terminal_then_file_manager_create_file() {
+        let home = HarnessTemp::short();
+        let _home_guard = set_home(&home.s());
+        let Some(d) = desktop(&home.s()) else { return };
+        let s = new_test_space();
+        let mixed = home.join("mixed");
+        let msg = format!(
+            "open a terminal and create a folder called mixed in {}, then open the file manager at {mixed} and create a file called readme.txt",
+            home.s()
+        );
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "ch-mix".into(),
+                message: msg,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let readme = std::path::Path::new(&mixed).join("readme.txt");
+        assert!(
+            std::fs::metadata(&readme).map(|m| !m.is_dir()).unwrap_or(false),
+            "readme.txt was not made in {mixed} ({})",
+            rep.detail()
+        );
+        // The chain knows how to take itself back: the file and folder it made,
+        // and the two windows it opened (terminal and file manager).
+        let (steps, skipped) = s.inverse_steps("ch-mix");
+        assert!(skipped.is_empty(), "skipped = {skipped:?}");
+        let mut removes = 0usize;
+        let mut closes: BTreeSet<String> = BTreeSet::new();
+        for st in &steps {
+            if !st.remove_path.is_empty() {
+                removes += 1;
+            }
+            if st.request.contains("close") {
+                closes.insert(st.request.to_lowercase());
+            }
+        }
+        assert_eq!(
+            removes, 2,
+            "removes = {removes} ({steps:?}), want the file and the folder"
+        );
+        let mut has_term = false;
+        let mut has_fm = false;
+        for msg in &closes {
+            if msg.contains("terminal") {
+                has_term = true;
+            }
+            if msg.contains("file manager") {
+                has_fm = true;
+            }
+        }
+        assert!(
+            has_term && has_fm,
+            "close steps = {closes:?}, want both the terminal and the file manager closed (steps {steps:?})"
+        );
+    }
+
+    /// A failing middle step stops the chain: the report says which step
+    /// failed and that the rest was not tried, and the last step does not run.
+    ///
+    /// Go: `TestChainMiddleStepFailureStopsChain` (compound_test.go).
+    #[test]
+    fn chain_middle_step_failure_stops_chain() {
+        let home = HarnessTemp::short();
+        let _home_guard = set_home(&home.s());
+        let Some(d) = desktop(&home.s()) else { return };
+        let s = new_test_space();
+        let msg =
+            "open a file manager, rename the file nosuchfile.txt to x.txt, then open a terminal";
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "ch-fail".into(),
+                message: msg.into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {:?} ({:?}), want broken",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("nosuchfile.txt"),
+            "detail = {:?}, want it to name the step that failed",
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("not tried"),
+            "detail = {:?}, want it to say the remaining step was not tried",
+            rep.detail()
+        );
+        assert!(
+            with_d(&d, |d| d.term.is_none()),
+            "the terminal was opened although the step before it failed"
+        );
+    }
+
+    /// A chain's clauses become subgoals of the task goal: met when the chain
+    /// succeeds, and the task goal failed when a middle step fails (the clause
+    /// after the failure is not turned into a done goal).
+    ///
+    /// Go: `TestChainGoalsMeetOrFail` (compound_test.go).
+    #[test]
+    fn chain_goals_meet_or_fail() {
+        let home = HarnessTemp::short();
+        let _home_guard = set_home(&home.s());
+        let Some(d) = desktop(&home.s()) else { return };
+        let s = new_test_space();
+        let msg = format!(
+            "create a folder called work in {}, then create a file called notes.txt in {}",
+            home.s(),
+            home.join("work")
+        );
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "g-ok".into(),
+                message: msg.clone(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "chain status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let mut task_goal: Option<Goal> = None;
+        for g in s.memory().goals_list() {
+            if g.kind == GOAL_TASK && g.title == msg {
+                task_goal = Some(g);
+            }
+        }
+        let Some(task_goal) = task_goal else {
+            panic!("no task goal for the chain")
+        };
+        assert_eq!(
+            task_goal.status, GOAL_MET,
+            "task goal status = {:?}, want met ({task_goal:?})",
+            task_goal.status
+        );
+        let subs = s.memory().child_goals(&task_goal.id);
+        assert_eq!(
+            subs.len(),
+            2,
+            "subgoals = {subs:?}, want one per clause"
+        );
+
+        let fail_msg =
+            "open a file manager, rename the file nosuchfile.txt to x.txt, then open a terminal";
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "g-fail".into(),
+                message: fail_msg.into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "failing chain status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let mut failed_task: Option<Goal> = None;
+        for g in s.memory().goals_list() {
+            if g.kind == GOAL_TASK && g.title == fail_msg {
+                failed_task = Some(g);
+            }
+        }
+        let Some(failed_task) = failed_task else {
+            panic!("no task goal for the failing chain")
+        };
+        assert_eq!(
+            failed_task.status, GOAL_FAILED,
+            "failing chain task goal status = {:?}, want failed",
+            failed_task.status
+        );
+        let subs = s.memory().child_goals(&failed_task.id);
+        assert_eq!(
+            subs.len(),
+            2,
+            "subgoals of the failing chain = {subs:?}, want the failed step and not the step after it"
+        );
+        assert!(
+            subs[0].status == GOAL_MET && subs[1].status == GOAL_FAILED,
+            "subgoal statuses = {:?}, {:?}; want met then failed",
+            subs[0].status,
+            subs[1].status
+        );
     }
 }

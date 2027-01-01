@@ -4989,3 +4989,321 @@ pub fn crash_page_screen() -> Option<(Frame, Rect)> {
     let restore = draw_test_line(&mut sc.img, &raw, 20, "Restore This Tab", 360, 520);
     Some((sc.img, restore))
 }
+
+// ---------------------------------------------------------------------------
+// Helpers of the page / calculator test files (glm-rust-1, port-only round).
+// Go: wide_page_test.go `widePageScreen`, page_observation_test.go
+// `maxBrowserPageScreen`, browsertab_test.go `browserX11JSON`,
+// pagebar_test.go `drawPageWord`/`navBarPage`, r3ah_fixes_test.go
+// `drawGalculatorPad` with its `key` closure.
+// ---------------------------------------------------------------------------
+
+/// The scale of the font `raw` at `px` pixels, the way the page-text helpers
+/// above size a font (`drawPageText`).
+fn page_font_scale(font: &FontArc, px: i32) -> PxScale {
+    let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    let height = {
+        let h = font.height_unscaled();
+        if h > 0.0 { h } else { 1.0 }
+    };
+    PxScale::from(px as f32 * height / em)
+}
+
+/// The ascent of the font `raw` at `px` pixels in whole pixels (Go's
+/// `face.Metrics().Ascent.Ceil()`); 0 when the font cannot be parsed.
+pub fn page_text_ascent(raw: &[u8], px: i32) -> i32 {
+    let Ok(font) = FontArc::try_from_vec(raw.to_vec()) else {
+        return 0;
+    };
+    let scale = page_font_scale(&font, px);
+    font.as_scaled(scale).ascent().ceil() as i32
+}
+
+/// The advance of `text` in the font `raw` at `px` pixels, in whole pixels
+/// (Go's `font.Drawer.MeasureString(text).Ceil()`, kerning included); 0 when
+/// the font cannot be parsed.
+pub fn page_text_width(raw: &[u8], px: i32, text: &str) -> i32 {
+    let Ok(font) = FontArc::try_from_vec(raw.to_vec()) else {
+        return 0;
+    };
+    let scale = page_font_scale(&font, px);
+    let scaled = font.as_scaled(scale);
+    let mut pen = 0.0f32;
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if let Some(p) = prev {
+            pen += scaled.kern(font.glyph_id(p), font.glyph_id(c));
+        }
+        pen += scaled.h_advance(font.glyph_id(c));
+        prev = Some(c);
+    }
+    pen.ceil() as i32
+}
+
+/// Draws `text` with the font bytes `raw` at `px` pixels with its baseline at
+/// `y` in the colour `col` (Go's `font.Drawer{Dot: fixed.P(x, y)}.DrawString`).
+/// Nothing is drawn when the font cannot be parsed.
+pub fn draw_text_baseline(
+    img: &mut Frame,
+    raw: &[u8],
+    px: i32,
+    col: [u8; 4],
+    text: &str,
+    x: i32,
+    y: i32,
+) {
+    let Ok(font) = FontArc::try_from_vec(raw.to_vec()) else {
+        return;
+    };
+    let scale = page_font_scale(&font, px);
+    draw_text_at_with(img, &font, scale, text, x, y, col);
+}
+
+/// A key of galculator's pad as the Go calculator tests draw it (the `key`
+/// closure of r3ah_fixes_test.go `drawGalculatorPad`): a grey box with its
+/// 12 px caption in black, the baseline at `y0 + (y1 - y0 + ascent*2/3) / 2`
+/// and the measured width centred in the box.
+pub fn draw_key_label(img: &mut Frame, raw: &[u8], x0: i32, y0: i32, x1: i32, y1: i32, text: &str) {
+    fill(img, Rect::new(x0, y0, x1, y1), [0xe9, 0xe9, 0xe9, 255]);
+    let w = page_text_width(raw, 12, text);
+    let ascent = page_text_ascent(raw, 12);
+    let baseline = y0 + (y1 - y0 + ascent * 2 / 3) / 2;
+    draw_text_baseline(img, raw, 12, [0, 0, 0, 255], text, x0 + (x1 - x0 - w) / 2, baseline);
+}
+
+/// Draws galculator's window as it is on the Xfce desktop (Go's
+/// `drawGalculatorPad`): a display, then C / AC / backspace, the memory row,
+/// and the digit grid with the operation column and the √ % = column beside
+/// it. Returns the frame and the window's rectangle; `None` when DejaVuSans
+/// (the font Go draws it with) is not installed — the ported tests return
+/// then.
+pub fn draw_galculator_pad() -> Option<(Frame, Rect)> {
+    let raw = font_file("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")?;
+    let win = Rect::new(789, 365, 1130, 742);
+    let mut img = new_synth_screen(1920, 1080).with_panel().with_window(win).img;
+    fill(&mut img, Rect::new(win.x0 + 2, win.y0 + 30, win.x1 - 2, win.y1 - 2), [0xf5, 0xf5, 0xf5, 255]);
+    fill(&mut img, Rect::new(win.x0 + 6, win.y0 + 54, win.x1 - 6, win.y0 + 113), [255, 255, 255, 255]); // the display
+    let x = |col: i32| win.x0 + 13 + col * 65;
+    let y = |row: i32| win.y0 + 137 + row * 40;
+    draw_key_label(&mut img, &raw, x(3) - 20, y(0), x(3) + 35, y(0) + 25, "C");
+    draw_key_label(&mut img, &raw, x(3) + 45, y(0), x(4) - 20, y(0) + 25, "AC");
+    draw_key_label(&mut img, &raw, x(4) + 5, y(0), x(4) + 60, y(0) + 25, "<-");
+    for (col, text) in ["(", ")", "MS", "MR", "M+"].into_iter().enumerate() {
+        let col = col as i32;
+        draw_key_label(&mut img, &raw, x(col), y(1), x(col) + 55, y(1) + 34, text);
+    }
+    let rows: [&[&str]; 4] = [
+        &["7", "8", "9", "/", "sqrt"],
+        &["4", "5", "6", "*", "%"],
+        &["1", "2", "3", "-", "="],
+        &["0", ".", "+/-", "+"],
+    ];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            let (r, c) = (r as i32, c as i32);
+            let mut y1 = y(r + 2) + 34;
+            if *text == "=" {
+                y1 = y(r + 2) + 68;
+            }
+            draw_key_label(&mut img, &raw, x(c), y(r + 2), x(c) + 55, y1, text);
+        }
+    }
+    // the number shown on the display, at its right
+    draw_text_baseline(&mut img, &raw, 12, [0, 0, 0, 255], "0", win.x1 - 24, win.y0 + 92);
+    Some((img, win))
+}
+
+/// The window-manager list of one browser window (Go's `browserX11JSON`).
+pub fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+    json!({
+        "windows": [{
+            "id": id,
+            "title": title,
+            "class": class,
+            "instance": class,
+            "type": "normal",
+            "x": w.x0,
+            "y": w.y0,
+            "width": w.w(),
+            "height": w.h(),
+            "active": active,
+            "state": [],
+        }]
+    })
+    .to_string()
+}
+
+/// Paints a maximised browser page (1920 wide) the way a real site lays out a
+/// wide window (Go's `widePageScreen`): a coloured navigation bar with white
+/// text, a centred heading, a row of three filled buttons side by side and a
+/// three-column paragraph row. Returns the frame and the boxes of the three
+/// gold buttons; `None` when no sans font is installed (Go skips then).
+pub fn wide_page_screen() -> Option<(Frame, Vec<Rect>)> {
+    let raw = wide_page_font()?;
+    let mut img = new_synth_screen(1920, 1080).img;
+    fill(&mut img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
+    // The navigation bar: a filled strip of its own colour with white text.
+    fill(&mut img, Rect::new(0, 110, 1920, 142), [171, 43, 40, 255]);
+    draw_page_text(&mut img, &raw, 14, [255, 255, 255, 255], "Documentation", 300, 116);
+    // A white search field and button at the right end of the bar (as a
+    // site's header draws them): the bar is not a solid rule across the page.
+    fill(&mut img, Rect::new(1300, 114, 1440, 138), [255, 255, 255, 255]);
+    draw_page_text(&mut img, &raw, 14, [90, 90, 90, 255], "Search", 1312, 117);
+    fill(&mut img, Rect::new(1450, 114, 1560, 138), [255, 255, 255, 255]);
+    draw_page_text(&mut img, &raw, 14, [171, 43, 40, 255], "Donate", 1462, 117);
+    // A heading on the page's paper.
+    draw_page_text(&mut img, &raw, 14, [34, 34, 34, 255], "Download FreeBSD 15.2", 830, 300);
+    // Three buttons side by side, 4 px apart (a row of buttons in a wide
+    // window): a filled box of gold with a dark label written on it.
+    let gold = [250, 204, 46, 255];
+    let label = [153, 0, 0, 255];
+    let mut boxes: Vec<Rect> = Vec::new();
+    for (bx, text) in [(840, "amd64"), (930, "aarch64"), (1025, "other")] {
+        let w = if text == "aarch64" { 70 } else { 58 };
+        fill(&mut img, Rect::new(bx, 360, bx + w, 386), gold);
+        draw_page_text(&mut img, &raw, 14, label, text, bx + 8, 365);
+        boxes.push(Rect::new(bx, 360, bx + w, 386));
+    }
+    // A three-column paragraph at the same rows: the columns are far apart,
+    // the lines of each column are close together.
+    let columns: [(i32, [&str; 3]); 3] = [
+        (300, ["FreeBSD is widely recognized", "for its network performance", "and stability at scale"]),
+        (840, ["bhvve is FreeBSD's modern", "hypervisor with support for", "virtio and PCI passthrough"]),
+        (
+            1380,
+            [
+                "FreeBSD jails provide isolation",
+                "for services and applications",
+                "each jail with its own filesystem",
+            ],
+        ),
+    ];
+    for (col_x, lines) in columns {
+        for (j, ln) in lines.into_iter().enumerate() {
+            draw_page_text(&mut img, &raw, 14, [34, 34, 34, 255], ln, col_x, 520 + j as i32 * 24);
+        }
+    }
+    Some((img, boxes))
+}
+
+/// A maximised Chromium-style browser window showing the wide FreeBSD-like
+/// page (Go's `maxBrowserPageScreen`), with the browser's own tab strip and
+/// toolbar above the page. `None` when no sans font is installed.
+pub fn max_browser_page_screen() -> Option<(Frame, Vec<Rect>)> {
+    let (mut img, boxes) = wide_page_screen()?;
+    let raw = wide_page_font()?;
+    // The browser's chrome over the top of the page: tab strip and toolbar.
+    fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]);
+    fill(&mut img, Rect::new(0, 61, 1920, 105), [240, 240, 240, 255]);
+    fill(&mut img, Rect::new(100, 70, 1400, 98), [255, 255, 255, 255]);
+    draw_page_text(&mut img, &raw, 12, [40, 40, 40, 255], "New Tab", 72, 42);
+    draw_page_text(&mut img, &raw, 12, [40, 40, 40, 255], "freebsd.org", 150, 78);
+    Some((img, boxes))
+}
+
+/// A bold sans font for the page's words (the font list of Go's
+/// `drawPageWord`: DejaVuSans-Bold, else LiberationSans-Bold); `None` when
+/// neither is installed (Go skips the test then).
+pub fn bold_page_font() -> Option<Vec<u8>> {
+    for p in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ] {
+        if let Some(raw) = font_file(p)
+            && !raw.is_empty()
+        {
+            return Some(raw);
+        }
+    }
+    None
+}
+
+/// Paints a word on the page with the bold sans font in the colour given and
+/// returns the box the glyphs occupy (Go's `drawPageWord`): the baseline sits
+/// one ascent below `y`, the box is `(x, y, x + width, y + ascent)`. `None`
+/// when no bold sans font is installed.
+pub fn draw_page_word(img: &mut Frame, px: i32, text: &str, x: i32, y: i32, c: [u8; 4]) -> Option<Rect> {
+    let raw = bold_page_font()?;
+    let ascent = page_text_ascent(&raw, px);
+    draw_text_baseline(img, &raw, px, c, text, x, y + ascent);
+    let w = page_text_width(&raw, px, text);
+    Some(Rect::new(x, y, x + w, y + ascent))
+}
+
+/// Paints a page like a site's home page (Go's `navBarPage`): a dark
+/// navigation bar with white items and a white Donate button on it, a search
+/// field, and text on the white paper below. Returns the frame and the boxes
+/// of the words painted on the bar (keyed by the lower-cased word); `None`
+/// when no bold sans font is installed (Go skips then).
+pub fn nav_bar_page() -> Option<(Frame, HashMap<String, Rect>)> {
+    let mut img = Frame::new(1920, 1080);
+    let white = [255, 255, 255, 255];
+    let red = [171, 43, 40, 255];
+    fill(&mut img, Rect::new(0, 0, 1920, 1080), white);
+    fill(&mut img, Rect::new(0, 115, 1920, 185), red);
+    let mut boxes: HashMap<String, Rect> = HashMap::new();
+    let mut x = 285;
+    // the logo: a white blob and the site's name
+    fill(&mut img, Rect::new(x, 128, x + 48, 172), white);
+    x += 60;
+    draw_page_word(&mut img, 20, "FreeBSD", x, 139, white)?; // the wordmark beside the logo
+    x = 460;
+    for item in ["About", "Get FreeBSD", "Documentation", "Community", "Developers", "Support"] {
+        let r = draw_page_word(&mut img, 14, item, x, 143, white)?;
+        boxes.insert(item.to_lowercase(), r);
+        if item == "Get FreeBSD" {
+            // Go reads `boxes["get"]` (no such key: the zero Rect, width 0).
+            let get_w = boxes.get("get").copied().unwrap_or_default().w();
+            let all = boxes["get freebsd"];
+            boxes.insert("freebsd".to_string(), Rect::new(x + get_w + 6, 143, all.x1, 160));
+        }
+        x += boxes[item.to_lowercase().as_str()].w() + 30;
+        draw_page_word(&mut img, 10, "v", x - 22, 146, white)?; // the dropdown mark after the item
+    }
+    // the search field: a white box with a grey placeholder at its left
+    fill(&mut img, Rect::new(1346, 137, 1497, 163), white);
+    boxes.insert(
+        "search".to_string(),
+        draw_page_word(&mut img, 11, "Search", 1354, 144, [110, 110, 110, 255])?,
+    );
+    // the Donate button: a white box with its red label centred in it
+    fill(&mut img, Rect::new(1540, 128, 1634, 172), white);
+    boxes.insert("donate".to_string(), draw_page_word(&mut img, 14, "Donate", 1556, 143, red)?);
+    // the page's own text, on the paper
+    draw_page_word(&mut img, 26, "The Power to Serve", 825, 430, [40, 40, 40, 255])?;
+    draw_page_word(&mut img, 15, "Download FreeBSD 15.2", 860, 517, [40, 40, 40, 255])?;
+    Some((img, boxes))
+}
+
+// ---------------------------------------------------------------------------
+// The Go package's own test screenshots (glm-rust-1; Go: real_test.go
+// `testdata/samples`, layers_real_test.go `loadTestPNG`, zz_gate_test.go)
+// ---------------------------------------------------------------------------
+
+/// The Go package's `testdata` directory (the real screenshots its tests
+/// read: `samples/xfce-applications.png`, `galculator.png`): the crate's own
+/// `testdata` when present, else the Go package's in this checkout, else
+/// `$TH_GO_TESTDATA`. `None` when none of them exists (the ported tests
+/// return then, as Go's do when the file is missing).
+pub fn go_testdata_dir() -> Option<std::path::PathBuf> {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut tried = vec![
+        base.join("testdata"),
+        base.join("../../../backend/internal/execution-engine/concept-space/v1/testdata"),
+    ];
+    if let Ok(dir) = std::env::var("TH_GO_TESTDATA") {
+        tried.push(std::path::PathBuf::from(dir));
+    }
+    tried.into_iter().find(|p| p.is_dir())
+}
+
+/// A decoded image of the Go testdata, by name relative to its `testdata`
+/// folder (Go's `loadTestPNG` / `image.Decode`), or `None` when it is not
+/// there or cannot be decoded (Go's tests skip then).
+pub fn load_go_testdata(name: &str) -> Option<Frame> {
+    let dir = go_testdata_dir()?;
+    let img = image::open(dir.join(name)).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some(Frame::from_rgba(w, h, rgba.into_raw()))
+}

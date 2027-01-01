@@ -464,3 +464,383 @@ async fn task_cancel_and_user_assist_validate() {
 
     let _ = Query::<()>;
 }
+
+// ---------------------------------------------------------------------------
+// The live prompt corpus (Go: live_prompts_test.go, build tag "live")
+// ---------------------------------------------------------------------------
+
+/// Live prompt corpus test — the prompts people actually typed, replayed
+/// against the running backend with a screenshot after every one, for visual
+/// validation. Not part of the unit tests (Go's build tag "live"; `#[ignore]`
+/// here):
+///
+/// ```text
+/// TH_LIVE_SAMPLE=5 cargo test -p th-server --lib live_prompts -- --ignored --nocapture
+/// ```
+///
+/// The corpus (`testdata/prompts/sequences.json` of the Go package) is
+/// extracted from the session logs: every chat session's prompts in order, so
+/// a follow-up ("close it", "maximize") always runs right after the task it
+/// belongs to. Identical sequences are deduplicated; the prompt list is
+/// deduplicated per task.
+///
+/// Environment:
+///
+/// ```text
+/// TH_LIVE_URL        backend to drive (default http://localhost:8080)
+/// TH_LIVE_ONLY       just the sequences containing a prompt with this text
+/// TH_LIVE_SAMPLE     N sequences to run, drawn at random (0 = all)
+/// TH_LIVE_SEED       random seed for the sample (default: time)
+/// TH_LIVE_SKIP_SLOW  skip prompts that wait/sleep for minutes (default 1)
+/// TH_LIVE_TIMEOUT    seconds per prompt (default 90)
+/// TH_LIVE_CLEANUP    "close all windows" before each sequence (default 1)
+/// TH_LIVE_OUT        results directory (default testdata/results/live/<time>)
+/// TH_LIVE_FAIL_ON_BROKEN  fail the test when a prompt ends "broken" (default 0: report only)
+/// ```
+#[cfg(test)]
+mod live_prompts {
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+    use std::collections::{BTreeMap, HashMap};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    #[derive(Deserialize, Default)]
+    struct LiveCorpus {
+        #[serde(default)]
+        sequences: Vec<LiveSequence>,
+        #[serde(default)]
+        prompts: Vec<LivePrompt>,
+    }
+
+    #[derive(Deserialize, Clone, Default)]
+    struct LiveSequence {
+        #[serde(default)]
+        session: String,
+        #[serde(default)]
+        prompts: Vec<String>,
+    }
+
+    #[derive(Deserialize, Default)]
+    struct LivePrompt {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        #[allow(dead_code)] // the corpus counts each prompt (unused here, as in Go)
+        count: i32,
+        #[serde(default)]
+        followup: bool,
+        #[serde(default)]
+        slow: bool,
+    }
+
+    #[derive(Clone, Debug, Serialize)]
+    struct LiveResult {
+        seq: i32,
+        session: String,
+        step: i32,
+        prompt: String,
+        followup: bool,
+        status: String,
+        detail: String,
+        seconds: f64,
+        shot: String,
+    }
+
+    fn env_int(name: &str, def: i64) -> i64 {
+        match std::env::var(name) {
+            Ok(v) if !v.is_empty() => {
+                // Go: fmt.Sscanf(v, "%d", &n) — a leading integer, else the default
+                let digits: String = v
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '-')
+                    .collect();
+                digits.parse::<i64>().unwrap_or(def)
+            }
+            _ => def,
+        }
+    }
+
+    /// The Go package's `testdata` folder (the corpus lives in its `prompts/`).
+    fn go_testdata_dir() -> Option<PathBuf> {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut tried = vec![
+            base.join("testdata"),
+            base.join("../../../backend/internal/execution-engine/concept-space/v1/testdata"),
+        ];
+        if let Ok(dir) = std::env::var("TH_GO_TESTDATA") {
+            tried.push(PathBuf::from(dir));
+        }
+        tried.into_iter().find(|p| p.is_dir())
+    }
+
+    /// Keeps the first object of a JSON array response (the task endpoints
+    /// answer with a one-element array).
+    fn flatten(v: Value) -> Value {
+        match v {
+            Value::Array(a) => a.into_iter().find(|e| e.is_object()).unwrap_or_else(|| json!({})),
+            Value::Object(_) => v,
+            _ => json!({}),
+        }
+    }
+
+    fn first_task_id(m: &Value) -> String {
+        m.get("taskId").and_then(|v| v.as_str()).unwrap_or("").to_string()
+    }
+
+    /// Go's `url.QueryEscape` for a task id.
+    fn query_escape(s: &str) -> String {
+        let mut out = String::new();
+        for b in s.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+                b' ' => out.push('+'),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+        out
+    }
+
+    /// A small seeded generator for the sample shuffle (Go: `rand.New(rand.NewSource(seed))`).
+    struct SplitMix64(u64);
+
+    impl SplitMix64 {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        /// Fisher–Yates, as Go's `rand.Shuffle` does.
+        fn shuffle<T>(&mut self, xs: &mut [T]) {
+            for i in (1..xs.len()).rev() {
+                let j = (self.next_u64() % (i as u64 + 1)) as usize;
+                xs.swap(i, j);
+            }
+        }
+    }
+
+    /// The clock Go's `time.Now().UnixNano()` reads (for the shuffle seed).
+    fn unix_nanos_now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Writes results.json and a visual report (every screenshot with its
+    /// prompt, status and the engine's detail), plus a summary grouped by
+    /// unique prompt (Go `writeLiveReport`).
+    fn write_live_report(out: &Path, results: &[LiveResult]) {
+        let b = serde_json::to_string_pretty(results).unwrap_or_default();
+        let _ = std::fs::write(out.join("results.json"), b);
+        let mut sb = String::new();
+        let mut by_status: BTreeMap<String, i32> = BTreeMap::new();
+        for r in results {
+            *by_status.entry(r.status.clone()).or_insert(0) += 1;
+        }
+        sb.push_str(&format!(
+            "# Live prompt run — {}\n\n{} prompts: ",
+            chrono::Local::now().format("%Y-%m-%d %H:%M"),
+            results.len()
+        ));
+        sb.push_str(
+            &by_status
+                .iter()
+                .map(|(k, n)| format!("{k} {n}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        sb.push_str("\n\n");
+        for r in results {
+            let tag = if r.followup { " *(follow-up)*" } else { "" };
+            sb.push_str(&format!(
+                "## seq {} · step {}{} — {}\n\n`{}`\n\n{} in {:.1}s — {}\n\n",
+                r.seq, r.step, tag, r.status, r.prompt, r.status, r.seconds, r.detail
+            ));
+            if !r.shot.is_empty() {
+                sb.push_str(&format!("![{}]({})\n\n", r.shot, r.shot));
+            }
+        }
+        let _ = std::fs::write(out.join("report.md"), sb);
+        eprintln!("report: {}", out.join("report.md").display());
+    }
+
+    /// Go: `TestLivePrompts`.
+    #[test]
+    #[ignore = "live: drives the running backend over HTTP (Go build tag live); see the module docs"]
+    fn live_prompts() {
+        let corpus_path = go_testdata_dir()
+            .map(|d| d.join("prompts").join("sequences.json"))
+            .unwrap_or_else(|| PathBuf::from("testdata/prompts/sequences.json"));
+        let raw = std::fs::read(&corpus_path).unwrap_or_else(|e| panic!("corpus: {e}"));
+        let corpus: LiveCorpus = serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("{e}"));
+        let mut base = std::env::var("TH_LIVE_URL").unwrap_or_default();
+        if base.is_empty() {
+            base = "http://localhost:8080".to_string();
+        }
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("http client");
+        let poll = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("http client");
+        let mut is_followup: HashMap<String, bool> = HashMap::new();
+        let mut is_slow: HashMap<String, bool> = HashMap::new();
+        for p in &corpus.prompts {
+            is_followup.insert(p.text.clone(), p.followup);
+            is_slow.insert(p.text.clone(), p.slow);
+        }
+
+        let mut seqs: Vec<LiveSequence> = corpus.sequences.clone();
+        // TH_LIVE_ONLY=<text>: just the sequences containing a prompt with that text.
+        if let Ok(only) = std::env::var("TH_LIVE_ONLY")
+            && !only.is_empty()
+        {
+            seqs.retain(|s| s.prompts.iter().any(|p| p.to_lowercase().contains(&only.to_lowercase())));
+        }
+        let n = env_int("TH_LIVE_SAMPLE", 0);
+        if n > 0 && (n as usize) < seqs.len() {
+            let mut seed = unix_nanos_now();
+            let s = env_int("TH_LIVE_SEED", 0);
+            if s != 0 {
+                seed = s as u64;
+            }
+            let mut rng = SplitMix64(seed);
+            rng.shuffle(&mut seqs);
+            seqs.truncate(n as usize);
+            eprintln!("sample {} of {} sequences (seed {})", n, corpus.sequences.len(), seed);
+        }
+        let mut out: PathBuf = std::env::var("TH_LIVE_OUT").map(PathBuf::from).unwrap_or_default();
+        if out.as_os_str().is_empty() {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+            out = go_testdata_dir()
+                .unwrap_or_else(|| PathBuf::from("testdata"))
+                .join("results")
+                .join("live")
+                .join(stamp);
+        }
+        std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{e}"));
+        let timeout = Duration::from_secs(env_int("TH_LIVE_TIMEOUT", 90).max(0) as u64);
+        let skip_slow = env_int("TH_LIVE_SKIP_SLOW", 1) != 0;
+        let cleanup = env_int("TH_LIVE_CLEANUP", 1) != 0;
+
+        let mut results: Vec<LiveResult> = Vec::new();
+        let post = |path: &str, body: &Value| -> Result<Value, String> {
+            let resp = client
+                .post(format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .json(body)
+                .send()
+                .map_err(|e| e.to_string())?;
+            let v: Value = resp.json().map_err(|e| format!("{path}: {e}"))?;
+            Ok(flatten(v))
+        };
+        let run = |session: &str, prompt: &str, seq: i32, step: i32, followup: bool| -> LiveResult {
+            let mut res = LiveResult {
+                seq,
+                session: session.to_string(),
+                step,
+                prompt: prompt.to_string(),
+                followup,
+                status: String::new(),
+                detail: String::new(),
+                seconds: 0.0,
+                shot: String::new(),
+            };
+            let t0 = Instant::now();
+            let m = match post(
+                "/llm-input",
+                &json!({"text": prompt, "sessionId": session, "executionEngine": "Concept space"}),
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    res.status = "error".to_string();
+                    res.detail = e;
+                    return res;
+                }
+            };
+            let task_id = first_task_id(&m);
+            let deadline = Instant::now() + timeout;
+            while !task_id.is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(500));
+                let Ok(resp) = poll.get(format!("{base}/execution-state")).send() else {
+                    break;
+                };
+                let Ok(st) = resp.json::<Value>() else {
+                    break;
+                };
+                for tk in st
+                    .get("tasks")
+                    .and_then(|t| t.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    if tk.get("id").and_then(|v| v.as_str()) == Some(task_id.as_str()) {
+                        res.status = tk.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        res.detail = tk.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    }
+                }
+                if res.status == "completed" || res.status == "broken" || res.status == "canceled" {
+                    break;
+                }
+            }
+            if !task_id.is_empty() && res.status.is_empty() {
+                res.status = "timeout".to_string();
+                let _ = post(&format!("/task-cancel?taskId={}", query_escape(&task_id)), &json!({}));
+            }
+            res.seconds = t0.elapsed().as_secs_f64();
+            std::thread::sleep(Duration::from_millis(700)); // the screen settles before the picture
+            // Go decodes the screenshot with png.Decode and re-encodes it into
+            // the results folder; the PNG bytes are kept as they came.
+            if let Ok(resp) = client.get(format!("{base}/screenshot")).send()
+                && let Ok(bytes) = resp.bytes()
+                && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            {
+                let name = format!("seq{seq:02}_step{step:02}.png");
+                if std::fs::write(out.join(&name), &bytes).is_ok() {
+                    res.shot = name;
+                }
+            }
+            res
+        };
+        for (i, s) in seqs.iter().enumerate() {
+            if cleanup {
+                let r = run(&format!("live-cleanup-{i}"), "close all windows", i as i32, 0, false);
+                eprintln!("cleanup: {} ({:.1}s) {}", r.status, r.seconds, r.detail);
+            }
+            let session = format!("live-seq{i:02}");
+            for (j, p) in s.prompts.iter().enumerate() {
+                if skip_slow && is_slow.get(p).copied().unwrap_or(false) {
+                    eprintln!("seq {i} step {} skipped (slow): {p:?}", j + 1);
+                    continue;
+                }
+                let r = run(&session, p, i as i32, j as i32 + 1, is_followup.get(p).copied().unwrap_or(false));
+                eprintln!(
+                    "seq {i} [{}] step {} {:?} -> {} ({:.1}s) {}",
+                    s.session,
+                    j + 1,
+                    p,
+                    r.status,
+                    r.seconds,
+                    r.detail
+                );
+                results.push(r);
+            }
+        }
+        write_live_report(&out, &results);
+        if env_int("TH_LIVE_FAIL_ON_BROKEN", 0) != 0 {
+            let mut failed: Vec<String> = Vec::new();
+            for r in &results {
+                if r.status == "broken" || r.status == "timeout" || r.status == "error" {
+                    failed.push(format!("{:?} -> {}: {}", r.prompt, r.status, r.detail));
+                }
+            }
+            assert!(failed.is_empty(), "{}", failed.join("\n"));
+        }
+    }
+}

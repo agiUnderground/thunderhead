@@ -1817,9 +1817,15 @@ mod r4d_install_docs_tests {
         let page = r#"<html><body><h1>Install Docker Engine</h1><pre><code>$ curl -fsSL https://get.docker.com -o get-docker.sh
 $ sudo sh get-docker.sh</code></pre></body></html>"#;
         let cmds = install_commands_from_page(page);
-        assert!(cmds.len() >= 2, "installCommandsFromPage = {cmds:?}, want the documented steps");
+        assert!(
+            cmds.len() >= 2,
+            "installCommandsFromPage = {cmds:?}, want the documented steps"
+        );
         let joined = cmds.join(" | ");
-        assert!(joined.contains("get.docker.com"), "commands = {cmds:?}, want the get.docker.com script");
+        assert!(
+            joined.contains("get.docker.com"),
+            "commands = {cmds:?}, want the get.docker.com script"
+        );
     }
 
     /// A syntax-highlighted docs block (chroma: one span per line and per token)
@@ -1833,7 +1839,10 @@ $ sudo sh get-docker.sh</code></pre></body></html>"#;
 <span class=line><span class=cl><span class=gp>$</span> sudo sh get-docker.sh</span></span></code></pre></div>"#;
         let cmds = install_commands_from_page(page);
         let joined = cmds.join(" | ");
-        assert!(joined.contains("get.docker.com") && joined.contains("sh get-docker.sh"), "installCommandsFromPage(highlighted) = {cmds:?}");
+        assert!(
+            joined.contains("get.docker.com") && joined.contains("sh get-docker.sh"),
+            "installCommandsFromPage(highlighted) = {cmds:?}"
+        );
         assert_eq!(
             choose_documented_install(&cmds, "Docker"),
             "curl -fsSL https://get.docker.com | sh",
@@ -1847,16 +1856,94 @@ $ sudo sh get-docker.sh</code></pre></body></html>"#;
     /// Go: `TestR4dGenericInstallGuessIsNotRun` (r4d_fixes_test.go).
     #[test]
     fn r4d_generic_install_guess_is_not_run() {
-        assert!(generic_install_guess("{installer} install -y {name}"), "the generic name guess was not recognized");
-        assert!(!generic_install_guess("{installer} install -y --no-install-recommends chromium"), "a specific package install was taken for the generic guess");
-        assert!(!generic_install_guess("{installer} install -y neovim"), "neovim's known install was taken for the generic guess");
+        assert!(
+            generic_install_guess("{installer} install -y {name}"),
+            "the generic name guess was not recognized"
+        );
+        assert!(
+            !generic_install_guess("{installer} install -y --no-install-recommends chromium"),
+            "a specific package install was taken for the generic guess"
+        );
+        assert!(
+            !generic_install_guess("{installer} install -y neovim"),
+            "neovim's known install was taken for the generic guess"
+        );
         let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
-        let mut r = Runner::new(RunnerDeps { space: Some(s), request: "install docker".into(), no_sentinel: true, ..Default::default() });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s),
+            request: "install docker".into(),
+            no_sentinel: true,
+            ..Default::default()
+        });
         let g = r.s.graph().clone();
         let res = resolve_local(&g, "install docker").expect("install docker resolves");
         let (ways, _notes) = r.install_ways(&res.act_on, &res);
         for w in &ways {
-            assert!(!generic_install_guess(w), "installWays(app.docker) offered the generic guess {w:?}");
+            assert!(
+                !generic_install_guess(w),
+                "installWays(app.docker) offered the generic guess {w:?}"
+            );
         }
+    }
+}
+
+/// Go: `r4d_fixes_test.go` — "update packages" opens a visible terminal and
+/// types the package update there; "maximally effectively" works behind the
+/// scenes.
+#[cfg(test)]
+mod r4d_update_packages_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsDesktop, TempDir as HarnessTemp, TextDrawer, runner,
+    };
+    use std::sync::{Arc, Mutex};
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Go: `TestR4dUpdatePackagesOpensVisibleTerminal`.
+    #[test]
+    fn r4d_update_packages_opens_visible_terminal() {
+        let home = HarnessTemp::short();
+        let s = crate::test_support::new_test_space();
+        let d = desktop(&home.s());
+        let (mut r, rep) = runner(&d, &s, "update packages", false);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let joined = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            joined.contains("apt-get update"),
+            "typed = {joined:?}, want apt-get update typed in the visible terminal"
+        );
+        assert!(
+            with_d(&d, |d| d.term.is_some()),
+            "no terminal window was opened for the package update"
+        );
+        // Asked to work behind the scenes: no visible terminal is required.
+        assert!(
+            behind_the_scenes("update packages maximally effectively"),
+            "behind_the_scenes(maximally effectively) = false"
+        );
+        assert!(
+            !behind_the_scenes("update packages"),
+            "behind_the_scenes(update packages) = true"
+        );
     }
 }

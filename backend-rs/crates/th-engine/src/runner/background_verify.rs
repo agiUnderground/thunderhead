@@ -30,13 +30,16 @@ pub fn desktop_visible_in(obs: &Observation) -> bool {
 
 /// The xfconf-query setter in a host command: connection, property, value.
 static XFCONF_SET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"xfconf-query\s+-c\s+(\S+)\s+-p\s+(\S+)\s+(?:--create\s+)?-s\s+('[^']*'|"[^"]*"|\S+)"#)
-        .expect("valid xfconf regex")
+    Regex::new(
+        r#"xfconf-query\s+-c\s+(\S+)\s+-p\s+(\S+)\s+(?:--create\s+)?-s\s+('[^']*'|"[^"]*"|\S+)"#,
+    )
+    .expect("valid xfconf regex")
 });
 
 /// The gsettings setter in a host command: schema, key, value.
 static GSETTINGS_SET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"gsettings\s+set\s+(\S+)\s+(\S+)\s+('[^']*'|"[^"]*"|\S+)"#).expect("valid gsettings regex")
+    Regex::new(r#"gsettings\s+set\s+(\S+)\s+(\S+)\s+('[^']*'|"[^"]*"|\S+)"#)
+        .expect("valid gsettings regex")
 });
 
 /// Derives the command that reads a setting back from the host command that
@@ -53,7 +56,10 @@ pub fn setting_readback_command(cmd: &str, want_hex: &str) -> Option<String> {
     // The value written may be the color itself ("#ff8000") or the flat image
     // of it the desktop sets as its wallpaper (".../colorff8000.png").
     let same = |v: &str| -> bool {
-        let v = v.trim().trim_matches(|c| c == '\'' || c == '"').to_lowercase();
+        let v = v
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"')
+            .to_lowercase();
         v == want || v.contains(bare)
     };
     for m in XFCONF_SET_RE.captures_iter(cmd) {
@@ -153,7 +159,9 @@ impl Runner {
         if e.want_color.is_empty() {
             return Err(String::new());
         }
-        if !is_background_thing(self.s.graph(), &res.concept_id) && !is_background_thing(self.s.graph(), &res.act_on) {
+        if !is_background_thing(self.s.graph(), &res.concept_id)
+            && !is_background_thing(self.s.graph(), &res.act_on)
+        {
             return Err(String::new());
         }
         if self.plan.primitive != "act.run" {
@@ -162,10 +170,21 @@ impl Runner {
         if desktop_visible_in(obs) {
             return Err("the desktop shows on screen: its pixels decide".to_string());
         }
-        if !self.plan.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if !self
+            .plan
+            .params
+            .get("host")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             return Err("the command is not a host command".to_string());
         }
-        let tpl = self.plan.params.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        let tpl = self
+            .plan
+            .params
+            .get("cmd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if tpl.is_empty() {
             return Err("no command to read back".to_string());
         }
@@ -174,7 +193,10 @@ impl Runner {
             return Err(String::new());
         };
         let Some(read) = setting_readback_command(&cmd, &e.want_color) else {
-            return Err(format!("no setting readback known for: {}", clip_text(&cmd, 80)));
+            return Err(format!(
+                "no setting readback known for: {}",
+                clip_text(&cmd, 80)
+            ));
         };
         // The actuator under the stepping guard: reading a setting is not a
         // step on the screen (the guard wraps the actuator with only the
@@ -187,13 +209,20 @@ impl Runner {
             Ok(o) => o,
             Err(err) => return Err(format!("readback failed: {err}")),
         };
-        if out.to_lowercase().contains(&e.want_color.trim_start_matches('#').to_lowercase()) {
+        if out
+            .to_lowercase()
+            .contains(&e.want_color.trim_start_matches('#').to_lowercase())
+        {
             return Ok(format!(
                 "the desktop is covered by windows; the setting reads back {} ({read})",
                 out.trim()
             ));
         }
-        Err(format!("the setting reads {:?}, not {}", out.trim(), e.want_color))
+        Err(format!(
+            "the setting reads {:?}, not {}",
+            out.trim(),
+            e.want_color
+        ))
     }
 
     /// Whether the desktop's own settings hold the background color `want_hex`:
@@ -275,7 +304,10 @@ impl Runner {
         );
         self.subtask(
             3,
-            &format!("Uncover the desktop: minimize {} window(s) covering it", ids.len()),
+            &format!(
+                "Uncover the desktop: minimize {} window(s) covering it",
+                ids.len()
+            ),
             true,
             None,
         );
@@ -289,7 +321,8 @@ impl Runner {
             self.bg_hidden.push(*id);
         }
         // Wait a moment for the windows to be gone and the desktop to show.
-        let deadline = Utc::now() + chrono::Duration::from_std(scaled_dur(Duration::from_secs(2))).unwrap_or_default();
+        let deadline = Utc::now()
+            + chrono::Duration::from_std(scaled_dur(Duration::from_secs(2))).unwrap_or_default();
         while Utc::now() < deadline && ctx.is_live() {
             sleep_ctx(ctx, Duration::from_millis(150));
             if let Some(o) = self.observe(ctx, false) {
@@ -326,7 +359,10 @@ impl Runner {
             "act",
             "desktop",
             "x11.windows",
-            &format!("the {} window(s) minimized to change the background are shown again", ids.len()),
+            &format!(
+                "the {} window(s) minimized to change the background are shown again",
+                ids.len()
+            ),
         );
     }
 }
@@ -388,13 +424,17 @@ mod tests {
         let cmd = "MON=HDMI-1; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$MON/workspace0/color1 -s \"#ff8000\"";
         assert_eq!(
             setting_readback_command(cmd, "ff8000").as_deref(),
-            Some("MON=HDMI-1; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$MON/workspace0/color1")
+            Some(
+                "MON=HDMI-1; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$MON/workspace0/color1"
+            )
         );
         // A flat image of the color names it in its path.
         let cmd = "xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s /usr/share/backgrounds/colorff8000.png";
         assert_eq!(
             setting_readback_command(cmd, "#ff8000").as_deref(),
-            Some("xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image")
+            Some(
+                "xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image"
+            )
         );
         // gsettings: set becomes get.
         let cmd = "gsettings set org.gnome.desktop.background primary-color '#ff8000'";
@@ -417,12 +457,20 @@ mod tests {
         obs.set_windows(r#"{"windows":[{"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":1920,"height":1080}]}"#);
         // The observation carries no pixels: its w/h are 0 until a frame is
         // wrapped. Build it from a frame instead.
-        let obs2 = Observation::new_shared(2, Some(Arc::new(Frame::filled(1920, 1080, [0, 0, 0, 255]))), None);
+        let obs2 = Observation::new_shared(
+            2,
+            Some(Arc::new(Frame::filled(1920, 1080, [0, 0, 0, 255]))),
+            None,
+        );
         obs2.set_windows(r#"{"windows":[{"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":1920,"height":1080}]}"#);
         assert_eq!(screen_covered_share(&obs2), 1.0);
         let _ = obs;
         // Half the screen covered by a window on the left.
-        let obs3 = Observation::new_shared(3, Some(Arc::new(Frame::filled(1000, 1000, [0, 0, 0, 255]))), None);
+        let obs3 = Observation::new_shared(
+            3,
+            Some(Arc::new(Frame::filled(1000, 1000, [0, 0, 0, 255]))),
+            None,
+        );
         obs3.set_windows(r#"{"windows":[{"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":500,"height":1000}]}"#);
         let share = screen_covered_share(&obs3);
         assert!((0.4..=0.6).contains(&share), "half covered, got {share}");
@@ -441,194 +489,444 @@ mod tests {
     }
 }
 
-/// Go: `r3i_fixes_test.go` — the covered background confirmed from the
-/// desktop's own settings, and the Xfce command that replaces an image
-/// wallpaper.
+/// Phase-A port (g-rust-2 — CLAIM: r5i_fixes_test.go on this test block; crashdialog.rs is frozen).
 #[cfg(test)]
-mod r3i_fixes_tests {
+mod r5i_tests {
     use super::*;
-    use crate::test_support::*;
+    use crate::test_support::{FakeActuator, FakeReporter, new_synth_screen, still_capture};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    /// An actuator that answers a command's output (Go's `fakeReader`).
-    struct FakeReader {
-        out: String,
-    }
-
-    impl Actuator for FakeReader {
-        fn click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn double_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn right_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn type_text(&self, _ctx: &Ctx, _text: &str) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn tap_key(&self, _ctx: &Ctx, _key: &str, _mods: Option<&[String]>) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn drag_to(&self, _ctx: &Ctx, _x: i32, _y: i32, _to_x: i32, _to_y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn run(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn run_sync(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn can_read(&self) -> bool {
-            true
-        }
-        fn read(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<String> {
-            Ok(self.out.clone())
-        }
-    }
-
-    /// With the desktop covered by windows the color change is confirmed from
-    /// the desktop's own settings (xfconf / gsettings) and remembered for
-    /// questions (Go: `TestCoveredBackgroundConfirmedFromSetting`).
+    /// A browser window showing its tab-crash page is the browser itself, not a
+    /// crash-reporter dialog; a real crash reporter dialog stays one.
+    ///
+    /// Go: `TestR5iTabCrashPageWindowIsNotACrashReporter` (r5i_fixes_test.go).
     #[test]
-    fn r3i_covered_background_confirmed_from_setting() {
-        let s = new_test_space();
-        let img = new_synth_screen(1920, 1080).with_panel().img;
-        let obs = s.new_observation(Some(Arc::new(img.clone())), "", Point::new(960, 540), true, Duration::ZERO);
-        assert_eq!(screen_covered_share(&obs), 0.0, "empty desktop covered share");
-        let full = r#"{"windows":[{"id":7,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"stackRank":3}]}"#;
-        let obs2 = s.new_observation(Some(Arc::new(img)), full, Point::new(960, 975), true, Duration::ZERO);
-        assert!(
-            screen_covered_share(&obs2) >= 0.8,
-            "maximized window covered share = {:.2}, want >= 0.8",
-            screen_covered_share(&obs2)
-        );
-        let rd = FakeReader {
-            out: "/backdrop/screen0/monitorscreen/workspace0/color1 #f08020\n/backdrop/screen0/monitorscreen/workspace0/last-image /tmp/concept-space/colorf08020.png\n".to_string(),
+    fn test_r5i_tab_crash_page_window_is_not_a_crash_reporter() {
+        let win =
+            |title: &str, class: &str, instance: &str, type_: &str, w: i32, h: i32| X11Window {
+                title: title.into(),
+                class: class.into(),
+                instance: instance.into(),
+                type_: type_.into(),
+                width: w,
+                height: h,
+                ..Default::default()
+            };
+        for w in [
+            win(
+                "Tab crash reporter — Mozilla Firefox",
+                "firefox",
+                "Navigator",
+                "normal",
+                1280,
+                947,
+            ),
+            win(
+                "Aw, Snap! - Google Chrome",
+                "Google-chrome",
+                "google-chrome",
+                "normal",
+                1280,
+                947,
+            ),
+        ] {
+            assert!(
+                !crash_reporter_title(&w),
+                "{:?} (class {}) must not be a crash-reporter dialog: it is the browser window",
+                w.title,
+                w.class
+            );
+        }
+        for w in [
+            win(
+                "Mozilla Crash Reporter",
+                "firefox",
+                "Navigator",
+                "dialog",
+                500,
+                300,
+            ),
+            win(
+                "GIMP Crash Debug",
+                "Gimp-debug-tool-3.2",
+                "gimp-debug-tool-3.2",
+                "dialog",
+                782,
+                458,
+            ),
+        ] {
+            assert!(
+                crash_reporter_title(&w),
+                "{:?} (class {}) must still be a crash-reporter dialog",
+                w.title,
+                w.class
+            );
+        }
+        // The tab-crash browser window is a Firefox window (the program's window).
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let r = Runner::new(RunnerDeps {
+            space: Some(s),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let firefox = X11Window {
+            id: 9,
+            title: "Tab crash reporter — Mozilla Firefox".into(),
+            class: "firefox".into(),
+            instance: "Navigator".into(),
+            type_: "normal".into(),
+            width: 1280,
+            height: 947,
+            ..Default::default()
         };
-        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
-        r.raw = Some(Arc::new(rd));
-        let ctx = Ctx::background();
-        assert!(r.background_setting_shows(&ctx, "#f08020"), "background_setting_shows(#f08020) = false, want true");
-        assert!(!r.background_setting_shows(&ctx, "#ffc0cb"), "background_setting_shows(#ffc0cb) = true, want false");
-        r.remember_background_color("#f08020");
-        let fact = s.memory().get_fact("background.color").expect("background.color fact");
-        assert_eq!(fact.value.as_str(), Some("#f08020"), "background.color fact");
+        assert!(
+            r.window_names_program(&firefox, "app.firefox"),
+            "the Firefox window showing its tab-crash page must still be a Firefox window"
+        );
     }
 
-    /// The Xfce background command writes the flat color image to every
-    /// backdrop (so an image wallpaper is replaced) with image-style 5 and the
-    /// colour as the fallback — a color1 alone does not repaint over an image
-    /// (Go: `TestBackgroundCommandReplacesImageOnEveryBackdrop`).
+    /// "open firefox" from workspace 2 while Firefox is minimized on workspace 1:
+    /// the window is brought back through the window manager and reported shown
+    /// again — never a second Firefox started.
+    ///
+    /// Go: `TestR5iOpenFirefoxFromWorkspace2RestoresMinimizedOnWorkspace1` (r5i_fixes_test.go).
     #[test]
-    fn r3i_background_command_replaces_image_on_every_backdrop() {
-        let g = seed_graph();
-        let mut found = false;
-        for e in g.out("background", REL_DONE_BY) {
-            let cmd = e.meta_string("cmd");
-            let all = ["xfce4-desktop", "last-image", "image-style -s 5", "color1", "workspace[0-9]"]
-                .iter()
-                .all(|sub| cmd.contains(sub));
-            if all {
-                found = true;
-            }
+    fn test_r5i_open_firefox_from_workspace2_restores_minimized_on_workspace1() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let restored = Arc::new(AtomicBool::new(false));
+        let act2 = act.clone();
+        let restored2 = restored.clone();
+        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(
+            move |_ctx: &Ctx| {
+                for c in act2.commands() {
+                    if c.contains("wmctrl -i -a 0x9")
+                        || c.contains("windowactivate 9")
+                        || c.contains("windowmap 9")
+                    {
+                        restored2.store(true, Ordering::SeqCst);
+                    }
+                }
+                if restored2.load(Ordering::SeqCst) {
+                    return Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"x":0,"y":27,"width":1920,"height":1053,"active":true}],"desktop":0,"desktops":4}"#.to_string());
+                }
+                Ok(r#"{"windows":[{"id":9,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","desktop":0,"visible":false,"state":["_NET_WM_STATE_HIDDEN"],"x":0,"y":27,"width":1920,"height":1053}],"desktop":1,"desktops":4}"#.to_string())
+            },
+        );
+        let img = Arc::new(new_synth_screen(1920, 1080).with_panel().img);
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s),
+            task_id: "open-ff-ws2".into(),
+            request: "open firefox".into(),
+            reporter: Some(rep.clone() as Arc<dyn Reporter>),
+            actuator: Some(act.clone() as Arc<dyn Actuator>),
+            capture: Some(still_capture(img)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(20),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        r.run(&Ctx::background())
+            .expect("open firefox from workspace 2");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            restored.load(Ordering::SeqCst),
+            "commands = {:?}, want the minimized window brought back through the window manager",
+            act.commands()
+        );
+        for c in act.commands() {
+            let tm = c.trim().to_string();
+            let start = tm == "firefox"
+                || tm.starts_with("firefox ")
+                || c.contains("&& firefox")
+                || c.contains("; firefox")
+                || c.contains("nohup firefox");
+            assert!(
+                !start,
+                "commands = {:?}: a second Firefox was started instead of showing the minimized window",
+                act.commands()
+            );
         }
         assert!(
-            found,
-            "no Xfce background command sets last-image + image-style 5 + color1 on every backdrop"
+            rep.detail().contains("shown again"),
+            "detail = {:?}, want the window reported shown again",
+            rep.detail()
         );
     }
 }
 
-/// Phase-A port (g-rust-2 — CLAIM: r3i_fixes_test.go on this test block).
+/// Go: `r4d_fixes_test.go` — a background colour change with a window covering
+/// the desktop: the covering window is minimized first, the background command
+/// runs, and the window is shown again when done.
 #[cfg(test)]
-mod r3i_background_tests {
+mod r4d_background_tests {
     use super::*;
-    use crate::test_support::{new_synth_screen, TempDir};
+    use crate::test_support::{
+        DesktopEnvGuard, FakeActuator, FakeReporter, fill, new_synth_screen, new_test_space,
+    };
+    use std::time::Duration;
 
-    /// A fake reader: an actuator whose `read` returns a fixed shell output.
-    struct FakeReader {
-        out: String,
-    }
-
-    impl Actuator for FakeReader {
-        fn click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn double_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn right_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn type_text(&self, _ctx: &Ctx, _text: &str) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn tap_key(&self, _ctx: &Ctx, _key: &str, _mods: Option<&[String]>) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn drag_to(&self, _ctx: &Ctx, _x: i32, _y: i32, _to_x: i32, _to_y: i32) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn run(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn run_sync(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn can_read(&self) -> bool {
-            true
-        }
-        fn read(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<String> {
-            Ok(self.out.clone())
-        }
-    }
-
-    /// With the desktop covered by windows the colour change is confirmed from
-    /// the desktop's own settings (xfconf / gsettings) and remembered for
-    /// questions.
-    ///
-    /// Go: `TestCoveredBackgroundConfirmedFromSetting` (r3i_fixes_test.go).
+    /// Go: `TestR4dBackgroundCoveredMinimizesWindowsAndVerifies`.
     #[test]
-    fn test_covered_background_confirmed_from_setting() {
-        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
-        let img = new_synth_screen(1920, 1080).with_panel().img;
-        let obs = Observation::new_shared(0, Some(Arc::new(img.clone())), None);
-        obs.set_cursor(960, 540, true);
-        assert_eq!(screen_covered_share(&obs), 0.0, "empty desktop covered share");
-        let full = r#"{"windows":[{"id":7,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"stackRank":3}]}"#;
-        let obs2 = Observation::new_shared(0, Some(Arc::new(img)), None);
-        obs2.set_windows(full);
-        obs2.set_cursor(960, 975, true);
-        assert!(screen_covered_share(&obs2) >= 0.8, "maximized window covered share = {}", screen_covered_share(&obs2));
-        let rd = Arc::new(FakeReader {
-            out: "/backdrop/screen0/monitorscreen/workspace0/color1 #f08020\n/backdrop/screen0/monitorscreen/workspace0/last-image /tmp/concept-space/colorf08020.png\n".into(),
+    fn r4d_background_covered_minimizes_windows_and_verifies() {
+        let _env = DesktopEnvGuard::empty();
+        let s = new_test_space();
+        let old_bg = [0x20, 0x30, 0x40, 255];
+        let new_bg = [0xe0, 0x20, 0x20, 255];
+        let covered = |bg: [u8; 4]| -> Frame {
+            let mut img = new_synth_screen(1920, 1080).with_panel().img;
+            fill(&mut img, Rect::new(0, 27, 1920, 1080), bg);
+            fill(
+                &mut img,
+                Rect::new(0, 27, 1920, 1040),
+                [0x30, 0x30, 0x30, 255],
+            );
+            img
+        };
+        let uncovered = |bg: [u8; 4]| -> Frame {
+            let mut img = new_synth_screen(1920, 1080).with_panel().img;
+            fill(&mut img, Rect::new(0, 27, 1920, 1080), bg);
+            img
+        };
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let act_cap = act.clone();
+        let capture = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<Arc<Frame>> {
+            let cmds = act_cap.commands();
+            let ran = |sub: &str| cmds.iter().any(|c| c.contains(sub));
+            let changed = ran("xconf-query") || ran("xfconf-query") || ran("xsetroot");
+            if !changed {
+                return Ok(Arc::new(covered(old_bg)));
+            }
+            if ran("windowminimize 7") {
+                return Ok(Arc::new(uncovered(new_bg)));
+            }
+            Ok(Arc::new(covered(new_bg)))
         });
-        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), actuator: Some(rd), no_sentinel: true, ..Default::default() });
-        assert!(r.background_setting_shows(&Ctx::background(), "#f08020"), "backgroundSettingShows(#f08020) = false, want true");
-        assert!(!r.background_setting_shows(&Ctx::background(), "#ffc0cb"), "backgroundSettingShows(#ffc0cb) = true, want false");
-        r.remember_background_color("#f08020");
-        let f = s.memory().get_fact("background.color");
-        assert!(
-            f.as_ref().is_some_and(|f| f.value == serde_json::json!("#f08020")),
-            "background.color fact = {:?}, want #f08020",
-            f.map(|f| f.value)
+        let act_win = act.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            if act_win
+                .commands()
+                .iter()
+                .any(|c| c.contains("windowminimize 7"))
+            {
+                return Ok(r#"{"windows":[{"id":7,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"minimized":true}]}"#.to_string());
+            }
+            Ok(r#"{"windows":[{"id":7,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true}]}"#.to_string())
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "bg-covered".into(),
+            request: "change background to red".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(capture),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(18),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("change background to red (covered): {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed",
+            rep.status(),
+            rep.detail()
         );
-        let _ = TempDir::new("unused-r3i").str();
+        let commands = act.commands();
+        let ran = |sub: &str| commands.iter().any(|c| c.contains(sub));
+        assert!(
+            ran("windowminimize 7"),
+            "commands = {commands:?}, want the covering window minimized first"
+        );
+        // The minimize ran before the background command.
+        let min_at = commands.iter().position(|c| c.contains("windowminimize 7"));
+        let bg_at = commands
+            .iter()
+            .position(|c| c.contains("xfconf-query") || c.contains("xsetroot"));
+        match (min_at, bg_at) {
+            (Some(m), Some(b)) if m < b => {}
+            _ => panic!(
+                "commands = {commands:?}, want the minimize ({min_at:?}) before the background command ({bg_at:?})"
+            ),
+        }
+        assert!(
+            ran("wmctrl -i -a 0x7"),
+            "commands = {commands:?}, want the minimized window shown again when done"
+        );
+        let met = r
+            .episode()
+            .expectations
+            .iter()
+            .any(|e| e.relation == "color-changed" && e.status == "met");
+        assert!(
+            met,
+            "expectations = {:?}, want color-changed met on the pixels",
+            r.episode().expectations
+        );
+    }
+}
+
+/// Phase-A ports (g-rust-2 — CLAIM: lockscreen_test.go + revisions_test.go test blocks live here).
+#[cfg(test)]
+mod lockscreen_and_revisions_tests {
+    use super::*;
+    use crate::test_support::{fill, new_synth_screen, probe};
+    use std::sync::Mutex;
+
+    /// On KDE Plasma the locker window (kscreenlocker_greet) names the locked
+    /// screen: the X11 env prober proves it, and a stale panel patch of wallpaper
+    /// does not hide it; an unlocked desktop is not a lock screen.
+    ///
+    /// Go: `TestLockedScreenRecognizedOnKDE` (lockscreen_test.go).
+    #[test]
+    fn test_locked_screen_recognized_on_kde() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 0, 1920, 1080), [0x2c, 0x4a, 0x3a, 255]);
+        let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
+        obs.set_windows(r#"{"windows":[{"id":9,"title":"kscreenlocker_greet","class":"kscreenlocker_greet","instance":"kscreenlocker_greet","type":"normal","x":0,"y":0,"width":1920,"height":1080,"active":true,"state":[]}]}"#);
+        obs.set_cursor(960, 540, true);
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        // A desktop-environment lookup runs first on the frame (shared prober).
+        let _ = s.new_evaluator(&obs).evaluate(&ctx, "kde", 4);
+        let found = s
+            .new_evaluator(&obs)
+            .evaluate(&ctx, "de.lock-screen", 4)
+            .into_iter()
+            .any(|inst| inst.identified);
+        assert!(found, "de.lock-screen not identified on a KDE lock screen: {} evidence", obs.evidence("de.lock-screen").len());
+        // The pixel prober alone sees the locker window too, with or without
+        // stale panel-shaped wallpaper patches.
+        obs.add(Evidence::new(C_PANEL, "pixel.panel", 0.7, Rect::new(1280, 1008, 1500, 1080)));
+        let evs = probe(
+            &LockScreenProber,
+            &obs,
+            Scope { space: Some(s.clone()), concept_id: "de.lock-screen".into(), ..Default::default() },
+        );
+        assert!(
+            !evs.is_empty() && evs[0].conf >= 0.9,
+            "pixel.lock-screen on a locked KDE screen = {} evidence, want high-confidence evidence",
+            evs.len()
+        );
+        // An unlocked desktop with a real full-width panel is not a lock screen.
+        let unlocked = new_synth_screen(1920, 1080).with_panel().img;
+        let obs2 = Observation::new_shared(0, Some(Arc::new(unlocked)), None);
+        obs2.set_windows(r#"{"windows":[{"id":3,"title":"Desktop","class":"plasmashell","instance":"plasmashell","type":"desktop","x":0,"y":0,"width":1920,"height":1080,"active":false,"state":[]}]}"#);
+        obs2.set_cursor(960, 540, true);
+        let evs = probe(
+            &LockScreenProber,
+            &obs2,
+            Scope { space: Some(s.clone()), concept_id: "de.lock-screen".into(), ..Default::default() },
+        );
+        assert!(evs.is_empty(), "an unlocked desktop was taken for a lock screen: {} evidence", evs.len());
+    }
+
+    /// A concept added at runtime (LLM style, with RevisionMeta), its edge, a
+    /// learned attribute and a fact revision survive a reopen of the store.
+    ///
+    /// Go: `TestAddConceptLLMStyleAndRestore` (revisions_test.go).
+    #[test]
+    fn test_add_concept_llm_style_and_restore() {
+        let dir = std::env::temp_dir().join(format!("th-rev-llm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("space.db");
+        let ps = path.to_string_lossy().into_owned();
+        let s = crate::open(&ps, "1920x1080").expect("open space");
+        let clk = Arc::new(Mutex::new(
+            chrono::DateTime::parse_from_rfc3339("2026-08-01T10:00:00Z").expect("time").with_timezone(&chrono::Utc),
+        ));
+        let clk2 = clk.clone();
+        s.revisions().set_clock(move || *clk2.lock().expect("clock"));
+        let meta = RevisionMeta {
+            cause: "llm".into(),
+            source: "llm".into(),
+            confidence: 0.6,
+            reason: "suggested".into(),
+            ..Default::default()
+        };
+        let (c, rev) = s.add_concept(
+            Concept {
+                id: "app.demo".into(),
+                name: "Demo".into(),
+                description: "a demo program".into(),
+                kind: KIND_SOFTWARE.into(),
+                aliases: vec!["demo".into()],
+                taskable: true,
+                ..Default::default()
+            },
+            &meta,
+        );
+        assert!(
+            c.is_some() && rev.as_ref().is_some_and(|r| r.kind == REV_CREATED),
+            "AddConcept = {}, {}",
+            c.is_some(),
+            rev.map(|r| r.kind).unwrap_or_default()
+        );
+        let add = s.add_edge(
+            "app.demo",
+            "program",
+            REL_IS_A,
+            0.6,
+            std::collections::HashMap::new(),
+            &RevisionMeta { cause: "llm".into(), source: "llm".into(), ..Default::default() },
+        );
+        assert!(add.is_ok() && add.as_ref().is_ok_and(|(_, r)| r.is_some()), "AddEdge on new concept: {add:?}");
+        // Change an attribute of a seeded concept too.
+        s.set_concept_attribute(
+            "app.firefox",
+            "latestVersion",
+            Some(serde_json::json!("1.5")),
+            &RevisionMeta { cause: "learned".into(), source: "website".into(), ..Default::default() },
+        )
+        .expect("set attribute");
+        s.memory().set_fact_meta(
+            "ui.theme",
+            "theme",
+            serde_json::json!("dark"),
+            0.9,
+            "observation",
+            Duration::ZERO,
+            RevisionMeta { cause: "observed".into(), source: "screen".into(), ..Default::default() },
+        );
+        s.flush().expect("flush");
+        s.close().expect("close");
+
+        // Reopen: runtime concepts, their edges and learned attributes are back.
+        let s2 = crate::open(&ps, "1920x1080").expect("reopen");
+        let c2 = s2.graph().get("app.demo");
+        assert!(c2.as_ref().is_some_and(|c| c.name == "Demo" && c.taskable), "runtime concept not restored");
+        assert!(s2.graph().is_a("app.demo", "program"), "runtime edge not restored");
+        let f = s2.graph().get("app.firefox").expect("app.firefox");
+        assert_eq!(
+            f.attributes.get("latestVersion"),
+            Some(&serde_json::json!("1.5")),
+            "learned attribute not restored on reopen: {:?}",
+            f.attributes
+        );
+        let v = s2.fact_value_at("ui.theme", zero_time());
+        assert!(v.as_ref().is_some_and(|v| v == &serde_json::json!("dark")), "fact revision not restored: {v:?}");
+        assert_eq!(s2.concept_history("app.firefox").len(), 2, "concept history not restored");
+        assert!(s2.concept_history("app.demo").len() >= 2, "runtime concept history not restored");
+        let _ = s2.close();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

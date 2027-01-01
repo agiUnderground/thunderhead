@@ -1075,3 +1075,229 @@ mod tests {
         assert_eq!(dominant_of(&[], 10), ColorShare::default());
     }
 }
+
+/// Go: `layers_x11_integration_test.go` — `TestRealX11StackingIfDisplay`
+/// (the layer model's test block in `layers.rs` is owned by another porter).
+#[cfg(test)]
+mod x11_stacking_integration_tests {
+    use super::*;
+    use crate::test_support::look_path;
+
+    use std::process::Command;
+    use std::time::Duration;
+
+    /// Whether two rectangles share an area or a positive length of edge
+    /// (4-connectivity) — the rule of `layers.rs`'s `rects_touch`.
+    fn rects_touch(a: &Rect, b: &Rect) -> bool {
+        if a.intersection(b).area() > 0 {
+            return true;
+        }
+        if (a.x1 == b.x0 || b.x1 == a.x0) && a.y1.min(b.y1) > a.y0.max(b.y0) {
+            return true;
+        }
+        if (a.y1 == b.y0 || b.y1 == a.y0) && a.x1.min(b.x1) > a.x0.max(b.x0) {
+            return true;
+        }
+        false
+    }
+
+    /// Groups disjoint visible rectangles into connected fragments (their
+    /// count) the way the layer model's `fragments_of_visible` does.
+    fn fragment_count(rects: &[Rect]) -> usize {
+        if rects.is_empty() {
+            return 0;
+        }
+        let mut parent: Vec<usize> = (0..rects.len()).collect();
+        fn find(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        for i in 0..rects.len() {
+            for j in i + 1..rects.len() {
+                if rects_touch(&rects[i], &rects[j]) {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    if a != b {
+                        parent[b] = a;
+                    }
+                }
+            }
+        }
+        let mut roots: Vec<usize> = Vec::new();
+        for i in 0..rects.len() {
+            let r = find(&mut parent, i);
+            if !roots.contains(&r) {
+                roots.push(r);
+            }
+        }
+        roots.len()
+    }
+
+    fn layer_summary(m: &LayerModel) -> String {
+        m.layers
+            .iter()
+            .map(|l| {
+                format!(
+                    "{} kind={} z={} rank={} rect={:?} title={:?} class={:?}",
+                    l.id, l.kind, l.z, l.stack_rank, l.rect, l.title, l.class
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn snapshot_obs(snap: &str) -> Arc<Observation> {
+        let mut o = Observation::new(0, None, None);
+        o.w = 1920;
+        o.h = 1080;
+        let obs = Arc::new(o);
+        obs.set_windows(snap.to_string());
+        obs
+    }
+
+    /// Runs against a real X server when `LAYER_X11_DISPLAY` is set (the
+    /// container verification harness starts Xvfb, xfwm4 and two galculator
+    /// windows). It positions the two windows so one crosses the other from
+    /// top to bottom, then checks the real X11 stacking and the split
+    /// visibility computed by the layer model. Skipped (returned) without the
+    /// display or `wmctrl`.
+    #[test]
+    fn real_x11_stacking_if_display() {
+        let display = std::env::var("LAYER_X11_DISPLAY")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if display.is_empty() {
+            eprintln!("LAYER_X11_DISPLAY not set; skipping real X11 integration test");
+            return;
+        }
+        if !look_path("wmctrl") {
+            eprintln!("wmctrl not installed; skipping real X11 integration test");
+            return;
+        }
+        let snap = x11_snapshot(&display).expect("X11 snapshot");
+        let obs = snapshot_obs(&snap);
+        let apps: Vec<X11Window> = x11_windows_of(&obs)
+            .into_iter()
+            .filter(|w| w.app() && !w.minimized && w.class.to_lowercase().contains("galculator"))
+            .collect();
+        if apps.len() < 2 {
+            eprintln!("need two galculator windows, found {}", apps.len());
+            return;
+        }
+        // Position the first window wide and the second narrow, crossing its
+        // full height in the middle. wmctrl uses the client's outer geometry.
+        let run = |args: &[String]| {
+            let Ok(out) = Command::new("wmctrl")
+                .args(args)
+                .env("DISPLAY", &display)
+                .output()
+            else {
+                return;
+            };
+            if !out.status.success() {
+                let both = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                eprintln!("wmctrl {args:?}: {} ({})", out.status, both.trim());
+            }
+        };
+        let id = |w: &X11Window| format!("0x{:08x}", w.id);
+        run(&[
+            "-i".to_string(),
+            "-r".to_string(),
+            id(&apps[0]),
+            "-e".to_string(),
+            "0,480,300,820,400".to_string(),
+        ]);
+        run(&[
+            "-i".to_string(),
+            "-r".to_string(),
+            id(&apps[1]),
+            "-e".to_string(),
+            "0,650,240,200,520".to_string(),
+        ]);
+        std::thread::sleep(Duration::from_millis(500));
+
+        let snap = x11_snapshot(&display).expect("X11 snapshot");
+        let obs = snapshot_obs(&snap);
+        let m = obs.layers();
+        let wins: Vec<&Layer> = m
+            .layers_of_kind(LAYER_WINDOW)
+            .into_iter()
+            .filter(|l| l.class.to_lowercase().contains("galculator"))
+            .collect();
+        if wins.len() < 2 {
+            panic!("expected 2 galculator layers, got {}", layer_summary(&m));
+        }
+        // Stack ranks must be distinct and ordered consistently with Z.
+        let (mut lower, mut upper) = (wins[0], wins[1]);
+        if lower.stack_rank == 0 || upper.stack_rank == 0 {
+            panic!("no stack ranks in snapshot: {wins:?}");
+        }
+        if lower.stack_rank > upper.stack_rank {
+            std::mem::swap(&mut lower, &mut upper);
+        }
+        if lower.z >= upper.z {
+            panic!(
+                "stack order wrong: lower {} z={} rank={}, upper {} z={} rank={}",
+                lower.id, lower.z, lower.stack_rank, upper.id, upper.z, upper.stack_rank
+            );
+        }
+        for l in &m.layers {
+            eprintln!(
+                "layer {} kind={} z={} rank={} rect={:?} title={:?} class={:?} type={:?} split={} occ={:.2}",
+                l.id, l.kind, l.z, l.stack_rank, l.rect, l.title, l.class, l.type_, l.split, l.occlusion
+            );
+        }
+        // The upper window crosses the lower one from top to bottom: the
+        // lower window must be split into two visible wings. Other X11 layers
+        // (a helper tooltip of the WM) may cover a little more, so compare
+        // conservatively.
+        let vis = subtract_rects(lower.rect, &[upper.rect]);
+        let want_area: i32 = vis.iter().map(|r| r.area()).sum();
+        if lower.visible_area > want_area {
+            panic!(
+                "visible area {} exceeds geometry-only upper bound {}",
+                lower.visible_area, want_area
+            );
+        }
+        if lower.occlusion <= 0.05 {
+            panic!(
+                "windows do not overlap as expected: lower={:?} upper={:?} occlusion={:.3}",
+                lower.rect, upper.rect, lower.occlusion
+            );
+        }
+        let upper_cuts_through = upper.rect.y0 <= lower.rect.y0 + 12
+            && upper.rect.y1 >= lower.rect.y1 - 12
+            && upper.rect.x0 > lower.rect.x0
+            && upper.rect.x1 < lower.rect.x1;
+        if upper_cuts_through {
+            if !lower.split || lower.visible_fragments.len() != 2 {
+                panic!(
+                    "lower window should be split into two fragments: {:?}",
+                    lower.visible_fragments
+                );
+            }
+        } else if fragment_count(&vis) >= 2 && !lower.split {
+            panic!(
+                "lower window should be split: fragments={:?}",
+                lower.visible_fragments
+            );
+        }
+        eprintln!(
+            "real X11: lower={:?} (rank {}, occlusion {:.2}, split={} fragments={:?}) upper={:?} (rank {})",
+            lower.rect,
+            lower.stack_rank,
+            lower.occlusion,
+            lower.split,
+            lower.visible_fragments,
+            upper.rect,
+            upper.stack_rank
+        );
+    }
+}

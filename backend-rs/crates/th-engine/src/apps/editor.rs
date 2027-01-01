@@ -3473,3 +3473,45 @@ mod editor_e2e_tests {
         assert_eq!(data.trim(), "hello world", "file");
     }
 }
+
+/// Phase-A port (g-rust-2 — CLAIM: editor_test.go TestEditorInkChangedIgnoresCursor on this test block).
+#[cfg(test)]
+mod editor_ink_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A caret-like mark at the cursor does not count as typing; a line of text
+    /// in the document does.
+    ///
+    /// Go: `TestEditorInkChangedIgnoresCursor` (editor_test.go).
+    #[test]
+    fn test_editor_ink_changed_ignores_cursor() {
+        let mk = |marks: &dyn Fn(&mut Frame)| -> Arc<Observation> {
+            let mut img = Frame::filled(400, 300, [255, 255, 255, 255]);
+            marks(&mut img);
+            Observation::new_shared(1, Some(Arc::new(img)), None)
+        };
+        let band = Rect::new(0, 40, 400, 290);
+        // A single caret-like mark at the cursor must not count as typing.
+        let a = mk(&|_img| {});
+        let b = mk(&|img| {
+            for y in 150..175 {
+                for x in 150..155 {
+                    img.set(x, y, [0, 0, 0, 255]);
+                }
+            }
+        });
+        let got = editor_ink_changed(Some(&a), Some(&b), band, Point::new(152, 162), true);
+        assert_eq!(got, 0, "cursor-only change counted {got} samples, want 0");
+        // A line of text in the document does count.
+        let c = mk(&|img| {
+            for y in 80..95 {
+                for x in (20..200).step_by(2) {
+                    img.set(x, y, [0, 0, 0, 255]);
+                }
+            }
+        });
+        let got = editor_ink_changed(Some(&a), Some(&c), band, Point::new(1850, 1000), true);
+        assert!(got >= 30, "text change counted {got} samples, want >= 30");
+    }
+}

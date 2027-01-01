@@ -1090,3 +1090,347 @@ mod settle_tests {
         );
     }
 }
+
+// ---- The real screenshots of the Go package (Go: real_test.go, zz_gate_test.go) --
+
+/// The pixel probers and the evaluator against real screenshots of the Go
+/// package's `testdata` (skipped when it is not on this machine, as Go skips
+/// when the file is missing).
+#[cfg(test)]
+mod real_screen_tests {
+    use super::*;
+    use crate::test_support::{go_testdata_dir, new_test_space};
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn load_real_samples() -> Option<SampleSet> {
+        let dir = go_testdata_dir()?;
+        let samples = dir.join("samples");
+        Some(load_samples(&samples.to_string_lossy()).unwrap_or_else(|e| panic!("testdata/samples: {e}")))
+    }
+
+    /// Go: `TestRealXFCEProbers` — runs the pixel probers against a real
+    /// screenshot of the Xfce desktop (regression sample for the scoring
+    /// harness).
+    #[test]
+    fn real_xfce_probers() {
+        let Some(set) = load_real_samples() else {
+            eprintln!("skipping real_xfce_probers: the Go package's testdata/samples is not on this machine");
+            return;
+        };
+        let s = new_test_space();
+        let scores = s
+            .benchmark_probers(&Ctx::background(), &set)
+            .unwrap_or_else(|e| panic!("benchmark probers: {e}"));
+        eprintln!("\n{}", format_score_table(&scores));
+        let by_key: HashMap<String, &ProberScore> = scores
+            .iter()
+            .map(|sc| (format!("{}|{}", sc.prober_id, sc.concept_id), sc))
+            .collect();
+        // (a score missing from the table reads as 0, as Go's zero value does)
+        let panel = by_key.get("pixel.panel|desktop.panel").map(|sc| sc.f1()).unwrap_or(0.0);
+        assert!(panel >= 0.9, "panel score = {:?}", by_key.get("pixel.panel|desktop.panel"));
+        let items = by_key
+            .get("pixel.panel-items|desktop.panel-button")
+            .map(|sc| sc.f1())
+            .unwrap_or(0.0);
+        assert!(
+            items >= 0.9,
+            "panel-items score = {:?}",
+            by_key.get("pixel.panel-items|desktop.panel-button")
+        );
+    }
+
+    /// Go: `TestRealXFCEApplicationsButton` — recognizes the applications
+    /// button on the real screenshot end to end from pixels only.
+    #[test]
+    fn real_xfce_applications_button() {
+        let Some(set) = load_real_samples() else {
+            eprintln!("skipping real_xfce_applications_button: the Go package's testdata/samples is not on this machine");
+            return;
+        };
+        let s = crate::space::open(":memory:", "1920x1080").unwrap_or_else(|e| panic!("open: {e}"));
+        let img = set.samples.first().expect("a sample in testdata/samples").image.clone();
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
+        let insts = s
+            .new_evaluator(&obs)
+            .evaluate(&Ctx::background(), C_APPLICATIONS_BUTTON, 8);
+        // the instance with the highest posterior (the first of equals, as Go picks)
+        let mut best: Option<&Instance> = None;
+        for it in &insts {
+            if best.map(|b| it.posterior > b.posterior).unwrap_or(true) {
+                best = Some(it);
+            }
+        }
+        if best.map(|b| !b.identified).unwrap_or(true) {
+            for it in &insts {
+                eprintln!("candidate {:?} p={:.2} identified={}", it.rect, it.posterior, it.identified);
+                for c in &it.chain {
+                    eprintln!(
+                        "  {} {} p={:.2} status={} conf={:.2} note={}",
+                        c.relation, c.concept_id, c.p, c.status, c.conf, c.note
+                    );
+                }
+            }
+            panic!("applications button not identified on the real screenshot");
+        }
+        let best = best.expect("checked above");
+        assert!(
+            best.rect.x0 <= 20 && best.rect.y0 <= 5 && best.rect.x1 <= 130 && best.rect.y1 <= 30,
+            "identified at wrong place: {:?}",
+            best.rect
+        );
+        let mut glyphs = 0.0;
+        for c in &best.chain {
+            if c.concept_id == C_LABEL && !c.evidence.is_empty() {
+                glyphs = c.evidence[0].detail_float("glyphs");
+            }
+        }
+        assert!(glyphs >= 5.0, "text-run evidence glyphs = {glyphs}");
+        let probed = obs.pixels_probed();
+        eprintln!(
+            "recognition probed {probed} pixels ({:.3}% of the frame)",
+            100.0 * probed as f64 / (obs.w * obs.h) as f64
+        );
+        for e in obs.evidence(C_LABEL) {
+            eprintln!("text: {:?} conf={:.2} rect={:?}", e.details, e.conf, e.rect);
+        }
+        let _ = s.close();
+    }
+
+    /// Go: `TestZZGate` — the whole salient catalog evaluated against a real
+    /// KDE screenshot (`/tmp/kde-app-shot.png`; skipped when the file is not
+    /// there): logs what was identified. A look, not an assertion.
+    #[test]
+    fn zz_gate() {
+        let Ok(decoded) = image::open("/tmp/kde-app-shot.png") else {
+            eprintln!("skipping zz_gate: /tmp/kde-app-shot.png is not on this machine");
+            return;
+        };
+        let rgba = decoded.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let img = Arc::new(Frame::from_rgba(w, h, rgba.into_raw()));
+        let s = crate::space::open(":memory:", "1920x1080").unwrap_or_else(|e| panic!("open: {e}"));
+        s.graph().set_de("kde");
+        let ctx = Ctx::background();
+        // the salient, unhidden concepts an anchor can propose
+        let salient = |s: &Arc<Space>| -> Vec<String> {
+            s.graph()
+                .concepts()
+                .iter()
+                .filter(|c| c.salient && !c.hidden && !s.graph().anchor_concepts(&c.id).is_empty())
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        for _ in 0..2 {
+            let obs = s.new_observation(Some(img.clone()), "", Point::new(960, 540), true, Duration::ZERO);
+            for cid in salient(&s) {
+                s.new_evaluator(&obs).evaluate(&ctx, &cid, 8);
+            }
+            s.observe_env(&obs);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let obs = s.new_observation(Some(img.clone()), "", Point::new(960, 540), true, Duration::ZERO);
+        let mut count: BTreeMap<String, i32> = BTreeMap::new();
+        for cid in salient(&s) {
+            for inst in s.new_evaluator(&obs).evaluate(&ctx, &cid, 8) {
+                if inst.identified {
+                    *count.entry(inst.concept_id.clone()).or_insert(0) += 1;
+                    if inst.concept_id == "desktop.label" || inst.concept_id == "desktop.icon" {
+                        eprintln!("GATE {} rect={:?}", inst.concept_id, inst.rect);
+                    }
+                }
+            }
+        }
+        eprintln!("GATE identified={count:?}");
+        let _ = s.close();
+    }
+}
+
+/// Go: `verify_methods_test.go` — `TestRequirementSatisfiedBySubkindEvidence`.
+#[cfg(test)]
+mod verify_methods_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn concept(id: &str, name: &str, kind: &str, probers: &[&str]) -> Concept {
+        Concept {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: kind.to_string(),
+            probers: probers.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// A requirement on a concept is satisfied by the evidence of a kind of
+    /// it (a menu requirement by an applications menu) — generalisation in
+    /// the evaluator — while a generic hub with many kinds is not expanded.
+    #[test]
+    fn requirement_satisfied_by_subkind_evidence() {
+        let s = new_test_space();
+        let g = s.graph();
+        g.add_concept(concept("tk.parent", "parent", KIND_DESKTOP, &["pixel.color"]));
+        g.add_concept(concept("tk.child", "child", KIND_DESKTOP, &[]));
+        g.add_edge("tk.child", "tk.parent", REL_IS_A, 0.95, HashMap::new());
+        g.add_concept(concept("tk.thing", "thing", KIND_DESKTOP, &[]));
+        let edge = g.add_edge("tk.thing", "tk.parent", REL_HAS_PART, 0.9, HashMap::new());
+
+        let img = new_synth_screen(1920, 1080).img;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let rect = Rect::new(100, 100, 300, 200);
+        obs.add(Evidence {
+            concept_id: "tk.child".to_string(),
+            prober_id: "test".to_string(),
+            conf: 0.9,
+            rect,
+            ..Default::default()
+        });
+        let inst = Instance {
+            concept_id: "tk.thing".to_string(),
+            rect,
+            ..Default::default()
+        };
+        let (conf, evids, _) = s
+            .new_evaluator(&obs)
+            .check(&Ctx::background(), &inst, &edge);
+        assert!(
+            conf >= 0.8 && !evids.is_empty(),
+            "requirement not satisfied by subkind evidence: conf={conf:.2} evids={}",
+            evids.len()
+        );
+
+        // A hub with many kinds is not generalised: an "information"
+        // requirement is not met by a random piece of information anywhere
+        // on the screen.
+        g.add_concept(concept("tk.hub", "hub", KIND_ABSTRACT, &["pixel.color"]));
+        let kids = [
+            "tk.k1", "tk.k2", "tk.k3", "tk.k4", "tk.k5", "tk.k6", "tk.k7", "tk.k8", "tk.k9",
+            "tk.k10", "tk.k11", "tk.k12", "tk.k13",
+        ];
+        for n in kids {
+            g.add_concept(concept(n, n, KIND_ABSTRACT, &[]));
+        }
+        for k in kids {
+            g.add_edge(k, "tk.hub", REL_IS_A, 0.95, HashMap::new());
+        }
+        let subs = g.subkinds("tk.hub");
+        assert!(subs.len() <= 12, "Subkinds cap not applied: {}", subs.len());
+        g.add_concept(concept("tk.thing2", "thing2", KIND_DESKTOP, &[]));
+        let hub_edge = g.add_edge("tk.thing2", "tk.hub", REL_HAS_PART, 0.9, HashMap::new());
+        let img2 = new_synth_screen(1920, 1080).with_panel().img;
+        let obs2 = s.new_observation(
+            Some(Arc::new(img2)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs2.add(Evidence {
+            concept_id: "tk.k13".to_string(),
+            prober_id: "test".to_string(),
+            conf: 0.9,
+            rect: Rect::new(0, 0, 1000, 27),
+            ..Default::default()
+        });
+        let inst2 = Instance {
+            concept_id: "tk.thing2".to_string(),
+            rect: Rect::new(0, 0, 1000, 27),
+            ..Default::default()
+        };
+        let (conf2, _, _) = s
+            .new_evaluator(&obs2)
+            .check(&Ctx::background(), &inst2, &hub_edge);
+        assert!(
+            conf2 <= 0.5,
+            "a many-kinded hub must not be satisfied by one of its kinds: conf={conf2:.2}"
+        );
+    }
+}
+
+/// Go: `r3v_fixes_test.go` — `TestStackedWindowsAreToldApartByTheirID` (the
+/// instance/evaluator half of the window stacking; `top_window_over` and
+/// `program_instances` live in `reason/think.rs`, whose test block is owned
+/// by another porter).
+#[cfg(test)]
+mod r3v_stacked_window_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Two windows lying exactly on top of one another (a maximized terminal
+    /// in front of the browser) are two windows: the window manager's id in
+    /// the evidence tells them apart, so the browser's own window is the one
+    /// raised to take a key (a click at the browser's focus spot would land
+    /// on the terminal and Ctrl+T would open a terminal tab, not a browser
+    /// tab).
+    #[test]
+    fn stacked_windows_are_told_apart_by_their_id() {
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let img = new_synth_screen(1920, 1080).with_panel().with_window(wr).img;
+        let s = new_test_space();
+        let wj = r#"{"windows":[
+          {"id":11,"title":"Terminal - root@host: /app","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"stackRank":2,"state":[]},
+          {"id":12,"title":"Example Domain - Chromium","class":"Chromium-browser","instance":"chromium-browser","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":false,"stackRank":1,"state":[]}]}"#;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            wj,
+            Point::new(960, 540),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        s.ensure_evidence(&ctx, &obs, "desktop.label", 0)
+            .expect("ensure desktop.label");
+        s.ensure_evidence(&ctx, &obs, C_WINDOW, 0).expect("ensure window");
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let mut browser: Option<Arc<Instance>> = None;
+        for inst in r.program_instances(&ctx, &obs, "desktop.web-browser", 12) {
+            if inst.identified && x11_window_id_of(&inst) == 12 {
+                browser = Some(inst);
+            }
+        }
+        let Some(browser) = browser else {
+            panic!("the browser window was not found by its window manager id");
+        };
+        let (top, own, covered) = top_window_over(Some(&obs), &browser);
+        assert!(
+            covered && top.id == 11 && own.id == 12,
+            "topWindowOver = top {} self {} covered {}, want top 11 self 12 covered true",
+            top.id,
+            own.id,
+            covered
+        );
+        // The generic window instance the evaluator makes carries the id too.
+        for inst in r.program_instances(&ctx, &obs, C_WINDOW, 12) {
+            if inst.rect == wr
+                && x11_window_id_of(&inst) == 0
+                && inst.anchor.is_some()
+                && inst.anchor.as_ref().map(|a| a.prober_id.as_str()) == Some("x11.windows")
+            {
+                panic!(
+                    "a window-manager window lost its id: {:?} {:?}",
+                    inst.rect,
+                    inst.anchor.as_ref().map(|a| &a.details)
+                );
+            }
+        }
+    }
+}

@@ -2245,3 +2245,399 @@ mod browser_install_tests {
         drop(_fresh3);
     }
 }
+
+/// background_color_test.go: the background's random/named color — resolution,
+/// command filling, verification on the background's own pixels and the
+/// color-changed expectation.
+#[cfg(test)]
+mod background_color_tests {
+    use super::*;
+    use crate::test_support::{
+        DesktopEnvGuard, FakeActuator, FakeReporter, FrameSource, fill, frame_capture, new_synth_screen, new_test_space,
+    };
+    use serde_json::json;
+
+    /// Whether `s` is a "#rrggbb" color (Go's `hexColorRe`).
+    fn is_hex_color(s: &str) -> bool {
+        s.len() == 7
+            && s.starts_with('#')
+            && s[1..].chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    }
+
+    /// Whether `s` carries a "#rrggbb" color anywhere (Go's
+    /// `regexp.MustCompile(`#[0-9a-f]{6}`).MatchString`).
+    fn has_hex_color(s: &str) -> bool {
+        s.char_indices()
+            .any(|(i, _)| s.get(i..i + 7).map(is_hex_color).unwrap_or(false))
+    }
+
+    /// A desktop screen with a solid background color and the usual panel
+    /// (Go `coloredDesktop`).
+    fn colored_desktop(bg: [u8; 4]) -> Frame {
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), bg);
+        img
+    }
+
+    /// A request's resolution with the background color parameters the tests
+    /// build directly.
+    fn background_color_res(value: &str) -> Resolution {
+        let mut res = Resolution {
+            concept_id: "background".into(),
+            concept_name: "background".into(),
+            act_on: "background".into(),
+            action_id: "act.set".into(),
+            ..Default::default()
+        };
+        res.params.insert("property".into(), json!("color"));
+        res.params.insert("value".into(), json!(value));
+        res
+    }
+
+    /// The window list of an empty desktop.
+    fn empty_windows() -> Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> {
+        Arc::new(|_ctx: &Ctx| Ok("{\"windows\":[]}".to_string()))
+    }
+
+    /// "change background to random color" is setting the background's color
+    /// to a random one — not the state "in background" that tokenizes to the
+    /// same word as the object being changed (Go
+    /// `TestBackgroundRandomColorResolves`).
+    #[test]
+    fn background_random_color_resolves() {
+        let g = seed_graph();
+        for (text, concept, value) in [
+            ("change background to random color", "background", "random"),
+            ("change the background to a random colour", "background", "random"),
+            ("set the background to random color", "background", "random"),
+            ("change the desktop background to random color", "desktop.wallpaper", "random"),
+        ] {
+            let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} did not resolve"));
+            let prop = res.params.get("property").and_then(|v| v.as_str()).unwrap_or("");
+            let val = res.params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            assert!(
+                res.action_id == "act.set" && prop == "color" && val == value,
+                "{text:?} → {}/{} params={:?}, want act.set with color={value}",
+                res.concept_id,
+                res.action_id,
+                res.params
+            );
+            assert_eq!(res.concept_id, concept, "{text:?} → object {}, want {concept}", res.concept_id);
+        }
+        // A named color still resolves to the color concept (the object word
+        // "background" never becomes the value).
+        for (text, want) in [
+            ("change background to red", "color.red"),
+            ("change the desktop background to blue", "color.blue"),
+            ("make the background black", "color.black"),
+        ] {
+            let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} did not resolve"));
+            let prop = res.params.get("property").and_then(|v| v.as_str()).unwrap_or("");
+            let val = res.params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            assert!(
+                val == want && prop == "color",
+                "{text:?} → {res:?}, want value {want}"
+            );
+        }
+    }
+
+    /// A random color is filled into the desktop's command as #rrggbb (and as
+    /// a flat image of it when the command takes {image}); the same color is
+    /// used every time the command is filled for the request, and a named
+    /// color is still its own hex (Go
+    /// `TestBackgroundColorCommandFillWithRandomColor`).
+    #[test]
+    fn background_color_command_fill_with_random_color() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "change background to random color".into(),
+            ..Default::default()
+        });
+        let res = background_color_res("random");
+
+        let cmd1 = r.fill_command(&res, "xsetroot -solid {color}").expect("fillCommand");
+        let hex = cmd1.strip_prefix("xsetroot -solid ").unwrap_or("").to_string();
+        assert!(is_hex_color(&hex), "command = {cmd1:?}, want a #rrggbb color filled in");
+        let cmd2 = r.fill_command(&res, "xsetroot -solid {color}").expect("fillCommand");
+        assert_eq!(cmd2, cmd1, "a second fill gave {cmd2:?}, want the same color {cmd1:?}");
+        // The wallpaper command gets a flat image of that color.
+        let img_cmd = r
+            .fill_command(&res, "plasma-apply-wallpaperimage {image}")
+            .expect("fillCommand({image})");
+        let path = img_cmd.strip_prefix("plasma-apply-wallpaperimage ").unwrap_or("").to_string();
+        assert!(
+            path.contains(hex.trim_start_matches('#')),
+            "image command = {img_cmd:?}, want the image of color {hex}"
+        );
+        assert!(
+            std::path::Path::new(&path).exists(),
+            "the image of the color was not written: {path}"
+        );
+        // A named color is still substituted with its own hex.
+        let named = background_color_res("color.red");
+        let cmd = r.fill_command(&named, "xsetroot -solid {color}").expect("fillCommand(named)");
+        assert_eq!(cmd, "xsetroot -solid #e02020", "named color fill = {cmd:?}, want #e02020");
+    }
+
+    /// Setting the background's color by the desktop's command is confirmed by
+    /// the background's own pixels changing color — not by waiting for a state
+    /// concept that the screen never shows (Go
+    /// `TestBackgroundRandomColorSetByCommandIsVerified`).
+    #[test]
+    fn background_random_color_set_by_command_is_verified() {
+        let _env = DesktopEnvGuard::empty();
+        let s = new_test_space();
+        let before = colored_desktop([0, 0, 0, 255]);
+        let after = colored_desktop([30, 90, 200, 255]);
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "bg-random".into(),
+            request: "change background to random color".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(empty_windows()),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(20),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("change background to random color");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+        assert!(
+            act.right_clicks().is_empty(),
+            "right-clicked the desktop for a color: {:?}",
+            act.right_clicks()
+        );
+        let commands = act.commands();
+        assert!(
+            !commands.is_empty() && has_hex_color(&commands[0]),
+            "commands = {commands:?}, want the background command with a random #rrggbb color"
+        );
+        let met = r
+            .episode()
+            .expectations
+            .iter()
+            .any(|e| e.relation == "color-changed" && e.status == "met");
+        assert!(
+            met,
+            "expectations = {:?}, want the color-changed expectation met",
+            r.episode().expectations
+        );
+    }
+
+    /// The right-click way (open the desktop's context menu) does not set a
+    /// color: when the desktop's own command is there, the menu-click way is
+    /// left out (Go `TestBackgroundColorDoesNotRightClickWhenCommandIsKnown`).
+    #[test]
+    fn background_color_does_not_right_click_when_command_is_known() {
+        let _env = DesktopEnvGuard::empty();
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "change background to random color".into(),
+            ..Default::default()
+        });
+        let res = resolve_local(s.graph().as_ref(), "change background to random color").expect("did not resolve");
+        let all = s.plans(&res.action_id, "background");
+        let plans = r.usable_plans(&all, &res, "background");
+        assert!(!plans.is_empty(), "no usable way to set the background's color");
+        let mut have_cmd = false;
+        for p in &plans {
+            assert_ne!(
+                p.primitive, "act.right-click",
+                "a right-click is still tried for a color: {p:?}"
+            );
+            if p.primitive == "act.run" && p.command {
+                have_cmd = true;
+            }
+        }
+        assert!(have_cmd, "the desktop's command way is not among the ways: {plans:?}");
+    }
+
+    /// The desktop commands are filled in for the request: every placeholder
+    /// is substituted (a random color becomes #rrggbb, {image} becomes the
+    /// flat PNG of that color), and a color passed as a shell argument is
+    /// quoted — a bare #rrggbb starts a shell comment (Go
+    /// `TestBackgroundCommandsFilledAndColorQuoted`).
+    #[test]
+    fn background_commands_filled_and_color_quoted() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "change background to random color".into(),
+            ..Default::default()
+        });
+        let res = background_color_res("random");
+        // The color is picked once for the request: every command carries the
+        // same #rrggbb (the Rust port keeps the picked color on the request
+        // instead of writing it into the borrowed resolution's params).
+        let first = r
+            .fill_command(&res, "xsetroot -solid {color}")
+            .expect("fillCommand of the color command");
+        let hex = first.strip_prefix("xsetroot -solid ").unwrap_or("").to_string();
+        assert!(is_hex_color(&hex), "command = {first:?}, want a #rrggbb color filled in");
+
+        let mut cmds: Vec<String> = Vec::new();
+        for e in s.graph().out("background", REL_DONE_BY) {
+            let c = e.meta_string("cmd");
+            if !c.is_empty() {
+                cmds.push(c);
+            }
+        }
+        assert!(!cmds.is_empty(), "no background commands in the graph");
+        let mut found_xsetroot = false;
+        for raw in &cmds {
+            let filled = r
+                .fill_command(&res, raw)
+                .unwrap_or_else(|e| panic!("fillCommand({raw:?}): {e}"));
+            for ph in [
+                "{color}",
+                "{image}",
+                "{name}",
+                "{installer}",
+                "{downloader}",
+                "{browser}",
+                "{url}",
+                "{domain}",
+            ] {
+                assert!(!filled.contains(ph), "the placeholder {ph} was left in {filled:?}");
+            }
+            // Every color in the command is the request's color.
+            if raw.contains("{color}") {
+                assert!(filled.contains(&hex), "command {filled:?} does not carry the color {hex}");
+            }
+            // A color that is a bare shell argument is quoted: it is never
+            // preceded by whitespace outside quotes.
+            if let Some(i) = filled.find(&hex) {
+                if i > 0 {
+                    let prev = filled.as_bytes()[i - 1] as char;
+                    assert!(
+                        "\"'\\".contains(prev),
+                        "the color {hex} is not quoted in {filled:?} (a shell reads # as a comment)"
+                    );
+                }
+            }
+            // The KDE commands specifically: the color wallpaper script and
+            // the wallpaper image must both get their value.
+            if raw.contains("plasma-apply-wallpaperimage") {
+                let path = filled.trim_start_matches("plasma-apply-wallpaperimage").trim().to_string();
+                assert!(
+                    path.ends_with(".png"),
+                    "plasma-apply-wallpaperimage got {path:?}, want the flat PNG of the color"
+                );
+                assert!(
+                    std::path::Path::new(&path).exists(),
+                    "wallpaper image {path:?} was not written"
+                );
+            } else if raw.contains("writeConfig") {
+                assert!(
+                    filled.contains(&format!("\"Color\",\"{hex}\"")),
+                    "the KDE color script got {filled:?}, want writeConfig with {hex}"
+                );
+            } else if raw.contains("xsetroot -solid") {
+                found_xsetroot = true;
+                assert!(
+                    filled.contains(&format!("xsetroot -solid '{hex}'")),
+                    "xsetroot command = {filled:?}, want the color quoted"
+                );
+            }
+        }
+        assert!(found_xsetroot, "no xsetroot command in the graph");
+    }
+
+    /// A background that changed is confirmed on the screen itself: with
+    /// windows covering part of the desktop the change shows in the share
+    /// between them (Go `TestColorChangedOnBackgroundWithWindowsOnScreen`).
+    #[test]
+    fn color_changed_on_background_with_windows_on_screen() {
+        let s = new_test_space();
+        let desk = |bg: [u8; 4]| -> Frame {
+            let mut img = new_synth_screen(1920, 1080).with_panel().img;
+            fill(&mut img, Rect::new(0, 27, 1920, 1080), bg);
+            // A window covering ~60% of the screen (a terminal and a calculator).
+            fill(&mut img, Rect::new(0, 27, 1300, 1040), [0x30, 0x30, 0x30, 255]);
+            img
+        };
+        let before = s.new_observation(
+            Some(Arc::new(desk([0x2f, 0x3a, 0x52, 255]))),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let after = s.new_observation(
+            Some(Arc::new(desk([0xde, 0xe6, 0x5d, 255]))),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let screen = Rect::new(0, 0, 1920, 1080);
+        let (ok, why) = color_changed_in(&after, &before, screen, "");
+        assert!(ok, "a yellow background with windows on the screen was not seen as changed: {why}");
+        let (ok, why) = color_changed_in(&after, &before, screen, "#dee65d");
+        assert!(ok, "the named color was not seen on the background: {why}");
+        // A spot fully under the window did not change: the old 40 px spot
+        // could sit there while the background changed around it.
+        let under_window = Rect::new(200, 200, 240, 240);
+        let (ok, _) = color_changed_in(&after, &before, under_window, "");
+        assert!(!ok, "the covered spot reported a change");
+        // An unchanged screen is not a change.
+        let (ok, _) = color_changed_in(&before, &before, screen, "");
+        assert!(!ok, "an unchanged background reported a change");
+    }
+
+    /// The color-change expectation of a background request watches the whole
+    /// screen (not a 40 px spot of it): the background is what lies between
+    /// the windows (Go `TestBackgroundColorExpectationCoversTheScreen`).
+    #[test]
+    fn background_color_expectation_covers_the_screen() {
+        let _env = DesktopEnvGuard::empty();
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "change background to random color".into(),
+            ..Default::default()
+        });
+        let res = resolve_local(s.graph().as_ref(), "change background to random color").expect("did not resolve");
+        let spot = Arc::new(Instance {
+            concept_id: "background".into(),
+            concept_name: "background".into(),
+            rect: Rect::new(940, 520, 980, 560),
+            ..Default::default()
+        });
+        let mut params = std::collections::HashMap::new();
+        params.insert("host".to_string(), json!(true));
+        let plan = Plan {
+            goal: "act.set".into(),
+            primitive: "act.run".into(),
+            command: true,
+            params,
+            ..Default::default()
+        };
+        let exps = r.expectations(&res, &plan, &spot);
+        let mut cc: Option<Arc<ExpectationState>> = None;
+        for e in &exps {
+            if e.relation == "color-changed" {
+                cc = Some(e.clone());
+            }
+        }
+        let cc = cc.unwrap_or_else(|| panic!("no color-changed expectation: {exps:?}"));
+        assert!(
+            cc.rect.w() >= 1000 && cc.rect.h() >= 600,
+            "color-changed expectation rect = {:?}, want the whole screen",
+            cc.rect
+        );
+    }
+}

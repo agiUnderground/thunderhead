@@ -3380,3 +3380,101 @@ mod tests {
         assert!(found, "menu_rects_of = {:?}, want the launcher popup rect", menu_rects_of(&obs));
     }
 }
+
+// ---- The layer model on the Go package's real screenshots -------------------
+
+/// Go: `layers_real_test.go` — the real screenshots are pixel-only (no X11
+/// window list): the layer model must still find the window/panel layers and a
+/// sensible working area. The screenshots come from the Go package's
+/// `testdata` (a case is skipped when its file is not on this machine, as Go
+/// skips when the file is missing).
+#[cfg(test)]
+mod real_screenshot_tests {
+    use super::*;
+    use crate::test_support::{load_go_testdata, new_test_space};
+    use std::time::Duration;
+
+    /// The layers of a model, one line each (Go `layers_test.go` `layerSummary`).
+    fn layer_summary(m: &LayerModel) -> Vec<String> {
+        m.layers
+            .iter()
+            .map(|l| format!("{}({},z={}) {:?}", l.id, l.kind, l.z, l.rect))
+            .collect()
+    }
+
+    fn ensure_all(s: &Space, obs: &Arc<Observation>, cids: &[&str]) {
+        let ctx = Ctx::background();
+        for cid in cids {
+            if let Err(e) = s.ensure_evidence(&ctx, obs, cid, 0) {
+                panic!("{cid}: {e}");
+            }
+        }
+    }
+
+    /// The "galculator_window" case: the window layer sits where the window
+    /// is and has a working area below its header.
+    fn galculator_window_case() {
+        let Some(img) = load_go_testdata("galculator.png") else {
+            eprintln!("skipping the galculator_window case: the Go testdata galculator.png is not on this machine");
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
+        ensure_all(&s, &obs, &[C_WINDOW, "desktop.window-header", C_PANEL, C_ICON]);
+        let m = obs.refresh_layers(Some(&s));
+        // the smallest window layer that is big enough to be the window
+        let mut best: Option<&Layer> = None;
+        for l in m.layers_of_kind(LAYER_WINDOW) {
+            if l.rect.area() > 50000 && best.map(|b| l.rect.area() < b.rect.area()).unwrap_or(true) {
+                best = Some(l);
+            }
+        }
+        let Some(best) = best else {
+            panic!("no window layer found: {:?}", layer_summary(&m));
+        };
+        let want = Rect::new(789, 365, 1130, 755);
+        if best.rect.iou(&want) < 0.6 {
+            panic!(
+                "window rect = {:?}, want near {:?} (layers: {:?})",
+                best.rect,
+                want,
+                layer_summary(&m)
+            );
+        }
+        assert!(
+            !best.working_area.is_empty() && best.working_area.y0 > best.rect.y0 + 20,
+            "working area = {:?} (window {:?})",
+            best.working_area,
+            best.rect
+        );
+        eprintln!(
+            "window {:?} working area {:?} chrome {}",
+            best.rect, best.working_area, best.chrome_height
+        );
+    }
+
+    /// The "xfce_desktop_panels_icons" case: a panel layer and an icon layer
+    /// are found on the desktop screenshot.
+    fn xfce_desktop_panels_icons_case() {
+        let Some(img) = load_go_testdata("samples/xfce-applications.png") else {
+            eprintln!("skipping the xfce_desktop_panels_icons case: the Go testdata samples/xfce-applications.png is not on this machine");
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
+        ensure_all(&s, &obs, &[C_PANEL, C_ICON, C_MENU, C_WINDOW]);
+        let m = obs.refresh_layers(Some(&s));
+        let panels = m.layers_of_kind(LAYER_PANEL);
+        assert!(!panels.is_empty(), "no panel layer: {:?}", layer_summary(&m));
+        let icons = m.layers_of_kind(LAYER_ICON);
+        assert!(!icons.is_empty(), "no icon layer: {:?}", layer_summary(&m));
+        eprintln!("panels={} icons={} layers={:?}", panels.len(), icons.len(), layer_summary(&m));
+    }
+
+    /// Go: `TestRealScreenshotLayerModel` (its two subtests in order).
+    #[test]
+    fn real_screenshot_layer_model() {
+        galculator_window_case();
+        xfce_desktop_panels_icons_case();
+    }
+}

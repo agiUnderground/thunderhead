@@ -1020,3 +1020,39 @@ mod compound_runner_tests {
         );
     }
 }
+
+/// Go: `chain_test.go` — `TestChainReporterHoldsStatus`. (The chain reporter
+/// lives in `runner/engine.rs`; the test sits with the clause/chain code
+/// because the engine module's test block is owned by another porter.)
+#[cfg(test)]
+mod chain_reporter_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// The chain of tasks is reported as one task: the per-clause runners'
+    /// status reports never reach the task, only the chain's own final report
+    /// does.
+    #[test]
+    fn chain_reporter_holds_status() {
+        let rep = FakeReporter::new();
+        let chain = ChainReporter::new(Some(rep.clone()));
+        Reporter::update_subtask(&chain, "t", 1, "Task 1 of 2", true, None);
+        Reporter::update_task_status(&chain, "t", STATUS_COMPLETED, "first clause done");
+        Reporter::update_task_status(&chain, "t", STATUS_BROKEN, "second clause failed");
+        assert_eq!(
+            rep.status(),
+            "",
+            "a clause's status leaked to the task: {:?}",
+            rep.status()
+        );
+        assert!(
+            !rep.subtasks().is_empty(),
+            "progress must be forwarded: {:?}",
+            rep.subtasks()
+        );
+        // Go: `chain.Reporter.UpdateTaskStatus(..)` — the embedded reporter,
+        // not the chain wrapper that holds clause statuses back.
+        chain.report_status("t", STATUS_BROKEN, "1. open — done; 2. close — failed");
+        assert_eq!(rep.status(), STATUS_BROKEN, "final status = {:?}", rep.status());
+    }
+}

@@ -771,3 +771,262 @@ mod tests {
     }
 
 }
+
+/// Go: `compound_test.go` — undo of a multi-step chain on a fake file-system
+/// desktop: the folder and file a chain made are removed in reverse order, a
+/// chain with a terminal closes it too, and a deleted file's content is not
+/// kept so undo says plainly it cannot be restored.
+#[cfg(test)]
+mod compound_undo_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        set_home, FakeFsActuator, FakeFsDesktop, TempDir as HarnessTemp, TextDrawer,
+    };
+    use crate::test_support::{init_test_scale, new_test_space, FakeReporter};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// The session of a fake file-system desktop task: the desktop's screen and
+    /// window list and its actuator (Go's `fsSession`).
+    struct FsSess {
+        d: Arc<Mutex<FakeFsDesktop>>,
+    }
+
+    impl Session for FsSess {
+        fn capture_screenshot(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
+            let img = self.d.lock().unwrap_or_else(|e| e.into_inner()).screen();
+            Ok(Arc::new(img))
+        }
+        fn windows_json(&self, _ctx: &Ctx) -> anyhow::Result<String> {
+            Ok(self.d.lock().unwrap_or_else(|e| e.into_inner()).windows_json())
+        }
+        fn cursor_position(&self) -> (i32, i32) {
+            (960, 540)
+        }
+        fn task_actuator(&self) -> Option<Arc<dyn Actuator>> {
+            Some(Arc::new(FakeFsActuator { d: self.d.clone() }))
+        }
+        fn prepare_artifacts_dir(&self, _task_id: &str) -> anyhow::Result<String> {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let n = N.fetch_add(1, Ordering::SeqCst);
+            let dir = std::env::temp_dir().join(format!("fs-session-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&dir)?;
+            Ok(dir.to_string_lossy().into_owned())
+        }
+    }
+
+    /// Runs a task through the engine on a fake file-system desktop (Go's
+    /// `runFSTask`): the task's error is ignored — the outcome is in the
+    /// reporter.
+    fn run_fs_task(
+        s: &Arc<Space>,
+        d: &Arc<Mutex<FakeFsDesktop>>,
+        mut task: Task,
+    ) -> Arc<FakeReporter> {
+        init_test_scale();
+        let rep = FakeReporter::new();
+        set_default(Some(s.clone()));
+        let deps = Dependencies {
+            reporter: Some(rep.clone()),
+            session: Some(Arc::new(FsSess { d: d.clone() })),
+            ..Default::default()
+        };
+        let _ = Engine::new().run(&Ctx::background(), &mut task, &deps);
+        s.stop_sentinel();
+        s.stop_crash_watch();
+        set_default(None);
+        rep
+    }
+
+    /// A fake file-system desktop with a monospace test font, or `None` when
+    /// the machine has none (Go's `newFakeFSDesktop`: it skips then).
+    fn desktop(home: &str) -> Option<Arc<Mutex<FakeFsDesktop>>> {
+        let draw = TextDrawer::new()?;
+        Some(FakeFsDesktop::new(home, draw))
+    }
+
+    /// "undo that" after a chain that made a folder and a file removes both, in
+    /// reverse order, and reports what it removed.
+    ///
+    /// Go: `TestUndoRemovesCreatedFolderAndFile` (compound_test.go).
+    #[test]
+    fn undo_removes_created_folder_and_file() {
+        let home = HarnessTemp::short();
+        let _home_guard = set_home(&home.s());
+        let Some(d) = desktop(&home.s()) else { return };
+        let s = new_test_space();
+        let work = home.join("work");
+        let msg = format!(
+            "create a folder called work in {}, then create a file called notes.txt in {work}",
+            home.s()
+        );
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "ch-undo".into(),
+                message: msg,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "chain status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let notes = std::path::Path::new(&work).join("notes.txt");
+        assert!(
+            std::fs::metadata(&notes).is_ok(),
+            "setup: notes.txt missing"
+        );
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "undo-ch-1".into(),
+                message: "undo that".into(),
+                previous_task_id: "ch-undo".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "undo status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            std::fs::metadata(&notes).is_err(),
+            "notes.txt is still there after undo: {:?}",
+            rep.detail()
+        );
+        assert!(
+            std::fs::metadata(&work).is_err(),
+            "the folder work is still there after undo: {:?}",
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("notes.txt") && rep.detail().contains("work"),
+            "detail = {:?}, want it to say what was removed",
+            rep.detail()
+        );
+    }
+
+    /// A chain that opened a terminal and made a folder and a file has all
+    /// three inverses, reversed: the file, the folder, and closing the
+    /// terminal.
+    ///
+    /// Go: `TestUndoStepsOfChainWithTerminalAndFiles` (compound_test.go).
+    #[test]
+    fn undo_steps_of_chain_with_terminal_and_files() {
+        let home = HarnessTemp::short();
+        let _home_guard = set_home(&home.s());
+        let Some(d) = desktop(&home.s()) else { return };
+        let s = new_test_space();
+        let work = home.join("work");
+        let msg = format!(
+            "open a terminal, create a folder called work in {}, then create a file called notes.txt in {work}",
+            home.s()
+        );
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "ch-undo2".into(),
+                message: msg,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "chain status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let notes = std::path::Path::new(&work)
+            .join("notes.txt")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            std::fs::metadata(&notes).is_ok(),
+            "setup: notes.txt missing ({:?})",
+            rep.detail()
+        );
+        let (steps, skipped) = s.inverse_steps("ch-undo2");
+        assert!(skipped.is_empty(), "skipped = {skipped:?}");
+        let mut removes: Vec<String> = Vec::new();
+        let mut closes_terminal = false;
+        for st in &steps {
+            if !st.remove_path.is_empty() {
+                removes.push(st.remove_path.clone());
+            }
+            if st.request.contains("close") && st.request.to_lowercase().contains("terminal") {
+                closes_terminal = true;
+            }
+        }
+        assert!(
+            removes.len() == 2 && removes[0] == notes && removes[1] == work,
+            "removes = {removes:?}, want the file first then the folder (steps {steps:?})"
+        );
+        assert!(
+            closes_terminal,
+            "no step closes the terminal the chain opened: {steps:?}"
+        );
+    }
+
+    /// A deleted file's content is not kept: undo says clearly it cannot be
+    /// restored instead of claiming the task was taken back.
+    ///
+    /// Go: `TestUndoSaysDeletedFileCannotBeRestored` (compound_test.go).
+    #[test]
+    fn undo_says_deleted_file_cannot_be_restored() {
+        let home = HarnessTemp::short();
+        let _home_guard = set_home(&home.s());
+        let victim = home.join("gone.txt");
+        std::fs::write(&victim, b"important").expect("write victim");
+        let Some(d) = desktop(&home.s()) else { return };
+        let s = new_test_space();
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "del-1".into(),
+                message: format!("delete the file {victim}"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "delete status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let rep = run_fs_task(
+            &s,
+            &d,
+            Task {
+                id: "undo-del-1".into(),
+                message: "undo the last task".into(),
+                previous_task_id: "del-1".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "undo status = {:?} ({:?}), want completed with what cannot be undone",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("cannot be restored") || rep.detail().contains("not kept"),
+            "detail = {:?}, want it to say the deleted file cannot be restored",
+            rep.detail()
+        );
+    }
+}

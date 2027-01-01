@@ -1803,3 +1803,91 @@ mod r4d_fm_tests {
         );
     }
 }
+
+/// Go: `r4d_fixes_test.go` — a folder created "maximally effectively" keeps
+/// the hidden path (no file manager window is opened).
+#[cfg(test)]
+mod r4d_fm_extra_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsDesktop, TempDir as HarnessTemp, TextDrawer, runner,
+    };
+    use crate::test_support::ENV_LOCK;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    struct HomeGuard(Option<std::ffi::OsString>);
+
+    impl HomeGuard {
+        fn set(dir: &str) -> HomeGuard {
+            let old = std::env::var_os("HOME");
+            // SAFETY: the test holds ENV_LOCK while HOME is replaced.
+            unsafe { std::env::set_var("HOME", dir) };
+            HomeGuard(old)
+        }
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            // SAFETY: see HomeGuard::set.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
+    /// Go: `TestR4dCreateFolderMaximallyEffectiveStaysHidden`.
+    #[test]
+    fn r4d_create_folder_maximally_effective_stays_hidden() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = HarnessTemp::short();
+        let _home_guard = HomeGuard::set(&home.s());
+        let desk = home.join("Desktop");
+        std::fs::create_dir_all(&desk).expect("mkdir Desktop");
+        let s = crate::test_support::new_test_space();
+        let d = desktop(&home.s());
+        let (mut r, rep) = runner(
+            &d,
+            &s,
+            "create new dir on desktop named bar maximally effectively",
+            false,
+        );
+        let request = r.deps.request.clone();
+        r.deps.behind_the_scenes = behind_the_scenes(&request);
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            STATUS_COMPLETED,
+            "outcome = {:?} ({})",
+            r.episode().outcome,
+            rep.detail()
+        );
+        let made = Path::new(&desk).join("bar");
+        assert!(
+            made.is_dir(),
+            "bar was not made in {desk}: {:?}",
+            std::fs::metadata(&made).err()
+        );
+        assert!(
+            with_d(&d, |d| d.fm.is_none()),
+            "maximally effectively must keep the hidden path: a file manager window was opened"
+        );
+    }
+}

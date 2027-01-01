@@ -829,3 +829,85 @@ mod tests {
         assert_eq!(center_y(Rect::new(0, 10, 10, 31)), 20);
     }
 }
+
+/// Go: `r3ah_fixes_test.go` — the pad's layout names the keys the letter
+/// reader reads as words (the square root, percent, clear and sign keys).
+#[cfg(test)]
+mod r3ah_pad_layout_tests {
+    use super::*;
+    use crate::test_support::{draw_galculator_pad, new_test_space};
+    use std::time::Duration;
+
+    /// The pad's grid places the keys the letter reader read as words: the
+    /// square root right of the division key in the row of 7 8 9, the percent
+    /// under the square root, all-clear above the digit rows, and the sign key.
+    ///
+    /// Go: `TestPadLayoutNamesSqrtPercentAndClearKeys` (r3ah_fixes_test.go).
+    #[test]
+    fn pad_layout_names_sqrt_percent_and_clear_keys() {
+        let Some((img, win)) = draw_galculator_pad() else {
+            eprintln!("skipping: no DejaVuSans font for the galculator pad");
+            return;
+        };
+        let s = new_test_space();
+        let wins = format!(
+            r#"{{"windows":[{{"id":42,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":{},"y":{},"width":{},"height":{}}}]}}"#,
+            win.x0,
+            win.y0,
+            win.w(),
+            win.h()
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wins,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        s.ensure_prober(&ctx, &obs, "pixel.letters", "desktop.label", "desktop.label")
+            .expect("letters");
+        s.pad_keys_from_digits(&obs);
+        for cid in [
+            "desktop.button-digit-7",
+            "desktop.button-digit-1",
+            "desktop.button-digit-0",
+            "desktop.button-op-plus",
+            "desktop.button-op-equals",
+        ] {
+            assert!(
+                !key_rect(&obs, cid).is_empty(),
+                "no {cid} key was placed on the pad"
+            );
+        }
+        let sqrt = key_rect(&obs, "desktop.button-op-sqrt");
+        if sqrt.is_empty() {
+            for e in obs.evidence_all("desktop.label") {
+                eprintln!("label {:?} {:?}", e.rect, e.detail_string("text"));
+            }
+            panic!("no square root key was named on the pad (neither its word nor its cell)");
+        }
+        // Right of the division key, in the row of 7 8 9.
+        let div = key_rect(&obs, "desktop.button-op-divide");
+        if !div.is_empty() {
+            assert!(
+                sqrt.x0 > div.x0 && (sqrt.y0 - div.y0).abs() <= 20,
+                "square root key at {sqrt:?}; want it right of the divide key {div:?} in the same row"
+            );
+        }
+        let pct = key_rect(&obs, "desktop.button-op-percent");
+        assert!(
+            !pct.is_empty()
+                && (sqrt.is_empty() || ((pct.x0 - sqrt.x0).abs() <= 20 && pct.y0 > sqrt.y0)),
+            "percent key at {pct:?}; want it under the square root key {sqrt:?}"
+        );
+        let ac = key_rect(&obs, "desktop.button-op-all-clear");
+        assert!(
+            !ac.is_empty() && ac.y0 < div.y0,
+            "all-clear key at {ac:?}; want it above the digit rows"
+        );
+        let neg = key_rect(&obs, "desktop.button-op-negate");
+        assert!(!neg.is_empty(), "no sign (+/-) key was named on the pad");
+    }
+}

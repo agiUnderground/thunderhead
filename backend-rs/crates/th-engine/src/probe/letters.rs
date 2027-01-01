@@ -3687,4 +3687,109 @@ mod tests {
             assert!(found, "digit {d} label not named");
         }
     }
+
+    /// Go `TestR5gBridgedBlobHasNoCleanCut` (r5g_fixes_test.go): in a bridged
+    /// bold line the blob holding "197" cannot be tiled with one-component
+    /// segments (the strict partition fails on every cut), and the bridged
+    /// partition — even splits, each segment read as the whole sub-box, then
+    /// refined — reads the digits.
+    #[test]
+    fn r5g_bridged_blob_has_no_clean_cut() {
+        let liberation = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf";
+        let Some((obs, box_)) = render_bold_line(liberation, 13, "linux-6.1.197.tar.xz", 0.7) else {
+            return; // font not installed
+        };
+        let px = Pixels::new(obs, "test");
+        let bg = line_background(&px, box_);
+        let grown = Rect::new(
+            box_.x0 - LINE_INK_PAD_X,
+            box_.y0 - LINE_INK_PAD_Y,
+            box_.x1 + LINE_INK_PAD_X,
+            box_.y1 + LINE_INK_PAD_Y,
+        );
+        let li = new_line_ink(&px, grown, bg);
+        let line = expand_line(&li, box_);
+        let m = measure_line(&li, line);
+        let mut lr = LineReader::new(&px, &li, m, bg, false);
+        let mut boxes: Vec<Rect> = Vec::new();
+        for sg in segment_ink(&li, line, m) {
+            lr.set_mask(sg.rect, sg.mask);
+            boxes.push(sg.rect);
+        }
+        let read = |lr: &mut LineReader, bs: &[Rect]| -> String {
+            let mut s = String::new();
+            for it in lr.items(bs) {
+                if it.g.rect.w() > 0 && it.s.best != '\0' {
+                    s.push(it.s.best);
+                }
+            }
+            s
+        };
+        let mut found = false;
+        for b in &boxes {
+            if (b.w() as f64) <= 1.35 * (m.xh as f64) {
+                continue;
+            }
+            if lr.partition(*b, false).is_some() {
+                continue; // this blob has a clean partition: not the bridged case
+            }
+            if lr.partition(*b, true).is_none() {
+                continue;
+            }
+            let refined = lr.refine_glyph_box(*b, 5);
+            if read(&mut lr, &refined).contains("197") {
+                found = true;
+            }
+        }
+        assert!(
+            found,
+            "no bridged blob without a clean cut was read as 197 by the bridged partition (segments: {boxes:?})"
+        );
+    }
+
+    /// Go `TestGlyphReadingKeepsNoFrame` (heap_growth_test.go): what the letter
+    /// reader returns (and memoizes) does not hold the observation it was read
+    /// from — the glyphs keep their boxes, scores and posteriors, but no
+    /// pixel buffers, no glyph bitmap and no ownership mask.
+    #[test]
+    fn glyph_reading_keeps_no_frame() {
+        use crate::test_support::{crash_page_test_font, draw_test_line, new_synth_screen};
+        let Some(raw) = crash_page_test_font() else {
+            return; // no sans font installed
+        };
+        let mut sc = new_synth_screen(1920, 1080).with_panel().with_window(Rect::new(100, 100, 1100, 800));
+        let box_ = draw_test_line(&mut sc.img, &raw, 20, "Close Tab", 160, 520);
+        let obs = Observation::new_shared(1, Some(Arc::new(sc.img)), None);
+        let px = Pixels::new(obs, "pixel.letters");
+        let rd = read_line(&px, box_, None);
+        assert!(
+            !rd.words.is_empty() && !rd.text.trim().is_empty(),
+            "reading of \"Close Tab\": words={} text={:?}",
+            rd.words.len(),
+            rd.text
+        );
+        let mut glyphs = 0;
+        for w in &rd.words {
+            for it in w {
+                glyphs += 1;
+                assert!(it.g.bmp.is_empty(), "memoized glyph keeps its bitmap");
+                assert!(it.g.mask.is_empty(), "memoized glyph keeps its ownership mask");
+                assert!(it.g.holes.is_empty(), "memoized glyph keeps its holes");
+                assert!(
+                    !it.s.s.is_empty(),
+                    "memoized glyph lost its posteriors: name matching reads them after the line returns"
+                );
+            }
+        }
+        assert!(glyphs > 0, "no glyphs in the reading");
+        // The memoized entry is the same reading on a second look and stays
+        // detached from the frame.
+        let rd2 = read_line(&px, box_, None);
+        assert_eq!(rd2.text, rd.text, "memoized reading changed");
+        for w in &rd2.words {
+            for it in w {
+                assert!(it.g.bmp.is_empty() && it.g.mask.is_empty(), "memoized reading re-attached the frame");
+            }
+        }
+    }
 }

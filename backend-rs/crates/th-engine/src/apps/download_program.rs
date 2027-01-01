@@ -1964,7 +1964,7 @@ mod download_helpers_tests {
 
     /// Go: `TestPackageDownloadCommands`.
     #[test]
-    fn package_download_commands_fetch_without_installing() {
+    fn package_download_commands() {
         let dir = "/home/user/Downloads";
         let cases: &[(&str, &str, &str)] = &[
             (

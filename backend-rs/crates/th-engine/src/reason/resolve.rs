@@ -8900,3 +8900,105 @@ mod site_suite_tests {
         assert!(cmd.trim().ends_with("kernel.org"), "command = {cmd:?}, want the bare domain");
     }
 }
+
+/// Go: `r3ah_fixes_test.go` — the calculator's keys, and the workspace switch
+/// cells, resolved to the right concept.
+#[cfg(test)]
+mod r3ah_resolve_tests {
+    use super::*;
+
+    /// "click the 4 button on the calculator" is about the 4 key, the
+    /// calculator being where it is — not about the calculator (whose window
+    /// centre is the MR key, and beside it the menu bar).
+    ///
+    /// Go: `TestKeyButtonOnProgramResolvesToTheKey` (r3ah_fixes_test.go).
+    #[test]
+    fn key_button_on_program_resolves_to_the_key() {
+        let g = seed_graph();
+        for (text, want) in [
+            (
+                "click the 4 button on the calculator",
+                "desktop.button-digit-4",
+            ),
+            (
+                "press the sqrt button on the calculator",
+                "desktop.button-op-sqrt",
+            ),
+            (
+                "press the 7 button on the calculator",
+                "desktop.button-digit-7",
+            ),
+            ("press 5 on the calculator", "desktop.button-digit-5"),
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} did not resolve");
+            };
+            let ok = res.act_on == want
+                || res.concept_id == want
+                || (want.ends_with('-') && res.act_on.starts_with(want));
+            assert!(
+                ok,
+                "{text:?} resolved to {} (actOn {}); want the key {want}",
+                res.concept_id, res.act_on
+            );
+        }
+        // The program itself is still the program when no key is named.
+        for (text, want) in [
+            ("open the calculator", "app.calculator"),
+            ("close the calculator", "app.calculator"),
+            ("maximize the calculator window", "desktop.calculator"),
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} did not resolve");
+            };
+            assert_eq!(
+                res.concept_id, want,
+                "{text:?} resolved to {res:?}; want {want}"
+            );
+        }
+    }
+
+    /// "click workspace 1 on the panel" clicks the workspace (its cell in the
+    /// switcher), not the calculator's 1 key: a number written right after the
+    /// thing the request names ("workspace 1") is that thing's number, not a
+    /// key press. A key is still the target when named as one.
+    ///
+    /// Go: `TestClickWorkspaceOnPanelIsTheWorkspaceNotTheOneKey`
+    /// (r3ah_fixes_test.go).
+    #[test]
+    fn click_workspace_on_panel_is_the_workspace_not_the_one_key() {
+        let g = seed_graph();
+        for text in [
+            "click workspace 1 on the panel",
+            "click workspace 2 on the panel",
+            "click workspace 1",
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} did not resolve");
+            };
+            assert!(
+                res.act_on == "workspace" || res.concept_id == "workspace",
+                "{text:?} resolved to concept={} actOn={} ({}); want the workspace",
+                res.concept_id,
+                res.act_on,
+                res.reason
+            );
+        }
+        for (text, want) in [
+            ("click the 4 button", "desktop.button-digit-4"),
+            ("press the 7 key", "desktop.button-digit-7"),
+            (
+                "click the 4 button on the calculator",
+                "desktop.button-digit-4",
+            ),
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} did not resolve");
+            };
+            assert!(
+                res.act_on == want || res.concept_id == want,
+                "{text:?} resolved to {res:?}; want {want}"
+            );
+        }
+    }
+}

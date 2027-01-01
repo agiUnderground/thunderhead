@@ -666,3 +666,193 @@ pub fn centred_label(word: Rect, box_: Rect) -> bool {
     let (bx, _) = box_.center();
     abs64(wx - bx) <= box_.w() / 5
 }
+
+// ---- Tests (Go: pagebar_test.go) ---------------------------------------------
+
+#[cfg(test)]
+mod pagebar_tests {
+    use super::*;
+    use crate::test_support::{nav_bar_page, new_test_space, probe};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// The page's text is read against the background it is written on: the
+    /// white items of a dark navigation bar (any colour, not only link blue on
+    /// paper) are links of the page with their labels, the white button on the
+    /// bar is a page button, and the page's own bands do not read the bar as
+    /// garbage.
+    ///
+    /// Go: `TestNavBarWhiteTextOnDarkBarIsRead`.
+    #[test]
+    fn nav_bar_white_text_on_dark_bar_is_read() {
+        let Some((img, boxes)) = nav_bar_page() else {
+            eprintln!("no bold sans font on this machine: skipping the navigation-bar test");
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
+        let evs = probe(
+            &PageTextProber,
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                rect: Rect::new(0, 109, 1920, 1080),
+                concept_id: String::new(),
+                anchor: None,
+            },
+        );
+        // (sorted by key: Go iterates the map at random for the fuzzy match)
+        let mut links: BTreeMap<String, Evidence> = BTreeMap::new();
+        let mut donate: Option<Evidence> = None;
+        for e in &evs {
+            if e.concept_id == "web.page.link" {
+                links.insert(reader_norm(&e.detail_string("word")), e.clone());
+            }
+            if e.concept_id == "web.page.button"
+                && e.detail_string("text").to_lowercase().contains("donate")
+            {
+                donate = Some(e.clone());
+            }
+        }
+        // A word read with a letter or two wrong is still the item ("deveiopem"
+        // for "developers"): the bar is what is tested, not the letter reader.
+        let find = |w: &str| -> Option<Evidence> {
+            if let Some(e) = links.get(w) {
+                return Some(e.clone());
+            }
+            for (k, e) in &links {
+                if k.len() >= 4
+                    && (k.len() as i32 - w.len() as i32).abs() <= 2
+                    && edit_distance(k, w) <= std::cmp::min(3, (w.len() / 3) as i32)
+                {
+                    return Some(e.clone());
+                }
+            }
+            None
+        };
+        for w in ["about", "get", "freebsd", "documentation", "community", "developers", "support"] {
+            let Some(e) = find(w) else {
+                let read: Vec<String> = links.iter().map(|(k, e)| format!("{k:?} at {:?}", e.rect)).collect();
+                panic!("the navigation item {w:?} was not read off the dark bar (links read: {read:?})");
+            };
+            let Some(want) = boxes.get(w).copied() else {
+                continue;
+            };
+            let (cx, cy) = e.rect.center();
+            assert!(
+                want.pad(4).contains_point(cx, cy),
+                "{w:?} link at {:?}, its centre is not on the painted word {want:?}",
+                e.rect
+            );
+            assert!(!e.detail_string("line").is_empty(), "{w:?} link carries no line text");
+        }
+        let Some(donate) = donate else {
+            panic!("the white Donate button on the bar was not found");
+        };
+        let (dcx, dcy) = donate.rect.center();
+        assert!(
+            (1540..=1634).contains(&dcx) && (128..=172).contains(&dcy),
+            "Donate button at {:?}, want the white box {{1540 128 1634 172}}",
+            donate.rect
+        );
+        // A field's placeholder is not a button (its label is not centred in the box).
+        if let Some(search) = links.get("search") {
+            panic!("the search field's placeholder became a link: {:?}", search.rect);
+        }
+        // The page's own bands skip the bar: what is read inside it is the bar's
+        // text, never the bar's gaps.
+        for e in &evs {
+            if e.concept_id != "web.page.text-block" || e.rect.y0 >= 185 {
+                continue;
+            }
+            assert!(
+                reader_norm(&e.detail_string("text")).contains("about"),
+                "a text block of the bar reads {:?}, want the bar's words",
+                e.detail_string("text")
+            );
+        }
+        // The text on the paper below is still read.
+        let paper = evs.iter().any(|e| {
+            e.concept_id == "web.page.text-block" && reader_norm(&e.detail_string("text")).contains("serve")
+        });
+        assert!(paper, "the page's own text below the bar is no longer read");
+    }
+
+    /// "click on About" on the page shown resolves to a page link selected by
+    /// the word, and the link read off the dark bar is the instance the word
+    /// picks.
+    ///
+    /// Go: `TestClickOnNavBarItemPicksTheBarLink`.
+    #[test]
+    fn click_on_nav_bar_item_picks_the_bar_link() {
+        let Some((img, _boxes)) = nav_bar_page() else {
+            eprintln!("no bold sans font on this machine: skipping the navigation-bar click test");
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
+        obs.add(Evidence {
+            concept_id: "web.page".into(),
+            prober_id: "pixel.browser".into(),
+            conf: 0.75,
+            rect: Rect::new(0, 109, 1920, 1080),
+            ..Default::default()
+        });
+        for e in probe(
+            &PageTextProber,
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                rect: Rect::new(0, 109, 1920, 1080),
+                concept_id: String::new(),
+                anchor: None,
+            },
+        ) {
+            obs.add(e);
+        }
+        let g = s.graph();
+        let res = resolve_local_ctx(
+            g,
+            "click on About",
+            &ResolveContext {
+                site: "freebsd.org".to_string(),
+                on_screen: Some(Arc::new(|id: &str| id == "web.page" || id == "desktop.web-browser")),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|| panic!("click on About -> nothing, want act.click on web.page.link"));
+        assert!(
+            res.act_on == "web.page.link" && res.action_id == "act.click",
+            "click on About -> {res:?}, want act.click on web.page.link"
+        );
+        let sel = res.params.get("select").and_then(|v| v.as_str()).unwrap_or("");
+        assert_eq!(sel.trim(), "about", "select = {sel:?}, want about");
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        r.ep = Some(Episode {
+            target: Some(Box::new(res)),
+            ..Default::default()
+        });
+        let mut about: Option<Arc<Instance>> = None;
+        for inst in s.new_evaluator(&obs).evaluate(&Ctx::background(), "web.page.link", 64) {
+            if !inst.identified {
+                continue;
+            }
+            if r.instance_text_match(&inst) > 0 {
+                about = Some(inst);
+            }
+        }
+        let Some(about) = about else {
+            panic!("no link instance on the page matches the selector 'about'");
+        };
+        let (cx, cy) = about.rect.center();
+        assert!(
+            (460..=520).contains(&cx) && (140..=165).contains(&cy),
+            "the 'about' link is at {:?}, want the About item of the bar",
+            about.rect
+        );
+    }
+}

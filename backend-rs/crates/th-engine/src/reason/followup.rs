@@ -1649,3 +1649,125 @@ mod browser_page_nav_followup_tests {
         assert_eq!(sel.trim(), "about", "select = {sel:?}, want just the named words (about)");
     }
 }
+
+/// Go: `r4b_tab_fixes_test.go` — `TestR4bFollowupKeepsTabRequestsWhole`: a
+/// tab request is a whole request of its own; the follow-up completion never
+/// appends the previous subject to it (it used to turn "close new tabs" after
+/// "close the new tab on the right" into "close new tabs on the right").
+#[cfg(test)]
+mod r4b_followup_tests {
+    use super::*;
+
+    #[test]
+    fn r4b_followup_keeps_tab_requests_whole() {
+        let g = seed_graph();
+        for req in ["close new tabs", "close all new tabs", "open python tab"] {
+            let out = complete_followup(&g, req, "close the new tab on the right");
+            // Go: `ok || out != req` fails — the request comes back unchanged
+            // and not completed (`None` in the port).
+            assert!(
+                out.is_none(),
+                "CompleteFollowup({req:?}) = ({out:?}), want it unchanged"
+            );
+        }
+    }
+}
+
+/// Go: `r3ah_fixes_test.go` — a bare operation continued from the last result
+/// ("divide by 4") and "click it again" repeating the previous click.
+#[cfg(test)]
+mod r3ah_followup_tests {
+    use super::*;
+
+    use std::time::Duration;
+
+    use serde_json::Value;
+
+    /// "divide by 4" after a calculation continues from its result; with no
+    /// result remembered it is not a calculation at all.
+    ///
+    /// Go: `TestCalcFollowupBareOperation` (r3ah_fixes_test.go).
+    #[test]
+    fn calc_followup_bare_operation() {
+        let mem = ConceptMemory::new();
+        mem.set_fact(
+            "last.calc",
+            "calc.series",
+            Value::String("100".into()),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        for (input, want) in [
+            ("divide by 4", "compute 100 / 4"),
+            ("multiply by 3", "compute 100 * 3"),
+            ("add 6", "compute 100 + 6"),
+            ("subtract 1", "compute 100 - 1"),
+            ("minus 5", "compute 100 - 5"),
+            ("times 3", "compute 100 * 3"),
+            ("then divide by 2", "compute 100 / 2"),
+            ("Divide by 4.", "compute 100 / 4"),
+        ] {
+            let got = calc_followup(&mem, input);
+            assert_eq!(got.as_deref(), Some(want), "calcFollowup({input:?})");
+        }
+        for input in [
+            "divide by 4 then open the calculator",
+            "clear the calculator",
+            "add 6 to the file",
+            "open divide by 4",
+            "add",
+        ] {
+            if let Some(got) = calc_followup(&mem, input) {
+                panic!("calcFollowup({input:?}) = {got:?}; want None");
+            }
+        }
+        // Go also checks `calcFollowup(nil, "divide by 4")`: the Rust
+        // signature takes `&ConceptMemory`, so the no-memory case is the
+        // empty memory below.
+        let empty = ConceptMemory::new();
+        assert!(
+            calc_followup(&empty, "divide by 4").is_none(),
+            "a bare operation continued with no result remembered"
+        );
+        // The old forms still work.
+        mem.set_fact(
+            "last.calc",
+            "calc.series",
+            Value::String("12".into()),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        assert_eq!(
+            calc_followup(&mem, "then add 6 to the result").as_deref(),
+            Some("compute 12 + 6"),
+            "calcFollowup(then add 6 to the result)"
+        );
+    }
+
+    /// "click it again" after a taskbar-button click repeats that click: the
+    /// thing clicked is the whole previous step ("click the calculator button
+    /// on the panel"), not the generic word "button".
+    ///
+    /// Go: `TestClickItAgainRepeatsThePreviousClick` (r3ah_fixes_test.go).
+    #[test]
+    fn click_it_again_repeats_the_previous_click() {
+        let g = seed_graph();
+        let prev = "click the calculator button on the panel";
+        for req in ["click it again", "click that again", "press it again"] {
+            let eff = complete_followup(&g, req, prev);
+            assert_eq!(
+                eff.as_deref(),
+                Some(prev),
+                "CompleteFollowup({req:?}, {prev:?}) = {eff:?}; want the previous click once more"
+            );
+        }
+        // A plain "again" still repeats the previous clause.
+        assert_eq!(
+            complete_followup(&g, "again", prev).as_deref(),
+            Some(prev),
+            "CompleteFollowup(again)"
+        );
+    }
+}

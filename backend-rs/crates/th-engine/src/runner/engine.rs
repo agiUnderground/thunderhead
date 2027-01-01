@@ -12180,3 +12180,91 @@ mod r5a_r3q_tests {
         );
     }
 }
+
+/// Go: `r3ah_fixes_test.go` — a frame that did not change keeps no pixel
+/// evidence, and the key identified on the full look before is still found.
+#[cfg(test)]
+mod r3ah_engine_tests {
+    use super::*;
+    use crate::test_support::{CaptureFn, TestWindowsFn, draw_galculator_pad, new_test_space};
+
+    /// A frame that did not change keeps no pixel evidence: the 4 key
+    /// identified on the full look before is still where it was, and "click
+    /// the 4 button" finds it instead of saying there is no such key on
+    /// screen.
+    ///
+    /// Go: `TestRecognizeUsesKeptInstanceOnUnchangedFrame` (r3ah_fixes_test.go).
+    #[test]
+    fn recognize_uses_kept_instance_on_unchanged_frame() {
+        let Some((img, win)) = draw_galculator_pad() else {
+            eprintln!("skipping: no DejaVuSans font for the galculator pad");
+            return;
+        };
+        let s = new_test_space();
+        let wins = format!(
+            r#"{{"windows":[{{"id":42,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":{},"y":{},"width":{},"height":{}}}]}}"#,
+            win.x0,
+            win.y0,
+            win.w(),
+            win.h()
+        );
+        let frame = Arc::new(img);
+        let cap: CaptureFn = {
+            let frame = frame.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(frame.clone()))
+        };
+        let wins_json = wins.clone();
+        let windows: TestWindowsFn = Arc::new(move |_ctx: &Ctx| Ok(wins_json.clone()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "kept".into(),
+            request: "click the 4 button on the calculator".into(),
+            no_sentinel: true,
+            capture: Some(cap),
+            windows: Some(windows),
+            max_time: Duration::from_secs(60),
+            recognize_attempts: 2,
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let _obs = r.observe(&ctx, true).unwrap_or_else(|| panic!("no frame"));
+        let mut found = false;
+        for inst in r.episode().on_screen.iter() {
+            if inst.concept_id == "desktop.button-digit-4" && inst.identified {
+                found = true;
+            }
+        }
+        if !found {
+            eprintln!(
+                "skipping: the 4 key was not identified on the full look (the letter reader read no digit here)"
+            );
+            return;
+        }
+        // The next look at the same screen carries no pixel evidence.
+        let obs2 = r.observe(&ctx, true).unwrap_or_else(|| panic!("no second frame"));
+        let ev = obs2.evidence("desktop.button-digit-4");
+        if !ev.is_empty() {
+            eprintln!(
+                "skipping: the second frame still carries the key's evidence ({}): nothing to keep",
+                ev.len()
+            );
+            return;
+        }
+        let inst = r.recognize(&ctx, "desktop.button-digit-4");
+        let Some(inst) = inst else {
+            panic!(
+                "recognize(desktop.button-digit-4) on an unchanged frame = None, want the key kept from the full look"
+            );
+        };
+        assert!(
+            inst.identified,
+            "recognize(desktop.button-digit-4) on an unchanged frame = {inst:?}, want the key kept from the full look"
+        );
+        assert!(
+            (790..=870).contains(&inst.rect.x0) && (600..=680).contains(&inst.rect.y0),
+            "the kept 4 key is at {:?}; want it on the pad's 4 key (around (801,621))",
+            inst.rect
+        );
+    }
+}

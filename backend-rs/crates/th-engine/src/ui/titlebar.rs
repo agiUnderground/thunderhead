@@ -540,3 +540,107 @@ mod window_button_slot_tests {
         }
     }
 }
+
+/// Go: `titlebar_real_test.go` — `TestTitlebarFindsBlackWindowOnBlackDesktop`.
+#[cfg(test)]
+mod real_screenshot_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A Go testdata PNG looked up under `crates/th-engine/testdata/`, the
+    /// Go package tree and `$TH_GO_TESTDATA` (as probers.rs' tests do).
+    fn load_go_testdata(name: &str) -> Option<Frame> {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut tried = vec![
+            base.join("testdata").join(name),
+            base.join("../../../backend/internal/execution-engine/concept-space/v1/testdata")
+                .join(name),
+        ];
+        if let Ok(dir) = std::env::var("TH_GO_TESTDATA") {
+            tried.push(std::path::Path::new(&dir).join(name));
+        }
+        for path in tried {
+            let Ok(img) = image::open(&path) else {
+                continue;
+            };
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            return Some(Frame::from_rgba(w, h, rgba.into_raw()));
+        }
+        None
+    }
+
+    /// The frame is a real Xfce screenshot: a terminal (black body) on a
+    /// black starfield wallpaper. The window is found by its title bar and
+    /// followed down by its side borders — the body is the desktop's color.
+    /// The Go test only logs what the readers see (it asserts nothing).
+    /// Ignored by default: it needs the Go testdata `cur.png` screenshot and
+    /// reads the pixels of a full screen.
+    #[test]
+    #[ignore = "needs the Go testdata cur.png screenshot (reads pixels of a full screen)"]
+    fn titlebar_finds_black_window_on_black_desktop() {
+        let Some(img) = load_go_testdata("cur.png") else {
+            return; // the Go test skips when the screenshot is not present
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(0, 0),
+            false,
+            Duration::ZERO,
+        );
+        let ctx = Ctx::background();
+        for cid in ["desktop.panel", "desktop.label", "desktop.window"] {
+            s.ensure_evidence(&ctx, &obs, cid, 0)
+                .unwrap_or_else(|e| panic!("{cid}: {e}"));
+        }
+        let px = Pixels::new(obs.clone(), "zz");
+        let d = desktop_color(
+            &px,
+            &Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
+        );
+        let bg_known = s.any_background_known();
+        let stat = s
+            .lock_state()
+            .env_stats
+            .get("desktop.color")
+            .copied()
+            .unwrap_or(0.0);
+        eprintln!("desktop color {d:?}  bgKnown any={bg_known}  envStats desktop.color={stat}");
+        let mut y = 116;
+        while y <= 150 {
+            eprintln!(
+                "row {y}: x=852 {:?}  x=900 {:?}  x=1200 {:?}  x=1560 {:?}",
+                px.at(852, y),
+                px.at(900, y),
+                px.at(1200, y),
+                px.at(1560, y)
+            );
+            y += 4;
+        }
+        let raw = obs.raw_evidence();
+        for cid in ["desktop.window", "desktop.window-header", "geo.rectangle"] {
+            let empty: Vec<Arc<Evidence>> = Vec::new();
+            let list = raw.get(cid).unwrap_or(&empty);
+            for (n, e) in list.iter().enumerate() {
+                if n < 6 {
+                    eprintln!(
+                        "{cid} {} {:?} conf={:.2} {}",
+                        e.prober_id,
+                        e.rect,
+                        e.conf,
+                        e.detail_string("from")
+                    );
+                }
+            }
+            eprintln!("{cid}: {} raw evidence", list.len());
+        }
+    }
+}
