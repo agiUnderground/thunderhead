@@ -4628,7 +4628,13 @@ pub fn sleep_ctx(ctx: &Ctx, d: Duration) -> bool {
         if ctx.is_done() {
             return false;
         }
-        let left = d - start.elapsed();
+        // The loop condition can go false between the test and the
+        // subtraction (a loaded box makes the elapsed time overshoot `d`),
+        // which panicked with "overflow when subtracting durations".
+        let left = d.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            break;
+        }
         std::thread::sleep(left.min(Duration::from_millis(10)));
     }
     ctx.is_live()
