@@ -2745,10 +2745,14 @@ func anchoredNameMatch(selRest []string, own string) bool {
 	}
 	digits, j := 0, 0
 	for _, s := range selRest {
-		w := readerNorm(s)
-		if !allDigits(w) {
+		// A version's digits are the raw selector words ("12"): readerNorm
+		// folds a 1 into an i ("i2"), and the reading's own words carry the
+		// same fold, so the raw word says which tokens are digits and the
+		// normalized one is what is compared.
+		if !allDigits(strings.TrimSpace(s)) {
 			continue
 		}
+		w := readerNorm(s)
 		digits++
 		found := false
 		for ; j < len(words); j++ {
@@ -2766,8 +2770,11 @@ func anchoredNameMatch(selRest []string, own string) bool {
 		return false
 	}
 	for _, s := range selRest {
+		if allDigits(strings.TrimSpace(s)) || actionWords_[strings.ToLower(s)] {
+			continue
+		}
 		w := readerNorm(s)
-		if allDigits(w) || len([]rune(w)) < 4 || actionWords_[strings.ToLower(s)] {
+		if len([]rune(w)) < 4 {
 			continue
 		}
 		for _, h := range words {
