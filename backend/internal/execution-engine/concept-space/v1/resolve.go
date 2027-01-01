@@ -880,8 +880,29 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// amd64" fell back to the desktop's button and clicked the first button
 	// of any kind on the screen.
 	if rc.Site != "" || browserContextOnScreen(g, rc) {
-		if res := pageElementResolution(g, text, rc.Site, tokens); res != nil {
-			return res
+		// The words name a program whose own window is on screen now ("click
+		// on vlc media player" with VLC open): it is that window, not a page
+		// link whose title happens to have the words.
+		onScreenProgram := false
+		if rc.OnScreen != nil {
+			vocab := vocabulary(g)
+			for _, p := range programsInText(g, tokens, vocab) {
+				if !g.IsA(p.id, "desktop.web-browser") && !notAProgramWord(tokens, p) && rc.OnScreen(p.id) {
+					onScreenProgram = true
+					break
+				}
+			}
+		}
+		if !onScreenProgram {
+			if res := pageElementResolution(g, text, rc.Site, tokens); res != nil {
+				// "click the first result", "open the second link" are the
+				// page's links by reading order (nth), not a link whose label
+				// reads "first result".
+				if ord := pageOrdinalAction(g, res, text, rc); ord != nil {
+					return withSemantics(g, text, ord)
+				}
+				return res
+			}
 		}
 	}
 	// A request that describes what a thing looks like ("click the little

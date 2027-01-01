@@ -2570,11 +2570,11 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 		return 0
 	}
 	matched := make([]bool, len(sel))
-	n := 0
+	n, direct := 0, 0
 	for i, w := range sel {
 		w = readerNorm(w)
 		if len(w) >= 3 && wordReadAs(w, hay) {
-			matched[i], n = true, n+1
+			matched[i], n, direct = true, n+1, direct+1
 		}
 	}
 	// A reliable anchor — a digit the letter reader gets right where it
@@ -2590,7 +2590,10 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 	if n > 0 && inst.Anchor.DetailBool("file") {
 		n++
 	}
-	return n
+	// A word read as the selector reads ("amd64") beats an anchor-only match
+	// ("aarch64" shares the digits 64 with "amd64"): the words the reader got
+	// right decide between boxes that tie on the count.
+	return n*100 + direct*10
 }
 
 // anchoredTokens returns the selector words matched by an anchor: a selector
@@ -2792,6 +2795,16 @@ func wordReadAs(w, hay string) bool {
 	}
 	if strings.Contains(hay, w) {
 		return true
+	}
+	// The reader may split a word in two ("Ab'but" → "ab but"): compare the
+	// word against the hay with its spaces taken out.
+	if hc := strings.ReplaceAll(hay, " ", ""); hc != hay && hc != "" {
+		if strings.Contains(hc, w) {
+			return true
+		}
+		if len(w) >= 4 && abs64(len(hc)-len(w)) <= 1 && editDistance(hc, w) <= 1 {
+			return true
+		}
 	}
 	for _, h := range strings.Fields(hay) {
 		if len(w) >= 5 && abs64(len(h)-len(w)) <= 2 && editDistance(h, w) <= min(2, len(w)/4) {
