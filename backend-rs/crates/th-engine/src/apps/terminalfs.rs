@@ -4971,7 +4971,7 @@ pub fn is_system_dir(p: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests_fm_helpers {
     use super::*;
 
     #[test]
