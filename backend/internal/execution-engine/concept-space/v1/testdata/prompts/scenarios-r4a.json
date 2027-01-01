@@ -1,0 +1,281 @@
+{
+  "scenarios": [
+    {
+      "id": "r4a-python-open-download-page",
+      "title": "open python.org then \"open the download page\": the page's own Downloads link is clicked (not the file manager, not the browser's download panel) and the downloads page loads",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* /root/.config/chromium/Default/History* 2>/dev/null; rm -f /root/Downloads/* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to python.org",
+        "open the download page"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "download",
+          "not_text": "no page link matching"
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Download"
+        }
+      ]
+    },
+    {
+      "id": "r4a-python-click-downloads-button",
+      "title": "open python.org then \"click on the downloads button\": the page's Downloads link is clicked (web.page element act.click with the label as selector), never the browser's own downloads panel, and the downloads page loads",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to python.org",
+        "click on the downloads button"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "download",
+          "not_text": "no "
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Download"
+        }
+      ]
+    },
+    {
+      "id": "r4a-freebsd-checksum-sha512",
+      "title": "on download.freebsd.org ISO-IMAGES \"click on checksum link, sha512 one\": the second hint (sha512) selects the SHA512 checksum link (not sha256) and the file lands in ~/Downloads as a download, reported once with the downloaded file",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.2/",
+        "click on checksum link, sha512 one"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "sha512",
+          "not_text": "no link matching"
+        },
+        {
+          "after": 2,
+          "kind": "dir_glob",
+          "path": "/root/Downloads",
+          "glob": "CHECKSUM.SHA512*"
+        }
+      ]
+    },
+    {
+      "id": "r4a-freebsd-sha512-correction",
+      "title": "after a miss on the ISO-IMAGES page, the correction \"no, at the sha512 one\" binds to the previous page task and clicks the sha512 link (old behaviour: \"digit 1 button\")",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.2/",
+        "click on checksum link, zzqqxx one",
+        "no, at the sha512 one"
+      ],
+      "broken_steps": [
+        2
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "sha512",
+          "not_text": "digit 1 button"
+        },
+        {
+          "after": 3,
+          "kind": "dir_glob",
+          "path": "/root/Downloads",
+          "glob": "CHECKSUM.SHA512*"
+        }
+      ]
+    },
+    {
+      "id": "r4a-freebsd-sha512-correction-imean",
+      "title": "the correction \"I mean checksum sha512 link\" binds to the previous page task and clicks the sha512 link",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.2/",
+        "click on checksum link, zzqqxx one",
+        "I mean checksum sha512 link"
+      ],
+      "broken_steps": [
+        2
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "sha512",
+          "not_text": "digit 1 button"
+        },
+        {
+          "after": 3,
+          "kind": "dir_glob",
+          "path": "/root/Downloads",
+          "glob": "CHECKSUM.SHA512*"
+        }
+      ]
+    },
+    {
+      "id": "r4a-python-dismiss-unquoted",
+      "title": "on a local test page whose bottom banner holds the sentence the bottom banner's \"Dismiss for 7 days\" is found unquoted (digit 7 anchor + word lengths, quoted and unquoted the same) and clicked",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 1; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; rm -f /root/Downloads/* 2>/dev/null; (grep -q r4a.test /etc/hosts || echo \"127.0.0.1 r4a.test\" >> /etc/hosts); mkdir -p /tmp/r4a-web; printf '%s' '<html><body style=\"background:#fff;font-family:sans-serif\"><h1>Test page</h1><p>Hello world, this is a page with a banner.</p><p>Some other text here for the reader to read.</p><div style=\"position:fixed;bottom:30px;left:80px;right:80px;border:2px solid #000;padding:14px;background:#fff\"><b>DONATE TODAY</b> This banner ends today, December 31. <a href=\"/dismissed.html\">Dismiss for 7 days</a> &nbsp; <a href=\"/dismissed.html\">I already donated, hide this</a></div></body></html>' > /tmp/r4a-web/index.html; printf '%s' '<html><body style=\"background:#fff;font-family:sans-serif\"><h1>Banner dismissed</h1></body></html>' > /tmp/r4a-web/dismissed.html; (cd /tmp/r4a-web && nohup python3 -m http.server 8001 >/dev/null 2>&1 &); sleep 1; true"
+      ],
+      "steps": [
+        "open a browser and go to http://r4a.test:8001/",
+        "click Dismiss for 7 days"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "dismiss",
+          "not_text": "no "
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Banner dismissed"
+        }
+      ]
+    },
+    {
+      "id": "r4a-python-dismiss-quoted",
+      "title": "on a local test page whose bottom banner holds the sentence \"click 'Dismiss for 7 days'\" (quoted) clicks the same banner button",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 1; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; rm -f /root/Downloads/* 2>/dev/null; (grep -q r4a.test /etc/hosts || echo \"127.0.0.1 r4a.test\" >> /etc/hosts); mkdir -p /tmp/r4a-web; printf '%s' '<html><body style=\"background:#fff;font-family:sans-serif\"><h1>Test page</h1><p>Hello world, this is a page with a banner.</p><p>Some other text here for the reader to read.</p><div style=\"position:fixed;bottom:30px;left:80px;right:80px;border:2px solid #000;padding:14px;background:#fff\"><b>DONATE TODAY</b> This banner ends today, December 31. <a href=\"/dismissed.html\">Dismiss for 7 days</a> &nbsp; <a href=\"/dismissed.html\">I already donated, hide this</a></div></body></html>' > /tmp/r4a-web/index.html; printf '%s' '<html><body style=\"background:#fff;font-family:sans-serif\"><h1>Banner dismissed</h1></body></html>' > /tmp/r4a-web/dismissed.html; (cd /tmp/r4a-web && nohup python3 -m http.server 8001 >/dev/null 2>&1 &); sleep 1; true"
+      ],
+      "steps": [
+        "open a browser and go to http://r4a.test:8001/",
+        "click 'Dismiss for 7 days'"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "dismiss",
+          "not_text": "no "
+        },
+        {
+          "after": 2,
+          "kind": "window",
+          "contains": "Banner dismissed"
+        }
+      ]
+    },
+    {
+      "id": "r4a-kernel-download-version",
+      "title": "on kernel.org \"download version 6.1.197\": the version number picks the 6.1.197 link on the page (never a \"digit 1 button\") and the release page opens",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; rm -f /root/Downloads/* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to kernel.org",
+        "download version 6.1.197"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "6.1.197",
+          "not_text": "digit 1 button"
+        },
+        {
+          "after": 2,
+          "kind": "dir_glob",
+          "path": "/root/Downloads",
+          "glob": "linux-6.1.197.tar.xz*"
+        }
+      ],
+      "broken_steps": [
+        2
+      ]
+    },
+    {
+      "id": "r4a-python-scroll-slowly",
+      "title": "\"slowly scroll down\" and \"very slowly scroll down\" scroll in small steps and the detail names the speed",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to python.org",
+        "slowly scroll down",
+        "very slowly scroll down"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "slowly"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "very slowly"
+        }
+      ]
+    },
+    {
+      "id": "r4a-python-bookmark",
+      "title": "\"add to favorite\" bookmarks the page shown in the browser (Ctrl+D), not the GNOME dash",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to python.org",
+        "add to favorite"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "ctrl+d"
+        },
+        {
+          "after": 2,
+          "kind": "active_window",
+          "class": "Chromium"
+        }
+      ]
+    },
+    {
+      "id": "r4a-python-open-devtools",
+      "title": "\"open devtools\" opens the browser's developer tools (Ctrl+Shift+I)",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to python.org",
+        "open devtools"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "ctrl+shift+i"
+        },
+        {
+          "after": 2,
+          "kind": "active_window",
+          "class": "Chromium"
+        }
+      ]
+    }
+  ]
+}

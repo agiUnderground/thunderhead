@@ -102,7 +102,19 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 	// request done differently.
 	if task.PreviousMessage != "" && task.PreviousMessage != request {
 		if rest, ok := CorrectionRest(request); ok {
-			if ResolveLocalCtx(s.graph, rest, ResolveContext{}) != nil {
+			// A correction of what was clicked on a page ("no, at the sha512
+			// one") is the previous page request done differently: the rest
+			// alone names no action and has no page context ("one" would be
+			// read as a digit 1 button).
+			fixed, fixedOK := "", false
+			if pageElementKindWord(task.PreviousMessage) != "" && leadingActionWord(rest) == "" {
+				fixed, fixedOK = CompleteCorrection(s.graph, rest, task.PreviousMessage)
+			}
+			if fixedOK {
+				logf("correction %q read as %q (the previous request done differently)", request, fixed)
+				request = fixed
+				frame = ParseSemantics(s.graph, request)
+			} else if ResolveLocalCtx(s.graph, rest, ResolveContext{}) != nil {
 				logf("correction %q read as %q (replaces the previous request %q)", request, rest, task.PreviousMessage)
 				request = rest
 				frame = ParseSemantics(s.graph, request)
@@ -2239,7 +2251,17 @@ func (r *Runner) describePlan(p Plan) string {
 		return shortName(id)
 	}
 	if p.Goal == p.Primitive {
-		return name(p.Primitive)
+		text := name(p.Primitive)
+		if dir, _ := p.Params["direction"].(string); dir != "" {
+			text += " (" + dir
+			if sp, _ := p.Params["speed"].(string); sp != "" {
+				text += ", " + sp
+			}
+			text += ")"
+		} else if sp, _ := p.Params["speed"].(string); sp != "" {
+			text += " (" + sp + ")"
+		}
+		return text
 	}
 	text := fmt.Sprintf("%s by %s", name(p.Goal), name(p.Primitive))
 	if p.Target != "" {
@@ -2253,6 +2275,15 @@ func (r *Runner) describePlan(p Plan) string {
 	}
 	if p.Params["where"] == "outside" {
 		text += " (outside)"
+	}
+	if dir, _ := p.Params["direction"].(string); dir != "" {
+		text += " (" + dir
+		if sp, _ := p.Params["speed"].(string); sp != "" {
+			text += ", " + sp
+		}
+		text += ")"
+	} else if sp, _ := p.Params["speed"].(string); sp != "" {
+		text += " (" + sp + ")"
 	}
 	return text
 }
@@ -3312,6 +3343,27 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		var textPick *Instance // the candidate whose own text reads as the selector words
 		textPickScore := 0
 		instances := r.programInstances(ctx, obs, conceptID, maxAnchors)
+		if conceptID == "web.page.element" {
+			// "Any element of the page" ("click 'Dismiss for 7 days'"): the
+			// page's link, button and text-block probers each propose their
+			// elements — a text row, a button's box, a link's word — and the
+			// request's words pick the one that says what it names.
+			instances = nil
+			for _, sub := range []string{"web.page.link", "web.page.button", "web.page.text-block"} {
+				instances = append(instances, r.programInstances(ctx, obs, sub, maxAnchors)...)
+			}
+		}
+		if picked && (conceptID == "web.page.button" || conceptID == "web.page.link") {
+			// A page element named by its kind ("the Downloads button") may
+			// be a link of the page where the page draws no filled button
+			// (and the other way round): the request's words pick the element
+			// by what it says, whichever kind of page element it is.
+			sib := "web.page.link"
+			if conceptID == "web.page.link" {
+				sib = "web.page.button"
+			}
+			instances = append(instances, r.programInstances(ctx, obs, sib, maxAnchors)...)
+		}
 		if len(instances) == 0 && i == 0 && !windowLike && len(obs.Evidence(conceptID)) == 0 {
 			// A frame that did not change since the last full look keeps no
 			// pixel evidence (its probers were skipped): what was identified
@@ -4150,11 +4202,35 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 		payload = map[string]interface{}{"action": "mouseClickRight", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}}
 	case "act.scroll":
 		amount := -3
-		if dir, _ := res.Params["direction"].(string); dir == "up" {
+		dir, _ := res.Params["direction"].(string)
+		speed, _ := res.Params["speed"].(string)
+		if dir == "up" {
 			amount = 3
 		}
 		if n := intParam(res.Params, "dy"); n != 0 { // "scroll down 300 pixels": about 80 px per wheel click
 			amount = max(-20, min(20, -n/80))
+		}
+		// The speed is the size of the step: "very slowly" turns the wheel a
+		// notch, "slowly" two, "fast" six — and the detail names it.
+		if speed != "" {
+			step := 3
+			switch speed {
+			case "very slowly":
+				step = 1
+			case "slowly":
+				step = 2
+			case "fast":
+				step = 6
+			}
+			if amount < 0 {
+				amount = -step
+			} else {
+				amount = step
+			}
+			params["speed"] = speed
+		}
+		if dir != "" {
+			params["direction"] = dir
 		}
 		actErr = r.deps.Actuator.Scroll(ctx, cx, cy, amount)
 		payload = map[string]interface{}{"action": "scrollSmooth", "actionSequenceId": 3, "coordinates": map[string]int{"x": cx, "y": cy}, "duration": amount}
@@ -4531,6 +4607,21 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	}
 	r.subtask(4, "Verify "+strings.Join(names, ", "), true, nil)
 	met := exitVerified || r.verify(ctx, res, exps, inst, actStart)
+	if !met && plan.Primitive == "act.click" && r.pageClick(res, inst) {
+		// The page did not change because the click started a download: the
+		// file landing in the Downloads folder is the result. It is not
+		// clicked again (three clicks of the same Download button would start
+		// three downloads); the task succeeds with the downloaded file.
+		if path, ok := newDownloadSince(actStart); ok {
+			base := filepath.Base(path)
+			e := &ExpectationState{ConceptID: "file", ConceptName: "downloaded file " + base, Relation: "downloaded", Status: "met", ActualMs: time.Since(actStart).Milliseconds(), Posterior: 1}
+			exps = append(exps, e)
+			r.ep.Expectations = exps
+			r.s.Memory().SetFact("last.downloaded", "file", path, 0.95, "action", 30*time.Minute)
+			r.event("met", "file", "", fmt.Sprintf("the click started a download: the file landed in Downloads: %s", base), 0, 0, e.ActualMs)
+			met = true
+		}
+	}
 	// A program that has just been installed or started for the first time
 	// takes longer to put up its window than the usual look (a cold start of
 	// GIMP is tens of seconds): the process is running, so the open is not a
@@ -4730,9 +4821,18 @@ func (r *Runner) expectations(res *Resolution, plan Plan, inst *Instance) []*Exp
 	seen := map[string]bool{}
 	// Downloading a file from a page: the click starts a download and the
 	// file lands in the downloads folder — the file landing is what says it
-	// is done (the page itself does not change).
-	if res.ActionID == "act.download" && plan.Primitive == "act.click" && r.s.graph.IsA(res.ActOn, "web.page.link") {
-		return []*ExpectationState{{ConceptID: "file", ConceptName: "downloaded file", Relation: "downloaded", MinMs: 300, MaxMs: 180000}}
+	// is done (the page itself does not change). This holds for any page
+	// element the click starts a download from: the page's own Download
+	// button or link, a link that names a file, "download version 6.1.197".
+	// Recognising the click as a download is what stops the engine clicking
+	// it again and again. Some links open the page the file is listed on
+	// instead (kernel.org's version link): the page changing is the other
+	// outcome of the same click.
+	if plan.Primitive == "act.click" && r.pageClick(res, inst) {
+		return []*ExpectationState{
+			{ConceptID: "file", ConceptName: "downloaded file", Relation: "downloaded", Group: "page-click", MinMs: 300, MaxMs: 180000},
+			{ConceptID: res.ConceptID, ConceptName: "the page loaded", Relation: "content-changed", Group: "page-click", MinMs: 150, MaxMs: 20000},
+		}
 	}
 	lineage := r.s.graph.Lineage(res.ConceptID)
 	for _, cid := range r.s.graph.Lineage(res.ActOn) {
@@ -5239,11 +5339,13 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					// A downloaded file: a new file in the downloads folder whose
 					// size has stopped growing (the browser writes it as it comes).
 					if path, ok := newDownloadSince(actStart); ok {
+						base := filepath.Base(path)
 						e.Status = "met"
 						e.ActualMs = time.Since(actStart).Milliseconds()
 						e.Posterior = 1
+						e.ConceptName = "downloaded file " + base
 						r.s.Memory().SetFact("last.downloaded", "file", path, 0.95, "action", 30*time.Minute)
-						r.event("met", e.ConceptID, "", fmt.Sprintf("the file landed in Downloads: %s", filepath.Base(path)), e.MinMs, e.MaxMs, e.ActualMs)
+						r.event("met", e.ConceptID, "", fmt.Sprintf("the file landed in Downloads: %s", base), e.MinMs, e.MaxMs, e.ActualMs)
 					}
 					continue
 				}
@@ -5525,6 +5627,27 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 						// highlight is far less — so the page's area is compared
 						// with the frame before the action as a load is.
 						if page := browserPageArea(obs, inst.Rect); page.W() >= 100 && page.H() >= 60 && pageLoadedSince(obs, ref, page) {
+							// A click that started a download changes the page
+							// too (the download bar at its bottom): the file
+							// landing in Downloads is the outcome, not a page
+							// load — say so and succeed once with the file. A
+							// click known to be a download (the Download
+							// button, a file link) waits for the file.
+							if res.ActionID == "act.click" || res.ActionID == "act.download" {
+								if path, ok := newDownloadSince(actStart); ok {
+									base := filepath.Base(path)
+									e.Status = "met"
+									e.ActualMs = time.Since(actStart).Milliseconds()
+									e.Posterior = 1
+									e.ConceptName = "downloaded file " + base
+									r.s.Memory().SetFact("last.downloaded", "file", path, 0.95, "action", 30*time.Minute)
+									r.event("met", e.ConceptID, "", fmt.Sprintf("the click started a download: the file landed in Downloads: %s", base), e.MinMs, e.MaxMs, e.ActualMs)
+									continue
+								}
+								if r.isPageDownload(res, inst) {
+									continue
+								}
+							}
 							e.Status = "met"
 							e.ActualMs = time.Since(actStart).Milliseconds()
 							e.Posterior = 1
@@ -6261,6 +6384,9 @@ func meetAlternatives(exps []*ExpectationState) {
 			// Application Finder, whichever the desktop has): either confirms.
 			if b.ConceptID == a.ConceptID || (a.Group != "" && a.Group == b.Group) {
 				b.Status, b.ActualMs, b.Posterior = "met", a.ActualMs, a.Posterior
+				// The alternative that was actually seen names the outcome
+				// ("the page loaded" or "downloaded file x.tar.gz").
+				b.ConceptName = a.ConceptName
 			}
 		}
 	}

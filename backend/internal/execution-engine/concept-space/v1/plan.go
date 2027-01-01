@@ -184,7 +184,10 @@ func (s *Space) plansFor(goal, target string) []Plan {
 	}
 	// A primitive goal is its own single plan (the cursor's move, a click).
 	if primitives[goal] {
-		return []Plan{{Goal: goal, Primitive: goal, P: 1}}
+		// The plan's own (empty) parameter map: the action adds to it what
+		// the request named (a scroll's direction and speed), and the plan's
+		// description then says it.
+		return []Plan{{Goal: goal, Primitive: goal, Params: map[string]any{}, P: 1}}
 	}
 	return plans
 }

@@ -1682,7 +1682,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 		if band.H() < 6 || inBar(band) {
 			continue
 		}
-		if (read >= pageRowBudget && linkRows >= pageLinkRowBudget) || readChars >= pageTextCharBudget || time.Now().After(deadline) {
+		if (read >= pageRowBudget && linkRows >= pageLinkRowBudget) || time.Now().After(deadline) {
 			break // the page is long: the top rows and the links are what is looked at
 		}
 		rows := pageBandRows(px, band, bg, vocab)
@@ -1768,10 +1768,29 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 				Details: map[string]any{"text": rowText, "line": rowText, "words": len(wordBoxes),
 					"contentRect": rectDetails(rowRect), "note": "a row of text on the page"}})
 		}
+		// One visual row of the band: the words on the same line (a table's
+		// row, one line of a list) are what a link's neighbours name — not
+		// every row the band holds ("6.1.197" names the link on ITS row, not
+		// the tarball of the row above).
+		rowOf := func(wb wordBox) string {
+			_, cy := wb.rect.Center()
+			var parts []string
+			for _, o := range wordBoxes {
+				_, oy := o.rect.Center()
+				if abs64(oy-cy) <= max(6, wb.rect.H()/2) {
+					parts = append(parts, o.text)
+				}
+			}
+			return strings.Join(parts, " ")
+		}
 		for _, wb := range wordBoxes {
 			word := strings.Trim(wb.text, "()[]{}<>.,;:!?'\"")
 			if len([]rune(word)) < 3 {
 				continue
+			}
+			lineText := rowOf(wb)
+			if strings.TrimSpace(lineText) == "" {
+				lineText = rowText
 			}
 			// A word written on a filled box of its own colour is a button of
 			// the page: the box is what is clicked, and its label names it.
@@ -1782,7 +1801,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 					label = word
 				}
 				out = append(out, &Evidence{ConceptID: "web.page.button", ProberID: p.ID(), Conf: 0.84, Rect: box, At: time.Now(),
-					Details: map[string]any{"text": label, "word": label, "line": rowText, "row": rowText,
+					Details: map[string]any{"text": label, "word": label, "line": lineText, "row": lineText,
 						"color": cc, "fill": []int{int(fill.R), int(fill.G), int(fill.B)},
 						"contentRect": rectDetails(box), "note": "a button on the page (a filled box with a label)"}})
 				continue
@@ -1805,7 +1824,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			// title's ink is 15 px or more).
 			heading := wb.rect.H() >= 14
 			out = append(out, &Evidence{ConceptID: "web.page.link", ProberID: p.ID(), Conf: conf, Rect: rect, At: time.Now(),
-				Details: map[string]any{"text": wb.text, "word": word, "line": rowText, "row": rowText,
+				Details: map[string]any{"text": wb.text, "word": word, "line": lineText, "row": lineText,
 					"file": isfile, "heading": heading, "contentRect": rectDetails(wb.rect),
 					"note": "a link on the page (a word coloured like a link)"}})
 		}
@@ -2550,17 +2569,200 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 	if hay == "" {
 		return 0
 	}
+	matched := make([]bool, len(sel))
 	n := 0
-	for _, w := range sel {
+	for i, w := range sel {
 		w = readerNorm(w)
 		if len(w) >= 3 && wordReadAs(w, hay) {
-			n++
+			matched[i], n = true, n+1
+		}
+	}
+	// A reliable anchor — a digit the letter reader gets right where it
+	// misreads letters ("7" in "Dismiss for 7 days", "sha512" among checksum
+	// links, "6.1.197") — finds the row even when the letters around it are
+	// read wrong: the anchor word and the words on both sides of it keep the
+	// prompt's word lengths.
+	for i := range anchoredTokens(sel, strings.Fields(hay)) {
+		if !matched[i] {
+			matched[i], n = true, n+1
 		}
 	}
 	if n > 0 && inst.Anchor.DetailBool("file") {
 		n++
 	}
 	return n
+}
+
+// anchoredTokens returns the selector words matched by an anchor: a selector
+// word with a digit ("7", "sha512", "6.1.197") read reliably in the page's
+// words — the digits the reader got are the selector's digits in order, the
+// word has nearly its length — and the selector words on both sides of it
+// found beside it on the page by their length (a misread word keeps its
+// length). The words are indexes into sel.
+func anchoredTokens(sel []string, hw []string) map[int]bool {
+	out := map[int]bool{}
+	if len(hw) == 0 {
+		return out
+	}
+	nsw := make([]string, len(sel))
+	for i, w := range sel {
+		nsw[i] = readerNorm(w)
+	}
+	// A word beside the anchor is looked for within two page words of it:
+	// close enough that "tarball" six words further along a row is not the
+	// word the prompt wrote beside the digit.
+	span := 2
+	for ai, raw := range sel {
+		sa := anchorDigits(raw)
+		if sa == "" {
+			continue
+		}
+		for hi, h := range hw {
+			if !anchorWordMatch(raw, h) {
+				continue
+			}
+			found := map[int]bool{}
+			// The anchor's neighbours on each side: a selector word's length
+			// beside the anchor on the page, close by (the page may hold a
+			// word the prompt's tokens leave out — "for" in "Dismiss for 7
+			// days"), each page word used once.
+			find := func(j, from, bound, step int) {
+				if j < 0 || j >= len(sel) || len([]rune(nsw[j])) < 3 {
+					return
+				}
+				for i := from; i >= 0 && i < len(hw); i += step {
+					if (step < 0 && i < bound) || (step > 0 && i > bound) {
+						break
+					}
+					if found[-(i+1)] || i == hi {
+						continue
+					}
+					if len([]rune(nsw[j])) == len([]rune(hw[i])) {
+						found[j] = true
+						found[-(i+1)] = true
+						return
+					}
+				}
+			}
+			for k := 1; ai-k >= 0; k++ {
+				find(ai-k, hi-1, max(0, hi-span), -1)
+			}
+			for k := 1; ai+k < len(sel); k++ {
+				find(ai+k, hi+1, min(len(hw)-1, hi+span), 1)
+			}
+			// A single digit ("7") is a short anchor: it counts only with a
+			// word beside it of the prompt's length — a 7 in an unrelated row
+			// is not the banner.
+			if len(sa) == 1 {
+				neighbours := 0
+				for j := range found {
+					if j >= 0 {
+						neighbours++
+					}
+				}
+				if neighbours == 0 {
+					continue
+				}
+			}
+			out[ai] = true
+			for j := range found {
+				if j >= 0 {
+					out[j] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// anchorWordMatch reports whether a page word (as the letter reader read it)
+// is the selector word that carries an anchor: the digits the reader got are
+// the selector's digits in order (the reader may drop one or read it wrong),
+// the word has nearly its length; a one-digit anchor is that digit exactly.
+func anchorWordMatch(selRaw, hayWord string) bool {
+	sa := anchorDigits(selRaw)
+	if sa == "" {
+		return false
+	}
+	hd := anchorDigits(hayWord)
+	if hd == "" {
+		return false
+	}
+	if len(sa) == 1 {
+		return hd == sa
+	}
+	if len([]rune(hayWord)) < 3 || abs64(len([]rune(hayWord))-len([]rune(readerNorm(selRaw)))) > 2 {
+		return false
+	}
+	return isSubsequence(hd, sa)
+}
+
+// isSubsequence reports whether every rune of a appears in b in order.
+func isSubsequence(a, b string) bool {
+	ar, br := []rune(a), []rune(b)
+	j := 0
+	for _, r := range br {
+		if j < len(ar) && r == ar[j] {
+			j++
+		}
+	}
+	return j == len(ar)
+}
+
+// anchorDigits is the digit run of a word ("sha512" → "512", "6.1.197" → "61197").
+func anchorDigits(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// pageClick reports whether the action clicks (or double-clicks) an element
+// of the web page the browser shows: a link, a button, a text block of it.
+func (r *Runner) pageClick(res *Resolution, inst *Instance) bool {
+	if res == nil {
+		return false
+	}
+	if inst != nil && r.s.graph.IsA(inst.ConceptID, "web.page.element") {
+		return true
+	}
+	return r.s.graph.IsA(res.ActOn, "web.page.element") || r.s.graph.IsA(res.ConceptID, "web.page.element") ||
+		r.s.graph.IsA(res.ActOn, "web.page") || r.s.graph.IsA(res.ConceptID, "web.page")
+}
+
+// isPageDownload reports whether a click on the page is a download: an
+// act.download of a page link, or a click on a page element whose label (the
+// request's selector or the page's own reading of it) names a download or a
+// file. A download does not change the page; the file lands in Downloads.
+func (r *Runner) isPageDownload(res *Resolution, inst *Instance) bool {
+	if !r.pageClick(res, inst) {
+		return false
+	}
+	if res.ActionID == "act.download" {
+		return true
+	}
+	if res.ActionID != "act.click" && res.ActionID != "act.double-click" {
+		return false
+	}
+	words := append([]string{}, r.selectorWords()...)
+	if inst != nil && inst.Anchor != nil {
+		words = append(words, inst.Anchor.DetailString("text"), inst.Anchor.DetailString("word"), inst.Anchor.DetailString("line"))
+		if inst.Anchor.DetailBool("file") {
+			return true
+		}
+	}
+	for _, w := range words {
+		for _, f := range Tokenize(strings.ToLower(w)) {
+			switch f {
+			case "download", "downloads", "downloading", "fetch":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readerNorm reads a word the way the letter reader may have written it:
@@ -2595,7 +2797,7 @@ func wordReadAs(w, hay string) bool {
 		if len(w) >= 5 && abs64(len(h)-len(w)) <= 2 && editDistance(h, w) <= min(2, len(w)/4) {
 			return true
 		}
-		if len(w) >= 4 && h != "" && (strings.HasPrefix(h, w) || strings.HasPrefix(w, h)) {
+		if len(w) >= 4 && len(h) >= 3 && (strings.HasPrefix(h, w) || strings.HasPrefix(w, h)) {
 			return true
 		}
 	}
@@ -2665,6 +2867,23 @@ func newDownloadSince(t time.Time) (string, bool) {
 		// A file that was already here before the click is not this download.
 		if st.ModTime().Before(t.Add(-2 * time.Second)) {
 			continue
+		}
+		// The browser writes a download under a temporary name (.crdownload
+		// in Chromium, .part elsewhere) while it comes: the download has
+		// started and its file is landing there — the file the person asked
+		// for is the name without that suffix. Chromium names a download it
+		// has not settled yet "Unconfirmed NNNN": that is no file name — wait
+		// for the real name.
+		low := strings.ToLower(e.Name())
+		base := e.Name()
+		for _, suf := range []string{".crdownload", ".part", ".download"} {
+			if strings.HasSuffix(low, suf) && len(base) > len(suf) {
+				base = base[:len(base)-len(suf)]
+				if strings.HasPrefix(strings.ToLower(base), "unconfirmed") {
+					continue
+				}
+				return filepath.Join(dir, base), true
+			}
 		}
 		if !downloadWatch.since[p].IsZero() && downloadWatch.size[p] == st.Size() {
 			if time.Since(downloadWatch.since[p]) >= 1500*time.Millisecond {
