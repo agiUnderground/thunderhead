@@ -192,3 +192,32 @@ func TestR4gVersionedLinkPick(t *testing.T) {
 		t.Error("a versioned selector is not recognized as anchored")
 	}
 }
+
+// A browser bubble inside the window (Chromium's "Restore pages?" notice) is
+// not an open menu: "open the python tab" picks the strip's tab and is never
+// hijacked as a menu-entry click.
+func TestR4gTabRequestIsNeverAMenuEntry(t *testing.T) {
+	g := SeedGraph()
+	tab := &Resolution{ConceptID: "browser.tab", ActOn: "browser.tab", ActionID: "act.click",
+		Tokens: []string{"open", "python", "tab"}, Params: map[string]any{"select": "python"}}
+	if !tabSearchIsNotAMenuEntry(g, tab) {
+		t.Error("click on the python tab was taken for a menu entry")
+	}
+	next := &Resolution{ConceptID: "browser.tab", ActOn: "browser.tab", ActionID: "act.click",
+		Tokens: []string{"go", "next", "tab"}, Params: map[string]any{"tabPos": "next"}}
+	if !tabSearchIsNotAMenuEntry(g, next) {
+		t.Error("go to the next tab was taken for a menu entry")
+	}
+	// A tab-menu entry ("click on Close other tabs") is still a menu entry.
+	closeOthers := &Resolution{ConceptID: "browser.tab", ActOn: "browser.tab", ActionID: "act.close-tab",
+		Tokens: []string{"click", "close", "other", "tabs"}, Params: map[string]any{"others": true}}
+	if tabSearchIsNotAMenuEntry(g, closeOthers) {
+		t.Error("Click other tabs (a tab-menu entry) was refused as a menu entry")
+	}
+	// An entry of the open menu ("settings submenu") is unaffected.
+	entry := &Resolution{ConceptID: "desktop.menu-entry", ConceptName: "menu entry", ActionID: "act.click",
+		Tokens: []string{"settings"}, Params: map[string]any{"menuEntry": true}}
+	if tabSearchIsNotAMenuEntry(g, entry) {
+		t.Error("a named menu entry was refused as a menu entry")
+	}
+}
