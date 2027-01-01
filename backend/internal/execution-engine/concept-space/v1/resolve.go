@@ -1449,6 +1449,11 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				break
 			}
 		}
+		// The speed words come from the request as written: the typo fixer
+		// has no use for "very" and may fold it onto a word it knows.
+		if sp := scrollSpeed(Tokenize(strings.ToLower(text))); sp != "" {
+			params["speed"] = sp
+		}
 	}
 	if key != "" {
 		params["key"] = key
@@ -2156,6 +2161,18 @@ func browserTabAction(g *Graph, res *Resolution, text string, rc ResolveContext)
 		}
 		if has("reload", "refresh") && (has("page", "site", "website", "tab", "browser", "web") || res.ActionID == "act.refresh" || res.ActionID == "act.reload") {
 			return asBrowser("act.refresh", "reload the page the browser shows now (F5)")
+		}
+		// Bookmarking the page shown ("add to favorite", "bookmark this
+		// page"): the browser's own star (Ctrl+D).
+		if has("bookmark", "bookmarks", "favorite", "favorites", "favourite", "favourites", "star") &&
+			(has("add", "save", "bookmark", "bookmarks", "favorite", "favorites", "favourite", "favourites", "star", "this", "page", "current") || res.ConceptID == "web.bookmark") &&
+			!has("bar", "show", "list", "open", "manage", "delete", "remove", "folder") {
+			return asBrowser("act.bookmark", "bookmark the page the browser shows now (Ctrl+D)")
+		}
+		// The browser's developer tools ("open devtools", "open developer
+		// tools", "inspect element"): Ctrl+Shift+I (F12 toggles the same).
+		if has("devtools", "inspector") || (has("developer") && has("tools")) || (has("dev") && has("tools")) || (has("inspect") && has("element", "page")) {
+			return asBrowser("act.devtools", "open the developer tools of the browser open now (Ctrl+Shift+I / F12)")
 		}
 	}
 	return nil
@@ -3425,6 +3442,12 @@ func siteDomainIn(text string) (domain, url string, ok bool) {
 // is on the page and clicked there. A request that names the site's own
 // content ("download latest stable kernel" while kernel.org is open) is
 // about a link on that page, not about the word elsewhere in the world.
+//
+// A page has its own "Download" button and its own "Downloads" link, beside
+// the browser's own downloads button: what the request says is clicked on the
+// page is the page's element ("click on the downloads button", "open the
+// download page") — the word "download" names the element, not the browser's
+// download panel.
 func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolution {
 	if len(tokens) == 0 {
 		return nil
@@ -3435,64 +3458,10 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 	if containsAnyToken(tokens, "tab", "tabs") {
 		return nil
 	}
-	actionID := ""
-	switch {
-	case containsAnyToken(tokens, "download", "downloading", "fetch"):
-		actionID = "act.download"
-	case containsAnyToken(tokens, "click", "press", "select", "follow", "tap", "hit", "push", "choose"):
-		actionID = "act.click"
-	}
-	if actionID == "" {
-		return nil
-	}
-	a, ok := g.Get(actionID)
-	if !ok {
-		return nil
-	}
-	host := site
-	// Without a known site the page itself is the context (a browser page is
-	// on screen): the request must name a kind of page element by its own
-	// words, and must not be about another program's interface ("click the
-	// button in the terminal" is the terminal's button).
-	if site == "" {
-		vocab := vocabulary(g)
-		for _, p := range programsInText(g, tokens, vocab) {
-			if !g.IsA(p.id, "desktop.web-browser") && !notAProgramWord(tokens, p) {
-				return nil
-			}
-		}
-		kind := false
-		for _, w := range []string{"button", "buttons", "btn", "link", "links", "hyperlink", "field", "input", "textbox",
-			"text-field", "entry", "search-box", "text", "paragraph", "heading", "block", "image", "picture", "logo", "thumbnail"} {
-			if containsAnyToken(tokens, w) {
-				kind = true
-				break
-			}
-		}
-		if !kind {
-			return nil
-		}
-	}
-	if i := strings.IndexAny(host, "/?#"); i >= 0 {
-		host = host[:i]
-	}
-	name := ""
-	if host != "" {
-		labels := strings.Split(strings.Trim(strings.ToLower(host), "."), ".")
-		if len(labels) < 2 {
-			return nil
-		}
-		name = labels[0]
-	}
-	named := false
-	if name != "" {
-		for _, tok := range tokens {
-			if sameSiteName(tok, name) {
-				named = true
-				break
-			}
-		}
-	}
+	hasClick := containsAnyToken(tokens, "click", "press", "select", "follow", "tap", "hit", "push", "choose")
+	hasDownload := containsAnyToken(tokens, "download", "downloading", "fetch")
+	hasOpen := containsAnyToken(tokens, "open", "visit", "browse")
+	pageKind := containsAnyToken(tokens, "page", "pages", "webpage", "webpages")
 	// The kind of element the request names.
 	elemID := ""
 	kindWords := map[string]bool{}
@@ -3515,17 +3484,78 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 	pick("web.page.link", "link", "links", "hyperlink")
 	pick("web.page.text-block", "text", "paragraph", "heading", "block")
 	pick("web.page.image", "image", "picture", "logo", "thumbnail")
-	if elemID == "" {
-		// The page's own content is named by the site's name ("download
-		// latest stable kernel" on kernel.org): a link of that page.
-		if !named {
-			return nil
-		}
+	kindNamed := elemID != ""
+	// "open the download page", "the docs page": a page named by its own
+	// words is one of the page's links.
+	if elemID == "" && pageKind && (hasOpen || hasClick) {
 		elemID = "web.page.link"
 	}
-	c, ok := g.Get(elemID)
+	actionID := ""
+	switch {
+	case hasClick:
+		// "click on the downloads button": the click is what is asked, and
+		// "downloads" labels the page's element.
+		actionID = "act.click"
+	case hasDownload && elemID == "web.page.button":
+		actionID = "act.click"
+	case hasDownload && hasOpen && (pageKind || elemID == "web.page.link"):
+		// "open the download page" opens the page's link; it does not
+		// download from the site.
+		actionID = "act.click"
+	case hasOpen && elemID == "" && containsAnyToken(tokens, "download", "downloads"):
+		// "open downloads": the page's own downloads link, not the file
+		// manager's Downloads folder — a browser page is shown.
+		actionID = "act.click"
+	case hasDownload:
+		actionID = "act.download"
+	case hasOpen && (pageKind || containsAnyToken(tokens, "downloads")):
+		actionID = "act.click"
+	case elemID != "":
+		// "the sha512 link" with the page shown: the link is clicked.
+		actionID = "act.click"
+	}
+	if actionID == "" {
+		return nil
+	}
+	a, ok := g.Get(actionID)
 	if !ok {
 		return nil
+	}
+	host := site
+	// Without a known site the page itself is the context (a browser page is
+	// on screen): the request must name a kind of page element by its own
+	// words, and must not be about another program's interface ("click the
+	// button in the terminal" is the terminal's button).
+	if site == "" {
+		vocab := vocabulary(g)
+		for _, p := range programsInText(g, tokens, vocab) {
+			if !g.IsA(p.id, "desktop.web-browser") && !notAProgramWord(tokens, p) {
+				return nil
+			}
+		}
+		if elemID == "" && !hasClick && !hasDownload {
+			return nil
+		}
+	}
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	name := ""
+	if host != "" {
+		labels := strings.Split(strings.Trim(strings.ToLower(host), "."), ".")
+		if len(labels) < 2 {
+			return nil
+		}
+		name = labels[0]
+	}
+	named := false
+	if name != "" {
+		for _, tok := range tokens {
+			if sameSiteName(tok, name) {
+				named = true
+				break
+			}
+		}
 	}
 	// The words that pick what on the page: all of them but the action's,
 	// the element kind's, the site's own name, the filler words and the look
@@ -3560,23 +3590,107 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 			lookWords[vh.Kind] = true
 		}
 	}
+	// "download"/"downloads" is the label of the element the request
+	// clicks on the page ("the download button", "open the download page");
+	// it is the action only when the request asks to download something.
+	downloadLabel := hasClick || kindNamed || pageKind || hasOpen
 	var selectors []string
+	verbSeen := false
 	for _, tok := range tokens {
-		if actionWords_[tok] || kindWords[tok] || sameSiteName(tok, name) || pageFiller[tok] || lookWords[tok] {
+		if kindWords[tok] || pageFiller[tok] || lookWords[tok] {
+			continue
+		}
+		if tok == "download" || tok == "downloads" || tok == "downloading" || tok == "fetch" {
+			if !downloadLabel {
+				verbSeen = true
+				continue
+			}
+			// "downloads" is the page's own label here, not the browser's.
+			selectors = append(selectors, tok)
+			continue
+		}
+		if chromeWord(tok) {
+			// A word of the browser's own interface is not the label of a
+			// page element ("click the browser's menu button" is chrome).
+			continue
+		}
+		if pageWord(tok) {
+			// "page" names the kind of thing the element is ("the download
+			// page"), not its label.
+			continue
+		}
+		if actionWords_[tok] {
+			// The first action word is the verb ("click ..."); an action
+			// word after it names the element ("click Dismiss for 7 days":
+			// "dismiss" is the word on the page's button, not the goal).
+			if !verbSeen {
+				verbSeen = true
+				continue
+			}
+			if hasClick || kindNamed || pageKind {
+				selectors = append(selectors, tok)
+			}
+			continue
+		}
+		if sameSiteName(tok, name) && !downloadLabel {
 			continue
 		}
 		if strings.Contains(elemID, "text-block") && tok == "text" {
 			continue
 		}
-		if site == "" && (chromeWord(tok) || pageWord(tok) || len(tok) < 2) {
-			// A word of the browser's own interface is not the label of a
-			// page element ("click the browser's menu button" is chrome), nor
-			// is the possessive's "s".
+		if len([]rune(tok)) < 2 && !hasDigit(tok) {
+			// The possessive's "s" is no label; a digit ("7") is.
 			continue
 		}
 		selectors = append(selectors, tok)
 	}
-	if site == "" && len(selectors) == 0 {
+	// A quoted phrase is the name of the thing on the page ("click 'Dismiss
+	// for 7 days'"), stripped from the action's tokens before matching: its
+	// words are the selector, quoted or not ("click Dismiss for 7 days").
+	if q := QuotedText(text); q != "" {
+		var qs []string
+		for _, w := range Tokenize(strings.ToLower(q)) {
+			if pageFiller[w] || len([]rune(w)) < 2 && !hasDigit(w) {
+				continue
+			}
+			qs = append(qs, w)
+		}
+		if len(qs) > 0 {
+			selectors = qs
+		}
+	}
+	if elemID == "" {
+		switch {
+		case named:
+			// The page's own content is named by the site's name ("download
+			// latest stable kernel" on kernel.org): a link of that page.
+			elemID = "web.page.link"
+		case hasDownload && containsPageAnchor(selectors):
+			// "download version 6.1.197": the version written in the link's
+			// text names the link on the page.
+			elemID = "web.page.link"
+		case hasOpen && containsAnyToken(tokens, "download", "downloads"):
+			elemID = "web.page.link"
+		case hasClick && len(selectors) > 0 && !allChromeWords(selectors):
+			if QuotedText(text) != "" || containsPageAnchor(selectors) {
+				// "click 'Dismiss for 7 days'", "click Dismiss for 7 days":
+				// an element of the page whose text names it — a button, a
+				// link, a row of text (the banner). The digit is the reliable
+				// anchor its words are matched around.
+				elemID = "web.page.element"
+			} else {
+				// "click About": the page's link that names the words.
+				elemID = "web.page.link"
+			}
+		default:
+			return nil
+		}
+	}
+	if len(selectors) == 0 && (site == "" || !kindNamed) {
+		return nil
+	}
+	c, ok := g.Get(elemID)
+	if !ok {
 		return nil
 	}
 	where := "the page shown in the browser"
@@ -3593,10 +3707,77 @@ func pageElementResolution(g *Graph, text, site string, tokens []string) *Resolu
 	return res
 }
 
+// containsPageAnchor reports whether selector words name a specific item of
+// the page by a reliable anchor: a version number, a digit ("6.1.197",
+// "sha512"), which the letter reader reads where it may misread letters.
+func containsPageAnchor(sel []string) bool {
+	for _, w := range sel {
+		if hasDigit(w) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDigit(s string) bool {
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+// allChromeWords reports whether every word names the browser's own interface
+// ("address", "toolbar", "menu"): such words are never a page element's label.
+func allChromeWords(words []string) bool {
+	if len(words) == 0 {
+		return true
+	}
+	for _, w := range words {
+		if !chromeWord(w) && !pageWord(w) && !actionWords_[w] {
+			return false
+		}
+	}
+	return true
+}
+
 // pageFiller are the words of a request about a page's element that do not
 // name it ("on", "the", "please").
 var pageFiller = map[string]bool{"on": true, "in": true, "at": true, "the": true, "a": true, "an": true, "this": true, "that": true,
-	"of": true, "to": true, "please": true, "named": true, "called": true, "with": true, "its": true, "it": true}
+	"of": true, "to": true, "please": true, "named": true, "called": true, "with": true, "its": true, "it": true,
+	"one": true, "ones": true, "no": true, "nope": true, "not": true, "mean": true, "meant": true, "said": true}
+
+// scrollSpeed reads how fast the request asks to scroll: "very slowly" and
+// "slowly" are small steps (a smooth, slow scroll), "fast"/"quickly" big
+// ones. "" when the request names no speed.
+func scrollSpeed(tokens []string) string {
+	verySlow, slow, fast := false, false, false
+	for i, w := range tokens {
+		switch w {
+		case "slowly", "slow", "gently", "slowly-way":
+			slow = true
+		case "very", "really", "extremely", "super":
+			if i+1 < len(tokens) {
+				switch tokens[i+1] {
+				case "slowly", "slow", "gentle", "gently":
+					verySlow = true
+				}
+			}
+		case "fast", "quickly", "quick", "rapidly", "fastly":
+			fast = true
+		}
+	}
+	switch {
+	case verySlow:
+		return "very slowly"
+	case slow:
+		return "slowly"
+	case fast:
+		return "fast"
+	}
+	return ""
+}
 
 // sameSiteName reports whether a word is the host's name allowing for the
 // letter reader's classic misreads: "rn" read as "m" and a bare bar (l/I)
@@ -3631,17 +3812,19 @@ func siteResolution(g *Graph, text, domain, url string, tokens []string, rc Reso
 	}
 	// The clause that names the address decides what is asked of the site:
 	// "go to kernel.org and download ..." opens the site; "download from
-	// kernel.org" downloads from it.
-	clause := text
+	// kernel.org" downloads from it. The address itself is no request: the
+	// word "download" inside it (download.freebsd.org) does not ask for a
+	// download — only the words around the address do.
+	wordPart := text
 	for _, c := range Clauses(text) {
-		if d, _, ok := siteDomainIn(c); ok && d == domain {
-			clause = c
+		if d, raw, ok := siteDomainIn(c); ok && d == domain {
+			wordPart = strings.Replace(c, raw, " ", 1)
 			break
 		}
 	}
 	actionID, actionName, conf := "act.open", "open", 0.9
 	reason := fmt.Sprintf("website address %q", domain)
-	if a, ok := g.Get("act.download"); ok && containsAnyToken(Tokenize(clause), "download", "downloading", "fetch") {
+	if a, ok := g.Get("act.download"); ok && containsAnyToken(Tokenize(wordPart), "download", "downloading", "fetch") {
 		actionID, actionName, conf = a.ID, a.Name, 0.85
 		reason += "; the site is where the download comes from"
 	}

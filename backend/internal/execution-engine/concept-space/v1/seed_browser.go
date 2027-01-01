@@ -634,6 +634,27 @@ func seedBrowserAndWeb(g *Graph) {
 	e("browser.devtools", "desktop.window", RelHasPart, 0.8, map[string]any{"optional": true})
 	e("browser.devtools", "web.page.html", RelShows, 0.8, nil)
 	e("browser.devtools", "code.debug", RelIsA, 0.5, nil)
+	// Opening the developer tools is the browser's own shortcut (Ctrl+Shift+I;
+	// F12 toggles the same panel in Chromium and Firefox).
+	addc("act.devtools", "open developer tools", "show the browser's inspector for the page shown: DOM tree, styles, console, network", KindAction,
+		aliases("open devtools", "devtools", "developer tools", "open developer tools", "web inspector", "inspect element", "open browser console"))
+	e("act.devtools", "action", RelIsA, 1.0, nil)
+	e("act.devtools", "act.key", RelMeans, 0.9, map[string]any{"key": "ctrl+shift+i", "scope": "desktop.window",
+		"note": "Ctrl+Shift+I opens the browser's developer tools for the page shown (F12 does the same)"})
+	e("act.devtools", "browser.devtools", RelCauses, 0.95, nil)
+	e("desktop.web-browser", "act.devtools", RelAffords, 0.9, nil)
+
+	// Bookmarking the page shown (the browser's star / Ctrl+D): the saved page
+	// is a web.bookmark, kept in the browser's bookmarks.
+	addc("act.bookmark", "bookmark the page", "keep the address of the page the browser shows as a favourite (bookmark)", KindAction,
+		aliases("add bookmark", "bookmark page", "bookmark this page", "add to favorites", "add to favourites", "add to favorite", "add to favourite",
+			"favorite this page", "favourite this page", "save this page", "star this page", "bookmark"))
+	e("act.bookmark", "action", RelIsA, 1.0, nil)
+	e("act.bookmark", "act.key", RelMeans, 0.9, map[string]any{"key": "ctrl+d", "scope": "desktop.window",
+		"note": "Ctrl+D bookmarks the page shown in the browser (the star in the address bar turns set; a bubble confirms it)"})
+	e("act.bookmark", "web.bookmark", RelCauses, 0.9, nil)
+	e("desktop.web-browser", "act.bookmark", RelAffords, 0.9, nil)
+	e("browser.url-star", "act.bookmark", RelAffords, 0.7, nil)
 
 	addc("browser.zoom-indicator", "zoom level indicator", "the small label that shows the page zoom while it is changed", KindDesktop)
 	e("browser.zoom-indicator", CLabel, RelIsA, 0.9, nil)

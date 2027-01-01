@@ -672,6 +672,28 @@ func CompleteCorrection(g *Graph, correction, previous string) (string, bool) {
 			return correction, true
 		}
 	}
+	// A correction of what was clicked on a page ("no, at the sha512 one",
+	// "I mean the second link"): the previous request named a page element
+	// (a link, a button, a page) and the correction names it by other words.
+	// The same kind of element is clicked again, matched by the correction's
+	// words ("click on the link sha512") — the page context of the previous
+	// task is kept, never "digit 1 button".
+	prevClause := strings.TrimSpace(previous)
+	if cs := Clauses(previous); len(cs) > 0 {
+		prevClause = strings.TrimSpace(cs[len(cs)-1])
+	}
+	if kind := pageElementKindWord(prevClause); kind != "" {
+		verb := leadingActionWord(prevClause)
+		if verb == "" {
+			verb = "click"
+		}
+		if sel := pageCorrectionWords(correction); sel != "" {
+			eff := strings.TrimSpace(verb + " on the " + kind + " " + sel)
+			if ResolveLocalCtx(g, eff, ResolveContext{}) != nil {
+				return eff, true
+			}
+		}
+	}
 	prev := previousRequestOf(g, previous)
 	action := prev.ActionName
 	if action == "" {
@@ -875,4 +897,43 @@ func verbForms(verb string) []string {
 		out = append(out, strings.TrimSuffix(verb, "d"))
 	}
 	return out
+}
+
+// pageElementKindWord names the kind of page element a request names ("link",
+// "button"), or "" when it names none. A page named by its content ("the
+// download page") is a link to that page.
+func pageElementKindWord(text string) string {
+	toks := Tokenize(strings.ToLower(text))
+	for _, w := range toks {
+		switch w {
+		case "link", "links", "hyperlink":
+			return "link"
+		case "button", "buttons", "btn":
+			return "button"
+		}
+	}
+	for _, w := range toks {
+		if w == "page" || w == "pages" || w == "webpage" || w == "webpages" {
+			return "link"
+		}
+	}
+	return ""
+}
+
+// pageCorrectionWords are the content words of a correction that names the
+// thing to act on instead ("at the sha512 one" → "sha512", "checksum sha512
+// link" → "checksum sha512"): filler, action and element-kind words dropped.
+func pageCorrectionWords(text string) string {
+	var out []string
+	for _, w := range Tokenize(strings.ToLower(text)) {
+		if pageFiller[w] || actionWords_[w] || pageWord(w) {
+			continue
+		}
+		switch w {
+		case "link", "links", "button", "buttons", "btn", "hyperlink":
+			continue
+		}
+		out = append(out, w)
+	}
+	return strings.Join(out, " ")
 }
