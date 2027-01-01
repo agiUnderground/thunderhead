@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+#### Features
+* **Engine benchmarks and a Rust-port assessment.** `./bench.sh` runs a deterministic benchmark suite for the concept-space engine (no X server, no clock, no network) — full observation of a 1920x1080 desktop (255 ms/op, 244 MB allocated) and of a maximised browser page (216 ms/op, 385 MB), the page-text prober alone (13 ms), the letter reader per line (61 us), region entropy (76 us), resolution of 30 representative prompts (387 ms), semantic parsing (391 ms), one whole observe/act/verify task on the fake desktop (850 ms) plus the revision-ledger primitives — and prints machine info with each run so two builds, or a port to another language, compare line by line; the golden inputs are saved under `testdata/bench/` (`docs/BENCHMARKS.md`). Profiling the resolution benchmark found the `Tokenize` memo table was cleared whenever it filled (the ontology has more than 8192 alias strings), so every resolve re-tokenised every alias: not clearing it (limit raised to 65536) takes `ResolveLocal` from 4.41 s to 0.37 s for 30 prompts (12x, 18.6 M -> 2.65 M allocs) and `ParseSemantics` from 4.93 s to 0.39 s. `docs/RUST-PORT-ASSESSMENT.md` assesses a Rust port: dependencies are few and each has a mature Rust equivalent (robotgo/X11 -> x11rb, gorilla/websocket -> axum, openai-go/deepseek-go -> reqwest+serde, modernc sqlite -> rusqlite, x/image -> ab_glyph/fontdue), the cgo dependency can be dropped, but ~96k of the ~109k backend lines are the concept-space heuristics, so it is a rewrite, not a quick port; an incremental port behind the same HTTP API, checked against the 772 tests and the benchmarks, is recommended.
+
 ### v0.5.0
 
 #### Features

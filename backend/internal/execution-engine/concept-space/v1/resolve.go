@@ -310,10 +310,12 @@ func Tokenize(text string) []string {
 			out = []string{}
 		}
 		tokenizeMemo.mu.Lock()
-		if tokenizeMemo.m == nil || len(tokenizeMemo.m) >= tokenizeMemoLimit {
-			tokenizeMemo.m = make(map[string][]string, 256)
+		if tokenizeMemo.m == nil {
+			tokenizeMemo.m = make(map[string][]string, 1024)
 		}
-		tokenizeMemo.m[text] = out
+		if len(tokenizeMemo.m) < tokenizeMemoLimit {
+			tokenizeMemo.m[text] = out
+		}
 		tokenizeMemo.mu.Unlock()
 	}
 	if len(out) == 0 {
@@ -327,7 +329,7 @@ func Tokenize(text string) []string {
 	return cp
 }
 
-const tokenizeMemoLimit = 8192
+const tokenizeMemoLimit = 65536
 
 var tokenizeMemo struct {
 	mu sync.Mutex

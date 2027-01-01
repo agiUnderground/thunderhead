@@ -136,6 +136,16 @@ The result is one executable, `backend/thunderhead`. The stamped build time is w
 
 > The binary is not fully static: CGO links it against `libX11` and `libXtst` (present on any X11 system). Everything else — including the font — is embedded.
 
+### Benchmarks
+
+`./bench.sh` from the repo root measures the engine on synthetic, deterministic inputs (full
+observation of a desktop and of a browser page, the page-text prober, the letter reader, region
+entropy, prompt resolution, semantic parsing, a whole observe/act/verify task, the revision
+ledger) and prints machine info + a Go benchmark table, then the parallel unit-test wall time.
+It also records the baseline and explains how a port to another language would be compared —
+see [BENCHMARKS.md](BENCHMARKS.md). The feasibility assessment for moving the backend to Rust is
+in [RUST-PORT-ASSESSMENT.md](RUST-PORT-ASSESSMENT.md).
+
 ### Runtime
 
 On the target machine you need an X11 display (a real session or `Xvfb` + any desktop/WM, see [Headless VM](#headless-vm)) and the X11 runtime libraries (`libx11-6`, `libxtst6`; installed together with X11). These CLI tools are optional but help the engine when present: `wmctrl`, `xdotool`, `xclip`, `x11-utils`, `x11-xserver-utils`.
