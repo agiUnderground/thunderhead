@@ -3841,6 +3841,18 @@ fn command_works_cache() -> &'static Mutex<CommandWorksCache> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Seeds the command-probe cache for a test (Go's tests write
+/// `commandWorksCache.good[name]` directly): `command_works_cached` answers
+/// `good` for `name` until the cache is dropped (`forget_command_works`).
+#[cfg(test)]
+pub(crate) fn seed_command_works_cache_for_test(name: &str, good: bool) {
+    let key = name.split_whitespace().next().unwrap_or("").to_string();
+    command_works_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (Instant::now(), good));
+}
+
 /// `command_works` with the short cache: the planner asks about the same
 /// commands many times in one pass, and each answer starts a process.
 pub fn command_works_cached(name: &str) -> bool {
@@ -10267,6 +10279,43 @@ mod compound_chain_tests {
             "subgoal statuses = {:?}, {:?}; want met then failed",
             subs[0].status,
             subs[1].status
+        );
+    }
+}
+
+#[cfg(test)]
+mod command_cache_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsDesktop, TempDir, TextDrawer, new_test_space, runner,
+    };
+
+    /// Go: `TestRunVisibleForgetsCommandCacheBeforeDone` (neovim_test.go) —
+    /// `runVisible` drops the command-probe cache before the done-check reads
+    /// it, so the check sees the fresh probe and not a poisoned "sh" entry.
+    #[test]
+    fn test_run_visible_forgets_command_cache_before_done() {
+        let home = TempDir::short();
+        let s = new_test_space();
+        let d = FakeFsDesktop::new(
+            &home.s(),
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        );
+        {
+            let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+            g.open_terminal(&home.s());
+        }
+        let (mut r, _rep) = runner(&d, &s, "echo hello", false);
+        seed_command_works_cache_for_test("sh", false);
+        let check = || command_works_cached("sh");
+        let ctx = Ctx::background();
+        let (did, res) = r.run_visible(&ctx, "echo hello", "testing the command cache", Some(&check));
+        forget_command_works();
+        assert!(did, "runVisible did not run the command: {res:?}");
+        assert!(
+            res.is_ok(),
+            "runVisible = (true, {:?}), want the done-check to see the fresh probe",
+            res.err()
         );
     }
 }

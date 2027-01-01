@@ -2671,4 +2671,408 @@ mod r3n_menu_tests {
             rep.message()
         );
     }
+
+    /// A follow-up that names an entry of the menu the previous request opened
+    /// ("open multimedia" after "open the applications menu") is about that
+    /// entry: the previous subject must not be appended. A bare action
+    /// ("open") and a pronoun ("close it") still take the subject.
+    ///
+    /// Go: `TestR4eMenuEntryFollowupKeepsEntryAsEntry` (r4e_menu_test.go).
+    #[test]
+    fn test_r4e_menu_entry_followup_keeps_entry_as_entry() {
+        let g = seed_graph();
+        let prev = "open the applications menu";
+        for req in ["open multimedia", "open system", "hover over system", "click multimedia"] {
+            if let Some(eff) = complete_followup(&g, req, prev) {
+                panic!("follow-up {req:?} read as {eff:?}: an entry of the open menu is not the menu itself");
+            }
+        }
+        match complete_followup(&g, "open", prev) {
+            Some(eff) if eff == "open applications menu" => {}
+            other => panic!("bare action \"open\" → {other:?}, want the previous menu"),
+        }
+        match complete_followup(&g, "close it", prev) {
+            Some(eff) if eff.contains("applications menu") => {}
+            other => panic!("pronoun \"close it\" → {other:?}, want the previous menu"),
+        }
+        // "hover over X" names X, not the calculator's divide button ("over"
+        // is one of its aliases).
+        let res = resolve_local(&g, "hover over system").expect("hover over system");
+        assert_eq!(res.action_id, "act.move", "hover over system = {res:?}, want a hover");
+        assert_eq!(
+            res.params.get("hover").and_then(|v| v.as_bool()),
+            Some(true),
+            "hover over system = {res:?}, want hover=true"
+        );
+        assert!(
+            res.concept_id != "desktop.button-op-divide" && res.act_on != "desktop.button-op-divide",
+            "hover over system resolved to the divide button: {res:?}"
+        );
+    }
+
+    /// "open multimedia" with the applications menu open (the entry is not a
+    /// concept of the graph): the entry is read from the menu's lines, the
+    /// pointer is moved onto it and it is clicked — the submenu opens.
+    ///
+    /// Go: `TestR4eMenuEntryByNameOpensSubmenu` (r4e_menu_test.go).
+    #[test]
+    fn test_r4e_menu_entry_by_name_opens_submenu() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img1, rects) = paint_menu_screen(&raw, &["Multimedia", "Settings", "Help"]);
+        let (img2, _) = paint_menu_screen(&raw, &["Video", "Audio", "Subtitles"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img1), Arc::new(img2)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r4e-multimedia".to_string(),
+            request: "open multimedia".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("open multimedia");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        let moves = act.moves();
+        let clicks = act.clicks();
+        assert!(
+            !moves.is_empty() && !clicks.is_empty(),
+            "moves = {moves:?} clicks = {clicks:?}, want the pointer moved into the entry then clicked"
+        );
+        let (mx, my) = moves[0];
+        let (cx, cy) = clicks[0];
+        let row = rects["Multimedia"];
+        assert!(
+            in_menu_row(row, mx, my) && in_menu_row(row, cx, cy),
+            "move ({mx},{my}) / click ({cx},{cy}) are not on the Multimedia menu row {row:?}"
+        );
+    }
+
+    /// "hover over system" with the menu open: the pointer is moved onto the
+    /// System entry (by the name read in the menu) and rests there; the menu
+    /// stays open and nothing is clicked.
+    ///
+    /// Go: `TestR4eMenuEntryByNameHoverKeepsPointerOnEntry` (r4e_menu_test.go).
+    #[test]
+    fn test_r4e_menu_entry_by_name_hover_keeps_pointer_on_entry() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img, rects) = paint_menu_screen(&raw, &["Multimedia", "System", "Help"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r4e-hover-system".to_string(),
+            request: "hover over system".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("hover over system");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        assert!(act.clicks().is_empty(), "a hover must not click: clicks = {:?}", act.clicks());
+        let moves = act.moves();
+        assert!(
+            !moves.is_empty() && in_menu_row(rects["System"], moves[0].0, moves[0].1),
+            "moves = {moves:?}, want the pointer moved onto the System menu row {:?}",
+            rects["System"]
+        );
+    }
+
+    /// Parking the pointer away while a popup menu is open in the X server
+    /// would close the menu on a shell that follows the pointer: the pointer
+    /// stays put.
+    ///
+    /// Go: `TestR4eParkCursorSkipsWhilePopupMenuOpen` (r4e_menu_test.go).
+    #[test]
+    fn test_r4e_park_cursor_skips_while_popup_menu_open() {
+        fn popup_open() -> bool {
+            true
+        }
+        set_host_popup_menu_open_fn(Some(popup_open));
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r4e-park".to_string(),
+            no_sentinel: true,
+            actuator: Some(FakeActuator::new()),
+            cursor: Some(Arc::new(|| Some(Point::new(100, 100)))),
+            ..Default::default()
+        });
+        r.host_actuator = true;
+        r.park_cursor(&Ctx::background());
+        set_host_popup_menu_open_fn(None);
+        assert_eq!(
+            r.parked_at,
+            Point::default(),
+            "the pointer was parked at {:?} while a popup menu was open",
+            r.parked_at
+        );
+        let ep = r.episode();
+        let last = ep.timeline.last().expect("a timeline event noting the skip");
+        assert!(
+            last.note.contains("popup menu is open"),
+            "timeline = {:?}, want the skip noted",
+            ep.timeline
+        );
+    }
+
+    /// With the Settings submenu already open beside the applications menu,
+    /// "hover over settings" moves the pointer onto the Settings row of the
+    /// main menu (not the "Settings Manager" line of the submenu) and the
+    /// submenu stays open.
+    ///
+    /// Go: `TestR5bHoverSettingsPrefersMenuEntryOverOpenSubmenu`
+    /// (r5b_menu_fixes_test.go).
+    #[test]
+    fn test_r5b_hover_settings_prefers_menu_entry_over_open_submenu() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let mut sc = new_synth_screen(1920, 1080).with_panel().with_applications_button();
+        let main = Rect::new(0, 27, 320, 27 + 70 + 3 * 36);
+        fill(&mut sc.img, main, [0xf7, 0xf7, 0xf7, 255]);
+        let mut rects: HashMap<String, Rect> = HashMap::new();
+        for (i, name) in ["System", "Settings", "Help"].iter().enumerate() {
+            let r = draw_test_line(&mut sc.img, &raw, 18, name, main.x0 + 40, main.y0 + 30 + i as i32 * 36);
+            rects.insert((*name).to_string(), r);
+        }
+        let sub = Rect::new(330, 27, 650, 27 + 70 + 2 * 36);
+        fill(&mut sc.img, sub, [0xf7, 0xf7, 0xf7, 255]);
+        for (i, name) in ["Settings Manager", "Appearance"].iter().enumerate() {
+            let r = draw_test_line(&mut sc.img, &raw, 18, name, sub.x0 + 40, sub.y0 + 30 + i as i32 * 36);
+            rects.insert((*name).to_string(), r);
+        }
+        let img = sc.img;
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r5b-hover-settings-submenu".to_string(),
+            request: "hover over settings".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("hover over settings");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        assert!(act.clicks().is_empty(), "a hover must not click: clicks = {:?}", act.clicks());
+        let moves = act.moves();
+        assert!(
+            !moves.is_empty(),
+            "moves = {moves:?}, want the pointer moved onto the Settings row of the main menu {:?} (not the submenu's Settings Manager {:?})",
+            rects["Settings"],
+            rects["Settings Manager"]
+        );
+        let (mx, my) = moves[0];
+        let lab = rects["Settings"];
+        assert!(
+            my >= lab.y0 - 8 && my <= lab.y1 + 8 && mx >= main.x0 && mx <= main.x1,
+            "move ({mx},{my}) is not on the Settings row of the main menu (label {lab:?}, menu {main:?}); the submenu's Settings Manager is {:?}",
+            rects["Settings Manager"]
+        );
+    }
+
+    /// A program asked for ("open settings") whose menu entry is a category
+    /// (its submenu opens, no window) does not leak the half-open submenu into
+    /// the next task: the menu is closed again when the task ends.
+    ///
+    /// Go: `TestR5bOpenSettingsCategoryClosesMenuAfterSubmenu`
+    /// (r5b_menu_fixes_test.go).
+    #[test]
+    fn test_r5b_open_settings_category_closes_menu_after_submenu() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img1, rects) = paint_menu_screen(&raw, &["Falken", "Settings", "Help"]);
+        let (img2, _) = paint_menu_screen(&raw, &["Accessibility", "Appearance", "Settings Manager"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img1), Arc::new(img2)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r5b-open-settings-category".to_string(),
+            request: "open settings".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("open settings");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        let moves = act.moves();
+        let clicks = act.clicks();
+        assert!(
+            !moves.is_empty() && !clicks.is_empty(),
+            "moves = {moves:?} clicks = {clicks:?}, want the pointer moved into the entry then clicked"
+        );
+        assert!(
+            in_menu_row(rects["Settings"], moves[0].0, moves[0].1),
+            "move ({},{}) is not on the Settings menu row {:?}",
+            moves[0].0,
+            moves[0].1,
+            rects["Settings"]
+        );
+        // The submenu opened (the category), and the menu is put away again
+        // (Escape) so nothing is left open for the next task.
+        let esc = act
+            .keys()
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("escape") || k.eq_ignore_ascii_case("esc"));
+        assert!(
+            esc,
+            "keys = {:?}, want Escape to close the menu after the category submenu opened",
+            act.keys()
+        );
+        assert!(
+            rep.detail().to_lowercase().contains("submenu opened"),
+            "detail = {:?}, want the submenu opening reported",
+            rep.detail()
+        );
+    }
+
+    /// "hover over multimedia" on an open menu that lists no such entry says
+    /// so honestly (no blank "no usable way" after the other ways fail).
+    ///
+    /// Go: `TestR5bHoverMissingEntrySaysMenuHasNoSuchEntry`
+    /// (r5b_menu_fixes_test.go).
+    #[test]
+    fn test_r5b_hover_missing_entry_says_menu_has_no_such_entry() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img, _) = paint_menu_screen(&raw, &["Settings", "System", "Help"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "r5b-hover-multimedia".to_string(),
+            request: "hover over multimedia".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("hover over multimedia");
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {} ({}), want broken",
+            rep.status(),
+            rep.message()
+        );
+        assert!(
+            rep.detail().to_lowercase().contains("the open menu has no multimedia entry"),
+            "detail = {:?}, want the open menu named as lacking the entry",
+            rep.detail()
+        );
+        assert!(
+            act.moves().is_empty(),
+            "moves = {:?}, want no pointer move for an entry the menu does not list",
+            act.moves()
+        );
+    }
 }

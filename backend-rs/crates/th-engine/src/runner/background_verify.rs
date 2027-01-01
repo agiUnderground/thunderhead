@@ -930,3 +930,118 @@ mod lockscreen_and_revisions_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod r3i_covered_background_tests {
+    use super::*;
+    use crate::test_support::{new_synth_screen, new_test_space};
+
+    /// An actuator whose command read answers a fixed output (Go: `fakeReader`
+    /// in r3i_fixes_test.go).
+    struct FakeReader {
+        out: String,
+    }
+
+    impl Actuator for FakeReader {
+        fn click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn double_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn right_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn type_text(&self, _ctx: &Ctx, _text: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn tap_key(&self, _ctx: &Ctx, _key: &str, _mods: Option<&[String]>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drag_to(
+            &self,
+            _ctx: &Ctx,
+            _x: i32,
+            _y: i32,
+            _to_x: i32,
+            _to_y: i32,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run_sync(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn can_read(&self) -> bool {
+            true
+        }
+        fn read(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<String> {
+            Ok(self.out.clone())
+        }
+    }
+
+    /// Go: `TestCoveredBackgroundConfirmedFromSetting` (r3i_fixes_test.go) —
+    /// the covered share of the screen, and the background colour confirmed
+    /// from the desktop's own settings when the desktop is covered by windows.
+    #[test]
+    fn test_covered_background_confirmed_from_setting() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).with_panel().img;
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            "",
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        assert_eq!(
+            screen_covered_share(&obs),
+            0.0,
+            "empty desktop covered share = {:.2}, want 0",
+            screen_covered_share(&obs)
+        );
+        let full = r#"{"windows":[{"id":7,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"stackRank":3}]}"#;
+        let obs2 = s.new_observation(
+            Some(Arc::new(img)),
+            full,
+            Point::new(960, 975),
+            true,
+            Duration::ZERO,
+        );
+        assert!(
+            screen_covered_share(&obs2) >= 0.8,
+            "maximized window covered share = {:.2}, want >= 0.8",
+            screen_covered_share(&obs2)
+        );
+        let rd: Arc<dyn Actuator> = Arc::new(FakeReader {
+            out: "/backdrop/screen0/monitorscreen/workspace0/color1 #f08020\n\
+                  /backdrop/screen0/monitorscreen/workspace0/last-image /tmp/concept-space/colorf08020.png\n"
+                .to_string(),
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        r.raw = Some(rd);
+        let ctx = Ctx::background();
+        assert!(
+            r.background_setting_shows(&ctx, "#f08020"),
+            "backgroundSettingShows(#f08020) = false, want true"
+        );
+        assert!(
+            !r.background_setting_shows(&ctx, "#ffc0cb"),
+            "backgroundSettingShows(#ffc0cb) = true, want false"
+        );
+        r.remember_background_color("#f08020");
+        let f = s.memory().get_fact("background.color").expect("background.color fact");
+        assert_eq!(f.value, serde_json::json!("#f08020"), "background.color fact");
+    }
+}

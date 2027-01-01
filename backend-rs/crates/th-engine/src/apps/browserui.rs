@@ -7945,10 +7945,16 @@ mod r3ac_firefox_tests {
         });
         let ctx = Ctx::background();
         let obs = r.observe(&ctx, true).expect("no observation");
-        // The tab strip: one tab per tab, not the title bar's own row.
+        // The tab strip: one tab per tab, not the title bar's own row. The
+        // strip's tabs are the browser chrome prober's (the same filter the
+        // strip code uses, `tab_labels`): the letter reader can also name a
+        // stray label that falls inside a tab as a `browser.tab` when it runs
+        // while the chrome prober is still measuring the window (its nested
+        // ensure chain reads the labels before its evidence is on record).
         let tab_xs: Vec<i32> = obs
             .evidence("browser.tab")
             .iter()
+            .filter(|e| e.prober_id == "pixel.browser")
             .map(|e| e.rect.x0)
             .collect();
         assert_eq!(
@@ -8640,19 +8646,30 @@ mod page_observation_tests {
         );
 
         // The page's labels were left to the page text prober: the letter
-        // reader did not run on a single label inside the page, and none of
-        // them was given a reading by it.
+        // reader did not run on a single page text line, and none of them was
+        // given a reading by it. (A coarse "icon name" label the sampled
+        // desktop-icon prober lays over a grid cell of the page — a label
+        // whose role is `icon-name`, not a line the text prober found — is
+        // not a page text line: the letter reader reaches it while the
+        // browser chrome prober is still measuring the page, before
+        // `web.page` is on the observation.)
+        let page_label = |e: &Evidence| -> bool {
+            rect_in_areas(e.rect, &[page])
+                && e.prober_id != "pixel.desktop-icon"
+                && e.detail_string("role") != "icon-name"
+        };
         let mut label_ids: HashMap<String, bool> = HashMap::new();
         for e in obs.evidence("desktop.label") {
-            label_ids.insert(e.id.clone(), true);
-            if rect_in_areas(e.rect, &[page]) {
-                let txt = e.detail_string("text");
-                assert!(
-                    txt.is_empty(),
-                    "a page label was read by the letter reader: {:?} {txt:?}",
-                    e.rect
-                );
+            if !page_label(&e) {
+                continue;
             }
+            label_ids.insert(e.id.clone(), true);
+            let txt = e.detail_string("text");
+            assert!(
+                txt.is_empty(),
+                "a page label was read by the letter reader: {:?} {txt:?}",
+                e.rect
+            );
         }
         let mut page_label_runs = 0;
         for run in obs.runs() {
@@ -8661,11 +8678,7 @@ mod page_observation_tests {
             {
                 continue;
             }
-            for e in obs.evidence("desktop.label") {
-                if e.id == run.scope && rect_in_areas(e.rect, &[page]) {
-                    page_label_runs += 1;
-                }
-            }
+            page_label_runs += 1;
         }
         assert_eq!(
             page_label_runs, 0,
