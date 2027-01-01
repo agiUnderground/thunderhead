@@ -2026,10 +2026,12 @@ func browserTabAction(g *Graph, res *Resolution, text string, rc ResolveContext)
 		res.Reason = reason
 		return res
 	}
-	// A new tab ("open a new tab", "new tab", "open another tab"): a tab of
-	// the browser open now — unless the request names a site to open in it.
+	// A new tab ("open a new tab", "new tab", "open 2 new tabs", "open
+	// another tab"): a tab of the browser open now — unless the request names
+	// a site to open in it or closes the new-tab pages ("close new tabs").
 	wantsNewTab := has("new", "another", "fresh") && has("tab", "tabs") &&
 		res.Params["domain"] == nil && res.Params["url"] == nil &&
+		!has("close", "closing", "closed", "shut", "kill", "delete", "move", "drag") &&
 		(res.ActionID == "act.open-in-new-tab" || res.ActionID == "act.new-tab" || res.ActionID == "act.open" || res.ActionID == "")
 	if wantsNewTab {
 		if !browser {
@@ -2044,7 +2046,20 @@ func browserTabAction(g *Graph, res *Resolution, text string, rc ResolveContext)
 			}
 			return nil
 		}
-		return asBrowser("act.new-tab", "a new tab of the browser open now (Ctrl+T)")
+		res = asBrowser("act.new-tab", "a new tab of the browser open now (Ctrl+T)")
+		if res != nil {
+			// "open 2 new tabs", "open three new tabs": how many new tabs to
+			// add to the strip (the count that opens several windows is not
+			// read for a browser's tab, so it is read here).
+			if n := extractCount(tokens); n > 0 {
+				if res.Params == nil {
+					res.Params = map[string]any{}
+				}
+				res.Params["count"] = n
+				res.Reason = fmt.Sprintf("%d new tabs of the browser open now (Ctrl+T %d times)", n, n)
+			}
+		}
+		return res
 	}
 	// Navigation the browser's history knows: back, forward, reload.
 	if browser {
