@@ -135,8 +135,8 @@
   padding-left: 0;
 }
 
-/* Ensure notifications content aligns with tab text */
-#notifications-tab {
+/* Keep the integrations content aligned with the tab text */
+#integrations-tab {
   padding-left: 0;
 }
 

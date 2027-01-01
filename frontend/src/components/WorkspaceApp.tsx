@@ -1119,7 +1119,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const handleSettingsTabNavigation = (direction: 'left' | 'right') => {
     if (!settingsOpen || !selectedSessionId) return;
     
-    const tabs = ['execution', 'logs', 'voice', 'notifications'];
+    const tabs = ['execution', 'logs', 'voice', 'integrations'];
     const currentTab = sessionSettingsTabs[selectedSessionId] || 'execution';
     const currentIndex = tabs.indexOf(currentTab);
     let newIndex: number;

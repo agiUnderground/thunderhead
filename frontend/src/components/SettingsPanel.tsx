@@ -975,11 +975,11 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
             Voice
           </button>
           <button
-            className={`settings-tab ${activeTab === 'notifications' ? 'active' : ''}`}
-            onClick={() => handleTabChange('notifications')}
-            data-tab="notifications"
+            className={`settings-tab ${activeTab === 'integrations' ? 'active' : ''}`}
+            onClick={() => handleTabChange('integrations')}
+            data-tab="integrations"
           >
-            Notifications
+            Integrations
           </button>
           {conceptSpace && (
             <button
@@ -1100,7 +1100,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <VoiceSettings active={activeTab === 'voice'} />
           </div>
 
-          <div className={`settings-tab-content ${activeTab === 'notifications' ? 'active' : ''}`} id="notifications-tab">
+          <div className={`settings-tab-content ${activeTab === 'integrations' ? 'active' : ''}`} id="integrations-tab">
             <p>Receive task updates and daily reports in Slack and Telegram.</p>
           </div>
         </div>
