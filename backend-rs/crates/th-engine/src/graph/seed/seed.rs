@@ -2363,6 +2363,10 @@ mod tests {
         step!(seed_terminal_programs);
         step!(seed_neovim);
         eprintln!("TOTAL {}", g.concepts().len());
+        let mut ids: Vec<String> = g.concepts().iter().map(|c| c.id.clone()).collect();
+        ids.sort();
+        let _ = std::fs::write("/tmp/rs_seed_ids.txt", ids.join("\n"));
+        let _ = std::fs::write("/tmp/rs_seed_edge_count.txt", format!("{}", g.edges().len()));
     }
 
 }

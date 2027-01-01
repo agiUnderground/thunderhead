@@ -2748,6 +2748,12 @@ fn vocab_hash(vocab: Option<&Vocab>) -> u64 {
 /// vocabulary, so it is memoized: the engine reads the same lines on every
 /// observation of an unchanged screen (a dialog's words while verifying the
 /// close), and the second read is answered from the memo.
+/// Reads one line and returns only its text (Go's `readLine(px, line, vocab).Text`):
+/// the letter reader's entry point for the benchmark suite.
+pub fn read_line_text(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> String {
+    read_line(px, line, vocab).text
+}
+
 pub(crate) fn read_line(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Reading {
     if let Some(k) = read_line_key_for(px, line, vocab) {
         if let Ok(guard) = read_line_memo().lock() {

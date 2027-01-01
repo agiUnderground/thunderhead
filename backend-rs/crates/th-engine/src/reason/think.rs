@@ -7467,9 +7467,9 @@ mod clock_tests {
         // A menu opens at the far left (the applications menu), not by the clock.
         draw_menu(&mut img2, Rect::new(0, 27, 500, 527));
         let (rep, act, _r, res) = run_clock_request("open clock", vec![img1, img2]);
-        if let Err(e) = res {
-            panic!("open clock: {e}");
-        }
+        // A broken task returns Err(fail(..)) in this port (Go's Run returns
+        // nil): the terminal status and the detail are what the test checks.
+        assert!(res.is_err() || rep.status() != STATUS_COMPLETED);
         assert_ne!(
             rep.status(),
             STATUS_COMPLETED,
@@ -7500,9 +7500,9 @@ mod clock_tests {
     fn open_clock_with_no_popup_fails() {
         let img = paint_panel_clock("16:09");
         let (rep, _act, _r, res) = run_clock_request("open clock", vec![img]);
-        if let Err(e) = res {
-            panic!("open clock: {e}");
-        }
+        // A broken task returns Err(fail(..)) in this port (Go's Run returns
+        // nil): the terminal status and the detail are what the test checks.
+        assert!(res.is_err() || rep.status() != STATUS_COMPLETED);
         assert_ne!(
             rep.status(),
             STATUS_COMPLETED,

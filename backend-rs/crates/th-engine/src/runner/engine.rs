@@ -2087,7 +2087,18 @@ impl Runner {
     /// Executes the whole episode and reports a terminal task status. The
     /// goal is reached through the plans the concept graph offers for it; each
     /// plan is tried on recognized instances until an expectation confirms it.
+    /// Runs the task (Go's `Runner.Run`). A task that fails or is canceled
+    /// reports its status through the reporter and is not an error of the
+    /// call: Go's `finish` returns nil (see [`TaskEnded`]).
     pub fn run(&mut self, ctx: &Ctx) -> anyhow::Result<()> {
+        match self.run_task(ctx) {
+            Err(e) if is_task_ended(&e) => Ok(()),
+            other => other,
+        }
+    }
+
+    /// The body of [`Runner::run`].
+    fn run_task(&mut self, ctx: &Ctx) -> anyhow::Result<()> {
         self.ctx = Some(ctx.clone());
         self.s.add_tasks_active(1);
         struct TaskGuard(Arc<Space>);
@@ -4491,23 +4502,46 @@ impl Runner {
     }
 
     /// Marks the task broken with the reason (or canceled when the context is
-    /// done).
+    /// done). The returned error is the [`TaskEnded`] marker: the status was
+    /// reported through the reporter, so the task's run is not an error
+    /// (Go's `fail` returns `finish`'s nil).
     pub fn fail(&mut self, ctx: &Ctx, msg: &str) -> anyhow::Error {
         if ctx.is_done() {
             let _ = self.cancel(ctx);
-            return anyhow::anyhow!("Task canceled");
+            return anyhow::Error::new(TaskEnded { msg: "Task canceled".to_string() });
         }
         if let Err(e) = self.finish(STATUS_BROKEN, msg) {
             return e;
         }
-        anyhow::anyhow!("{msg}")
+        anyhow::Error::new(TaskEnded { msg: msg.to_string() })
     }
 
-    /// Marks the task canceled.
+    /// Marks the task canceled (see [`Runner::fail`]).
     pub fn cancel(&mut self, _ctx: &Ctx) -> anyhow::Error {
         let _ = self.finish(STATUS_CANCELED, "Task canceled");
-        anyhow::anyhow!("Task canceled")
+        anyhow::Error::new(TaskEnded { msg: "Task canceled".to_string() })
     }
+}
+
+/// The marker error `fail`/`cancel` carry: the task ended and its status was
+/// reported through the reporter (Go's `finish` returns nil, so `Run` is not
+/// an error).
+#[derive(Debug)]
+pub(crate) struct TaskEnded {
+    pub(crate) msg: String,
+}
+
+impl std::fmt::Display for TaskEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.msg)
+    }
+}
+
+impl std::error::Error for TaskEnded {}
+
+/// Whether an error is the task-ended marker of [`Runner::fail`].
+pub(crate) fn is_task_ended(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<TaskEnded>().is_some()
 }
 
 // ---------------------------------------------------------------------------

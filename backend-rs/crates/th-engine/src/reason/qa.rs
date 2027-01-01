@@ -3116,9 +3116,11 @@ mod tests {
         assert_eq!(clock_value("13.33"), "13:33");
         assert_eq!(clock_value("2O:36"), "20:36");
         assert_eq!(clock_value("no time here"), "");
+        // dateInWords lower-cases the text first and capitalises only the first
+        // letter (Go's TestDateReadingHelpers expects the lower-case month).
         assert_eq!(
             date_in_words("Thursday 31 December 2026"),
-            "Thursday 31 December 2026"
+            "Thursday 31 december 2026"
         );
         assert_eq!(date_in_words("Dec 31, 2026"), "31 dec 2026");
         assert_eq!(date_in_words("nothing"), "");

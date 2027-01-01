@@ -23,5 +23,5 @@ pub use runner::*;
 pub use space::*;
 pub use ui::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

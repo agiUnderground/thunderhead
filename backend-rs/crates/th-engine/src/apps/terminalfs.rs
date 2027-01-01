@@ -4663,7 +4663,11 @@ impl Runner {
                     );
                 }
             }
-            if i % 4 == 3 {
+            // The line above the prompt is read for a shell error on the
+            // first poll too: a debug build's reader takes about a second a
+            // line, so a loop that only looked on every fourth poll could
+            // run out of its scaled deadline before the first look.
+            if i == 0 || i % 4 == 3 {
                 let above = repl_error_above(&obs, &term);
                 let low = above.to_lowercase();
                 if low.contains("command not found") || low.contains("no such file or directory") {
@@ -5246,16 +5250,10 @@ pub(crate) mod test_harness {
 
     use crate::*;
 
-    /// Applies the tests' wait scale. Go's suite scales every wait down to
-    /// 0.25 because a compiled test reads a terminal line at once; a debug
-    /// build of the reader takes about a second per line, so the fake
-    /// desktop's polling loops (`interpreter_step` reads the screen every
-    /// 300 ms until a 10 s deadline) would get only a couple of polls. The
-    /// fake desktop answers at once, so the waits are only ever waited out on
-    /// the paths that must fail — real time is still a few seconds.
+    /// Applies the tests' wait scale (Go's package init: `waitScale = 0.25`,
+    /// overridden by `TH_TEST_TIME_SCALE`).
     pub(crate) fn test_scale() {
         crate::test_support::init_test_scale();
-        set_wait_scale(1.0);
     }
 
     // The shared test helpers live once in `crate::test_support` (the fake

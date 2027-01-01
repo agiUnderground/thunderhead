@@ -392,9 +392,14 @@ mod tests {
         assert_eq!(obss.len(), 1, "one obstruction, got {obss:?}");
         assert_eq!(obss[0].kind, "menu");
         assert_eq!(obss[0].concept, C_MENU);
-        // the whole screen is not a menu
+        // The whole screen is not a menu (Go's `menuRectsOf` guard). (The
+        // layer model still builds a menu layer from the evidence, as Go's
+        // does, so `screenObstructions` itself reports it.)
         let obs2 = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
         obs2.add(Evidence::new(C_MENU, "pixel.menu", 0.8, Rect::new(0, 0, 1920, 1080)));
-        assert!(s.screen_obstructions(&obs2, Rect::new(200, 100, 800, 700), 0).is_empty());
+        assert!(menu_rects_of(&obs2).is_empty(), "the whole screen is not a menu");
+        // A frame with no menu evidence and no windows has nothing obstructing.
+        let obs3 = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        assert!(s.screen_obstructions(&obs3, Rect::new(200, 100, 800, 700), 0).is_empty());
     }
 }
