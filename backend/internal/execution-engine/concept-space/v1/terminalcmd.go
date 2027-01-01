@@ -89,21 +89,24 @@ func (r *Runner) terminalCommandStep(ctx context.Context, res *Resolution) (bool
 	if cmd := explicitShellCommand(req); cmd != "" {
 		return true, r.runExplicitShellCommand(ctx, cmd)
 	}
+	// A file-system job a person does at a shell prompt ("find all .txt files
+	// in /root/docs", "count the lines in F", "extract the archive X"): the
+	// known job is matched first — its words may open with a program name
+	// ("find", "sort") that is only the verb of the request.
+	op, why := r.shellOpForRequest(req)
+	if op != nil || why != "" {
+		if op == nil {
+			return true, r.fail(ctx, why)
+		}
+		return true, r.runShellOp(ctx, op)
+	}
 	// A program used as a verb in a terminal clause ("ping 9.9.9.9", "grep
 	// asdf", "git status"): the command with its arguments is typed into the
 	// terminal and run there.
 	if cmd := verbCommandLine(req); cmd != "" {
 		return true, r.runVerbCommand(ctx, cmd)
 	}
-	// A file-system job a person does at a shell prompt.
-	op, why := r.shellOpForRequest(req)
-	if op == nil {
-		if why == "" {
-			return false, nil
-		}
-		return true, r.fail(ctx, why)
-	}
-	return true, r.runShellOp(ctx, op)
+	return false, nil
 }
 
 // runExplicitShellCommand types a command line the user named into the
@@ -285,6 +288,12 @@ var shellVerbPrograms = map[string]bool{
 // the clause does not.
 func verbCommandLine(text string) string {
 	t := strings.TrimSpace(text)
+	// A question ("which tab is active?", "which window is active?") is not
+	// a command, even when it opens with a word that is also a program
+	// ("which").
+	if isQuestionClause(text) {
+		return ""
+	}
 	t = strings.TrimSpace(reTerminalSuffix.ReplaceAllString(t, ""))
 	t = strings.TrimSpace(rePleaseSuffix.ReplaceAllString(t, ""))
 	f := strings.Fields(t)

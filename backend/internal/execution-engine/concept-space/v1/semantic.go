@@ -1747,11 +1747,29 @@ var (
 // startsShellVerb reports whether a clause opens with a shell command or a
 // program used as a verb ("ping 9.9.9.9", "grep asdf", "git status").
 func startsShellVerb(text string) bool {
+	if isQuestionClause(text) {
+		return false
+	}
 	f := strings.Fields(strings.TrimSpace(text))
 	if len(f) == 0 {
 		return false
 	}
 	return shellVerbPrograms[strings.ToLower(strings.Trim(f[0], "\"'"))]
+}
+
+// isQuestionClause reports whether a clause is a question sentence ("which
+// tab is active?", "which window is active?"): never a shell command, even
+// when it opens with a word that is also a program ("which").
+func isQuestionClause(text string) bool {
+	t := strings.TrimSpace(text)
+	if strings.HasSuffix(t, "?") || reQuestionStart.MatchString(t) {
+		return true
+	}
+	f := strings.Fields(strings.ToLower(t))
+	if len(f) == 0 {
+		return true
+	}
+	return questionWords[strings.Trim(f[0], "\"',.!")]
 }
 
 // splitNavigationArrows turns a UI navigation arrow into the step join:

@@ -4102,6 +4102,12 @@ var fuzzyStopWords = map[string]bool{
 	"already": true, "even": true, "too": true, "enough": true, "almost": true,
 	"nearly": true, "once": true, "twice": true, "never": true, "always": true,
 	"often": true, "sometimes": true, "usually": true, "really": true, "quite": true,
+	// Pronouns: never fuzzy-expanded ("them" must not become "theme").
+	"them": true, "they": true, "their": true, "theirs": true, "itself": true,
+	"him": true, "her": true, "his": true, "hers": true, "its": true, "us": true,
+	"we": true, "you": true, "me": true, "my": true, "our": true, "ours": true,
+	"yours": true, "myself": true, "yourself": true, "themselves": true,
+	"ourselves": true, "himself": true, "herself": true,
 }
 
 // wordEditDistance is the Levenshtein distance between two short words.
