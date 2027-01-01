@@ -604,6 +604,15 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 					}
 				}
 			}
+			// "show the desktop" / "minimize all" with every window already
+			// minimized: the desktop is shown — the windows are there,
+			// minimized, not absent ("nothing was open" would be wrong).
+			if minimize && r.deps.Actuator != nil && closed == 0 && len(report) == 0 {
+				if mins := r.minimizedWindows(obs, programID, where); len(mins) > 0 {
+					r.event("judge", res.ConceptID, "x11.windows", fmt.Sprintf("%d window(s) are minimized already (%s): the desktop is shown", len(mins), x11Titles(mins)))
+					return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the desktop is already shown — %d window(s) are minimized (%s)", epRequest(r), len(mins), x11Titles(mins)))
+				}
+			}
 			break
 		}
 		// One thing once: a window seen as a window and as a dialog is one.
@@ -2551,72 +2560,110 @@ func (r *Runner) workspaceMoveProgram(res *Resolution, text string) string {
 	return ""
 }
 
-// moveWindowToWorkspace moves a window of the program (or the active window)
-// to the given virtual desktop (0-based) through the window manager
+// moveWindowToWorkspace moves every window of the program (or the active
+// window) to the given virtual desktop (0-based) through the window manager
 // (_NET_WM_DESKTOP: wmctrl -r -t / xdotool set_desktop_for_window) and
-// verifies the window manager now lists it on that desktop.
+// verifies the window manager now lists each of them on that desktop. The
+// scope is the same as closing a program's windows: all of them move
+// together, never only the first one.
 func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target, n int) (string, bool) {
 	obs := r.observe(ctx, false)
 	if obs == nil || r.deps.Actuator == nil {
 		return "", false
 	}
-	var win *x11Window
+	type moveTarget struct {
+		id    uint32
+		title string
+	}
+	var wins []moveTarget
+	seen := map[uint32]bool{}
+	add := func(id uint32, title string) {
+		if id == 0 || seen[id] {
+			return
+		}
+		seen[id] = true
+		wins = append(wins, moveTarget{id: id, title: title})
+	}
 	all := x11WindowsOf(obs)
 	if prog == "active" || prog == "" {
+		var pick *x11Window
 		for _, w := range all {
 			if w.Active && w.app() && !w.Minimized {
 				ww := w
-				win = &ww
+				pick = &ww
 				break
 			}
 		}
-		if win == nil {
+		if pick == nil {
 			for _, w := range all {
 				if w.app() && !w.Minimized && w.Width > 80 && w.Height > 60 {
 					ww := w
-					win = &ww
+					pick = &ww
 					break
 				}
 			}
 		}
+		if pick != nil {
+			add(pick.ID, pick.Title)
+		}
 	} else {
+		// All windows of the program (the window manager lists them,
+		// minimized ones included) — the same scope rule as closing a whole
+		// program ("close all terminal windows").
 		for _, w := range r.x11ProgramWindows(obs, prog) {
 			if w.Width <= 0 || w.Height <= 0 {
 				continue
 			}
-			ww := w
-			win = &ww
-			break
+			add(w.ID, w.Title)
 		}
 		// A window on another workspace is unmapped and absent from the
 		// on-screen snapshot: the window manager's client list still knows
 		// it ("move it back to workspace 1" while the file manager is on
 		// workspace 2).
-		if win == nil {
-			for _, c := range x11WindowDesktopsFn(*config.Display) {
-				cw := x11Window{ID: c.ID, Class: c.Class, Instance: c.Instance, Title: c.Title, Desktop: c.Desktop, Width: 1, Height: 1}
-				if !r.windowNamesProgram(cw, prog) {
-					continue
-				}
-				win = &cw
-				break
+		for _, c := range x11WindowDesktopsFn(*config.Display) {
+			if c.Desktop == -1 {
+				continue // on every workspace (sticky): not this program's window
 			}
+			cw := x11Window{ID: c.ID, Class: c.Class, Instance: c.Instance, Title: c.Title, Desktop: c.Desktop, Width: 1, Height: 1}
+			if !r.windowNamesProgram(cw, prog) {
+				continue
+			}
+			add(c.ID, c.Title)
 		}
 	}
-	if win == nil {
+	if len(wins) == 0 {
 		r.event("judge", "workspace", "x11.windows", fmt.Sprintf("no window of %s on the desktop to move to workspace %d", prog, target+1))
 		return "", false
 	}
-	id := win.ID
-	title := win.Title
-	r.event("act", "workspace", "x11.windows", fmt.Sprintf("move the window %q (id %d) to workspace %d of %d through the window manager", title, id, target+1, n))
-	cmd := fmt.Sprintf("wmctrl -i -r 0x%x -t %d 2>/dev/null || xdotool set_desktop_for_window %d %d", id, target, id, target)
 	run := r.deps.Actuator.RunSync
 	if r.raw != nil {
 		run = r.raw.RunSync
 	}
-	if err := run(ctx, cmd); err != nil {
-		r.event("judge", "workspace", "", "the window manager could not move the window: "+err.Error())
+	for _, w := range wins {
+		r.event("act", "workspace", "x11.windows", fmt.Sprintf("move the window %q (id %d) to workspace %d of %d through the window manager", w.title, w.id, target+1, n))
+		cmd := fmt.Sprintf("wmctrl -i -r 0x%x -t %d 2>/dev/null || xdotool set_desktop_for_window %d %d", w.id, target, w.id, target)
+		if err := run(ctx, cmd); err != nil {
+			r.event("judge", "workspace", "", "the window manager could not move the window: "+err.Error())
+		}
+	}
+	// Verify: every window of the program is on the target workspace as the
+	// window manager reports it (_NET_WM_DESKTOP; a window moved away is
+	// unmapped and leaves the screen snapshot).
+	onTarget := func() []moveTarget {
+		var left []moveTarget
+		o := r.observe(ctx, false)
+		for _, w := range wins {
+			if o != nil {
+				if cur := x11WindowInObs(o, w.id); cur != nil && cur.Desktop == target {
+					continue
+				}
+			}
+			if d, ok := x11DesktopOfWindow(*config.Display, w.id); ok && d == target {
+				continue
+			}
+			left = append(left, w)
+		}
+		return left
 	}
 	deadline := scaledDeadline(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -2624,27 +2671,24 @@ func (r *Runner) moveWindowToWorkspace(ctx context.Context, prog string, target,
 			return "", false
 		}
 		sleepCtx(ctx, 150*time.Millisecond)
-		o := r.observe(ctx, false)
-		onTarget := false
-		if o != nil {
-			if cur := x11WindowInObs(o, id); cur != nil && cur.Desktop == target {
-				onTarget = true
-			}
-		}
-		if !onTarget {
-			// A window moved to another workspace is unmapped, so it is no
-			// longer in the window list (it is not on screen): its
-			// _NET_WM_DESKTOP property is read from the X server instead.
-			if d, ok := x11DesktopOfWindow(*config.Display, id); ok && d == target {
-				onTarget = true
-			}
-		}
-		if onTarget {
-			r.event("met", "workspace", "x11.windows", fmt.Sprintf("the window manager put the window %q on workspace %d of %d (its _NET_WM_DESKTOP changed)", title, target+1, n), 100, 2500, 0)
-			return fmt.Sprintf("moved the window %q to workspace %d of %d", title, target+1, n), true
+		if left := onTarget(); len(left) == 0 {
+			break
 		}
 	}
-	return "", false
+	if left := onTarget(); len(left) > 0 {
+		r.event("judge", "workspace", "x11.windows", fmt.Sprintf("%d of %d window(s) did not reach workspace %d of %d", len(left), len(wins), target+1, n))
+		return "", false
+	}
+	if len(wins) == 1 {
+		r.event("met", "workspace", "x11.windows", fmt.Sprintf("the window manager put the window %q on workspace %d of %d (its _NET_WM_DESKTOP changed)", wins[0].title, target+1, n), 100, 2500, 0)
+		return fmt.Sprintf("moved the window %q to workspace %d of %d", wins[0].title, target+1, n), true
+	}
+	var titles []string
+	for _, w := range wins {
+		titles = append(titles, w.title)
+	}
+	r.event("met", "workspace", "x11.windows", fmt.Sprintf("the window manager put all %d window(s) on workspace %d of %d (their _NET_WM_DESKTOP changed)", len(wins), target+1, n), 100, 2500, 0)
+	return fmt.Sprintf("moved the %d windows (%s) to workspace %d of %d", len(wins), strings.Join(titles, ", "), target+1, n), true
 }
 
 // workspaceNow waits for the workspace to be the given one: the window

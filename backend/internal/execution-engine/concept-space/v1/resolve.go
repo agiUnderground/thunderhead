@@ -3994,6 +3994,19 @@ func geometryAction(g *Graph, res *Resolution, text string) *Resolution {
 	}
 	progs := programsInText(g, tokens, vocab)
 	mentionsWindow := containsAnyToken(tokens, "window", "windows")
+	// "snap it to the left": "snap" is the verb (an alias of act.tile), not
+	// the snap package tool the word also names — a program whose word is
+	// the placement verb itself is not what the request names as a window.
+	if reTileVerb.MatchString(low) {
+		kept := progs[:0]
+		for _, p := range progs {
+			if p.end-p.at == 1 && (tokens[p.at] == "snap" || tokens[p.at] == "snapping" || tokens[p.at] == "tile" || tokens[p.at] == "tiling") {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		progs = kept
+	}
 
 	// ---- Maximizing one axis ---------------------------------------------
 	if res.ActionID == "act.maximize" {
@@ -4151,9 +4164,15 @@ func geometryAction(g *Graph, res *Resolution, text string) *Resolution {
 	// "put the calculator next to the terminal".
 	leftHalf := strings.Contains(low, "left half")
 	rightHalf := strings.Contains(low, "right half")
-	sideBySide := (reTileVerb.MatchString(low) && (mentionsWindow || len(progs) > 0 || containsAnyToken(tokens, "side", "split", "screen", "tile", "tiling"))) ||
+	// "snap it to the left": "it" is the window in front (the window manager
+	// knows it), so a placement verb with "it" is a window placement too.
+	// "it"/"its" are dropped as stop words from the tokens: the request's
+	// own words are what says the window is the one in front.
+	words := " " + strings.Join(strings.Fields(low), " ") + " "
+	mentionsIt := strings.Contains(words, " it ") || strings.Contains(words, " its ")
+	sideBySide := (reTileVerb.MatchString(low) && (mentionsWindow || len(progs) > 0 || mentionsIt || containsAnyToken(tokens, "side", "split", "screen", "tile", "tiling"))) ||
 		(reNextTo.MatchString(low) && (len(progs) > 0 || mentionsWindow)) ||
-		((leftHalf || rightHalf) && (len(progs) > 0 || mentionsWindow))
+		((leftHalf || rightHalf) && (len(progs) > 0 || mentionsWindow || mentionsIt))
 	if sideBySide {
 		if res.Params == nil {
 			res.Params = map[string]any{}
@@ -4204,24 +4223,39 @@ func geometryAction(g *Graph, res *Resolution, text string) *Resolution {
 			res.Reason += "; the two windows take the left and right halves of the screen"
 			return res
 		}
-		// One named program: it takes the half named (left by default).
-		side := "left"
-		if tokenIndex(tokens, "right") >= 0 || rightHalf && !leftHalf {
+		// One named program: it takes the half named (left by default). With
+		// no program named but a side named ("snap it to the left", "snap
+		// the window to the right half"), the window in front takes that
+		// half; with no side named either, the windows on screen are tiled
+		// side by side.
+		side := ""
+		switch {
+		case tokenIndex(tokens, "right") >= 0 || tokenIndex(tokens, "rightmost") >= 0 || rightHalf && !leftHalf:
 			side = "right"
-		} else if tokenIndex(tokens, "top") >= 0 {
+		case tokenIndex(tokens, "top") >= 0:
 			side = "top"
-		} else if tokenIndex(tokens, "bottom") >= 0 {
+		case tokenIndex(tokens, "bottom") >= 0:
 			side = "bottom"
+		case leftHalf || tokenIndex(tokens, "left") >= 0 || tokenIndex(tokens, "leftmost") >= 0:
+			side = "left"
 		}
-		res.Params["side"] = side
 		if len(progs) == 1 {
+			if side == "" {
+				side = "left"
+			}
+			res.Params["side"] = side
 			if c, ok := g.Get(progs[0].id); ok {
 				res.ConceptID, res.ConceptName = c.ID, c.Name
 			}
 			res.ActOn = progs[0].id
 		} else if c, ok := g.Get(CWindow); ok {
 			res.ConceptID, res.ConceptName, res.ActOn = c.ID, c.Name, c.ID
-			delete(res.Params, "side")
+			if side != "" {
+				res.Params["side"] = side
+				res.Params["window"] = "active"
+			} else {
+				delete(res.Params, "side")
+			}
 		}
 		res.ActionID, res.ActionName = "act.tile", "tile"
 		res.Confidence = max(res.Confidence, 0.85)
@@ -4271,7 +4305,6 @@ func activeWindowAction(g *Graph, res *Resolution, text string) *Resolution {
 	res.Reason = fmt.Sprintf("the window on screen (active window) is what the %s acts on", res.ActionName)
 	return res
 }
-
 
 // ---- Fuzzy concept words -----------------------------------------------------
 
@@ -4473,7 +4506,6 @@ func fuzzyExpandRequest(g *Graph, text string) string {
 	}
 	return out
 }
-
 
 // reOpenTerm matches a request that opens/acts on a program called "term"
 // (the abbreviation of terminal).
