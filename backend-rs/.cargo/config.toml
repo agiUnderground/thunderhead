@@ -1,0 +1,7 @@
+# Rustc needs a large stack to compile the 170k-line th-engine test crate
+# with debug info enabled: with the default 8 MB thread stack it segfaults
+# inside LLVM's debug-info codegen. `./test.sh` also raises `ulimit -s`;
+# this covers plain `cargo test` invocations.
+[env]
+RUST_MIN_STACK = "67108864"
+RUST_BACKTRACE = "1"

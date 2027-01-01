@@ -158,7 +158,19 @@ them through pointers. Rust version:
 - Port the Go tests next to the code (`#[cfg(test)] mod tests`) — the 772 Go tests are the
   specification. Keep the Go test names (`TestCloseWindow` → `fn close_window()` inside
   `mod tests`, or `test_close_window`).
-- `cargo test -p <crate>`; for a single test `cargo test -p <crate> <name>`.
+- Run tests with `./test.sh -p <crate> [--lib] [name] [-- --exact --test-threads=N]` from
+  `backend-rs/` (a thin wrapper around `cargo test`). It raises the stack limit: rustc
+  segfaults inside LLVM's debug-info codegen with the default 8 MB stack when it compiles
+  the 170k-line `th-engine` test crate, so the test profile builds with
+  `debug = "line-tables-only"` and `incremental = false` (incremental + debuginfo also
+  crashed rustc). Plain `cargo test -p <crate>` works for the small crates.
+- Crashes leave a backtrace: the test profile has line-table debug info, `RUST_BACKTRACE=1`
+  is exported by `./test.sh`, and `test_support::crash_handler` installs a SIGSEGV / SIGBUS /
+  SIGILL / SIGABRT / SIGFPE handler that prints a file:line stack trace on an alternate
+  stack before the process dies with the same signal. A test that segfaults prints
+  `=== th-engine test crashed: SIGSEGV ===` and the frames — read the topmost
+  `th_engine::…` frame instead of guessing; `test_support::tests::segfault_prints_backtrace`
+  (`#[ignore]`d) exercises the handler by hand.
 - Timings: the Go tests use `waitScale = 0.5` (`TH_TEST_TIME_SCALE`). Rust tests must use
   the same scale knob and stay fast.
 - Live/X11 tests are `#[ignore]`d by default (like the Go `-tags live` tests).

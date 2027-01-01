@@ -66,12 +66,14 @@ libc = "0.2"
 
 # Tests: the engine test suite renders thousands of frames and reads text pixel
 # by pixel. An optimised th-engine test build runs an order of magnitude faster
-# than the debug one, and `debug = 0` avoids rustc's full-debuginfo crash on
-# this crate. Dependencies keep the default test profile so their build is
-# reused.
+# than the debug one. Debug info stays on as line tables (`line-tables-only`,
+# not full `debug = 2` — full debuginfo made rustc crash on this crate) so a
+# panic or a signal crash leaves a readable file:line stack trace instead of an
+# address list; run the test binary with `RUST_BACKTRACE=1` (or under gdb for
+# SIGSEGV) to see it.
 [profile.test]
-debug = 0
-incremental = true
+debug = "line-tables-only"
+incremental = false
 
 [profile.test.package.th-engine]
 opt-level = 2

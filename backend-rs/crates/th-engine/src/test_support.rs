@@ -48,6 +48,7 @@ const TEST_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.t
 pub fn init_test_scale() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
+        crash_handler::install();
         if std::env::var("TH_LIVE_URL")
             .map(|v| !v.is_empty())
             .unwrap_or(false)
@@ -5306,4 +5307,132 @@ pub fn load_go_testdata(name: &str) -> Option<Frame> {
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Some(Frame::from_rgba(w, h, rgba.into_raw()))
+}
+
+// ---------------------------------------------------------------------------
+// Crash backtraces
+// ---------------------------------------------------------------------------
+
+/// Installs a SIGSEGV/SIGBUS/SIGILL/SIGABRT handler that prints a Rust
+/// backtrace to stderr before the process dies with the same signal.
+///
+/// The test profile builds with `debug = "line-tables-only"` (full debuginfo
+/// makes rustc segfault on this crate), so the printed frames carry file:line.
+/// Without this a signal crash in a test binary only prints
+/// "signal: 11, SIGSEGV: invalid memory reference" with no indication of
+/// where it happened. The handler runs on a dedicated alternate stack so it
+/// still works when the crash is a stack overflow.
+#[cfg(unix)]
+pub mod crash_handler {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static IN_HANDLER: AtomicBool = AtomicBool::new(false);
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+    fn write_stderr(bytes: &[u8]) {
+        let mut off = 0;
+        while off < bytes.len() {
+            let n = unsafe {
+                libc::write(
+                    2,
+                    bytes[off..].as_ptr() as *const c_void,
+                    bytes.len() - off,
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+            off += n as usize;
+        }
+    }
+
+    extern "C" fn on_signal(sig: libc::c_int, _info: *mut libc::siginfo_t, _ctx: *mut c_void) {
+        if IN_HANDLER.swap(true, Ordering::SeqCst) {
+            // A second fault while printing the first one: die quietly.
+            unsafe {
+                libc::signal(sig, libc::SIG_DFL);
+                libc::raise(sig);
+            }
+            return;
+        }
+        let name: &[u8] = match sig {
+            libc::SIGSEGV => b"SIGSEGV",
+            libc::SIGBUS => b"SIGBUS",
+            libc::SIGILL => b"SIGILL",
+            libc::SIGABRT => b"SIGABRT",
+            libc::SIGFPE => b"SIGFPE",
+            _ => b"signal",
+        };
+        write_stderr(b"\n=== th-engine test crashed: ");
+        write_stderr(name);
+        write_stderr(b" ===\n");
+        // `force_capture` allocates and walks the stack with the unwinder;
+        // fine for a fault from bad memory access (the heap is still intact).
+        let bt = std::backtrace::Backtrace::force_capture();
+        let text = format!("{bt}\n=== end crash backtrace ===\n");
+        write_stderr(text.as_bytes());
+        unsafe {
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+
+    /// Installs the handler once for the whole test process. Safe to call
+    /// from every test; later calls are a no-op.
+    pub fn install() {
+        if INSTALLED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // 1 MiB alternate signal stack, leaked for the life of the process.
+        let stack = vec![0u8; 1 << 20].into_boxed_slice();
+        let stack_ptr = stack.as_ptr() as *mut c_void;
+        std::mem::forget(stack);
+        unsafe {
+            let mut ss: libc::stack_t = std::mem::zeroed();
+            ss.ss_sp = stack_ptr;
+            ss.ss_size = 1 << 20;
+            ss.ss_flags = 0;
+            libc::sigaltstack(&ss, std::ptr::null_mut());
+
+            for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGABRT, libc::SIGFPE] {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = on_signal as *const () as libc::sighandler_t;
+                sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_RESETHAND;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub mod crash_handler {
+    pub fn install() {}
+}
+
+/// Installs the crash handler at binary load time, before `main`, so even a
+/// test that never calls `init_test_scale` still gets a backtrace on a
+/// signal crash.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static INIT_CRASH_HANDLER: extern "C" fn() = {
+    extern "C" fn init() {
+        crash_handler::install();
+    }
+    init
+};
+
+#[cfg(test)]
+mod crash_handler_smoke_tests {
+    /// Not part of the suite: run it by hand with
+    /// `./test.sh -p th-engine --lib segfault_prints_backtrace -- --ignored --exact`
+    /// to see what the crash handler prints.
+    #[test]
+    #[ignore = "deliberately crashes the test process to exercise the crash handler"]
+    fn segfault_prints_backtrace() {
+        unsafe {
+            std::ptr::write_volatile(0xdead_beef as *mut u8, 1);
+        }
+    }
 }
