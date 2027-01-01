@@ -1909,3 +1909,27 @@ mod tests {
         assert_eq!(num_or("x", 7.0), 7.0);
     }
 }
+
+/// The understanding_test.go cases of the calculator expression reader.
+#[cfg(test)]
+mod calc_expr_tests {
+    use super::*;
+
+    /// Two-word operators ("divided by", "multiplied by", "times").
+    ///
+    /// Go: `TestCalcExprTwoWordOperators` (understanding_test.go).
+    #[test]
+    fn calc_expr_two_word_operators() {
+        for (text, want) in [
+            ("compute 144 divided by 12", "144/12"),
+            ("calculate 6 multiplied by 7", "6*7"),
+            ("what is 20 divided by 4", "20/4"),
+            ("compute 23 times 7", "23*7"),
+        ] {
+            match calc_expr(text) {
+                Some(got) => assert_eq!(got, want, "calcExpr({text:?})"),
+                None => panic!("calcExpr({text:?}) = None, want {want:?}"),
+            }
+        }
+    }
+}

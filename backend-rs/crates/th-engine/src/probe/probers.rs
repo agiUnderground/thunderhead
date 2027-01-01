@@ -526,7 +526,7 @@ pub fn looks_like_icon_label(px: &Pixels, r: Rect) -> bool {
         return false;
     }
     let bg = line_background(px, r);
-    let (mut ink, mut sat, mut n) = (0i32, 0i32, 0i32);
+    let (mut ink, mut sat) = (0i32, 0i32);
     let mut buckets: HashSet<u32> = HashSet::new();
     let mut step = 1;
     if r.w() * r.h() > 1200 {
@@ -548,7 +548,6 @@ pub fn looks_like_icon_label(px: &Pixels, r: Rect) -> bool {
                 sat += 1;
             }
             buckets.insert((u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5));
-            n += 1;
             x += step;
         }
         y += step;
@@ -3416,7 +3415,7 @@ impl Prober for ColorProber {
         .collect()
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(&self, _ctx: &Ctx, _obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
         let (Some(s), Some(anchor)) = (scope.space.as_deref(), scope.anchor.as_ref()) else {
             return Ok(Vec::new());
         };
@@ -4375,7 +4374,7 @@ impl Prober for LockScreenProber {
             let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
         }
         let wins = x11_windows_of(obs);
-        let mut locked = locker_window_covers(obs, &wins);
+        let locked = locker_window_covers(obs, &wins);
         if !locked {
             // An application window the window manager lists covering a good part
             // of the screen rules the lock screen out before any pixel is read: a

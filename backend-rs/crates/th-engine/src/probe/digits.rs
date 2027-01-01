@@ -1141,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_numbers_in_a_display_rect() {
+    fn read_digits_in() {
         // The Go test's synthetic displays: the whole display rect is handed
         // in and the reader finds the digits' row band.
         for text in ["0", "1234", "1234.56", "-42", "3.14159265", "2026-12-29", "1,234.50"] {
@@ -1152,7 +1152,7 @@ mod tests {
             ) else {
                 continue; // font not installed
             };
-            assert_eq!(read_digits_in(&obs, box_), text, "read_digits_in({text:?})");
+            assert_eq!(super::read_digits_in(&obs, box_), text, "read_digits_in({text:?})");
         }
     }
 
@@ -1165,8 +1165,8 @@ mod tests {
         ) else {
             return;
         };
-        assert_eq!(read_digits_in(&obs, Rect::new(0, 0, 5, 5)), "");
-        assert_eq!(read_digits_in(&obs, Rect::default()), "");
+        assert_eq!(super::read_digits_in(&obs, Rect::new(0, 0, 5, 5)), "");
+        assert_eq!(super::read_digits_in(&obs, Rect::default()), "");
     }
 
     #[test]

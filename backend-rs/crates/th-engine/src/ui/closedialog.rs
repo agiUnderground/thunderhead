@@ -639,4 +639,46 @@ mod tests {
             assert_eq!(r.window_names_program(&w, concept), want, "windowNamesProgram({:?}/{:?}, {concept})", w.title, w.class);
         }
     }
+
+    /// A window a desktop job's own command opens is the job's window: the
+    /// window manager names it after the program ("Untitled - Mousepad"), not
+    /// after the job; another program's window is not the job, while a program
+    /// that is a kind of the job (Firefox is a web browser) still is.
+    ///
+    /// Go: `TestDesktopJobsAreTheirPrograms` (software_programs_test.go).
+    #[test]
+    fn desktop_jobs_are_their_programs() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let r = Runner::new(RunnerDeps { space: Some(s), no_sentinel: true, ..Default::default() });
+        let w = |class: &str, instance: &str, title: &str| X11Window {
+            class: class.into(),
+            instance: instance.into(),
+            title: title.into(),
+            type_: "normal".into(),
+            ..Default::default()
+        };
+        for (concept, win) in [
+            ("desktop.text-editor", w("Mousepad", "mousepad", "Untitled 1 - Mousepad")),
+            ("desktop.text-editor", w("org.gnome.gedit", "gedit", "Untitled Document 1 - gedit")),
+            ("desktop.file-manager", w("Thunar", "thunar", "app - Thunar")),
+            ("desktop.terminal", w("Xfce4-terminal", "xfce4-terminal", "Terminal - root@host: /app")),
+        ] {
+            assert!(
+                r.window_names_program(&win, concept),
+                "window {:?} ({}) is not recognised as {concept}",
+                win.title,
+                win.class
+            );
+        }
+        // Another program's window is not the text editor.
+        assert!(
+            !r.window_names_program(&w("Thunar", "thunar", "app - Thunar"), "desktop.text-editor"),
+            "a Thunar window must not be a text editor window"
+        );
+        // A program that is a kind of the job is still its window.
+        assert!(
+            r.window_names_program(&w("firefox", "Navigator", "Mozilla Firefox"), "desktop.web-browser"),
+            "a Firefox window must be a web browser window"
+        );
+    }
 }

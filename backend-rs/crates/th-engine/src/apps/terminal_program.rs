@@ -1002,7 +1002,6 @@ mod tests {
 #[cfg(test)]
 mod tests_program_knowledge {
     use super::*;
-    use crate::*;
 
     /// Port of `TestTerminalProgramKnowledge`: Neovim is a program of its own
     /// (its binary is nvim; its package is neovim), Vim is vim, and the two

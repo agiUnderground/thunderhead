@@ -10,6 +10,7 @@
 
 use crate::*;
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -244,13 +245,13 @@ pub fn parse_question(text: &str, concept_id: &str, concept_name: &str) -> Optio
     // /root/greeting.txt") is answered by reading that file, whatever the
     // other words resolve to.
     if let Some(q) = file_ask_question(text) {
-        return Some(q);
+        return Some(Box::new(q));
     }
     // What a folder holds ("what files are in this folder?", "what is in the
     // Downloads folder?", "which files are in /root/docs?"): answered by
     // listing the folder on disk.
     if let Some(q) = folder_list_question(text) {
-        return Some(q);
+        return Some(Box::new(q));
     }
     // "do the same for firefox" starts with "do" but is a command, not a
     // question: only "do you/i/we/they ..." asks.
@@ -578,11 +579,12 @@ impl Runner {
             &res.concept_id,
             "",
             &format!(
-                "a question ({} {}): look for the answer",
+                "a question ({}{}): look for the answer",
                 q.kind,
-                q.about.as_str()
+                about_suffix(self, &q.about)
             ),
         );
+        #[allow(unused_assignments)]
         let mut text = String::new();
         match q.kind.as_str() {
             "time" => text = self.read_clock(ctx),
@@ -616,7 +618,7 @@ impl Runner {
             return Err(self.fail(
                 ctx,
                 &format!(
-                    "the question is understood ({} {}) but the concept space knows no way to find the answer yet",
+                    "the question is understood ({}{}) but the concept space knows no way to find the answer yet",
                     q.kind,
                     about_suffix(self, &q.about)
                 ),
@@ -1486,4 +1488,1441 @@ pub fn is_window_concept_id(id: &str) -> bool {
         id,
         "" | "display" | "desktop" | "workspace" | "background" | "desktop.wallpaper"
     )
+}
+
+/// `activeAppWindow` is the application window the window manager reports as
+/// active (focused) on screen, if any.
+pub fn active_app_window(obs: &Observation) -> Option<X11Window> {
+    for w in x11_windows_of(obs) {
+        if w.app() && w.active && !w.minimized && w.width > 0 && w.height > 0 {
+            return Some(w);
+        }
+    }
+    None
+}
+
+impl Runner {
+    /// `isTiledWindow` reports whether a window fills one half of the work area
+    /// beside the screen's middle (a left or right half, not maximized).
+    pub fn is_tiled_window(&self, obs: &Observation, w: &X11Window) -> bool {
+        if w.maximized || w.fullscreen || w.minimized || w.shaded {
+            return false;
+        }
+        let work = desktop_work_area(obs);
+        if work.is_empty() || work.w() <= 0 {
+            return false;
+        }
+        let rw = w.rect();
+        let half = work.w() / 2;
+        if (rw.w() - half).abs() > 40 {
+            return false;
+        }
+        (rw.x0 - work.x0).abs() <= 40 || (rw.x1 - work.x1).abs() <= 40
+    }
+
+    /// `windowProgramName` names the program a window belongs to: the program
+    /// concept whose window it is, else the window's class.
+    pub fn window_program_name(&self, w: &X11Window) -> String {
+        for c in self.s.graph().concepts() {
+            if c.id == "program" || !self.s.graph().is_a(&c.id, "program") {
+                continue;
+            }
+            if self.window_names_program(w, &c.id) {
+                return c.name.clone();
+            }
+        }
+        if !w.class.is_empty() {
+            return w.class.clone();
+        }
+        w.title.clone()
+    }
+
+    /// `windowStateAnswer` answers "is the terminal maximized?" (and minimized,
+    /// fullscreen, tiled, shaded, visible, active) from what the window manager
+    /// reports about the program's window: its state flags (\\_NET_WM_STATE)
+    /// and its frame — the being-open of the program is not the state asked
+    /// about.
+    pub fn window_state_answer(&mut self, ctx: &Ctx, res: &Resolution, q: &Question) -> String {
+        let Some(obs) = self.observe(ctx, true) else {
+            return String::new();
+        };
+        let mut about = q.about.clone();
+        if about.is_empty() {
+            about = res.concept_id.clone();
+        }
+        let mut name = res.concept_name.clone();
+        if let Some(c) = self.s.graph().get(&about)
+            && !c.name.is_empty()
+        {
+            name = c.name.clone();
+        }
+        let mut wins: Vec<X11Window> = Vec::new();
+        if about == C_WINDOW || about == "desktop.window" || about == "program" {
+            if let Some(w) = active_app_window(&obs) {
+                wins.push(w);
+            }
+        } else {
+            wins = self.x11_program_windows(&obs, &about);
+        }
+        let state = q.query.clone();
+        if wins.is_empty() {
+            return format!("No. No {name} window is open.");
+        }
+        let mut yes = false;
+        for w in &wins {
+            match state.as_str() {
+                "maximized" | "maximised" => yes = yes || w.maximized,
+                "fullscreen" | "full-screen" => yes = yes || w.fullscreen,
+                "minimized" | "minimised" => yes = yes || w.minimized,
+                "shaded" | "rolled up" => yes = yes || w.shaded,
+                "hidden" => yes = yes || w.minimized || w.shaded,
+                "visible" | "shown" => yes = yes || (!w.minimized && !w.shaded),
+                "active" | "focused" => yes = yes || w.active,
+                "tiled" | "snapped" => yes = yes || self.is_tiled_window(&obs, w),
+                _ => {}
+            }
+        }
+        let w = &wins[0];
+        let where_ = format!("{}x{} at {},{}", w.width, w.height, w.x, w.y);
+        let mut note = "";
+        if w.minimized {
+            note = "; its window is minimized";
+        } else if w.shaded {
+            note = "; its window is rolled up";
+        }
+        if state == "minimized" || state == "minimised" {
+            if yes {
+                return format!("Yes. The {name} is minimized ({where_}).");
+            }
+            return format!("No. The {name} is not minimized ({where_}).");
+        }
+        if yes {
+            if state == "tiled" || state == "snapped" {
+                let (cx, _) = w.rect().center();
+                let side = if cx >= obs.w / 2 { "right" } else { "left" };
+                return format!("Yes. The {name} is tiled to the {side} half ({where_}{note}).");
+            }
+            return format!("Yes. The {name} is {state} ({where_}{note}).");
+        }
+        format!("No. The {name} is not {state} ({where_}{note}).")
+    }
+
+    /// `activeWindowAnswer` answers "which window is active?": the window the
+    /// window manager reports as focused, by its program and title; with no
+    /// window in front it says so (the desktop has focus).
+    pub fn active_window_answer(&mut self, ctx: &Ctx, res: &Resolution, q: &Question) -> String {
+        let Some(obs) = self.observe(ctx, true) else {
+            return String::new();
+        };
+        let Some(w) = active_app_window(&obs) else {
+            let mut n = 0;
+            for x in x11_windows_of(&obs) {
+                if x.app() && x.width > 0 && x.height > 0 {
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                return "No window is active — no window is open.".to_string();
+            }
+            return "No window is active — the desktop has focus (every window is minimized or behind it)."
+                .to_string();
+        };
+        let name = self.window_program_name(&w);
+        let where_ = format!("{}x{} at {},{}", w.width, w.height, w.x, w.y);
+        if !q.about.is_empty()
+            && q.about != C_WINDOW
+            && q.about != "desktop.window"
+            && q.about != "program"
+        {
+            let mut want = res.concept_name.clone();
+            if let Some(c) = self.s.graph().get(&q.about)
+                && !c.name.is_empty()
+            {
+                want = c.name.clone();
+            }
+            if self.window_names_program(&w, &q.about) {
+                return format!(
+                    "Yes. The {want} is the active window ({:?}, {where_}).",
+                    w.title
+                );
+            }
+            return format!(
+                "No. The active window is the {name} ({:?}), not the {want}.",
+                w.title
+            );
+        }
+        format!("The active window is the {name}: {:?} ({where_}).", w.title)
+    }
+
+    /// `workspaceAnswer` answers "is the file manager on this workspace?" and
+    /// "which workspace is the file manager on?" from the window manager's own
+    /// records: the current desktop (\\_NET_CURRENT_DESKTOP) and the workspace
+    /// of every window (\\_NET_WM_DESKTOP) — a window on another workspace is
+    /// unmapped, so the on-screen snapshot alone cannot tell where it is.
+    pub fn workspace_answer(&mut self, ctx: &Ctx, res: &Resolution, q: &Question) -> String {
+        let Some(obs) = self.observe(ctx, true) else {
+            return String::new();
+        };
+        let (cur, n) = x11_desktops(&obs);
+        let mut about = q.about.clone();
+        if about.is_empty() {
+            about = res.concept_id.clone();
+        }
+        let mut name = res.concept_name.clone();
+        if let Some(c) = self.s.graph().get(&about)
+            && !c.name.is_empty()
+        {
+            name = c.name.clone();
+        }
+        struct WsWindow {
+            desktop: i32,
+            #[allow(dead_code)]
+            minimized: bool,
+        }
+        let mut wins: Vec<WsWindow> = Vec::new();
+        let mut seen: HashMap<u32, bool> = HashMap::new();
+        let all = about.is_empty()
+            || about == C_WINDOW
+            || about == "desktop.window"
+            || about == "program";
+        for w in x11_windows_of(&obs) {
+            if !w.app() || seen.get(&w.id).copied().unwrap_or(false) {
+                continue;
+            }
+            if !all && !self.window_names_program(&w, &about) {
+                continue;
+            }
+            wins.push(WsWindow {
+                desktop: w.desktop,
+                minimized: w.minimized,
+            });
+            seen.insert(w.id, true);
+        }
+        // Windows on other workspaces are unmapped and absent from the snapshot:
+        // the window manager's client list knows the workspace of each.
+        for c in x11_window_desktops_fn(&th_config::display()) {
+            if seen.get(&c.id).copied().unwrap_or(false) {
+                continue;
+            }
+            if !all {
+                let w = X11Window {
+                    class: c.class.clone(),
+                    instance: c.instance.clone(),
+                    title: c.title.clone(),
+                    ..Default::default()
+                };
+                if !self.window_names_program(&w, &about) {
+                    continue;
+                }
+            }
+            wins.push(WsWindow {
+                desktop: c.desktop,
+                minimized: false,
+            });
+            seen.insert(c.id, true);
+        }
+        if wins.is_empty() {
+            return format!("No. No {name} window is open.");
+        }
+        let ws_name = |d: i32| -> String {
+            if d < 0 {
+                return "on every workspace".to_string();
+            }
+            if n > 0 {
+                return format!("workspace {} of {}", d + 1, n);
+            }
+            format!("workspace {}", d + 1)
+        };
+        let mut on_cur = 0;
+        for w in &wins {
+            if w.desktop == cur || w.desktop == -1 {
+                on_cur += 1;
+            }
+        }
+        if let Some(rest) = q.query.strip_prefix("number:") {
+            let mut want: i32 = rest.trim().parse().unwrap_or(0);
+            if want < 1 {
+                want = 1;
+            }
+            for w in &wins {
+                if w.desktop == want - 1 || w.desktop == -1 {
+                    return format!("Yes. The {name} is on {}.", ws_name(w.desktop));
+                }
+            }
+            return format!("No. The {name} is on {}.", ws_name(wins[0].desktop));
+        }
+        if q.query == "which" {
+            return format!("The {name} is on {}.", ws_name(wins[0].desktop));
+        }
+        if cur >= 0 && n > 0 {
+            if on_cur > 0 {
+                return format!("Yes. The {name} is on this workspace ({}).", ws_name(cur));
+            }
+            return format!(
+                "No. The {name} is on {} — this is {}.",
+                ws_name(wins[0].desktop),
+                ws_name(cur)
+            );
+        }
+        if on_cur > 0 {
+            return format!("Yes. The {name} is on this workspace.");
+        }
+        format!("No. The {name} is on {}.", ws_name(wins[0].desktop))
+    }
+
+    /// `whatAnswer` lists what is on screen: the concepts recognized, with
+    /// counts (and the window manager's windows when the question is about
+    /// them).
+    pub fn what_answer(&mut self, ctx: &Ctx, res: &Resolution) -> String {
+        // A question about a named thing ("what does the calculator show?",
+        // "what does the file say?") is answered about that thing, not with an
+        // inventory of everything on the screen.
+        if let Some(q) = &res.question
+            && !q.about.is_empty()
+        {
+            let text = self.thing_value_answer(ctx, &q.about);
+            if !text.is_empty() {
+                return text;
+            }
+        }
+        let Some(obs) = self.observe(ctx, true) else {
+            return String::new();
+        };
+        let mut counts: HashMap<String, i32> = HashMap::new();
+        for inst in &self.seen {
+            if inst.identified {
+                *counts.entry(inst.concept_name.clone()).or_insert(0) += 1;
+            }
+        }
+        if counts.is_empty() {
+            counts = HashMap::new();
+            for e in obs.all_evidence() {
+                if let Some(c) = self.s.graph().get(&e.concept_id)
+                    && !c.hidden
+                {
+                    *counts.entry(c.name.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        if res.concept_id == C_WINDOW {
+            let q = Question {
+                kind: "count".into(),
+                about: C_WINDOW.into(),
+                ..Default::default()
+            };
+            return self.count_answer(ctx, res, &q);
+        }
+        if counts.is_empty() {
+            return "Nothing is recognized on the screen.".to_string();
+        }
+        let mut names: Vec<String> = counts.keys().cloned().collect();
+        names.sort();
+        let parts: Vec<String> = names
+            .iter()
+            .map(|n| format!("{n} ×{}", counts[n]))
+            .collect();
+        format!("On screen: {}.", parts.join(", "))
+    }
+
+    /// `filesInFolderAnswer` lists what a folder holds: the folder the question
+    /// names (a path), else the folder the file manager shows ("this folder"),
+    /// the terminal's folder, or home.
+    pub fn files_in_folder_answer(&mut self, ctx: &Ctx, q: &Question) -> String {
+        let mut dir = q.query.trim().to_string();
+        if !dir.is_empty() {
+            dir = expand_path(&dir);
+        } else {
+            if let Some(fm) = self.file_manager_window(ctx) {
+                dir = self.fm_current_folder(ctx, &fm);
+            }
+            if dir.is_empty() {
+                if let Some(f) = self.s.memory().get_fact("fm.folder")
+                    && let Some(p) = f.value.as_str()
+                {
+                    dir = p.to_string();
+                }
+            }
+            if dir.is_empty() {
+                if let Some(f) = self.s.memory().get_fact("terminal.cwd")
+                    && let Some(p) = f.value.as_str()
+                {
+                    dir = p.to_string();
+                }
+            }
+            if dir.is_empty() {
+                dir = home_dir();
+            }
+        }
+        let dir = th_config::clean_path(&dir);
+        if !std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+            return format!("The folder {dir} is not there.");
+        }
+        let names = dir_names(&dir);
+        if names.is_empty() {
+            return format!("The folder {dir} is empty.");
+        }
+        self.event(
+            "met",
+            "folder",
+            "",
+            &format!("listed {dir}: {}", names.join(", ")),
+        );
+        format!(
+            "The folder {dir} holds {} entries: {}.",
+            names.len(),
+            names.join(", ")
+        )
+    }
+
+    /// `fileContentsAnswer` reads a file and reports what it holds.
+    pub fn file_contents_answer(&mut self, ctx: &Ctx, q: &Question) -> String {
+        let mut path = q.query.trim().to_string();
+        if !path.is_empty() {
+            path = self.resolve_file_query_path(&path);
+        }
+        if path.is_empty() {
+            // "what does the file say?": the file opened or named last.
+            path = self.recent_file_path();
+        }
+        if path.is_empty() {
+            // "what is in the archive?": the newest archive in Downloads, what
+            // this session (or the last download) put there.
+            let a = newest_archive_in_downloads();
+            if !a.is_empty() {
+                path = a;
+            }
+        }
+        let _ = ctx;
+        if path.is_empty() {
+            return "No file is known to read: name the file (its path) and ask again.".to_string();
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return format!("The file {path} is not there.");
+        };
+        if meta.is_dir() {
+            let names = dir_names(&path);
+            if names.is_empty() {
+                return format!("The folder {path} is empty.");
+            }
+            return format!("The folder {path} holds: {}.", names.join(", "));
+        }
+        // An archive is not text: what it holds is its entries, listed with
+        // the archive's own reader (tar -tf / zip) instead of its bytes read
+        // as text.
+        if is_archive_file(&path) {
+            let ents = archive_entries(&path);
+            if !ents.is_empty() {
+                let mut names: Vec<String> = Vec::new();
+                for n in ents {
+                    let n = n.trim().trim_start_matches("./").trim_end_matches('/');
+                    if !n.is_empty() && n != "." {
+                        names.push(n.to_string());
+                    }
+                }
+                if names.is_empty() {
+                    return format!("The archive {path} is empty (it holds no entries).");
+                }
+                const MAX_ARCHIVE_ANSWER: usize = 40;
+                let mut shown = &names[..];
+                let mut more = String::new();
+                if shown.len() > MAX_ARCHIVE_ANSWER {
+                    more = format!(" … ({} entries in all)", names.len());
+                    shown = &shown[..MAX_ARCHIVE_ANSWER];
+                }
+                return format!("The archive {path} holds: {}{more}.", shown.join(", "));
+            }
+        }
+        let data = match std::fs::read(&path) {
+            Ok(d) => d,
+            Err(e) => return format!("The file {path} could not be read: {e}"),
+        };
+        let text = String::from_utf8_lossy(&data);
+        let mut body = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if body.is_empty() {
+            return format!("The file {path} is empty.");
+        }
+        const MAX_FILE_ANSWER: usize = 400;
+        if body.chars().count() > MAX_FILE_ANSWER {
+            body = body.chars().take(MAX_FILE_ANSWER).collect::<String>() + "…";
+        }
+        format!("The file {path} contains: {body}")
+    }
+
+    /// `resolveFileQueryPath` turns the file a question names into a path: an
+    /// absolute or ~ path as written, else a bare name looked for in the folder
+    /// shown, the terminal's folder and home.
+    pub fn resolve_file_query_path(&self, p: &str) -> String {
+        if p.starts_with('/') || p.starts_with('~') {
+            return expand_path(p);
+        }
+        if p.contains('/') {
+            return expand_path(p);
+        }
+        for dir in self.folders_for_file(p) {
+            let cand = format!("{dir}/{p}");
+            if std::fs::metadata(&cand)
+                .map(|m| !m.is_dir())
+                .unwrap_or(false)
+            {
+                return cand;
+            }
+        }
+        for dir in self.folders_for_file(p) {
+            if std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+                return format!("{dir}/{p}");
+            }
+        }
+        expand_path(p)
+    }
+
+    /// `foldersForFile` are the folders a bare file name is looked for in: the
+    /// folder the file manager shows, the terminal's folder, and home.
+    pub fn folders_for_file(&self, _name: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for key in ["fm.folder", "terminal.cwd"] {
+            if let Some(f) = self.s.memory().get_fact(key)
+                && let Some(p) = f.value.as_str()
+                && !p.is_empty()
+            {
+                out.push(th_config::clean_path(&expand_path(p)));
+            }
+        }
+        let h = home_dir();
+        if !h.is_empty() {
+            out.push(h);
+        }
+        uniq_strings(out)
+    }
+
+    /// `recentFilePath` is the file most recently named in the session (an
+    /// opened file, a path the user gave), "" when none exists.
+    pub fn recent_file_path(&self) -> String {
+        if let Some(f) = self.s.memory().get_fact("last.file")
+            && let Some(p) = f.value.as_str()
+            && !p.is_empty()
+        {
+            return expand_path(p);
+        }
+        let mut els = self.s.memory().elements_of_kind(ELEM_VALUE);
+        els.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+        for el in els {
+            let t = el.text.trim();
+            if !(t.starts_with('/') || t.starts_with("~/") || t.starts_with("./")) {
+                continue;
+            }
+            let p = expand_path(t);
+            if std::fs::metadata(&p).map(|m| !m.is_dir()).unwrap_or(false) {
+                return p;
+            }
+        }
+        String::new()
+    }
+
+    /// `thingValueAnswer` answers what a named thing shows: the calculator's
+    /// display value, the terminal's last lines, a file's contents. "" when the
+    /// thing is not one whose value the engine can read.
+    pub fn thing_value_answer(&mut self, ctx: &Ctx, about: &str) -> String {
+        let g = self.s.graph().clone();
+        if about == "file" || about == "file.text" || g.is_a(about, "file") {
+            let q = Question {
+                kind: "file".into(),
+                ..Default::default()
+            };
+            return self.file_contents_answer(ctx, &q);
+        }
+        if about == "app.calculator"
+            || about == "desktop.calculator"
+            || about == "calc.display"
+            || g.is_a(about, "desktop.calculator")
+        {
+            let Some(obs) = self.observe(ctx, true) else {
+                return String::new();
+            };
+            let mut on = false;
+            let mut minimized = false;
+            for w in x11_windows_of(&obs) {
+                if w.app() && self.window_names_program(&w, "desktop.calculator") {
+                    if w.minimized {
+                        minimized = true;
+                        continue;
+                    }
+                    on = true;
+                    break;
+                }
+            }
+            if !on {
+                if minimized {
+                    return "The calculator is minimized — its window is not on screen."
+                        .to_string();
+                }
+                return "No calculator window is on screen.".to_string();
+            }
+            self.ensure_calc_display(ctx, &obs);
+            let disp = self.calc_display(&obs);
+            if disp.is_empty() {
+                return "The calculator is on screen, but its display could not be found."
+                    .to_string();
+            }
+            let mut val = read_display(&obs, disp).trim().to_string();
+            if val.is_empty() || !is_numeric_reading(&val) {
+                // A reading that is not a number is the display's neighbors (a
+                // menu open over it, the keys' edges): one more look before
+                // saying it cannot be read.
+                if let Some(o) = self.observe(ctx, true) {
+                    self.ensure_calc_display(ctx, &o);
+                    let d2 = self.calc_display(&o);
+                    if !d2.is_empty() {
+                        let v2 = read_display(&o, d2).trim().to_string();
+                        if !v2.is_empty() && is_numeric_reading(&v2) {
+                            val = v2;
+                        }
+                    }
+                }
+            }
+            if val.is_empty() {
+                return "The calculator's display could not be read.".to_string();
+            }
+            if !is_numeric_reading(&val) {
+                self.event(
+                    "judge",
+                    "calc.display",
+                    "",
+                    &format!("the display reads {val:?}, not a number (a menu over it?)"),
+                );
+                return format!(
+                    "The calculator's display could not be read as a number (it shows {val:?} — a menu may be open over it)."
+                );
+            }
+            self.event(
+                "met",
+                "calc.display",
+                "",
+                &format!("the calculator's display reads {val}"),
+            );
+            return format!("The calculator shows {val}.");
+        }
+        if about == "desktop.terminal"
+            || about == "terminal.output"
+            || about == "terminal.prompt"
+            || g.is_a(about, "desktop.terminal")
+        {
+            let lines = self.terminal_tail_lines(ctx, 8);
+            if lines.is_empty() {
+                return "No terminal window is on screen.".to_string();
+            }
+            return format!("The terminal shows: {}", lines.join(" | "));
+        }
+        String::new()
+    }
+
+    /// `colorAnswer` answers what colour the desktop background is: the colour
+    /// it was last observed to have, or the one it was given, named by the
+    /// closest colour the concept space knows.
+    pub fn color_answer(&mut self, ctx: &Ctx, q: &Question) -> String {
+        let about = q.about.clone();
+        let low = q.text.to_lowercase();
+        if !about.is_empty()
+            && about != "display"
+            && about != "desktop"
+            && about != "desktop.wallpaper"
+            && about != "background"
+            && !low.contains("background")
+            && !low.contains("desktop")
+            && !low.contains("wallpaper")
+        {
+            return String::new();
+        }
+        // Look at the screen as it is now: what the background's colour is.
+        if self.deps.capture.is_some() {
+            self.observe(ctx, true);
+        }
+        let mut hex = String::new();
+        if let Some(f) = self.s.memory().get_fact("background.color")
+            && let Some(s) = f.value.as_str()
+            && s.starts_with('#')
+        {
+            hex = s.to_string();
+        }
+        if hex.is_empty()
+            && let Some(c) = self.s.desktop_color()
+        {
+            hex = rgb_hex(c);
+        }
+        if hex.is_empty() {
+            return String::new();
+        }
+        let name = self.color_name_for_hex(&hex);
+        if !name.is_empty() {
+            return format!("The desktop background is {name} ({hex}).");
+        }
+        format!("The desktop background is {hex}.")
+    }
+
+    /// `colorNameForHex` names a colour by the closest colour concept (or its
+    /// family when no concept is close): "#ffc0cb" is pink.
+    pub fn color_name_for_hex(&self, hex: &str) -> String {
+        let Some(c) = parse_hex_color(hex) else {
+            return String::new();
+        };
+        let mut best = String::new();
+        let mut best_d = 1 << 30;
+        for con in self.s.graph().concepts() {
+            let Some(Value::String(rgb_str)) = con.attributes.get("rgb") else {
+                continue;
+            };
+            if rgb_str.is_empty() {
+                continue;
+            }
+            let Some(cc) = parse_hex_color(rgb_str) else {
+                continue;
+            };
+            let d = dist(c, cc);
+            if d < best_d {
+                best = con.name.clone();
+                best_d = d;
+            }
+        }
+        if !best.is_empty() && best_d <= 80 {
+            return best;
+        }
+        nearest_color_family(c)
+    }
+}
+
+// ---- questions about goals and memory ------------------------------------------
+
+static RE_ASK_MEMORY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:do|did)\s+you\s+(?:remember|recall|know|keep)\b|\bwhat\s+(?:do|did)\s+you\s+(?:remember|recall|know)\b|\bwhat\s+did\s+i\s+(?:ask|tell)\s+you\b|\bwhat\s+(?:is|was)\s+in\s+(?:your\s+|the\s+)?memory\b|\bwhat\s+was\s+i\s+doing\b|\bwhat\s+am\s+i\s+doing\b|\bwhat\s+did\s+i\s+just\s+do\b|\bwhat\s+was\s+(?:my|the)\s+last\s+(?:task|request|command|goal|action|question)\b|\bwhere\s+was\s+i\b|\bwhat\s+(?:have|did)\s+you\s+(?:remembered|stored|kept)\b")
+        .expect("static regex")
+});
+static RE_ASK_GOALS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:my|our|the|any|all)\s+(?:long[- ]term\s+|short[- ]term\s+|current\s+|active\s+|pending\s+)?goals?\b|\bwhat\s+(?:are|were)\s+(?:my|our|your)\s+(?:goals?|objectives?|plans?|tasks?)\b|\bwhat(?:'s|\s+is)\s+next\b|\bwhat\s+(?:should|do)\s+i\s+do\s+next\b|\bwhat\s+(?:am|was)\s+i\s+(?:working\s+(?:on|toward)|trying\s+to\s+do)\b|\b(?:show|list|tell)\s+me\s+(?:my|our|the)?\s*(?:goals?|objectives?|plans?)\b|\b(?:am|are)\s+(?:i|we)\s+making\s+progress\b|\bhow(?:'s|\s+is)\s+(?:my|the)\s+progress\b")
+        .expect("static regex")
+});
+static RE_QUESTION_ABOUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\babout\s+(.+?)[?.!]*$").expect("static regex"));
+static RE_REMEMBER_ABOUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:remember|remembered|recall)\s+(?:that\s+|about\s+)?(.+?)[?.!]*$")
+        .expect("static regex")
+});
+static RE_ASK_CHANGES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bwhat\s+(?:has\s+|have\s+|did\s+)?change(?:d|s)?\b|\bwhat(?:'s|\s+is)\s+new\b|\b(?:recent\s+)?changes\b|\bhistory\s+of\b|\bwhat\s+happened\s+to\b|\bprevious\s+(?:version|value|state)\b")
+        .expect("static regex")
+});
+
+/// `memoryQuestion` reads a question about the goals or the memory of the
+/// user: what they are working toward, what they asked to remember, what they
+/// were doing. It asks only when the message is shaped like a question.
+pub fn memory_question(t: &str) -> Option<Question> {
+    if !looks_asked(t) {
+        return None;
+    }
+    if RE_ASK_MEMORY.is_match(t) {
+        let mut q = Question {
+            kind: "memory".into(),
+            ..Default::default()
+        };
+        if let Some(m) = RE_QUESTION_ABOUT.captures(t) {
+            q.query = m[1].trim().to_string();
+        } else if let Some(m) = RE_REMEMBER_ABOUT.captures(t) {
+            q.query = m[1].trim().to_string();
+        }
+        return Some(q);
+    }
+    if RE_ASK_GOALS.is_match(t) {
+        let mut q = Question {
+            kind: "goal".into(),
+            ..Default::default()
+        };
+        if t.contains("next") || t.contains("progress") {
+            q.query = "next".into();
+        }
+        return Some(q);
+    }
+    if RE_ASK_CHANGES.is_match(t) {
+        let mut q = Question {
+            kind: "changes".into(),
+            ..Default::default()
+        };
+        if let Some(m) = RE_QUESTION_ABOUT.captures(t) {
+            q.query = m[1].trim().to_string();
+        } else if let Some(m) = RE_REMEMBER_ABOUT.captures(t) {
+            q.query = m[1].trim().to_string();
+        }
+        return Some(q);
+    }
+    None
+}
+
+/// `looksAsked` reports whether a message is shaped like a question.
+pub fn looks_asked(t: &str) -> bool {
+    t.trim().ends_with('?') || RE_QUESTION_START.is_match(t) || RE_AMBIGUOUS_OPENER.is_match(t)
+}
+
+/// `summarizeElements` renders remembered elements as a short list (at most
+/// five, deduplicated by text).
+pub fn summarize_elements(els: &[SemanticElement]) -> String {
+    let mut items: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, bool> = HashMap::new();
+    for el in els {
+        if items.len() >= 5 {
+            break;
+        }
+        let t = el.text.trim().to_string();
+        let low = t.to_lowercase();
+        if t.is_empty() || seen.get(&low).copied().unwrap_or(false) {
+            continue;
+        }
+        seen.insert(low, true);
+        items.push(t);
+    }
+    items.join("; ")
+}
+
+impl Runner {
+    /// `changesAnswer` answers "what changed?" / "what changed about the
+    /// background?" from the revision history: the latest revisions of the
+    /// concepts and working memory, newest first, each with what changed and
+    /// why.
+    pub fn changes_answer(&mut self, q: &Question) -> String {
+        let mut query = q.query.trim().to_string();
+        // "what changed about the background?" names the thing without the
+        // article.
+        for prefix in ["the ", "a ", "an ", "my ", "our "] {
+            if query.to_lowercase().starts_with(prefix) {
+                query = query[prefix.len()..].trim().to_string();
+                break;
+            }
+        }
+        #[allow(unused_assignments)]
+        let mut revs: Vec<Revision> = Vec::new();
+        if !query.is_empty() {
+            revs = self.s.search_revisions(&RevisionQuery {
+                contains: query.clone(),
+                desc: true,
+                limit: 5,
+                ..Default::default()
+            });
+            if revs.is_empty()
+                && let Some(c) = self.s.graph().get(&query)
+            {
+                revs = self.s.concept_history(&c.id);
+            }
+        } else {
+            revs = self.s.recent_revisions(zero_time(), 5);
+        }
+        if revs.is_empty() {
+            if !query.is_empty() {
+                return format!("I have no recorded changes about {query}.");
+            }
+            return "Nothing has changed yet.".to_string();
+        }
+        revs.sort_by(|a, b| b.seq.cmp(&a.seq));
+        let lines: Vec<String> = revs.iter().take(5).map(describe_revision).collect();
+        format!("Recent changes: {}.", lines.join("; "))
+    }
+
+    /// `goalAnswer` answers "what are my goals?" / "what's next?" from the goal
+    /// tree: long-term goals with their progress, then what is still in play.
+    pub fn goal_answer(&mut self, q: &Question) -> String {
+        let m = self.s.memory();
+        if q.query.to_lowercase().contains("next")
+            && let Some(g) = m.resumable_goal(Some(self.s.graph()))
+        {
+            return format!("Next: {}.", g.title);
+        }
+        goal_summary_text(Some(m))
+    }
+
+    /// `memoryAnswer` answers what the engine remembers: the last task it did
+    /// or what the user asked to keep (and what it recalls about a named
+    /// thing).
+    pub fn memory_answer(&mut self, q: &Question) -> String {
+        let m = self.s.memory().clone();
+        let mut low = q.text.to_lowercase();
+        if low.is_empty() {
+            low = q.query.to_lowercase();
+        }
+        for w in [
+            "doing",
+            "just do",
+            "last task",
+            "last request",
+            "last action",
+            "last command",
+            "last goal",
+            "last question",
+            "where was i",
+        ] {
+            if !low.contains(w) {
+                continue;
+            }
+            let Some(el) = m.recent_element("last.task") else {
+                return "No task is remembered yet.".to_string();
+            };
+            let mut summary = String::new();
+            if let Some(v) = el.value.as_ref().and_then(|v| v.as_object())
+                && let Some(s) = v.get("summary").and_then(|s| s.as_str())
+            {
+                summary = s.to_string();
+            }
+            if !summary.is_empty() {
+                return format!("The last task was {:?} — {summary}.", el.text);
+            }
+            return format!("The last task was {}.", el.text);
+        }
+        let about = q.query.trim().to_string();
+        if !about.is_empty() {
+            if let Some(el) = m.recent_element("last.answer")
+                && el.text.to_lowercase().contains(&about.to_lowercase())
+            {
+                return el.text;
+            }
+            let els = m.recall_elements(&about, 5);
+            if els.is_empty() {
+                return format!("I do not remember anything about {about}.");
+            }
+            return format!("I remember: {}.", summarize_elements(&els));
+        }
+        let mut els: Vec<SemanticElement> = Vec::new();
+        for kind in [
+            ELEM_INSTRUCTION,
+            ELEM_PREFERENCE,
+            ELEM_CONSTRAINT,
+            ELEM_GOAL,
+        ] {
+            els.extend(m.elements_of_kind(kind));
+        }
+        els.sort_by(|a, b| {
+            if a.importance != b.importance {
+                b.importance
+                    .partial_cmp(&a.importance)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            } else {
+                b.last_seen.cmp(&a.last_seen)
+            }
+        });
+        if els.is_empty() {
+            if !m.short_term_goals().is_empty() {
+                return goal_summary_text(Some(&m));
+            }
+            return "I do not remember anything yet.".to_string();
+        }
+        format!("I remember: {}.", summarize_elements(&els))
+    }
+
+    /// `showAnswer` shows where a thing is on the screen: a box is drawn
+    /// around it and where it is is reported; when it cannot be seen, a
+    /// message on the screen says so.
+    pub fn show_answer(&mut self, ctx: &Ctx, res: &Resolution, q: &Question) -> String {
+        let Some(obs) = self.observe(ctx, true) else {
+            return String::new();
+        };
+        let about = match q.about.as_str() {
+            "desktop.display-area" | "desktop" | "display" | "screen" => String::new(),
+            other => other.to_string(),
+        };
+        let mut rect = Rect::default();
+        let mut what = String::new();
+        // A described look ("show me where you see the yellow circle"): the
+        // look staircase finds the thing that looks as described, in the
+        // context the request named (the page, the window, else the screen).
+        if let Some(hints) = self.s.visual_hints()
+            && !hints.colors.is_empty()
+        {
+            let (b, w) = self.look_on_screen(ctx, &obs, &hints);
+            if !b.is_empty() {
+                rect = b;
+                what = w;
+            }
+        }
+        // A word asked about ("freeBSD text"): the text is looked for on
+        // screen.
+        if rect.is_empty() && !q.query.is_empty() {
+            let (b, w) = self.find_text_on_screen(ctx, &obs, &q.query);
+            if !b.is_empty() {
+                rect = b;
+                what = w;
+            }
+        }
+        // A thing asked about by name ("the terminal"): the concept is looked
+        // for.
+        if rect.is_empty() && !about.is_empty() {
+            for inst in self.s.new_evaluator(&obs).evaluate(ctx, &about, 8) {
+                if !inst.identified {
+                    continue;
+                }
+                if rect.is_empty() || inst.posterior > 0.5 {
+                    rect = inst.rect;
+                    what = inst.concept_name.clone();
+                }
+                break;
+            }
+        }
+        if rect.is_empty() {
+            let mut miss = q.query.trim().to_string();
+            if miss.is_empty() {
+                miss = q.text.clone();
+            }
+            return format!("I cannot see {miss} on the screen, so I cannot show you where it is.");
+        }
+        let screen = obs_rect_size(self);
+        let mut parts: Vec<&str> = Vec::new();
+        for side in ["left", "right", "top", "bottom"] {
+            if in_screen_region(rect, side, screen) {
+                parts.push(match side {
+                    "left" => "left half",
+                    "right" => "right half",
+                    "top" => "upper half",
+                    _ => "lower half",
+                });
+            }
+        }
+        let mut boxed = "";
+        if show_box(ctx, rect, SHOW_BOX_SECONDS).is_ok() {
+            boxed = " (a box marks it on the screen)";
+        }
+        let mut where_ = parts.join(", ");
+        if !where_.is_empty() {
+            where_ = format!(", {where_}");
+        }
+        let name = if what.is_empty() {
+            "thing".to_string()
+        } else {
+            what
+        };
+        let _ = res;
+        format!(
+            "I see it here: {} — the {name} at ({},{})–({},{}){where_}{boxed}.",
+            q.query.trim(),
+            rect.x0,
+            rect.y0,
+            rect.x1,
+            rect.y1
+        )
+    }
+}
+
+/// `SHOW_BOX_SECONDS` is how long the highlight box stays on the screen.
+pub const SHOW_BOX_SECONDS: i32 = 6;
+
+/// `showQuestion` recognises a request to show where something is on the
+/// screen ("show me where you see freeBSD text on the screen", "point out the
+/// terminal on the screen"): the question's Query is the thing to find (a word
+/// read off the screen, or a concept found elsewhere in the request).
+pub fn show_question(low: &str, concept_id: &str) -> Option<Question> {
+    let m = re_show_prefix().captures(low)?;
+    if !RE_SHOW_WHERE.is_match(low) && !RE_SHOW_SCREEN.is_match(low) {
+        return None;
+    }
+    let rest = m[1].trim().to_lowercase();
+    let mut words: Vec<String> = Vec::new();
+    let mut kind_words: Vec<String> = Vec::new();
+    for w in rest.split_whitespace() {
+        let w = w.trim_matches(|c| matches!(c, '?' | ',' | '.' | ';' | ':' | '!' | '"' | '\''));
+        if w.is_empty() || show_stop_word(w) {
+            continue;
+        }
+        if show_kind_word(w) {
+            kind_words.push(w.to_string());
+            continue;
+        }
+        words.push(w.to_string());
+    }
+    let mut q = Question {
+        kind: "show".into(),
+        about: concept_id.into(),
+        query: words.join(" "),
+        text: low.to_string(),
+        ..Default::default()
+    };
+    if !kind_words.is_empty() {
+        q.about = String::new();
+    }
+    if q.query.is_empty() {
+        return None;
+    }
+    Some(q)
+}
+
+/// `splitWords` splits a reading into its words (letters and digits only).
+pub fn split_words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_string())
+        .collect()
+}
+
+/// `textWordMatches` reports whether a word read off the screen is the one
+/// asked for, allowing for the letter reader's misreads ("FreeB5D", "frecbsd").
+pub fn text_word_matches(w: &str, q: &str) -> bool {
+    if w.is_empty() || q.is_empty() {
+        return false;
+    }
+    if w == q {
+        return true;
+    }
+    if q.len() >= 4 && (w.starts_with(q) || q.starts_with(w)) {
+        return true;
+    }
+    if w.len() < 3 || q.len() < 4 {
+        return false;
+    }
+    if (w.len() as i32 - q.len() as i32).abs() > 2 {
+        return false;
+    }
+    let max_d = if q.len() >= 7 { 2 } else { 1 };
+    edit_distance(w, q) <= max_d
+}
+
+impl Runner {
+    /// `lookOnScreen` runs the described-look prober over the context the
+    /// request named (the page a browser shows, the window named or the whole
+    /// screen) and returns the region that fits the description best.
+    pub fn look_on_screen(
+        &self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        hints: &VisualHints,
+    ) -> (Rect, String) {
+        if hints.colors.is_empty() {
+            return (Rect::default(), String::new());
+        }
+        let px = Pixels::new(obs.clone(), "pixel.look");
+        let area = look_area(
+            ctx,
+            obs,
+            Scope {
+                space: Some(self.s.clone()),
+                ..Default::default()
+            },
+        );
+        let boxes = find_looks(ctx, &px, area, hints);
+        let Some(b) = boxes.first() else {
+            return (Rect::default(), String::new());
+        };
+        (b.rect, describe_look(Some(hints)))
+    }
+
+    /// `findTextOnScreen` looks for a word on the screen among the labels read
+    /// off it: the page shown in the browser first, then the rest of the
+    /// screen, top to bottom. A word matches when the reading has it (allowing
+    /// for the letter reader's misreads). It returns the box of the word's
+    /// label and what was read there.
+    pub fn find_text_on_screen(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        query: &str,
+    ) -> (Rect, String) {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return (Rect::default(), String::new());
+        }
+        let vocab = self.s.words();
+        let px = Pixels::new(obs.clone(), "qa");
+        // The page shown in the browser, when one is: its content is what the
+        // person looks at.
+        let mut page = Rect::default();
+        for e in obs.evidence("web.page") {
+            if e.rect.is_empty() {
+                continue;
+            }
+            if page.is_empty() {
+                page = e.rect;
+            } else {
+                page = union_rect(page, e.rect);
+            }
+        }
+        // The page's own elements were read where they are (a navigation item
+        // on a coloured bar, a button): a word among them is shown without
+        // reading the screen again — the page pass reads rows the labels here
+        // cannot see.
+        if !page.is_empty() {
+            if let Err(e) = self.s.ensure_evidence(ctx, obs, "web.page.link", 0)
+                && ctx.err().is_some()
+            {
+                let _ = e;
+                return (Rect::default(), String::new());
+            }
+            for cid in ["web.page.link", "web.page.button", "web.page.text-block"] {
+                for e in obs.evidence(cid) {
+                    if e.rect.is_empty() || !page.contains_rect(&e.rect.pad(-1)) {
+                        continue;
+                    }
+                    let text = format!("{} {}", e.detail_string("text"), e.detail_string("word"));
+                    for w in split_words(&text) {
+                        if text_word_matches(&w, &q) {
+                            return (
+                                e.rect.pad(4).clamp(obs.w, obs.h),
+                                format!("{:?}", e.detail_string("text")),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut labels: Vec<Arc<Evidence>> = obs.evidence("desktop.label");
+        let in_page = |l: &Evidence| -> bool {
+            if page.is_empty() {
+                return false;
+            }
+            let (cx, cy) = l.rect.center();
+            page.contains_point(cx, cy)
+        };
+        labels.sort_by(|a, b| {
+            let (aa, bb) = (in_page(a), in_page(b));
+            if aa != bb {
+                return if aa {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
+            }
+            a.rect.y0.cmp(&b.rect.y0)
+        });
+        let read_budget = 10;
+        let mut read = 0;
+        let started = std::time::Instant::now();
+        for l in &labels {
+            if ctx.err().is_some() {
+                break;
+            }
+            // A label is expensive to read: the first rows are looked at, a
+            // band across the whole screen (a page row merged into one label)
+            // is not read (it is no single word), and the look stops after a
+            // few seconds rather than read the whole screen.
+            if l.rect.w() < 14 || l.rect.h() < 7 || l.rect.h() > 60 || l.rect.w() > 700 {
+                continue;
+            }
+            if started.elapsed() > Duration::from_secs(8) {
+                break;
+            }
+            let glyphs = l.detail_float("glyphs");
+            if glyphs >= 0.0 && glyphs < 3.0 {
+                continue;
+            }
+            if !in_page(l) && !page.is_empty() && read >= read_budget / 2 {
+                break; // the page was looked at first; the rest of the screen only when nothing was read there
+            }
+            if read >= read_budget {
+                break;
+            }
+            read += 1;
+            for sp in read_ink_spans(obs, &px, l.rect, &vocab) {
+                for w in split_words(&sp.text) {
+                    if text_word_matches(&w, &q) {
+                        let b = sp.rect.pad(4).clamp(obs.w, obs.h);
+                        return (b, format!("{:?}", sp.text));
+                    }
+                }
+            }
+        }
+        (Rect::default(), String::new())
+    }
+}
+
+static RE_FOLDER_WHAT_IN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bwhat(?:'s|\s+is|\s+are)?\s+(?:the\s+|all\s+)?(?:files?|folders?|directories|contents?|items?|entries)?\s*(?:are\s+)?(?:in|inside)\s+")
+        .expect("static regex")
+});
+static RE_FOLDER_WHICH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^\s*(?:what|which)\b.*\b(?:files?|folders?|directories|contents?|items?|entries)\b",
+    )
+    .expect("static regex")
+});
+
+/// `folderListQuestion` recognises a question about what a folder holds.
+pub fn folder_list_question(text: &str) -> Option<Question> {
+    let t = text.trim().to_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    if !t.starts_with("what") && !t.starts_with("which") {
+        return None;
+    }
+    if !RE_FOLDER_WHAT_IN.is_match(&t) && !RE_FOLDER_WHICH.is_match(&t) {
+        return None;
+    }
+    let mut p = literal_path(text);
+    if p.is_empty() {
+        p = extract_path(text);
+    }
+    let about_folder = t.contains("folder")
+        || t.contains("directory")
+        || t.contains("subfolder")
+        || t.contains("downloads")
+        || t.contains("documents")
+        || t.contains("desktop")
+        || t.contains("home")
+        || !p.is_empty()
+        || t.contains("what's in")
+        || t.contains("what is in")
+        || t.contains("what are in");
+    if !about_folder {
+        return None;
+    }
+    Some(Question {
+        kind: "files".into(),
+        about: "folder".into(),
+        text: text.trim().to_string(),
+        query: p,
+        ..Default::default()
+    })
+}
+
+/// `fileAskQuestion` recognises a request to read a file's contents: "show me
+/// the contents of /root/greeting.txt", "what's in /root/a.txt", "read the
+/// file notes.txt", "cat /root/a.txt", "what does the file say?". The path (or
+/// name) the request names is the question's query; a question that names no
+/// file ("what does the file say?") is about the file named or opened last.
+pub fn file_ask_question(text: &str) -> Option<Question> {
+    let t = text.trim().to_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    // A command about a folder ("show me the contents of the Downloads
+    // folder") is not a file read: the folder's contents are listed, the file
+    // listing's own way. A path that is a folder on disk ("what is in
+    // /root/docs?") is the same.
+    if t.contains("folder") || t.contains("directory") {
+        return None;
+    }
+    let lit = literal_path(text);
+    if !lit.is_empty() {
+        if path_looks_like_dir(&lit) {
+            return None;
+        }
+        if std::fs::metadata(expand_path(&lit))
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            return None;
+        }
+    }
+    if !(RE_SHOW_CONTENTS.is_match(&t)
+        || RE_WHATS_IN.is_match(&t)
+        || RE_FILE_SAYS.is_match(&t)
+        || RE_READ_FILE.is_match(&t))
+    {
+        return None;
+    }
+    let mut q = Question {
+        kind: "file".into(),
+        about: "file".into(),
+        text: text.trim().to_string(),
+        ..Default::default()
+    };
+    if !lit.is_empty() {
+        q.query = lit;
+    } else {
+        let p = extract_path(text);
+        if !p.is_empty() {
+            q.query = p;
+        } else {
+            let name = file_name_in(text);
+            if !name.is_empty() {
+                q.query = name;
+            }
+        }
+    }
+    Some(q)
+}
+
+/// `normalizeClockText` puts back the zero the letter reader takes for two
+/// strokes "()" in the panel clock's small text ("2():36" is 20:36,
+/// "2()26-12-31" is 2026-12-31).
+pub fn normalize_clock_text(t: &str) -> String {
+    t.replace("()", "0")
+}
+
+/// `clockValue` finds a time of day in a reading. The letter reader may take a
+/// colon for a dot, a space or a letter, and drop a leading zero: "13:33",
+/// "9 05", "13.33" are all times.
+pub fn clock_value(text: &str) -> String {
+    let t = normalize_clock_text(&text.to_lowercase());
+    // A zero read as the letter "o"/"O" ("2O:36") is a zero in a time.
+    let t = t.replace('O', "0").replace('o', "0");
+    let Some(m) = RE_CLOCK_PATTERN.captures(&t) else {
+        return String::new();
+    };
+    let h = m[1].trim_start_matches('0');
+    let h = if h.is_empty() { "0" } else { h };
+    format!("{h}:{}", &m[2])
+}
+
+/// `programTitle` names a window's program from its title (the part before
+/// " - ").
+pub fn program_title(title: &str) -> String {
+    if let Some(i) = title.find(" - ")
+        && i > 0
+    {
+        return title[i + 3..].to_string();
+    }
+    title.to_string()
+}
+
+/// The understanding_test.go case of the file-contents answer.
+#[cfg(test)]
+mod understanding_qa_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The answer holds the file's contents and names the file; a bare name is
+    /// looked for in the folder shown; a missing file is said not to be there;
+    /// "what does the file say?" reads the file named last.
+    ///
+    /// Go: `TestFileContentsAnswer` (understanding_test.go).
+    #[test]
+    fn file_contents_answer_reads_the_file() {
+        let dir = std::env::temp_dir().join(format!("th-qa-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("greeting.txt");
+        std::fs::write(&path, "hello world\n").expect("write");
+        let ps = path.to_string_lossy().into_owned();
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("space");
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: format!("show me the contents of {ps}"),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let q = Question { kind: "file".into(), about: "file".into(), query: ps.clone(), ..Default::default() };
+        let got = r.file_contents_answer(&Ctx::background(), &q);
+        assert!(got.contains("hello world"), "answer = {got:?}, want it to hold the file's contents");
+        assert!(got.contains(&ps), "answer = {got:?}, want the file named");
+        // A bare name is looked for in the folder shown / the terminal's folder /
+        // home.
+        s.memory().set_fact(
+            "fm.folder",
+            "folder",
+            Value::String(dir.to_string_lossy().into_owned()),
+            0.9,
+            "action",
+            Duration::from_secs(3600),
+        );
+        let q = Question { kind: "file".into(), about: "file".into(), query: "greeting.txt".into(), ..Default::default() };
+        let got = r.file_contents_answer(&Ctx::background(), &q);
+        assert!(got.contains("hello world"), "bare-name answer = {got:?}, want the file read from the folder shown");
+        // A file that is not there is said so, not answered with an inventory.
+        let missing = dir.join("nope.txt").to_string_lossy().into_owned();
+        let q = Question { kind: "file".into(), about: "file".into(), query: missing, ..Default::default() };
+        let got = r.file_contents_answer(&Ctx::background(), &q);
+        assert!(got.contains("not there"), "missing-file answer = {got:?}, want it to say the file is not there");
+        // "what does the file say?": the file named last (a remembered path).
+        s.memory().remember_element(SemanticElement {
+            kind: ELEM_VALUE.into(),
+            text: ps.clone(),
+            importance: 0.7,
+            tier: TIER_SHORT.into(),
+            ..Default::default()
+        });
+        let q = Question { kind: "file".into(), about: "file".into(), ..Default::default() };
+        let got = r.file_contents_answer(&Ctx::background(), &q);
+        assert!(got.contains("hello world"), "recent-file answer = {got:?}, want the file named last");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -11,7 +11,7 @@
 //! turned into the command a person would type.
 
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -181,7 +181,7 @@ impl Runner {
     /// run on this computer: "" for a command that changes anything (a
     /// redirection, a pipe, a script — never run twice) or is not a known
     /// reader.
-    pub(crate) fn read_only_command_output(&mut self, ctx: &Ctx, cmd: &str) -> String {
+    pub(crate) fn read_only_command_output(&mut self, _ctx: &Ctx, cmd: &str) -> String {
         let c = cmd.trim();
         if c.is_empty() || c.contains(['>', '|', '<', ';', '&', '$', '`', '\n']) {
             return String::new();
@@ -1202,7 +1202,6 @@ pub(crate) fn find_op(req: &str, paths: &[String]) -> ShellOpMatch {
             return (None, String::new());
         }
         let p_owned = p.clone();
-        let term_owned = term.clone();
         let term_msg = term.clone();
         return (
             Some(ShellOp {
@@ -1662,7 +1661,6 @@ mod tests {
 #[cfg(test)]
 mod tests_shell_ops {
     use super::*;
-    use crate::*;
 
     fn test_space() -> Arc<Space> {
         static SPACE: std::sync::OnceLock<Arc<Space>> = std::sync::OnceLock::new();
@@ -2276,8 +2274,8 @@ mod tests_end_to_end {
             eprintln!("skipped: no monospace test font");
             return;
         };
-        let (w, h) = (900, 400);
-        let mut img = Frame::new(w, h);
+        let (w, h) = (900i32, 400i32);
+        let mut img = Frame::new(w as u32, h as u32);
         fill_frame(&mut img, Rect::new(0, 0, w, h), [24, 24, 24, 255]);
         // the scrollbar down the right edge
         fill_frame(&mut img, Rect::new(w - 12, 0, w, h), [110, 110, 110, 255]);

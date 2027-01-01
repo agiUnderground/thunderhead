@@ -1012,7 +1012,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // otherwise resolve to (the file manager's listing of a folder).
     if let Some(q) = file_ask_question(&text) {
         let mut res = new_resolution("file", "file", "act.read", "read", 0.9, tokens.clone(), "read the file's contents", "file");
-        res.question = Some(q.clone());
+        res.question = Some(Box::new(q.clone()));
         let p = q.query.trim();
         if !p.is_empty() {
             res.params.insert("path".to_string(), Value::String(p.to_string()));
@@ -5630,5 +5630,267 @@ mod fix_tests {
         let hw: Vec<String> = reader_norm(read).split_whitespace().map(String::from).collect();
         let got = anchored_tokens(&sel, &hw);
         assert!(got.len() >= 2, "anchoredTokens({sel:?}, {read:?}) = {got:?}, want the misread banner matched");
+    }
+}
+
+/// The understanding_test.go / compound_test.go cases of the resolver.
+#[cfg(test)]
+mod understanding_tests {
+    use super::*;
+
+    /// Reading a file's contents is reading THAT file: the file is the target
+    /// and its path the parameter; a folder's contents are listed instead.
+    ///
+    /// Go: `TestResolveFileReadIsReadingThatFile` (understanding_test.go).
+    #[test]
+    fn resolve_file_read_is_reading_that_file() {
+        let g = seed_graph();
+        for (text, want) in [
+            ("show me the contents of /root/greeting.txt", "/root/greeting.txt"),
+            ("show the contents of /root/greeting.txt", "/root/greeting.txt"),
+            ("what's in /root/greeting.txt", "/root/greeting.txt"),
+            ("what is in /root/greeting.txt", "/root/greeting.txt"),
+            ("read /root/greeting.txt", "/root/greeting.txt"),
+            ("cat /root/greeting.txt", "/root/greeting.txt"),
+            ("read the file notes.txt", "notes.txt"),
+            ("what does the file say?", ""),
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} -> nil");
+            };
+            assert!(
+                res.action_id == "act.read" && res.concept_id == "file" && res.concept_name == "file",
+                "{text:?} -> {}/{} (actOn {}), want read/file: it must not list the file manager",
+                res.concept_id,
+                res.action_id,
+                res.act_on
+            );
+            let Some(q) = res.question.as_deref() else {
+                panic!("{text:?} -> no question, want kind file");
+            };
+            assert_eq!(q.kind, "file", "{text:?} -> question kind {}", q.kind);
+            assert_eq!(str_param(&res.params, "path"), want, "{text:?} -> path");
+        }
+        // A folder's contents are listed, not read as a file.
+        for text in [
+            "show me the contents of the Downloads folder",
+            "list the contents of the Desktop folder",
+        ] {
+            assert!(
+                file_ask_question(text).is_none(),
+                "{text:?} read as a file question; a folder is listed instead"
+            );
+        }
+    }
+
+    /// File actions name the file, never the file manager: concept, action, path,
+    /// name and destination.
+    ///
+    /// Go: `TestResolveFileActionsWithPaths` (understanding_test.go).
+    #[test]
+    fn resolve_file_actions_with_paths() {
+        let g = seed_graph();
+        let cases = [
+            ("delete the file junk.txt", "file", "act.delete", "", "junk.txt", ""),
+            ("delete the file /root/junk.txt", "file", "act.delete", "/root/junk.txt", "", ""),
+            ("rename the file /root/oldname.txt to /root/newname.txt", "file", "act.rename", "/root/oldname.txt", "", "/root/newname.txt"),
+            ("copy /root/keep.txt to /root/backup/", "file", "act.copy", "/root/keep.txt", "", "/root/backup/"),
+        ];
+        for (text, concept, action, path, name, to) in cases {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} -> nil");
+            };
+            assert!(
+                res.concept_id == concept && res.action_id == action,
+                "{text:?} -> {}/{}, want {concept}/{action} (the file, not the file manager)",
+                res.concept_id,
+                res.action_id
+            );
+            assert_eq!(str_param(&res.params, "path"), path, "{text:?} -> path");
+            assert_eq!(str_param(&res.params, "name"), name, "{text:?} -> name");
+            assert_eq!(str_param(&res.params, "to"), to, "{text:?} -> to");
+        }
+    }
+
+    /// "create ... called X in <place>" keeps the destination: the name is not
+    /// the place, and the place is a role of the message too.
+    ///
+    /// Go: `TestResolveCreateKeepsPlaceAndName` (understanding_test.go).
+    #[test]
+    fn resolve_create_keeps_place_and_name() {
+        let g = seed_graph();
+        let cases = [
+            ("create a new folder called work in your home folder", "folder", "work", "~"),
+            ("create a folder called work in my home folder", "folder", "work", "~"),
+            ("create a new folder called reports", "folder", "reports", ""),
+            ("create a folder called photos on the Desktop", "folder", "photos", "~/Desktop"),
+            ("create a folder called data in Documents", "folder", "data", "~/Documents"),
+            ("create a new file called todo.txt", "file", "todo.txt", ""),
+        ];
+        for (text, concept, name, path) in cases {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} -> nil");
+            };
+            assert_eq!(res.action_id, "act.create", "{text:?} action");
+            assert_eq!(res.concept_id, concept, "{text:?} concept");
+            assert_eq!(str_param(&res.params, "name"), name, "{text:?} -> name (the place is not part of the name)");
+            assert_eq!(str_param(&res.params, "path"), path, "{text:?} -> path");
+        }
+        // The place is a role of the message too (not dropped from the reading).
+        let f = parse_semantics(&g, "create a new folder called work in your home folder");
+        assert!(
+            f.roles.name == "work" && f.roles.path == "~" && f.roles.destination == "~",
+            "roles = {:?}, want name=work path=~ destination=~",
+            (f.roles.name.clone(), f.roles.path.clone(), f.roles.destination.clone())
+        );
+    }
+
+    /// Opening a file in the text editor, saving the document there, and typing
+    /// the text after a colon.
+    ///
+    /// Go: `TestResolveOpenFileInEditorAndSave` (understanding_test.go).
+    #[test]
+    fn resolve_open_file_in_editor_and_save() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "open /root/shopping.txt in a text editor").expect("resolves");
+        assert!(
+            res.concept_id == "desktop.text-editor" && res.action_id == "act.open",
+            "open file in editor -> {res:?}, want desktop.text-editor / act.open"
+        );
+        assert_eq!(str_param(&res.params, "path"), "/root/shopping.txt");
+        // "save the file" is saving the document in the editor, not a file
+        // manager action.
+        let res = resolve_local(&g, "save the file").expect("resolves");
+        assert!(
+            res.concept_id == "desktop.text-editor" && res.action_id == "act.save",
+            "save the file -> {res:?}, want desktop.text-editor / act.save"
+        );
+        let res = resolve_local(&g, "save the file as /root/notes.txt").expect("resolves");
+        assert!(
+            res.concept_id == "desktop.text-editor" && res.action_id == "act.save",
+            "save as -> {res:?}, want desktop.text-editor / act.save"
+        );
+        assert_eq!(str_param(&res.params, "path"), "/root/notes.txt");
+        // Typing the text after a colon is the text to type.
+        let res = resolve_local(&g, "type: buy milk and eggs").expect("resolves");
+        assert_eq!(res.action_id, "act.type", "type: text -> {res:?}");
+        assert_eq!(str_param(&res.params, "text"), "buy milk and eggs");
+    }
+
+    /// "switch to the terminal window" / "focus the file manager window" is
+    /// act.switch-window on the program whose window is switched to.
+    ///
+    /// Go: `TestResolveSwitchToWindow` (understanding_test.go).
+    #[test]
+    fn resolve_switch_to_window() {
+        let g = seed_graph();
+        for text in ["switch to the terminal window", "switch to the file manager window", "focus the terminal window"] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} -> nil");
+            };
+            assert_eq!(res.action_id, "act.switch-window", "{text:?} action");
+            assert!(
+                g.is_a(&res.concept_id, "program") || res.concept_id == C_WINDOW,
+                "{text:?} -> concept {}, want the program whose window is switched to",
+                res.concept_id
+            );
+        }
+    }
+
+    /// Questions about a named thing: the calculator's display, the desktop
+    /// background's colour (also by hex name).
+    ///
+    /// Go: `TestQuestionKindsForThingValues` (understanding_test.go).
+    #[test]
+    fn question_kinds_for_thing_values() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "what does the calculator show?").expect("resolves");
+        let q = res.question.as_deref().expect("a question");
+        assert!(
+            q.kind == "what" && q.about == "app.calculator",
+            "calculator question -> kind {} about {}",
+            q.kind,
+            q.about
+        );
+        let res = resolve_local(&g, "what color is the desktop background?").expect("resolves");
+        assert_eq!(res.question.as_deref().map(|q| q.kind.clone()).unwrap_or_default(), "color", "colour question");
+        let res = resolve_local(&g, "what is the desktop background color?").expect("resolves");
+        assert_eq!(
+            res.question.as_deref().map(|q| q.kind.clone()).unwrap_or_default(),
+            "color",
+            "colour question (other word order)"
+        );
+        // "#ffc0cb" is pink among the colours the space knows.
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let r = Runner::new(RunnerDeps { space: Some(s), request: "what color is the desktop background?".into(), no_sentinel: true, ..Default::default() });
+        assert_eq!(r.color_name_for_hex("#ffc0cb"), "pink");
+        assert_eq!(r.color_name_for_hex("#ffc0c8"), "pink", "quantized pink");
+    }
+
+    /// "if X, do Y" and "do Y if X" are one conditional clause; a chain keeps
+    /// its steps and only the clauses around a condition are joined.
+    ///
+    /// Go: `TestConditionalClauseSegmentation` (compound_test.go).
+    #[test]
+    fn conditional_clause_segmentation() {
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("if the terminal is open, close it", vec!["if the terminal is open, close it"]),
+            ("if no terminal is open, open one", vec!["if no terminal is open, open one"]),
+            ("if the terminal is open then close it", vec!["if the terminal is open, close it"]),
+            ("close the terminal if it is open", vec!["close the terminal if it is open"]),
+            (
+                "open a terminal, then if the terminal is open, close it",
+                vec!["open a terminal", "if the terminal is open, close it"],
+            ),
+            (
+                "create a folder called work in /root, then create a file called notes.txt in it",
+                vec!["create a folder called work in /root", "create a file called notes.txt in it"],
+            ),
+        ];
+        for (text, want) in cases {
+            let got = clauses(text);
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+
+    /// Clauses split a chain of tasks at its connectors ("and", ", then", ";").
+    ///
+    /// Go: `TestClauses` (chain_test.go).
+    #[test]
+    fn clauses_split_a_chain_of_tasks() {
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("open the applications menu and close it", vec!["open the applications menu", "close it"]),
+            ("open a terminal, type ls then press enter", vec!["open a terminal", "type ls", "press enter"]),
+            ("drag and drop the file", vec!["drag and drop the file"]),
+            ("open terminal and firefox", vec!["open terminal", "open firefox"]),
+            ("open a terminal and a text editor", vec!["open a terminal", "open a text editor"]),
+            ("close the terminal and the file manager", vec!["close the terminal", "close the file manager"]),
+            (
+                "maximize the window; move it to the top-left corner",
+                vec!["maximize the window", "move it to the top-left corner"],
+            ),
+        ];
+        for (text, want) in cases {
+            let got = clauses(text);
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+
+    /// A pronoun in the second clause carries the thing the first one named.
+    ///
+    /// Go: `TestPronounCarriesTheThing` (chain_test.go).
+    #[test]
+    fn pronoun_carries_the_thing() {
+        for (input, thing, want) in [
+            ("close it", "applications menu", "close applications menu"),
+            ("then close it", "applications menu", "close applications menu"),
+            ("close that", "file manager", "close file manager"),
+        ] {
+            let got = replace_pronoun(input, thing);
+            let got = got.strip_prefix("then ").unwrap_or(&got).to_string();
+            assert_eq!(got, want, "replacePronoun({input:?}, {thing:?})");
+        }
+        assert!(has_bare_pronoun("and close it"), "pronoun detection off");
+        assert!(!has_bare_pronoun("and close the menu"), "pronoun detection off");
     }
 }

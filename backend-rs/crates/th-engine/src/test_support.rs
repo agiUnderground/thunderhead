@@ -8,6 +8,13 @@
 //! `fontFile` and `r4c_fixes_test.go`'s `drawTextAt`) and the core Go test
 //! suite of `conceptspace_test.go`, with the same names (snake_case) and
 //! the same assertions.
+//!
+//! Run them with `cargo test -p th-engine --lib test_` (each test calls
+//! `init_test_scale()`, which applies the Go suite's `waitScale` of 0.25
+//! unless `TH_LIVE_URL` is set; `TH_TEST_TIME_SCALE` overrides the factor).
+//! `test_runner_menu_never_appears` lowers the global wait scale for its own
+//! duration (as Go's `setWaitScale` does), so prefer `--test-threads=1` when
+//! timing-sensitive tests run alongside it.
 
 #![allow(dead_code)]
 
@@ -330,9 +337,9 @@ pub fn font_file(path: &str) -> Option<Vec<u8>> {
 }
 
 /// Draws text black on white at a pixel size into a 1400×90 frame and
-/// returns the observation and a box around the drawn line (Go's
-/// `renderReadText(t, raw, px, text)`).
-pub fn render_read_text(raw: &[u8], px: i32, text: &str) -> Option<(Arc<Observation>, Rect)> {
+/// returns the frame and a box around the drawn line (the drawing part of
+/// Go's `renderReadText`).
+pub fn render_text_frame(raw: &[u8], px: i32, text: &str) -> Option<(Frame, Rect)> {
     let font = FontArc::try_from_vec(raw.to_vec()).ok()?;
     let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
     let height = {
@@ -375,6 +382,14 @@ pub fn render_read_text(raw: &[u8], px: i32, text: &str) -> Option<(Arc<Observat
     }
     let width = (pen_x - 20.0).ceil() as i32;
     let box_ = Rect::new(12, 15, (20 + width + 12).min(1400), 75);
+    Some((img, box_))
+}
+
+/// Draws text black on white at a pixel size into a 1400×90 frame and
+/// returns the observation and a box around the drawn line (Go's
+/// `renderReadText(t, raw, px, text)`).
+pub fn render_read_text(raw: &[u8], px: i32, text: &str) -> Option<(Arc<Observation>, Rect)> {
+    let (img, box_) = render_text_frame(raw, px, text)?;
     Some((Observation::new_shared(1, Some(Arc::new(img)), None), box_))
 }
 
@@ -2206,18 +2221,10 @@ fn test_property_requests() {
     );
 }
 
-// >>> sentinel (blocked: reason/sentinel.rs is still a placeholder) >>>
-
 /// Port of Go's `TestSentinelEntropyReportAndTuning`.
 ///
-/// BLOCKED: `reason/sentinel.rs` is a 3-line placeholder, so the sentinel
-/// types and methods do not exist in the crate yet. This test is written
-/// against the Go API's Rust names (`SentinelConfig { interval,
-/// min_interval, max_interval, cols, rows, spike }`, `EntropyReport { focus,
-/// spikes, mean, max, interval, next, cells, .. }`, `EntropyCell { rect,
-/// spike, .. }`, `Space::{start_sentinel(capture, cfg), stop_sentinel(),
-/// subscribe_entropy(f) -> unsub}`, `Sentinel::{add_focus(name, rect,
-/// interval), foci()}`); adjust the names if the landed portal differs.
+/// Rust has no `t.Cleanup`, so the sentinel is stopped right after the two
+/// reports are collected (before the assertions could panic with it running).
 #[test]
 fn test_sentinel_entropy_report_and_tuning() {
     use std::sync::mpsc;
@@ -2249,12 +2256,13 @@ fn test_sentinel_entropy_report_and_tuning() {
     );
     let (tx, rx) = mpsc::channel::<EntropyReport>();
     let tx = Arc::new(Mutex::new(tx));
-    let unsub = s.subscribe_entropy({
+    let sub: EntropySub = {
         let tx = tx.clone();
-        move |r: EntropyReport| {
+        Arc::new(move |r: EntropyReport| {
             let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(r);
-        }
-    });
+        })
+    };
+    let unsub = s.subscribe_entropy(sub);
     let mut spiked: Option<EntropyReport> = None;
     let mut stable: Option<EntropyReport> = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -2316,5 +2324,3 @@ fn test_sentinel_entropy_report_and_tuning() {
     let foci = sent.foci();
     assert_eq!(foci.len(), 1, "foci = {foci:?}");
 }
-
-// <<< sentinel <<<

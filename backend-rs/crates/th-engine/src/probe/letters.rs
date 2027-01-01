@@ -3566,4 +3566,91 @@ mod tests {
         assert_eq!(lookalike_digit('q'), '9');
         assert_eq!(lookalike_digit('c'), '\0');
     }
+
+    /// Opens the real galculator screenshot used by Go's
+    /// `TestGalculatorTextAndDigits` (the Go test's `testdata/galculator.png`,
+    /// looked up in the Go package tree); `None` when it is not there.
+    fn load_galculator() -> Option<Frame> {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut tried = vec![
+            base.join("testdata/galculator.png"),
+            base.join("../../../backend/internal/execution-engine/concept-space/v1/testdata/galculator.png"),
+        ];
+        if let Ok(dir) = std::env::var("TH_GO_TESTDATA") {
+            tried.push(std::path::Path::new(&dir).join("galculator.png"));
+        }
+        for path in tried {
+            let Ok(img) = image::open(&path) else {
+                continue;
+            };
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            return Some(Frame::from_rgba(w, h, rgba.into_raw()));
+        }
+        None
+    }
+
+    /// Go `TestGalculatorTextAndDigits`: the pixel readers over a real
+    /// galculator window — the title, the menu row, the display and every key
+    /// of the keypad are read from their glyphs. Ignored by default: it needs
+    /// the Go testdata screenshot and renders/reads a full screen.
+    #[test]
+    #[ignore = "needs the Go testdata galculator.png screenshot (renders and reads pixels)"]
+    fn galculator_text_and_digits() {
+        let Some(img) = load_galculator() else {
+            return; // the Go test skips when the sample image is not present
+        };
+        let store = open_sqlite_store_shared(":memory:").expect("in-memory store");
+        let s = Space::new_space_with(Some(store), "1920x1080", default_config(), false).expect("space");
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(0, 0), false, std::time::Duration::ZERO);
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        s.ensure_evidence(&ctx, &obs, "desktop.label", 0).expect("ensure desktop.label");
+        s.ensure_evidence(&ctx, &obs, C_WINDOW, 0).expect("ensure window");
+        s.ensure_prober(&ctx, &obs, "pixel.letters", "desktop.label", "desktop.label").expect("ensure letters");
+        let inside = |e: &Evidence, x0: i32, y0: i32, x1: i32, y1: i32| -> bool {
+            e.rect.x0 >= x0 && e.rect.x1 <= x1 && e.rect.y0 >= y0 && e.rect.y1 <= y1
+        };
+        let mut texts: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut all: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for l in obs.evidence("desktop.label") {
+            let txt = l.detail_string("text");
+            all.insert(txt.clone());
+            if inside(&l, 780, 360, 1150, 760) {
+                texts.insert(txt);
+            }
+        }
+        let want = [
+            "galculator", "File Edit View Calculator Help", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+            "C", "AC", "sqrt", "+/-", "+", "-", "*", "/", "%", "=", ".", "(", ")",
+        ];
+        let missing: Vec<&str> = want.iter().copied().filter(|w| !texts.contains(*w)).collect();
+        assert!(missing.is_empty(), "calculator labels not read: {missing:?}; labels: {texts:?}");
+        // The desktop icons' names are read too (from the coarse icon-name rects).
+        for w in ["Home", "File System"] {
+            assert!(all.contains(w), "desktop label {w:?} not read; labels: {all:?}");
+        }
+        // The display: the pixels found the light box above the keypad and the
+        // number in it reads "0" whatever rect is given (the box, the box with
+        // its frame, the tight glyph).
+        let displays = obs.evidence("desktop.display-area");
+        assert!(!displays.is_empty(), "no display area found on the calculator");
+        for r in [
+            Rect::new(789, 438, 1130, 465),
+            Rect::new(789, 420, 1130, 490),
+            displays[0].rect,
+        ] {
+            assert_eq!(read_digits_in(&obs, r), "0", "read_digits_in({r:?})");
+        }
+        // Every digit key is named: the label's reading names the digit.
+        for d in 0..=9 {
+            let want_d = d.to_string();
+            let found = obs.evidence("desktop.label").iter().any(|l| {
+                inside(l, 780, 540, 1150, 760)
+                    && l.detail_string("text") == want_d
+                    && l.detail_bool("named")
+            });
+            assert!(found, "digit {d} label not named");
+        }
+    }
 }

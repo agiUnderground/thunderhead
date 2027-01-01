@@ -2599,4 +2599,31 @@ mod fix_tests {
             "splitNavigationArrows redirected command"
         );
     }
+
+    /// A conditional request's semantic frame reads the guarded step's action
+    /// (not the condition's words) as the intent, and marks the clause
+    /// conditional.
+    ///
+    /// Go: `TestConditionalSemanticsReadsTheGuardedStep` (compound_test.go).
+    #[test]
+    fn conditional_semantics_reads_the_guarded_step() {
+        let g = seed_graph();
+        for (text, action) in [
+            ("if the terminal is open, close it", "act.close"),
+            ("if no terminal is open, open one", "act.open"),
+            ("close the terminal if it is open", "act.close"),
+        ] {
+            let f = parse_semantics(&g, text);
+            let intent = f.intent.as_ref().unwrap_or_else(|| panic!("{text:?}: no intent, want action {action}"));
+            assert_eq!(intent.action_id, action, "{text:?}: intent action");
+            assert_eq!(f.clauses.len(), 1, "{text:?}: clauses");
+            let ci = f.clauses[0]
+                .intent
+                .as_ref()
+                .unwrap_or_else(|| panic!("{text:?}: no clause intent, want action {action}"));
+            assert_eq!(ci.action_id, action, "{text:?}: clause intent action");
+            assert_eq!(f.clauses[0].kind, SEM_COMMAND, "{text:?}: clause kind");
+            assert!(f.clauses[0].conditional, "{text:?}: clause conditional");
+        }
+    }
 }

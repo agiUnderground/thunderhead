@@ -556,3 +556,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The compound_test.go cases of the conditional clause splitter.
+#[cfg(test)]
+mod compound_tests {
+    use super::*;
+
+    /// "if X, do Y", "unless X, do Y" and "do Y if X" split into the action and
+    /// its condition (with the negation of "unless"); a bare condition or a
+    /// non-condition sentence is not a conditional clause.
+    ///
+    /// Go: `TestSplitConditionalClause` (compound_test.go).
+    #[test]
+    fn split_conditional_clause_cases() {
+        for (text, action, cond, negate, ok) in [
+            ("if the terminal is open, close it", "close it", "the terminal is open", false, true),
+            ("if no terminal is open, open one", "open one", "no terminal is open", false, true),
+            ("if the terminal is not open, open it", "open it", "the terminal is not open", false, true),
+            ("unless the terminal is open, open it", "open it", "the terminal is open", true, true),
+            ("close the terminal if it is open", "close the terminal", "it is open", false, true),
+            ("if the file manager is open, close it", "close it", "the file manager is open", false, true),
+            ("if the terminal is open", "", "", false, false),
+            ("open a terminal", "", "", false, false),
+            ("if I am tired, close it", "", "", false, false),
+        ] {
+            let (act, c, neg, got_ok) = split_conditional_clause(text);
+            assert!(
+                got_ok == ok && act == action && c == cond && neg == negate,
+                "splitConditionalClause({text:?}) = {act:?}, {c:?}, {neg}, {got_ok}; want {action:?}, {cond:?}, {negate}, {ok}"
+            );
+        }
+    }
+
+    /// The state a condition names: its subject and whether it is open.
+    ///
+    /// Go: `TestCondStateOf` (compound_test.go).
+    #[test]
+    fn cond_state_of_cases() {
+        for (cond, subj, open, ok) in [
+            ("the terminal is open", "terminal", true, true),
+            ("no terminal is open", "terminal", false, true),
+            ("the terminal is not open", "terminal", false, true),
+            ("the terminal isn't open", "terminal", false, true),
+            ("it is open", "it", true, true),
+            ("the file manager is closed", "file manager", false, true),
+            ("there is no terminal open", "terminal", false, true),
+            ("the terminal is already open", "terminal", true, true),
+            ("open the file manager", "", false, false),
+        ] {
+            let (s, o, got_ok) = cond_state_of(cond);
+            assert!(
+                s == subj && o == open && got_ok == ok,
+                "condStateOf({cond:?}) = {s:?}, {o}, {got_ok}; want {subj:?}, {open}, {ok}"
+            );
+        }
+    }
+}

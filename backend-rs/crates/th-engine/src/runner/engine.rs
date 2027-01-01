@@ -6,6 +6,7 @@
 //! through `th-x11`.
 
 use crate::*;
+use crate::probe::probe::round_to;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 // Task statuses (identical strings to th-task's STATUS_*).
@@ -251,7 +253,7 @@ pub struct Runner {
     pub(crate) site_shown_at: HashMap<String, DateTime<Utc>>,
     pub(crate) download_site_domain: String,
     pub(crate) download_site_name: String,
-    pub(crate) interrupted: Option<interruption>,
+    pub(crate) interrupted: Option<Interruption>,
     pub(crate) interrupt_dismissed: bool,
     pub(crate) last_geom: Option<windowGeom>,
     pub(crate) bg_hidden: Vec<u32>,
@@ -280,12 +282,6 @@ impl Runner {
     }
 }
 
-/// An unexpected window or dialog that appeared during an action.
-pub(crate) struct interruption {
-    pub(crate) concept: String,
-    pub(crate) rect: Rect,
-    pub(crate) note: String,
-}
 
 // windowGeom (ui/windowgeom.rs), CloseDialog (ui/closedialog.rs) and
 // ScreenObstruction (ui/obstruction.rs) are defined with their Go types.
@@ -859,7 +855,7 @@ impl Engine {
                 // "type example.org in the address bar and press enter": the
                 // address-bar way already pressed Enter.
                 if let Some(l) = &last {
-                    if clause_is_bare_enter(s.graph(), &clause) && step_submitted_with_enter(s.graph(), l) {
+                    if clause_is_bare_enter(s.graph(), &clause) && step_submitted_with_enter(s.graph(), Some(l)) {
                         let msg = "already done by the step before: the address was submitted with Enter";
                         complete_goal_if(Some(s.memory()), sub.as_ref(), msg);
                         results.push(format!("{}. {} — {}", i + 1, orig_clause, msg));
@@ -4050,36 +4046,43 @@ pub fn wait_label(ms: i64) -> String {
     }
 }
 
-/// Whether any pending expectation is settling (Go's `settling`).
+/// Whether any pending expectation waits for the screen to stop changing: its
+/// thing showed and the next unchanged frame is the confirmation, so a frame
+/// that did not change since the last look must still be looked at (Go's
+/// `settling`).
 pub fn settling(pending: &[Arc<ExpectationState>]) -> bool {
-    pending.iter().any(|e| e.settling)
+    pending.iter().any(|e| e.settling && e.status == "waiting")
 }
 
-/// Whether an action removes a goal (Go's `removingGoal`).
+/// Whether an action removes a goal: such a goal is never reached by bringing
+/// its target on screen first (Go's `removingGoal`).
 pub fn removing_goal(action_id: &str) -> bool {
-    matches!(
-        action_id,
-        "act.close" | "act.close-all" | "act.close-others" | "act.close-tab" | "act.minimize" | "act.minimize-all" | "act.delete" | "act.cancel" | "act.stop" | "act.kill"
-    )
+    matches!(action_id, "act.close" | "act.minimize" | "act.close-all" | "act.minimize-all" | "act.show-desktop")
 }
 
-/// Whether the request singles out exactly one window (Go's
+/// Whether the request names one window of its program rather than the
+/// program: a side or a size, the word "window", or "one" (Go's
 /// `singlesOutOneWindow`).
 pub fn singles_out_one_window(request: &str) -> bool {
     let low = request.to_lowercase();
-    !low.contains("all") && !low.contains("every") && !low.contains("both") && !low.contains("the windows")
+    let toks = tokenize(&low);
+    for t in &toks {
+        if matches!(t.as_str(), "window" | "one" | "this" | "that" | "active" | "focused" | "current") {
+            return true;
+        }
+    }
+    if !location_of(&toks).is_empty() {
+        return true;
+    }
+    !window_size_word(&low).is_empty()
 }
 
-/// The application window ids of the window manager's list (Go's
-/// `appWindowIDs`).
+/// The application window ids of the window manager's list: what undo
+/// compares before and after an action (Go's `appWindowIDs`).
 pub fn app_window_ids(ws: &[X11Window]) -> Vec<u32> {
-    ws.iter().filter(|w| w.app()).map(|w| w.id).collect()
+    ws.iter().filter(|w| w.app() && !w.minimized && w.id != 0).map(|w| w.id).collect()
 }
 
-/// Rounds a number to `digits` decimal places (Go's `round`).
-pub(crate) fn round_to(v: f64, digits: i32) -> f64 {
-    crate::probe::probe::round_to(v, digits)
-}
 
 // ---------------------------------------------------------------------------
 // Plans: describePlan, fillPlanCommand (Go 2311-2371)
@@ -6820,7 +6823,7 @@ impl Runner {
                 }
                 // Nothing is instant: the window of the look is at least as
                 // long as the thing takes to appear.
-                if let Some((dmin, dmax)) = self.s.duration_ms(&state.concept_id) {
+                if let Some((dmin, dmax, _)) = self.s.duration_ms(&state.concept_id) {
                     if state.min_ms < dmin {
                         state.min_ms = dmin;
                     }
@@ -7228,8 +7231,8 @@ impl Runner {
                 return ok;
             }
             if ctx.is_done() {
-                for e in pending.iter_mut() {
-                    set_status(e, "missed");
+                for &i in &pending {
+                    set_status(&mut work[i], "missed");
                 }
                 *exps = work;
                 return false;
@@ -7243,15 +7246,18 @@ impl Runner {
                 }
             }
             if elapsed >= deadline {
-                for e in pending.iter_mut() {
-                    if scaled_wait(e.max_ms) <= elapsed {
-                        set_status(e, "missed");
+                for &i in &pending {
+                    if scaled_wait(work[i].max_ms) <= elapsed {
+                        let cid = work[i].concept_id.clone();
+                        let cname = work[i].concept_name.clone();
+                        let (min_ms, max_ms) = (work[i].min_ms, work[i].max_ms);
+                        set_status(&mut work[i], "missed");
                         self.event_nums(
                             "missed",
-                            &e.concept_id,
+                            &cid,
                             "",
-                            &format!("{} not seen within {:.1}s", e.concept_name, e.max_ms as f64 / 1000.0),
-                            &[e.min_ms, e.max_ms, elapsed.as_millis() as i64],
+                            &format!("{} not seen within {:.1}s", cname, max_ms as f64 / 1000.0),
+                            &[min_ms, max_ms, elapsed.as_millis() as i64],
                         );
                     }
                 }
@@ -7273,8 +7279,8 @@ impl Runner {
             }
             let sleep = poll.min(deadline - elapsed);
             if !sleep_ctx(ctx, sleep) {
-                for e in pending.iter_mut() {
-                    set_status(e, "missed");
+                for &i in &pending {
+                    set_status(&mut work[i], "missed");
                 }
                 *exps = work;
                 return false;
@@ -7295,7 +7301,7 @@ impl Runner {
                 {
                     // The frame did not change: the answer cannot either —
                     // unless what was waited for is the change to stop.
-                    if menu_expectation_pending(&pending)
+                    if menu_expectation_pending(&pending_arcs(&work, &pending))
                         && elapsed.saturating_sub(last_eval_elapsed) >= Duration::from_secs(1)
                     {
                         obs.rerun("pixel.menu");
@@ -7333,9 +7339,9 @@ impl Runner {
                     }
                     self.event("recover", &itr.concept_id, "", "the unexpected dialog did not go away with Escape");
                 }
-                for e in pending.iter_mut() {
-                    if e.status == "waiting" {
-                        set_status(e, "missed");
+                for &i in &pending {
+                    if work[i].status == "waiting" {
+                        set_status(&mut work[i], "missed");
                     }
                 }
                 *exps = work;
@@ -8276,7 +8282,6 @@ impl Runner {
                                 }
                             }
                         }
-                        e.chain = candidate_chain(&candidates);
                         self.ep_mut().chain.extend(cand.chain.iter().cloned());
                         self.event_nums("met", &e.concept_id, "", &format!("{} at ({},{}) p={:.2}", e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
                         work[idx] = Arc::new(e);
@@ -8310,7 +8315,7 @@ fn set_status(e: &mut Arc<ExpectationState>, status: &str) {
 fn pending_indices(exps: &[Arc<ExpectationState>]) -> Vec<usize> {
     exps.iter()
         .enumerate()
-        .filter(|(_, e)| e.status == "waiting" || e.status == "pending" || e.status.is_empty())
+        .filter(|(_, e)| e.status == "waiting" && !e.optional)
         .map(|(i, _)| i)
         .collect()
 }
@@ -8318,4 +8323,1438 @@ fn pending_indices(exps: &[Arc<ExpectationState>]) -> Vec<usize> {
 /// The expectations behind a list of indices.
 fn pending_arcs(work: &[Arc<ExpectationState>], pending: &[usize]) -> Vec<Arc<ExpectationState>> {
     pending.iter().map(|&i| work[i].clone()).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Runner helpers: steerByAssist (engine.go 602-650), siteOnScreen /
+// taskableNames (2790-2830), verify helpers (6224-6800), small accessors
+// (7041-7066)
+// ---------------------------------------------------------------------------
+
+/// The time elapsed since `start` (Go's `time.Since`).
+pub(crate) fn dur_since(start: DateTime<Utc>) -> Duration {
+    (Utc::now() - start).to_std().unwrap_or(Duration::ZERO)
+}
+
+/// The concept id of a resolution ("" when there is none; Go's `conceptOr`).
+pub fn concept_or(res: Option<&Resolution>) -> String {
+    res.map(|r| r.concept_id.clone()).unwrap_or_default()
+}
+
+/// The action id of a resolution ("" when there is none; Go's `actionOr`).
+pub fn action_or(res: Option<&Resolution>) -> String {
+    res.map(|r| r.action_id.clone()).unwrap_or_default()
+}
+
+/// The frame metadata of an observation (Go's `infoOf`).
+pub fn info_of(obs: &Observation) -> FrameInfo {
+    obs.info()
+}
+
+impl Runner {
+    /// Reads a user-assist message waiting for this task, if any, and makes it
+    /// the task: the message is read as a follow-up of the request ("no, the
+    /// left one" → "… the left one") and run in this task's place. `done`
+    /// tells whether the task ended with it (Go's `steerByAssist`).
+    pub fn steer_by_assist(&mut self, ctx: &Ctx) -> (bool, anyhow::Result<()>) {
+        let Some(rep) = self.deps.reporter.clone() else {
+            return (false, Ok(()));
+        };
+        if ctx.is_done() {
+            return (false, Ok(()));
+        }
+        let Some(raw) = rep.get_user_assist(&self.deps.task_id) else {
+            return (false, Ok(()));
+        };
+        let msg = raw.trim().to_string();
+        if msg.is_empty() {
+            return (false, Ok(()));
+        }
+        let target = self
+            .ep
+            .as_ref()
+            .and_then(|e| e.target.as_deref())
+            .map(|t| t.concept_id.clone())
+            .unwrap_or_default();
+        let msg = match complete_assist_with(self.s.graph(), self.s.memory(), &msg, &self.deps.context, &self.deps.request) {
+            Some(eff) => {
+                self.event("assist", &target, "", &format!("user assist {msg:?} read as {eff:?} (a follow-up of this task)"));
+                eff
+            }
+            None => {
+                self.event("assist", &target, "", &format!("user assist {msg:?}: the task changes to it"));
+                msg
+            }
+        };
+        self.subtask(2, &format!("User assist: {msg}"), true, None);
+        let plan = self.plan.clone();
+        self.close_after(ctx, &plan);
+        rep.cleanup_user_assist(&self.deps.task_id);
+        // The same task, a new request: a runner for it, on the same host
+        // capabilities, with the same task id so the report stays the task's.
+        let mut rd = self.deps.clone();
+        rd.request = msg.clone();
+        rd.context = msg;
+        rd.actuator = self.raw.clone();
+        let mut nr = Runner::new(rd);
+        if let Err(err) = nr.run(ctx) {
+            return (true, Err(err));
+        }
+        if let Some(nep) = nr.ep.as_ref() {
+            if !nep.outcome.is_empty() && nep.outcome != STATUS_COMPLETED {
+                return (true, Err(anyhow::anyhow!("{}", nep.summary)));
+            }
+        }
+        (true, Ok(()))
+    }
+
+    /// Reads the site a browser's address bar shows on an observation, walking
+    /// back a few frames when the newest one carries no reading: the last
+    /// task's answer box or highlight box can lie over the address bar, and
+    /// the site a moment ago is still the site the browser shows (Go's
+    /// `siteOnScreen`).
+    pub fn site_on_screen(&mut self, ctx: &Ctx, obs: Option<&Arc<Observation>>) -> String {
+        let s = self.s.clone();
+        let read = |o: &Arc<Observation>| -> String {
+            let _ = s.ensure_evidence(ctx, o, "web.site", 0);
+            for e in o.evidence("web.site") {
+                let v = e.detail_string("site");
+                if !v.is_empty() {
+                    return v;
+                }
+            }
+            String::new()
+        };
+        let Some(obs) = obs else {
+            return String::new();
+        };
+        let first = read(obs);
+        if !first.is_empty() {
+            return first;
+        }
+        for i in 1..=8i64 {
+            if let Some(f) = self.s.frame(obs.id - i) {
+                let got = read(&f);
+                if !got.is_empty() {
+                    return got;
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// Lists the concepts a request can target (Go's `taskableNames`).
+    pub fn taskable_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in self.s.graph().concepts() {
+            if c.taskable {
+                out.push(c.name.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether a window candidate is a menu (a submenu that opened where the
+    /// entry was): a menu has no header of its own and is recognized as one
+    /// by the menu probers (Go's `looksLikeMenu`).
+    pub fn looks_like_menu(&self, ev: &Evaluator<'_>, rect: Rect) -> bool {
+        // A large application window (e.g. file manager, terminal, browser)
+        // is not a context menu or submenu, even if its body contains regular
+        // text lines.
+        if rect.w() >= 480 && rect.h() >= 360 {
+            return false;
+        }
+        for m in ev.evaluate(&Ctx::background(), C_MENU, 12) {
+            if !m.identified {
+                continue;
+            }
+            // The thing must BE the menu, not merely hold a menu-shaped part
+            // (a window's list of settings rows looks like a menu's lines).
+            if m.rect.iou(&rect) >= 0.5 || m.rect.containment_of(&rect) >= 0.7 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Takes a window out of a maximized state before it is dragged: a
+    /// maximized window has nowhere to go, and dragging it would only
+    /// un-maximize it somewhere unintended (Go's `restoreIfMaximized`).
+    pub fn restore_if_maximized(&mut self, ctx: &Ctx, _res: &Resolution, inst: &Arc<Instance>) -> Arc<Instance> {
+        let mut inst = inst.clone();
+        let screen = obs_rect_size(self);
+        // A window the window manager lists: its maximized state is its own
+        // (`_NET_WM_STATE_MAXIMIZED_*`), and it is taken out of it through the
+        // window manager — never by clicking a "maximize" button found on the
+        // pixels, which on another theme can be the close button.
+        if let Some(obs) = self.action_observation() {
+            if let Some(w) = self.x11_window_for(&obs, &inst) {
+                inst = Arc::new(window_instance_on(&inst, &w));
+                if !w.maximized && !w.fullscreen && w.rect().area() < screen.area() * 85 / 100 {
+                    return inst;
+                }
+                if let Some(a) = self.deps.actuator.clone() {
+                    self.event(
+                        "reach",
+                        C_WINDOW,
+                        "x11.windows",
+                        "the window fills the screen: its maximized state is removed through the window manager so it can be moved",
+                    );
+                    if a.run_sync(ctx, &unmaximize_command(w.id, w.fullscreen)).is_ok() {
+                        for _ in 0..12 {
+                            sleep_ctx(ctx, Duration::from_millis(120));
+                            if ctx.is_done() {
+                                return inst;
+                            }
+                            let Some(fresh) = self.observe(ctx, false) else {
+                                break;
+                            };
+                            let Some(nw) = x11_window_in_obs(&fresh, w.id) else {
+                                break;
+                            };
+                            if !nw.maximized && !nw.fullscreen {
+                                self.recog_ref = Some(fresh.clone());
+                                return Arc::new(window_instance_on(&inst, &nw));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if inst.rect.area() < screen.area() * 85 / 100 {
+            return inst;
+        }
+        for p in self.s.plans("act.maximize", C_WINDOW) {
+            if p.primitive != "act.click" {
+                continue;
+            }
+            self.event("reach", C_WINDOW, "", "the window fills the screen: its maximize button is pressed to let it move");
+            self.rep = None;
+            let syn = Resolution {
+                concept_id: C_WINDOW.to_string(),
+                concept_name: inst.concept_name.clone(),
+                action_id: "act.maximize".to_string(),
+                action_name: "maximize".to_string(),
+                act_on: C_WINDOW.to_string(),
+                ..Default::default()
+            };
+            self.plan = p.clone();
+            let _ = self.act_and_verify(ctx, &syn, &p, &inst, 0);
+            sleep_ctx(ctx, Duration::from_millis(400));
+            self.observe(ctx, true);
+            if let Some(again) = self.recognize(ctx, C_WINDOW) {
+                if again.rect.area() < screen.area() * 85 / 100 {
+                    return again;
+                }
+            }
+            return inst;
+        }
+        inst
+    }
+
+    /// Puts the desktop back in order between rounds of trying: menus and
+    /// dialogs are dismissed (Escape, which every menu and dialog honors), and
+    /// the cursor is moved off what was being tried, so hover states do not
+    /// color the next look (Go's `resetScreen`).
+    pub fn reset_screen(&mut self, ctx: &Ctx) {
+        // Only what is open is dismissed: Escape on a bare desktop reaches
+        // nothing, but it is still a key sent for no reason.
+        if !self.on_screen(C_MENU) && !self.on_screen("desktop.dialog") && !self.on_screen("desktop.context-menu") {
+            let screen = obs_rect_size(self);
+            if let Some(a) = self.deps.actuator.clone() {
+                let _ = a.move_to(ctx, screen.x1 - 60, screen.y1 - 90);
+            }
+            return;
+        }
+        for _ in 0..2 {
+            if ctx.is_done() {
+                return;
+            }
+            if let Some(a) = self.deps.actuator.clone() {
+                let _ = a.tap_key(ctx, "esc", None);
+            }
+            sleep_ctx(ctx, Duration::from_millis(250));
+        }
+        let screen = obs_rect_size(self);
+        if let Some(a) = self.deps.actuator.clone() {
+            let _ = a.move_to(ctx, screen.x1 - 60, screen.y1 - 90);
+        }
+        self.event("explore", "", "", "screen reset: menus dismissed, cursor moved aside");
+    }
+
+    /// The last focused rectangle the engine remembered (the fact
+    /// `focused.rect`), parsed back from the stored form.
+    pub(crate) fn focused_rect(&self) -> Option<Rect> {
+        let f = self.s.memory().get_fact("focused.rect")?;
+        let s = f.value.as_str()?;
+        let parts: Vec<i32> = s.split_whitespace().filter_map(|t| t.parse::<i32>().ok()).collect();
+        if parts.len() != 4 {
+            return None;
+        }
+        Some(Rect::new(parts[0], parts[1], parts[2], parts[3]))
+    }
+
+    /// Remembers the rectangle of the focused instance (the fact
+    /// `focused.rect`).
+    pub(crate) fn remember_focused_rect(&self, inst: &Instance) {
+        self.s.memory().set_fact(
+            "focused.rect",
+            &inst.concept_id,
+            serde_json::json!(format!("{} {} {} {}", inst.rect.x0, inst.rect.y0, inst.rect.x1, inst.rect.y1)),
+            0.95,
+            "action",
+            Duration::from_secs(30),
+        );
+    }
+
+    /// Gives keyboard focus to `inst` before sending a key or typing, unless
+    /// the memory already holds it focused (Go's `ensureFocused`).
+    pub fn ensure_focused(&mut self, ctx: &Ctx, inst: &Arc<Instance>) {
+        if inst.rect.is_empty() {
+            return;
+        }
+        let Some(a) = self.deps.actuator.clone() else {
+            return;
+        };
+        // Bare display, desktop, menus, dialogs, or synthetic concept
+        // instances don't need a focus click (clicking a menu would dismiss or
+        // activate it).
+        match inst.concept_id.as_str() {
+            "display" | "desktop" | C_MENU | "desktop.applications-menu" | "desktop.context-menu" | "desktop.dialog" | "de.lock-screen" => return,
+            _ => {}
+        }
+        if inst.id == "concept" || inst.id == "display" {
+            return;
+        }
+        // A window behind another one gets no focus click: the click would
+        // land on the window that covers it (a terminal in front of the
+        // browser takes Ctrl+T). It is raised through the window manager,
+        // which also gives it the keyboard focus.
+        let obs = match self.recog_ref.clone() {
+            Some(o) => Some(o),
+            None => self.observe(ctx, false),
+        };
+        let (cover, slf, covered) = top_window_over(obs.as_deref(), inst);
+        if covered && slf.id != 0 {
+            let _ = a.run_sync(
+                ctx,
+                &format!(
+                    "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
+                    slf.id, slf.id
+                ),
+            );
+            self.remember_focused_rect(inst);
+            let mut name = cover.title.clone();
+            if name.is_empty() {
+                name = cover.class.clone();
+            }
+            if name.is_empty() {
+                name = "another window".to_string();
+            }
+            self.event(
+                "act",
+                &inst.concept_id,
+                "x11.windows",
+                &format!("the {} was covered by {name:?}: its window is brought to the front", inst.concept_name),
+            );
+            sleep_ctx(ctx, Duration::from_millis(300));
+            return;
+        }
+        if let Some(prev) = self.focused_rect() {
+            if prev.iou(&inst.rect) >= 0.7 {
+                return;
+            }
+        }
+        // Click a safe focus point: top-left/third of the window's header
+        // (away from right-side close/max/min buttons), or center for small
+        // controls.
+        let (mut fx, mut fy) = inst.rect.center();
+        if inst.rect.w() >= 140 && inst.rect.h() >= 80 {
+            fx = inst.rect.x0 + 24.max(inst.rect.w() / 3);
+            fy = inst.rect.y0 + 16.min(6.max(inst.rect.h() / 12));
+        }
+        // A browser window draws its tabs in that very header row: a click on
+        // a tab would switch to it. The empty strip beside the new-tab "+"
+        // only focuses the window.
+        let (bx, by, ok) = self.browser_focus_spot(ctx, inst.rect);
+        if ok {
+            fx = bx;
+            fy = by;
+        }
+        if a.click(ctx, fx, fy).is_ok() {
+            self.remember_focused_rect(inst);
+            let msg = format!("focused {} at ({fx},{fy})", inst.concept_name);
+            self.event("act", &inst.concept_id, "focus", &msg);
+            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &msg);
+            sleep_ctx(ctx, Duration::from_millis(100));
+        }
+    }
+
+    /// Gets past a lock screen before anything else is tried. A fresh full
+    /// observation decides whether the screen is locked: a stale frame, or a
+    /// panel-shaped patch of wallpaper found behind the lock surface, must not
+    /// hide the locked state. It reports whether the screen is usable now —
+    /// unlocked, or never locked (Go's `unlockIfLocked`).
+    pub fn unlock_if_locked(&mut self, ctx: &Ctx) -> bool {
+        let Some(obs) = self.observe(ctx, true) else {
+            return ctx.is_live();
+        };
+        if !lock_screen_covers(&obs) {
+            return true;
+        }
+        self.event("judge", "de.lock-screen", "", "the screen is locked: unlocking it before anything else");
+        if self.unlock_screen(ctx) {
+            return true;
+        }
+        if let Some(f) = self.s.latest_frame() {
+            if !lock_screen_covers(&f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Wakes the lock screen, focuses the password input (trying both center
+    /// and lower-center greeter positions), types DESKTOP_PASSWORD if set +
+    /// Enter, and falls back to standard Linux session-unlock commands when
+    /// needed. Returns true only when the lock screen is confirmed gone (Go's
+    /// `unlockScreen`).
+    pub fn unlock_screen(&mut self, ctx: &Ctx) -> bool {
+        let screen = obs_rect_size(self);
+        // Greeter password fields sit in the middle of the screen: KDE's a
+        // little below center (~57% of the height), GNOME's centered, Xfce's
+        // lower.
+        let mut spots: Vec<(i32, i32)> = vec![
+            (screen.x0 + screen.w() / 2, screen.y0 + screen.h() * 57 / 100),
+            (screen.x0 + screen.w() / 2, screen.y0 + screen.h() / 2),
+            (screen.x0 + screen.w() / 2, screen.y0 + screen.h() * 2 / 3),
+            (screen.x0 + screen.w() / 2, screen.y0 + screen.h() * 3 / 4),
+        ];
+        if let Some(f) = self.s.latest_frame() {
+            for tf in f.evidence("desktop.text-field") {
+                spots.insert(0, (tf.rect.x0 + tf.rect.w() / 2, tf.rect.y0 + tf.rect.h() / 2));
+                break;
+            }
+        }
+        for (attempt, (px, py)) in spots.iter().enumerate() {
+            if ctx.is_done() {
+                return false;
+            }
+            self.event(
+                "explore",
+                "de.lock-screen",
+                "",
+                &format!("unlocking lock screen (attempt {} at {}, {})", attempt + 1, px, py),
+            );
+            if let Some(a) = self.deps.actuator.clone() {
+                let _ = a.click(ctx, *px, *py);
+                self.s.memory().record_action(
+                    "de.lock-screen",
+                    "lock screen",
+                    &format!("unlock attempt {} at ({},{})", attempt + 1, px, py),
+                );
+                sleep_ctx(ctx, Duration::from_millis(400));
+                let pw = desktop_password();
+                if !pw.is_empty() {
+                    let _ = a.type_text(ctx, &pw);
+                }
+                let _ = a.tap_key(ctx, "enter", None);
+            }
+            sleep_ctx(ctx, Duration::from_millis(900));
+            let f = self.observe(ctx, true);
+            if ctx.is_done() {
+                return false;
+            }
+            if !f.as_ref().is_some_and(|o| lock_screen_covers(o)) {
+                self.event("met", "de.lock-screen", "", "the lock screen is gone");
+                return true;
+            }
+        }
+        // Fallback: try standard Linux screen-locker unlock commands (only
+        // those installed).
+        if let Some(a) = self.deps.actuator.clone() {
+            let unlock_cmds = [
+                "loginctl unlock-sessions",
+                "xfce4-screensaver-command -d",
+                "xscreensaver-command -deactivate",
+                "qdbus6 org.kde.screensaver /ScreenSaver SetActive false",
+                "qdbus org.kde.screensaver /ScreenSaver SetActive false",
+                "qdbus6 org.freedesktop.ScreenSaver /ScreenSaver SetActive false",
+                "qdbus org.freedesktop.ScreenSaver /ScreenSaver SetActive false",
+            ];
+            for cmd in unlock_cmds {
+                if ctx.is_done() {
+                    return false;
+                }
+                let bin = command_binary(cmd);
+                if bin.is_empty() || !tool_available(&bin) {
+                    continue;
+                }
+                let _ = a.run(ctx, cmd);
+                sleep_ctx(ctx, Duration::from_millis(600));
+                let f = self.observe(ctx, true);
+                if !f.as_ref().is_some_and(|o| lock_screen_covers(o)) {
+                    self.event("met", "de.lock-screen", "", &format!("unlocked via {bin}"));
+                    return true;
+                }
+            }
+        }
+        if self.on_screen("de.lock-screen") {
+            if let Some(f) = self.s.latest_frame() {
+                if lock_screen_covers(&f) {
+                    return false;
+                }
+            }
+        }
+        match self.s.latest_frame() {
+            Some(f) => !lock_screen_covers(&f),
+            None => true,
+        }
+    }
+}
+
+/// The password of the desktop's account, when it has one (DESKTOP_PASSWORD):
+/// what a lock screen takes (Go's `desktopPassword`).
+pub fn desktop_password() -> String {
+    std::env::var("DESKTOP_PASSWORD").map(|v| v.trim().to_string()).unwrap_or_default()
+}
+
+/// Whether any expectation is about a menu surface (the applications menu, a
+/// submenu): its confirmation is a sequential test of changed pixels, worth
+/// repeating on an unchanged frame (Go's `menuExpectationPending`).
+pub fn menu_expectation_pending(exps: &[Arc<ExpectationState>]) -> bool {
+    exps.iter().any(|e| e.concept_id == C_MENU || e.concept_id == "desktop.applications-menu")
+}
+
+/// Whether any pending expectation's MinMs gate came due between the last
+/// evaluation and now: the screen did not change, but an expectation that
+/// waits for a minimum time may be met now (Go's `minMsCrossed`).
+pub fn min_ms_crossed(pending: &[Arc<ExpectationState>], from: Duration, to: Duration) -> bool {
+    pending.iter().any(|e| {
+        let gate = scaled_wait(e.min_ms);
+        gate > from && gate <= to
+    })
+}
+
+/// Expectations of one concept in alternative relations (a menu below a top
+/// panel, above a bottom one) are one expectation with more than one possible
+/// place: met when any of them is (Go's `meetAlternatives`).
+pub fn meet_alternatives(exps: &mut [Arc<ExpectationState>]) {
+    for i in 0..exps.len() {
+        let a = exps[i].clone();
+        if a.status != "met" || a.gone || a.optional {
+            continue;
+        }
+        for j in 0..exps.len() {
+            if i == j {
+                continue;
+            }
+            let b = &exps[j];
+            if b.status != "waiting" || b.gone || b.optional {
+                continue;
+            }
+            // Expectations of one group are alternative outcomes of the same
+            // action (the applications button opens the menu OR the
+            // Application Finder, whichever the desktop has): either
+            // confirms.
+            if b.concept_id == a.concept_id || (!a.group.is_empty() && a.group == b.group) {
+                let mut nb = (**b).clone();
+                nb.status = "met".to_string();
+                nb.actual_ms = a.actual_ms;
+                nb.posterior = a.posterior;
+                // The alternative that was actually seen names the outcome
+                // ("the page loaded" or "downloaded file x.tar.gz").
+                nb.concept_name = a.concept_name.clone();
+                exps[j] = Arc::new(nb);
+            }
+        }
+    }
+}
+
+/// The screen area where a concept expected in the given spatial relation to
+/// a rect is looked for (Go's `expectedArea`).
+pub fn expected_area(relation: &str, r: Rect, screen: Rect) -> Rect {
+    match relation {
+        "rel.below" => Rect::new(r.x0 - 400, r.y1 - 4, r.x1 + 700, r.y1 + 700).clamp(screen.x1, screen.y1),
+        "rel.above" => Rect::new(r.x0 - 400, r.y0 - 700, r.x1 + 700, r.y0 + 4).clamp(screen.x1, screen.y1),
+        "rel.near" => r.pad(250).clamp(screen.x1, screen.y1),
+        _ => Rect::default(),
+    }
+}
+
+/// The screen rectangle of the latest observation, or a default (Go's
+/// `obsRectSize`).
+pub fn obs_rect_size(r: &Runner) -> Rect {
+    if let Some(f) = r.s.latest_frame() {
+        return Rect::new(0, 0, f.w, f.h);
+    }
+    Rect::new(0, 0, 1920, 1080)
+}
+
+/// Whether the pixels of a rect differ from the reference frame, from a
+/// sparse sample (Go's `regionChanged`).
+pub fn region_changed(obs: &Arc<Observation>, reference: &Arc<Observation>, r: Rect) -> bool {
+    if reference.w != obs.w || reference.h != obs.h || r.area() == 0 {
+        return false;
+    }
+    let r = r.clamp(obs.w, obs.h);
+    let px = Pixels::new(obs.clone(), "verify");
+    let mut test = SeqTest::new(0.05, 0.6, 2.5);
+    for _ in 0..60 {
+        if test.status() != "continue" {
+            break;
+        }
+        let x = r.x0 + px.rng_intn(r.w());
+        let y = r.y0 + px.rng_intn(r.h());
+        test.add(dist(px.at(x, y), reference.pix[(y * obs.w + x) as usize]) > 40);
+    }
+    test.status() == "confirmed"
+}
+
+/// Whether the color of the area changed since `reference` — sampled on a
+/// grid — and, when a color was named, whether the area now shows it (Go's
+/// `colorChangedIn`).
+pub fn color_changed_in(obs: &Arc<Observation>, reference: &Arc<Observation>, r: Rect, want_hex: &str) -> (bool, String) {
+    if reference.w != obs.w || reference.h != obs.h {
+        return (false, String::new());
+    }
+    let mut box_ = r.clamp(obs.w, obs.h);
+    if box_.w() < 32 || box_.h() < 32 {
+        box_ = Rect::new(0, 0, obs.w, obs.h);
+    }
+    let want = parse_hex_color(want_hex);
+    const GRID: i32 = 12;
+    let px_a = Pixels::new(obs.clone(), "pixel.verify");
+    let px_b = Pixels::new(reference.clone(), "pixel.verify");
+    let (mut changed, mut near, mut total) = (0i32, 0i32, 0i32);
+    for gy in 0..GRID {
+        for gx in 0..GRID {
+            let x = box_.x0 + (gx * 2 + 1) * box_.w() / (GRID * 2);
+            let y = box_.y0 + (gy * 2 + 1) * box_.h() / (GRID * 2);
+            let (a, b) = (px_a.at(x, y), px_b.at(x, y));
+            total += 1;
+            if dist(a, b) > 40 {
+                changed += 1;
+            }
+            if let Some(w) = want {
+                if dist(a, w) <= 90 {
+                    near += 1;
+                }
+            }
+        }
+    }
+    if total == 0 {
+        return (false, String::new());
+    }
+    // A share of the samples is enough: on a screen with windows and panels
+    // on it the background (or the thing) is not every sample.
+    let detail = if let Some(_) = want {
+        if near * 100 >= total * 15 {
+            return (
+                true,
+                format!("{near} of {total} samples now show {want_hex} ({changed} changed)"),
+            );
+        }
+        format!(
+            "{near} of {total} samples show {} (want {want_hex})",
+            hex_color(px_a.at(box_.x0 + box_.w() / 2, box_.y0 + box_.h() / 2))
+        )
+    } else {
+        let d = format!("{changed} of {total} samples changed color");
+        if changed * 100 >= total * 15 {
+            return (true, d);
+        }
+        d
+    };
+    (false, detail)
+}
+
+/// The reference frame an observation is compared against for a change
+/// (Go's `obs.DiffRef` / `obs.Prev()` fallback).
+fn change_reference(obs: &Arc<Observation>) -> Option<Arc<Observation>> {
+    obs.diff_ref().or_else(|| obs.prev())
+}
+
+/// Samples the frame against the frame before the action every 3 pixels
+/// inside a rectangle: a few words changed in a text editor's document are a
+/// couple of dozen pixels there, too little for the coarse 5×5 grid of
+/// `rect_changed` over the whole window. The cursor's own box is skipped (its
+/// blink is not a change) (Go's `rectChangedFinely`).
+pub fn rect_changed_finely(obs: &Arc<Observation>, r: Rect) -> bool {
+    if r.is_empty() {
+        return false;
+    }
+    let Some(reference) = change_reference(obs) else {
+        return false;
+    };
+    if reference.w != obs.w || reference.h != obs.h {
+        return false;
+    }
+    let box_ = r.clamp(obs.w, obs.h);
+    if box_.w() < 4 || box_.h() < 4 {
+        return false;
+    }
+    let mut changed = 0;
+    let mut y = box_.y0;
+    while y < box_.y1 {
+        let mut x = box_.x0;
+        while x < box_.x1 {
+            if obs.has_cursor() && (x - obs.cursor_x()).abs() <= 14 && (y - obs.cursor_y()).abs() <= 14 {
+                x += 3;
+                continue;
+            }
+            if dist(obs.pix[(y * obs.w + x) as usize], reference.pix[(y * reference.w + x) as usize]) > 28 {
+                changed += 1;
+                if changed >= 24 {
+                    return true;
+                }
+            }
+            x += 3;
+        }
+        y += 3;
+    }
+    false
+}
+
+/// Whether the pixels inside `r` (e.g. a selected icon, checkbox, or focused
+/// button) changed relative to the pre-action reference frame, from a coarse
+/// grid (Go's `rectChanged`).
+pub fn rect_changed(obs: &Arc<Observation>, r: Rect) -> bool {
+    if r.is_empty() {
+        return false;
+    }
+    let Some(reference) = change_reference(obs) else {
+        return false;
+    };
+    if reference.w != obs.w || reference.h != obs.h {
+        return false;
+    }
+    let box_ = r.pad(8).clamp(obs.w, obs.h);
+    if box_.w() < 4 || box_.h() < 4 {
+        return false;
+    }
+    const GRID: i32 = 5;
+    let px_a = Pixels::new(obs.clone(), "pixel.verify");
+    let px_b = Pixels::new(reference.clone(), "pixel.verify");
+    let (mut changed, mut total) = (0i32, 0i32);
+    for gy in 0..GRID {
+        let y = box_.y0 + (gy * 2 + 1) * box_.h() / (GRID * 2);
+        for gx in 0..GRID {
+            let x = box_.x0 + (gx * 2 + 1) * box_.w() / (GRID * 2);
+            total += 1;
+            if dist(px_a.at(x, y), px_b.at(x, y)) > 24 {
+                changed += 1;
+            }
+        }
+    }
+    total > 0 && changed * 100 >= total * 15
+}
+
+/// Whether the bulk (>=60%) of a window's interior pixels changed strongly
+/// (>40 per channel), indicating a stacked window underneath was revealed
+/// rather than a minor hover/focus/caret change (Go's `interiorReplaced`).
+pub fn interior_replaced(obs: &Arc<Observation>, reference: &Arc<Observation>, r: Rect) -> bool {
+    if reference.w != obs.w || reference.h != obs.h || r.w() < 40 || r.h() < 40 {
+        return false;
+    }
+    let inset_x = r.w() / 8;
+    let inset_y = 36.max(r.h() / 8);
+    let box_ = Rect::new(r.x0 + inset_x, r.y0 + inset_y, r.x1 - inset_x, r.y1 - inset_y).clamp(obs.w, obs.h);
+    if box_.w() < 20 || box_.h() < 20 {
+        return false;
+    }
+    const GRID: i32 = 6;
+    let px_a = Pixels::new(obs.clone(), "pixel.verify");
+    let px_b = Pixels::new(reference.clone(), "pixel.verify");
+    let (mut changed, mut total) = (0i32, 0i32);
+    for gy in 0..GRID {
+        let y = box_.y0 + (gy * 2 + 1) * box_.h() / (GRID * 2);
+        for gx in 0..GRID {
+            let x = box_.x0 + (gx * 2 + 1) * box_.w() / (GRID * 2);
+            total += 1;
+            if dist(px_a.at(x, y), px_b.at(x, y)) > 40 {
+                changed += 1;
+            }
+        }
+    }
+    total > 0 && changed * 100 >= total * 60
+}
+
+/// The number of windows reported in the observation's JSON window list, or
+/// -1 when unavailable (Go's `x11WindowCount`).
+pub fn x11_window_count(obs: &Observation) -> i32 {
+    let raw = obs.windows();
+    if raw.is_empty() {
+        return -1;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return -1;
+    };
+    match v.get("windows").and_then(|w| w.as_array()) {
+        Some(a) => a.len() as i32,
+        None => -1,
+    }
+}
+
+/// The expectations still waited for: waiting and not optional (Go's
+/// `pendingExpectations`).
+pub fn pending_expectations(exps: &[Arc<ExpectationState>]) -> Vec<Arc<ExpectationState>> {
+    exps.iter().filter(|e| e.status == "waiting" && !e.optional).cloned().collect()
+}
+
+/// Whether every (non-optional) expectation is met (Go's `allMet`).
+pub fn all_met(exps: &[Arc<ExpectationState>]) -> bool {
+    for e in exps {
+        if e.optional {
+            continue; // expected, never awaited on its own
+        }
+        if e.status != "met" {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Space views: recent episodes, Snapshot, edges, graph view, concept detail
+// (engine.go 7072-7360)
+// ---------------------------------------------------------------------------
+
+/// An edge with its effective probability and learned counts (Go's
+/// `EdgeView`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EdgeView {
+    #[serde(flatten)]
+    pub edge: Arc<Edge>,
+    /// The edge's probability after learning.
+    #[serde(rename = "pEffective")]
+    pub p_effective: f64,
+    pub successes: f64,
+    pub failures: f64,
+}
+
+/// The full state of one concept for the UI (Go's `ConceptDetail`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConceptDetail {
+    pub concept: Arc<Concept>,
+    pub out: Vec<EdgeView>,
+    #[serde(rename = "in")]
+    pub in_: Vec<EdgeView>,
+    pub requirements: Vec<EdgeView>,
+    pub anchors: Vec<String>,
+    pub instances: Vec<Arc<Instance>>,
+    pub salient: bool,
+    /// How many revisions the concept has.
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub revisions: i64,
+    /// The newest revision of the concept.
+    #[serde(rename = "latestRevision", skip_serializing_if = "Option::is_none")]
+    pub latest_rev: Option<Revision>,
+}
+
+/// The edge id behind a learned entry's key (`learnedKey` is "edgeId@prober";
+/// Go's `edgeKeyOf`).
+pub fn edge_key_of(learned_key: &str) -> String {
+    match learned_key.find('@') {
+        Some(i) => learned_key[..i].to_string(),
+        None => learned_key.to_string(),
+    }
+}
+
+impl Space {
+    /// The latest episode records, newest first (Go's `RecentEpisodes`).
+    pub fn recent_episodes(&self, limit: i32) -> Vec<EpisodeRecord> {
+        let st = self.lock_state();
+        let mut out = st.episodes.clone();
+        let limit = limit.max(0) as usize;
+        if out.len() > limit {
+            out.truncate(limit);
+        }
+        out
+    }
+
+    /// Builds the live UI state around an episode (Go's `Snapshot`).
+    pub fn snapshot(&self, ep: Option<&Episode>) -> Snapshot {
+        // What the accessors hand back is read before the state lock is
+        // taken: a recursive lock would deadlock as soon as a writer waits.
+        let seen = self.seen_on_screen();
+        let current = self.current_episode();
+        let sentinel = self.sentinel();
+        let areas = self.entropy_areas();
+        let st = self.lock_state();
+        let mut snap = Snapshot {
+            engine: EngineInfo {
+                name: ENGINE_NAME.to_string(),
+                full_name: ENGINE_FULL_NAME.to_string(),
+                version: ENGINE_VERSION.to_string(),
+            },
+            env: st.env.clone(),
+            phase: PHASE_IDLE.to_string(),
+            updated_at: Utc::now(),
+            concepts: self.graph().concept_count() as i32,
+            edges: self.graph().edges().len() as i32,
+            probers: Vec::new(),
+            beliefs: Vec::new(),
+            memory: Some(self.memory().snapshot()),
+            step: self.step().view(),
+            thresholds: SnapshotThresholds { identify: st.config.identify_threshold, hard: st.config.hard_threshold },
+            ..Default::default()
+        };
+        let ep_owned: Option<Episode> = match ep {
+            Some(_) => None,
+            None => current.as_ref().map(|e| (**e).clone()),
+        };
+        if let Some(e) = ep.or(ep_owned.as_ref()) {
+            snap.phase = e.phase.clone();
+            snap.task = Some(Box::new(e.clone()));
+            snap.frame = e.frame.clone();
+            snap.on_screen = e.on_screen.clone();
+            // Light polls carry no evaluation: the labels stay what the last
+            // full look saw, until the next full look replaces them.
+            if snap.on_screen.is_empty() {
+                snap.on_screen = seen;
+            }
+            if snap.frame.is_none() {
+                if let Some(f) = st.frames.last() {
+                    snap.frame = Some(f.info());
+                }
+            }
+        }
+        for p in self.registry().list() {
+            let mut v = ProberView {
+                id: p.id().to_string(),
+                kind: p.kind().to_string(),
+                description: p.desc().to_string(),
+                concepts: self.graph().prober_concepts(p.id()),
+                ..Default::default()
+            };
+            for cid in &v.concepts {
+                if let Some(sc) = st.runtime.get(&score_key(p.id(), cid, "runtime")) {
+                    v.runs += sc.runs;
+                    v.hits += sc.samples;
+                    if sc.tp > 0 || sc.fp > 0 {
+                        v.runtime = score_view(Some(sc));
+                    }
+                }
+                if let Some(sc) = st.scores.get(&score_key(p.id(), cid, "benchmark")) {
+                    v.benchmark = score_view(Some(sc));
+                }
+            }
+            for run in runs_for_locked(&st, p.id()) {
+                v.runs += 1;
+                if run.hits > 0 {
+                    v.hits += 1;
+                }
+            }
+            snap.probers.push(v);
+        }
+        for (key, l) in st.learned.iter() {
+            if l.count() == 0.0 {
+                continue;
+            }
+            let Some(e) = self.graph().edge_by_id(&edge_key_of(key)) else {
+                continue;
+            };
+            snap.beliefs.push(BeliefView {
+                kind: "edge".to_string(),
+                key: key.clone(),
+                from: e.from.clone(),
+                to: e.to.clone(),
+                relation: e.relation.clone(),
+                p: round_to(self.edge_prob_locked(&st, &e), 3),
+                p_base: e.p,
+                successes: l.successes,
+                failures: l.failures,
+                ..Default::default()
+            });
+        }
+        for (key, v) in st.env_stats.iter() {
+            if let Some(rest) = key.strip_prefix("edge:") {
+                if let Some(e) = self.graph().edge_by_id(rest) {
+                    snap.beliefs.push(BeliefView {
+                        kind: "stat".to_string(),
+                        key: key.clone(),
+                        from: e.from.clone(),
+                        to: e.to.clone(),
+                        relation: e.relation.clone(),
+                        p: round_to(*v, 3),
+                        p_base: e.p,
+                        ..Default::default()
+                    });
+                }
+                continue;
+            }
+            if !key.starts_with("fpr:") && !key.starts_with("prior:") {
+                snap.beliefs.push(BeliefView {
+                    kind: "stat".to_string(),
+                    key: key.clone(),
+                    p: round_to(*v, 3),
+                    ..Default::default()
+                });
+            }
+        }
+        snap.beliefs.sort_by(|a, b| {
+            let da = (a.p - a.p_base).abs();
+            let db = (b.p - b.p_base).abs();
+            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for list in st.prototypes.values() {
+            snap.prototypes += list.len() as i32;
+        }
+        snap.foci = Vec::new();
+        if let Some(sent) = sentinel.as_ref() {
+            if let Some(latest) = sent.latest() {
+                snap.entropy = Some(latest);
+            }
+            snap.foci = sent.foci();
+        }
+        snap.areas = areas;
+        snap
+    }
+
+    /// The prober runs of the current frames (Go's `runsFor`).
+    pub fn runs_for(&self, prober_id: &str) -> Vec<ProberRun> {
+        let st = self.lock_state();
+        runs_for_locked(&st, prober_id)
+    }
+
+    /// One edge as the UI shows it (Go's `edgeView`).
+    pub fn edge_view(&self, e: &Arc<Edge>) -> EdgeView {
+        let st = self.lock_state();
+        self.edge_view_locked(&st, e)
+    }
+
+    fn edge_view_locked(&self, st: &SpaceState, e: &Arc<Edge>) -> EdgeView {
+        let mut v = EdgeView { edge: e.clone(), p_effective: round_to(self.edge_prob_locked(st, e), 3), successes: 0.0, failures: 0.0 };
+        if let Some(l) = st.learned.get(&e.id) {
+            v.successes = l.successes;
+            v.failures = l.failures;
+        }
+        v
+    }
+
+    /// How long a concept typically takes to appear or disappear (the most
+    /// specific "duration" edge on it or on its kind), in milliseconds (Go's
+    /// `DurationMs`).
+    pub fn duration_ms(&self, concept_id: &str) -> Option<(i64, i64, bool)> {
+        let st = self.lock_state();
+        let _ = &st;
+        let mut cids = vec![concept_id.to_string()];
+        cids.extend(self.graph().ancestors(concept_id));
+        for cid in cids {
+            for e in self.graph().out(&cid, REL_DURATION) {
+                let mx = e.meta_float("maxMs");
+                if mx > 0.0 {
+                    return Some((e.meta_float("minMs") as i64, mx as i64, true));
+                }
+            }
+        }
+        None
+    }
+
+    /// The prior probability of an edge (the seeded probability; Go's
+    /// `edgeProbPrior`).
+    pub fn edge_prob_prior(&self, p: f64) -> f64 {
+        p
+    }
+
+    /// The whole concept space as the catalogue the Execution engines view
+    /// lists: every concept and every relation, with all their metainfo (Go's
+    /// `AllView`).
+    pub fn all_view(&self) -> serde_json::Value {
+        let st = self.lock_state();
+        let mut concepts = Vec::with_capacity(self.graph().concept_count());
+        for c in self.graph().concepts() {
+            concepts.push(serde_json::json!({
+                "id": c.id,
+                "name": c.name,
+                "description": c.description,
+                "kind": c.kind,
+                "aliases": c.aliases,
+                "probers": c.probers,
+                "prior": round_to(c.prior, 3),
+                "falsePositive": round_to(c.false_positive, 3),
+                "assumed": round_to(c.assumed, 3),
+                "salient": c.salient,
+                "taskable": c.taskable,
+                "passive": c.passive,
+                "hidden": c.hidden,
+                "attributes": c.attributes,
+                "p": round_to(self.edge_prob_prior(c.prior), 3),
+            }));
+        }
+        let edges: Vec<Arc<Edge>> = self.graph().edges();
+        let mut evs = Vec::with_capacity(edges.len());
+        for e in &edges {
+            evs.push(serde_json::json!({
+                "id": e.id,
+                "from": e.from,
+                "to": e.to,
+                "relation": e.relation,
+                "p": round_to(self.edge_prob_locked(&st, e), 3),
+                "pPrior": round_to(e.p, 3),
+                "optional": e.optional,
+                "meta": e.meta,
+            }));
+        }
+        serde_json::json!({ "concepts": concepts, "edges": evs })
+    }
+
+    /// The neighborhood of a concept (default: the target of the current
+    /// episode, else the applications button) (Go's `GraphView`).
+    pub fn graph_view(&self, concept_id: &str, depth: i32) -> serde_json::Value {
+        let mut cid = concept_id.to_string();
+        if cid.is_empty() {
+            let target = self.current_episode().and_then(|ep| ep.target.as_ref().map(|t| t.concept_id.clone()));
+            cid = match target {
+                Some(t) if !t.is_empty() => t,
+                _ => C_APPLICATIONS_BUTTON.to_string(),
+            };
+        }
+        let depth = if depth <= 0 || depth > 4 { 2 } else { depth };
+        let st = self.lock_state();
+        if self.graph().get(&cid).is_none() {
+            cid = C_APPLICATIONS_BUTTON.to_string();
+        }
+        let (nodes, edges) = self.graph().neighborhood(&cid, depth);
+        let views: Vec<EdgeView> = edges.iter().map(|e| self.edge_view_locked(&st, e)).collect();
+        serde_json::json!({ "root": cid, "nodes": nodes, "edges": views })
+    }
+
+    /// The full state of a concept (Go's `ConceptDetail`).
+    pub fn concept_detail(&self, concept_id: &str) -> Option<ConceptDetail> {
+        let current = self.current_episode();
+        let st = self.lock_state();
+        let Some(c) = self.graph().get(concept_id) else {
+            return None;
+        };
+        let mut d = ConceptDetail {
+            concept: c.clone(),
+            out: Vec::new(),
+            in_: Vec::new(),
+            requirements: Vec::new(),
+            anchors: self.graph().anchor_concepts(concept_id),
+            instances: Vec::new(),
+            salient: c.salient,
+            revisions: 0,
+            latest_rev: None,
+        };
+        d.revisions = self.revisions.count(REV_SCOPE_CONCEPT, concept_id);
+        if let Some(rev) = self.revisions.latest(REV_SCOPE_CONCEPT, concept_id) {
+            d.latest_rev = Some(rev);
+        }
+        for e in self.graph().out(concept_id, "") {
+            d.out.push(self.edge_view_locked(&st, &e));
+        }
+        for e in self.graph().in_(concept_id, "") {
+            d.in_.push(self.edge_view_locked(&st, &e));
+        }
+        for e in self.graph().requirements(concept_id) {
+            d.requirements.push(self.edge_view_locked(&st, &e));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(cur) = current.as_ref() {
+            for list in [&cur.on_screen, &cur.instances] {
+                for inst in list {
+                    if inst.concept_id == concept_id && seen.insert(inst.id.clone()) {
+                        d.instances.push(inst.clone());
+                    }
+                }
+            }
+        }
+        Some(d)
+    }
+}
+
+/// The prober runs of the frames behind the state lock (Go's `runsFor`).
+fn runs_for_locked(st: &SpaceState, prober_id: &str) -> Vec<ProberRun> {
+    let mut out = Vec::new();
+    for f in st.frames.iter() {
+        for run in f.runs() {
+            if run.prober_id == prober_id {
+                out.push(run);
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Screen/display/window helpers (engine.go 7363-7440, 7441-7530, 7569-7708)
+// ---------------------------------------------------------------------------
+
+/// Keeps at most `n` instances of a concept in an on-screen summary (Go's
+/// `capKind`).
+pub fn cap_kind(list: Vec<Arc<Instance>>, concept_id: &str, n: i32) -> Vec<Arc<Instance>> {
+    let mut out: Vec<Arc<Instance>> = Vec::with_capacity(list.len());
+    let mut count = 0;
+    for inst in list {
+        if inst.concept_id == concept_id {
+            count += 1;
+            if count > n {
+                continue;
+            }
+        }
+        out.push(inst);
+    }
+    out
+}
+
+impl Runner {
+    /// Whether a way types into the desktop's run dialog (Go's
+    /// `actOnRunDialog`).
+    pub fn act_on_run_dialog(&self, plan: &Plan, inst: &Instance) -> bool {
+        plan.target == "desktop.run-dialog" || self.s.graph().is_a(&inst.concept_id, "desktop.run-dialog")
+    }
+
+    /// How many windows an action closes; `None` when the request is not
+    /// about closing windows at all (Go's `closeWindowCount`).
+    pub fn close_window_count(&self, res: &Resolution, act_on: &str) -> Option<i32> {
+        if act_on == C_WINDOW {
+            return Some(1);
+        }
+        if !self.s.graph().is_a(act_on, "program") {
+            return None;
+        }
+        if wants_all_windows(&self.deps.request) {
+            return Some(0);
+        }
+        if let Some(w) = res.params.get("where").and_then(|v| v.as_str()) {
+            if !w.is_empty() {
+                return Some(1); // "close the right calculator"
+            }
+        }
+        if let Some(s) = res.params.get("size").and_then(|v| v.as_str()) {
+            if !s.is_empty() {
+                return Some(1); // "close the bigger terminal window"
+            }
+        }
+        if singles_out_one_window(&self.deps.request) {
+            return Some(1);
+        }
+        Some(0)
+    }
+}
+
+/// Where a calculator's display is on a frame: the display area as the pixels
+/// found it, else from the concept space — the display lies above the number
+/// pad (`rel.above`), so it is the window's part above the pad's buttons
+/// (Go's `displayAreaOf`).
+pub fn display_area_of(obs: &Observation, inst: &Instance) -> Option<Rect> {
+    for cid in ["calc.display", "desktop.display-area"] {
+        for e in obs.evidence(cid) {
+            if e.conf >= 0.4 && (e.rect.contains_rect(&inst.rect) || e.rect.pad(8).overlaps(&inst.rect.pad(8))) {
+                return Some(e.rect);
+            }
+        }
+    }
+    let mut win = Rect::default();
+    let mut have = false;
+    for w in x11_windows_of(obs) {
+        if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&inst.rect) {
+            win = w.rect();
+            have = true;
+            break;
+        }
+    }
+    // A key of the calculator lies below its display: the display's box (the
+    // parts prober's) anywhere in the window that holds the key is the
+    // display — the key's own neighbourhood is the number pad.
+    if have {
+        for cid in ["calc.display", "desktop.display-area"] {
+            for e in obs.evidence(cid) {
+                if e.conf >= 0.4 && win.contains_rect(&e.rect) {
+                    return Some(e.rect);
+                }
+            }
+        }
+    }
+    if !have {
+        return None;
+    }
+    let mut pad = Rect::default();
+    let mut n = 0;
+    for d in 0..=9 {
+        for e in obs.evidence(&format!("desktop.button-digit-{d}")) {
+            if win.contains_rect(&e.rect) {
+                if n == 0 {
+                    pad = e.rect;
+                } else {
+                    pad = Rect::new(pad.x0.min(e.rect.x0), pad.y0.min(e.rect.y0), pad.x1.max(e.rect.x1), pad.y1.max(e.rect.y1));
+                }
+                n += 1;
+            }
+        }
+    }
+    let top = win.y0 + 34;
+    if n > 0 && pad.y0 - 6 > top {
+        return Some(Rect::new(win.x0 + 8, top, win.x1 - 8, pad.y0 - 6));
+    }
+    Some(Rect::new(win.x0 + 8, top, win.x1 - 8, win.y1.min(top + 60.max(win.h() * 45 / 100))))
+}
+
+/// Reads the text of a display: its digits, read by their masks whatever
+/// their size (a calculator's display shows them large) (Go's `readDisplay`).
+pub fn read_display(obs: &Arc<Observation>, r: Rect) -> String {
+    read_digits_in(obs, r)
+}
+
+/// The share of a thing's body that is ink (pixels other than the body's own
+/// color): text, output. The border and the top rows (a prompt line) are left
+/// out, so a cleared terminal is near zero and one with output is not (Go's
+/// `textInk`).
+pub fn text_ink(obs: &Arc<Observation>, r: Rect) -> f64 {
+    if r.w() < 60 || r.h() < 90 {
+        return 0.0;
+    }
+    // The border (14 px) and a scrollbar at the right (28 px) are not content.
+    let body = Rect::new(r.x0 + 14, r.y0 + 60, r.x1 - 28, r.y1 - 14).clamp(obs.w, obs.h);
+    if body.w() < 40 || body.h() < 40 {
+        return 0.0;
+    }
+    let px = Pixels::new(obs.clone(), "verify");
+    let ground = dominant_color(obs, body, 8);
+    let (mut ink, mut n) = (0i32, 0i32);
+    let mut y = body.y0;
+    while y < body.y1 {
+        let mut x = body.x0;
+        while x < body.x1 {
+            n += 1;
+            if dist(px.at(x, y), ground) > 60 {
+                ink += 1;
+            }
+            x += 2;
+        }
+        y += 2;
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    ink as f64 / n as f64
+}
+
+/// Whether a visible application window of the window manager lies over the
+/// rect (most of it) (Go's `x11WindowAt`).
+pub fn x11_window_at(obs: &Observation, r: Rect) -> bool {
+    if r.is_empty() {
+        return false;
+    }
+    for w in x11_windows_of(obs) {
+        if w.minimized || w.width <= 0 || w.height <= 0 {
+            continue;
+        }
+        // Any window the window manager lists there — a popup menu as much as
+        // an application window — means the thing is not gone.
+        if !w.app() && !w.override_redirect {
+            continue;
+        }
+        if w.rect().intersection(&r).area() * 10 >= r.area() * 5 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The window manager's window that lies over an acted rect (Go's
+/// `windowActedOn`).
+pub fn window_acted_on(obs: &Observation, r: Rect) -> u32 {
+    let mut best = 0u32;
+    let mut best_area = 0i32;
+    for w in x11_windows_of(obs) {
+        if !w.app() {
+            continue;
+        }
+        let a = w.rect().intersection(&r).area();
+        if a > best_area {
+            best = w.id;
+            best_area = a;
+        }
+    }
+    best
+}
+
+/// The base name of the file an open request names ("open
+/// /root/shopping.txt in a text editor" → shopping.txt), "" when none (Go's
+/// `openedFileBase`).
+pub fn opened_file_base(res: &Resolution) -> String {
+    let Some(p) = res.params.get("path").and_then(|v| v.as_str()) else {
+        return String::new();
+    };
+    if p.is_empty() {
+        return String::new();
+    }
+    let clean = expand_path(p);
+    match std::path::Path::new(&clean).file_name() {
+        Some(n) => n.to_string_lossy().to_string(),
+        // filepath.Base("/") is "/" (and "." stays ".").
+        None => clean,
+    }
+}
+
+/// Rewrites a clause that names only a thing and a side ("terminal to the
+/// right" after "move one terminal to the left") into the placement the step
+/// before made ("move terminal to the right"), when the step before was a
+/// placement (a move or a tile). Without the verb the clause reads as a press
+/// of the arrow key. `None` when nothing is changed (Go's
+/// `carriedPlacementClause`).
+pub fn carried_placement_clause(g: &Graph, clause: &str, last: Option<&Resolution>, whole: &str) -> Option<String> {
+    let last = last?;
+    if last.action_id != "act.move" && last.action_id != "act.tile" {
+        return None;
+    }
+    if clause_names_key_verb(clause) {
+        return None;
+    }
+    let rc = ResolveContext { whole: whole.to_string(), ..Default::default() };
+    let r = resolve_local_ctx(g, clause, &rc)?;
+    if r.action_id != "act.key" {
+        return None;
+    }
+    let k = r.params.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    if k != "left" && k != "right" && k != "top" && k != "bottom" {
+        return None;
+    }
+    let moved = format!("move {clause}");
+    if let Some(mv) = resolve_local_ctx(g, &moved, &rc) {
+        if mv.action_id == "act.move" {
+            return Some(moved);
+        }
+    }
+    None
+}
+
+/// Whether a clause says a key is pressed ("press right", "hit enter",
+/// "type ..."): such a clause is a key press of its own, never a placement
+/// carried over from the step before (Go's `clauseNamesKeyVerb`).
+pub fn clause_names_key_verb(clause: &str) -> bool {
+    for w in tokenize(clause) {
+        if matches!(w.as_str(), "press" | "key" | "hotkey" | "shortcut" | "tap" | "hit" | "type" | "click" | "push" | "enter") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a clause is only a press of the Enter key ("press enter", "hit
+/// enter") (Go's `clauseIsBareEnter`).
+pub fn clause_is_bare_enter(g: &Graph, clause: &str) -> bool {
+    let rc = ResolveContext::default();
+    let Some(res) = resolve_local_ctx(g, clause, &rc) else {
+        return false;
+    };
+    if res.action_id != "act.key" {
+        return false;
+    }
+    res.params.get("key").and_then(|v| v.as_str()) == Some("enter")
+}
+
+/// Whether a step already pressed Enter on what it typed: opening a site in
+/// the browser (its address-bar way types the address and presses Enter). A
+/// following "press enter" clause names what that step did, not another key
+/// press (Go's `stepSubmittedWithEnter`).
+pub fn step_submitted_with_enter(g: &Graph, last: Option<&Resolution>) -> bool {
+    let Some(last) = last else {
+        return false;
+    };
+    last.action_id == "act.open" && g.is_a(&last.concept_id, "web.site")
 }

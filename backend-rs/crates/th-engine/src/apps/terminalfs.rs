@@ -1823,7 +1823,7 @@ pub fn window_occluders(obs: &Observation, w: &X11Window) -> Vec<Rect> {
     let wr = w.rect();
     let mut seen: Vec<Rect> = Vec::new();
     let mut out: Vec<Rect> = Vec::new();
-    let mut add = |r: Rect, seen: &mut Vec<Rect>, out: &mut Vec<Rect>| {
+    let add = |r: Rect, seen: &mut Vec<Rect>, out: &mut Vec<Rect>| {
         if r.is_empty() || seen.contains(&r) || !r.overlaps(&wr) {
             return;
         }
@@ -2370,7 +2370,6 @@ impl Runner {
         let mut evidence = String::new();
         loop {
             if let Some(cur) = self.file_manager_window(ctx) {
-                fm = Some(cur.clone());
                 let (ok, ev) = self.file_manager_shows(ctx, &cur, path);
                 evidence = ev;
                 if ok {
@@ -2721,7 +2720,7 @@ impl Runner {
             }
             dir = home_dir();
         }
-        let mut dir = clean_go_path(&expand_path(&dir));
+        let dir = clean_go_path(&expand_path(&dir));
         // The folder, and the folders above it: a missing one is made with
         // mkdir -p (a person makes the intermediates too), never a flat
         // failure.
@@ -4254,7 +4253,6 @@ impl Runner {
             let cur = self.file_manager_window(ctx).unwrap_or_else(|| fm.clone());
             self.fm_clear_selection(ctx, &cur);
             let labels = self.fm_file_area_labels(ctx, &cur);
-            last = fm_label_summary(&labels);
             if let (l, true) = fm_find_read_label(&labels, name) {
                 last = format!("{:?} still read", l.text);
             } else {
@@ -5514,7 +5512,7 @@ pub(crate) mod test_harness {
         pub(crate) fn screen(&self) -> Frame {
             let mut img = Frame::new(1920, 1080);
             fill_frame(&mut img, Rect::new(0, 0, 1920, 1080), [30, 34, 40, 255]);
-            let mut draw_fm = |img: &mut Frame| {
+            let draw_fm = |img: &mut Frame| {
                 let Some(fm) = &self.fm else {
                     return;
                 };
@@ -5538,7 +5536,7 @@ pub(crate) mod test_harness {
                     );
                 }
             };
-            let mut draw_term = |img: &mut Frame| {
+            let draw_term = |img: &mut Frame| {
                 let Some(t) = &self.term else {
                     return;
                 };
@@ -5711,7 +5709,7 @@ pub(crate) mod test_harness {
             if let Some(t) = self.term.as_mut() {
                 t.lines.push(format!("user@host:{before}$ {core}"));
             }
-            let mut finish = |d: &mut FakeFsDesktop, exit_code: i32, marker: &str, prompt: &str| {
+            let finish = |d: &mut FakeFsDesktop, exit_code: i32, marker: &str, prompt: &str| {
                 if let Some(t) = d.term.as_mut() {
                     t.lines.push(prompt.to_string());
                 }
@@ -6989,21 +6987,41 @@ pub(crate) mod test_harness {
         HOME_OVERRIDE.with(|c| c.borrow().clone())
     }
 
-    /// Removes the thread's pinned home folder when dropped.
-    pub(crate) struct HomeGuard;
+    /// Serialises the tests that pin the home folder: the process environment
+    /// is shared by every test thread in the binary.
+    static HOME_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Restores the home folder when dropped.
+    pub(crate) struct HomeGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        saved: Option<std::ffi::OsString>,
+    }
 
     impl Drop for HomeGuard {
         fn drop(&mut self) {
             HOME_OVERRIDE.with(|c| *c.borrow_mut() = None);
+            // SAFETY: `set_home` holds `HOME_ENV_LOCK` until this guard drops,
+            // and the value is restored to what it was before.
+            match &self.saved {
+                Some(v) => unsafe { std::env::set_var("HOME", v) },
+                None => unsafe { std::env::remove_var("HOME") },
+            }
         }
     }
 
-    /// Pins the home folder for the current test thread until the guard drops
-    /// (Go's `t.Setenv("HOME", home)`, without touching the process
-    /// environment so parallel tests never see each other's home).
+    /// Pins the home folder until the guard drops (Go's
+    /// `t.Setenv("HOME", home)`): the thread's own override (read by
+    /// `home_dir`) and the process environment (read by `expand_path` in
+    /// `reason/think.rs`). Tests that pin the home folder are serialised by
+    /// `HOME_ENV_LOCK`.
     pub(crate) fn set_home(home: &str) -> HomeGuard {
+        let lock = HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var_os("HOME");
         HOME_OVERRIDE.with(|c| *c.borrow_mut() = Some(home.to_string()));
-        HomeGuard
+        // SAFETY: `HOME_ENV_LOCK` is held until the guard drops, and every
+        // test that mutates HOME goes through this function.
+        unsafe { std::env::set_var("HOME", home) };
+        HomeGuard { _lock: lock, saved }
     }
 
     /// Reports whether the episode's timeline has an event of `typ` about
