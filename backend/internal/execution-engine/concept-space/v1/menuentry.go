@@ -125,7 +125,7 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 			// silent fall-back to the other ways hid a menu that was open
 			// and whose entry was only misread.
 			r.event("explore", res.ConceptID, "pixel.menu",
-				fmt.Sprintf("the open menu reads %q: no %s entry in it", strings.Join(lines, " | "), res.ConceptName))
+				fmt.Sprintf("the open menu reads %q: no %s entry in it", strings.Join(lines, " | "), menuEntryLabel(res)))
 		}
 	}
 	if inst == nil {
@@ -133,10 +133,11 @@ func (r *Runner) menuEntryStep(ctx context.Context, res *Resolution, actOn strin
 			// The request names an entry of the open menu ("settings
 			// submenu") and the menu has no such entry: report it honestly,
 			// leaving the menu open — never click something else in it.
-			why := fmt.Sprintf("the open menu has no %s entry", res.ConceptName)
+			label := menuEntryLabel(res)
+			why := fmt.Sprintf("the open menu has no %s entry", label)
 			r.event("judge", res.ConceptID, "", why)
-			r.ep.Expectations = []*ExpectationState{{ConceptID: "desktop.menu-entry", ConceptName: res.ConceptName + " entry in the open menu", Relation: "menu-entry-present", MinMs: 0, MaxMs: 0, Status: "missed"}}
-			return true, r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", res.ConceptName, why))
+			r.ep.Expectations = []*ExpectationState{{ConceptID: "desktop.menu-entry", ConceptName: label + " entry in the open menu", Relation: "menu-entry-present", MinMs: 0, MaxMs: 0, Status: "missed"}}
+			return true, r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", label, why))
 		}
 		// A hover over something that is not in the menu, or an "open"
 		// that may not be about the menu entry: the normal ways run.
@@ -564,11 +565,55 @@ func (r *Runner) movePointerInto(ctx context.Context, target Rect, x, y int) boo
 	return true
 }
 
+// menuEntryLabel is the name of the entry a request acts on: the concept's
+// name, or the words the request itself used when the concept is only the
+// screen placeholder ("hover over system" → "system", never "display").
+func menuEntryLabel(res *Resolution) string {
+	if res == nil {
+		return ""
+	}
+	if lit := menuEntryNameFromRequest(res); lit != "" && (res.ConceptID == "" || res.ConceptID == "display" || res.ConceptID == "desktop.desktop") {
+		return lit
+	}
+	return res.ConceptName
+}
+
+// menuStillOpen looks for a menu that the observation's own evidence does not
+// carry: a frame the pixel probers did not run over again (unchanged pixels,
+// or a fresh frame read before the menu surface was recognized). The frames
+// before it with the same pixels are walked back, and once the frame itself
+// is probed for a menu surface. An empty list read as "the menu closed"
+// reported a menu that stayed open as closed.
+func (r *Runner) menuStillOpen(ctx context.Context, obs *Observation, probed bool) []Rect {
+	if obs == nil {
+		return nil
+	}
+	if obs.SamePixels {
+		for i := int64(1); i <= 12; i++ {
+			prev := r.s.Frame(obs.ID - i)
+			if prev == nil || !prev.HasSamePixels(obs) {
+				break
+			}
+			if ms := menuRectsOf(prev); len(ms) > 0 {
+				return ms
+			}
+		}
+	}
+	if !probed {
+		_ = r.s.ensureEvidence(ctx, obs, CMenu, 0)
+		if ms := menuRectsOf(obs); len(ms) > 0 {
+			return ms
+		}
+	}
+	return nil
+}
+
 // clickMenuEntry moves the pointer into the menu item, clicks it where it
 // lies, and verifies that the click did something: the submenu/category
 // opened (the menu stayed open and changed) or the entry's window opened.
 // A menu that merely closed is a failure.
 func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn string, inst *Instance, entry Rect, pt image.Point) error {
+	label := menuEntryLabel(res)
 	menuBefore := menuRectsOf(r.s.LatestFrame())
 	textsBefore := menuTexts(r.s.LatestFrame(), menuBefore)
 	winsBefore := map[uint32]bool{}
@@ -583,24 +628,25 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 		entry = inst.Rect
 	}
 	if !r.movePointerInto(ctx, entry, cx, cy) {
-		return r.fail(ctx, fmt.Sprintf("the pointer could not be placed on the %s entry of the menu to click it", res.ConceptName))
+		return r.fail(ctx, fmt.Sprintf("the pointer could not be placed on the %s entry of the menu to click it", label))
 	}
 	if err := r.deps.Actuator.Click(ctx, cx, cy); err != nil {
-		return r.fail(ctx, fmt.Sprintf("click on the %s entry of the menu did not succeed: %v", res.ConceptName, err))
+		return r.fail(ctx, fmt.Sprintf("click on the %s entry of the menu did not succeed: %v", label, err))
 	}
-	r.event("act", "desktop.menu-entry", "", fmt.Sprintf("clicked the %s entry of the menu at (%d,%d), the pointer inside the item %v", res.ConceptName, cx, cy, entry))
-	r.s.Memory().RecordAction("desktop.menu-entry", "menu entry", fmt.Sprintf("clicked the %s entry at (%d,%d)", res.ConceptName, cx, cy))
+	r.event("act", "desktop.menu-entry", "", fmt.Sprintf("clicked the %s entry of the menu at (%d,%d), the pointer inside the item %v", label, cx, cy, entry))
+	r.s.Memory().RecordAction("desktop.menu-entry", "menu entry", fmt.Sprintf("clicked the %s entry at (%d,%d)", label, cx, cy))
 	r.ep.Attempts = append(r.ep.Attempts, Attempt{Index: 1, Rect: entry, ActionID: CAbstractActClick, At: time.Now(), PlanEdge: "human:menu-entry", Goal: res.ActionID, ConceptID: "desktop.menu-entry"})
 
-	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: res.ConceptName + " opened from the menu", Relation: "menu-entry-open", MinMs: 150, MaxMs: 4000, Status: "waiting"}
+	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: label + " opened from the menu", Relation: "menu-entry-open", MinMs: 150, MaxMs: 6000, Status: "waiting"}
 	r.ep.Expectations = []*ExpectationState{exp}
-	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("%s opened from the menu (its window, or a submenu with the menu still open) in 0.2–4.0s", res.ConceptName), exp.MinMs, exp.MaxMs, 0)
+	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("%s opened from the menu (its window, or a submenu with the menu still open) in 0.3–6.0s", label), exp.MinMs, exp.MaxMs, 0)
 	r.setPhase(PhaseVerify)
-	r.subtask(4, fmt.Sprintf("Verify the %s entry opened (window or submenu; the menu is not merely closed)", res.ConceptName), true, nil)
+	r.subtask(4, fmt.Sprintf("Verify the %s entry opened (window or submenu; the menu is not merely closed)", label), true, nil)
 
 	actStart := time.Now()
 	deadline := actStart.Add(scaledWait(exp.MaxMs))
 	menusAfter := 0
+	probedMenu := false
 	var newWin *x11Window
 	sleepCtx(ctx, 250*time.Millisecond)
 	for ctx.Err() == nil {
@@ -624,14 +670,18 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 			exp.Status = "met"
 			exp.ActualMs = time.Since(actStart).Milliseconds()
 			exp.Posterior = 0.95
-			r.event("met", "desktop.menu-entry", "x11.windows", fmt.Sprintf("the %s entry opened its window: %q (%s)", res.ConceptName, newWin.Title, newWin.Class), exp.MinMs, exp.MaxMs, exp.ActualMs)
-			r.subtask(4, fmt.Sprintf("The %s entry opened %q", res.ConceptName, newWin.Title), false, nil)
-			r.s.Memory().RecordEvent("goal-met", res.ConceptID, res.ConceptName, fmt.Sprintf("menu entry opened %q", newWin.Title), exp.ActualMs)
-			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: clicked its entry in the menu; the window %q opened after %dms", res.ConceptName, newWin.Title, exp.ActualMs))
+			r.event("met", "desktop.menu-entry", "x11.windows", fmt.Sprintf("the %s entry opened its window: %q (%s)", label, newWin.Title, newWin.Class), exp.MinMs, exp.MaxMs, exp.ActualMs)
+			r.subtask(4, fmt.Sprintf("The %s entry opened %q", label, newWin.Title), false, nil)
+			r.s.Memory().RecordEvent("goal-met", res.ConceptID, label, fmt.Sprintf("menu entry opened %q", newWin.Title), exp.ActualMs)
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: clicked its entry in the menu; the window %q opened after %dms", label, newWin.Title, exp.ActualMs))
 		}
 		// 2. The menu is still open: a submenu/category opened (a new menu
 		// rect, or the menu's contents changed).
 		menusNow := menuRectsOf(obs)
+		if len(menusNow) == 0 {
+			menusNow = r.menuStillOpen(ctx, obs, probedMenu)
+			probedMenu = true
+		}
 		menusAfter = len(menusNow)
 		if len(menusNow) > 0 {
 			sub := false
@@ -651,10 +701,10 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 				exp.Status = "met"
 				exp.ActualMs = time.Since(actStart).Milliseconds()
 				exp.Posterior = 0.9
-				r.event("met", "desktop.menu-entry", "pixel.menu", fmt.Sprintf("the menu stayed open and opened the %s submenu (menu changed / a new menu appeared)", res.ConceptName), exp.MinMs, exp.MaxMs, exp.ActualMs)
-				r.subtask(4, fmt.Sprintf("The %s submenu opened; the menu stayed open", res.ConceptName), false, nil)
-				r.s.Memory().RecordEvent("goal-met", res.ConceptID, res.ConceptName, "menu entry opened a submenu; the menu stayed open", exp.ActualMs)
-				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: clicked its entry in the menu; the submenu opened and the menu stayed open after %dms", res.ConceptName, exp.ActualMs))
+				r.event("met", "desktop.menu-entry", "pixel.menu", fmt.Sprintf("the menu stayed open and opened the %s submenu (menu changed / a new menu appeared)", label), exp.MinMs, exp.MaxMs, exp.ActualMs)
+				r.subtask(4, fmt.Sprintf("The %s submenu opened; the menu stayed open", label), false, nil)
+				r.s.Memory().RecordEvent("goal-met", res.ConceptID, label, "menu entry opened a submenu; the menu stayed open", exp.ActualMs)
+				return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: clicked its entry in the menu; the submenu opened and the menu stayed open after %dms", label, exp.ActualMs))
 			}
 		}
 		if time.Now().After(deadline) {
@@ -667,15 +717,15 @@ func (r *Runner) clickMenuEntry(ctx context.Context, res *Resolution, actOn stri
 	}
 	exp.Status = "missed"
 	exp.ActualMs = time.Since(actStart).Milliseconds()
-	why := fmt.Sprintf("the click on the %s entry did not open it", res.ConceptName)
+	why := fmt.Sprintf("the click on the %s entry did not open it", label)
 	if menusAfter == 0 {
-		why = fmt.Sprintf("the menu closed without opening the %s entry (the click landed outside the menu item, or the menu was already dismissed)", res.ConceptName)
+		why = fmt.Sprintf("the menu closed without opening the %s entry (the click landed outside the menu item, or the menu was already dismissed)", label)
 	} else {
-		why = fmt.Sprintf("the %s entry did nothing: the menu is still open and unchanged", res.ConceptName)
+		why = fmt.Sprintf("the %s entry did nothing: the menu is still open and unchanged", label)
 	}
 	r.event("missed", "desktop.menu-entry", "", why, exp.MinMs, exp.MaxMs, exp.ActualMs)
 	r.subtask(4, why, false, nil)
-	return r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", res.ConceptName, why))
+	return r.fail(ctx, fmt.Sprintf("%s did not succeed: %s", label, why))
 }
 
 // menuTexts collects the text read inside the menu rects of a frame.
@@ -762,6 +812,7 @@ func (r *Runner) closeOpenMenu(ctx context.Context) {
 // hover): the menu stays open, the pointer is on the entry, and a submenu
 // opens when the entry has one.
 func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Instance, entry Rect, pt image.Point) error {
+	label := menuEntryLabel(res)
 	if entry.Empty() {
 		entry = inst.Rect
 	}
@@ -769,18 +820,19 @@ func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Inst
 	r.setPhase(PhaseAct)
 	cx, cy := pt.X, pt.Y
 	if !r.movePointerInto(ctx, entry, cx, cy) {
-		return r.fail(ctx, fmt.Sprintf("the pointer could not be moved onto the %s entry of the menu", res.ConceptName))
+		return r.fail(ctx, fmt.Sprintf("the pointer could not be moved onto the %s entry of the menu", label))
 	}
-	r.event("act", "desktop.menu-entry", "", fmt.Sprintf("moved the pointer into the %s entry of the menu at (%d,%d)", res.ConceptName, cx, cy))
-	r.s.Memory().RecordAction("desktop.menu-entry", "menu entry", fmt.Sprintf("hovered the %s entry at (%d,%d)", res.ConceptName, cx, cy))
+	r.event("act", "desktop.menu-entry", "", fmt.Sprintf("moved the pointer into the %s entry of the menu at (%d,%d)", label, cx, cy))
+	r.s.Memory().RecordAction("desktop.menu-entry", "menu entry", fmt.Sprintf("hovered the %s entry at (%d,%d)", label, cx, cy))
 	r.ep.Attempts = append(r.ep.Attempts, Attempt{Index: 1, Rect: entry, ActionID: "act.move", At: time.Now(), PlanEdge: "human:menu-hover", Goal: "act.move", ConceptID: "desktop.menu-entry"})
 
-	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: "pointer on the " + res.ConceptName + " entry", Relation: "menu-entry-hover", MinMs: 100, MaxMs: 2000, Status: "waiting"}
+	exp := &ExpectationState{ConceptID: "desktop.menu-entry", ConceptName: "pointer on the " + label + " entry", Relation: "menu-entry-hover", MinMs: 100, MaxMs: 4000, Status: "waiting"}
 	r.ep.Expectations = []*ExpectationState{exp}
-	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("the pointer rests on the %s entry with the menu still open in 0.1–2.0s", res.ConceptName), exp.MinMs, exp.MaxMs, 0)
+	r.event("expect", "desktop.menu-entry", "", fmt.Sprintf("the pointer rests on the %s entry with the menu still open in 0.1–4.0s", label), exp.MinMs, exp.MaxMs, 0)
 	r.setPhase(PhaseVerify)
 	actStart := time.Now()
 	deadline := actStart.Add(scaledWait(exp.MaxMs))
+	probedMenu := false
 	for ctx.Err() == nil {
 		sleepCtx(ctx, 200*time.Millisecond)
 		obs := r.observe(ctx, true)
@@ -789,9 +841,19 @@ func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Inst
 		}
 		menusNow := menuRectsOf(obs)
 		if len(menusNow) == 0 {
+			menusNow = r.menuStillOpen(ctx, obs, probedMenu)
+			probedMenu = true
+		}
+		if len(menusNow) == 0 {
+			// The frame may simply not have been read yet: the menu is
+			// checked until the deadline before the pointer move is called
+			// out as having closed it.
+			if time.Now().Before(deadline) {
+				continue
+			}
 			r.event("missed", "desktop.menu-entry", "", "the menu closed when the pointer moved into the entry", exp.MinMs, exp.MaxMs, time.Since(actStart).Milliseconds())
 			exp.Status = "missed"
-			return r.fail(ctx, fmt.Sprintf("hover over %s did not succeed: the menu closed when the pointer moved to the entry", res.ConceptName))
+			return r.fail(ctx, fmt.Sprintf("hover over %s did not succeed: the menu closed when the pointer moved to the entry", label))
 		}
 		sub := false
 		for _, m := range menusNow {
@@ -808,13 +870,13 @@ func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Inst
 			exp.Status = "met"
 			exp.ActualMs = time.Since(actStart).Milliseconds()
 			exp.Posterior = 0.9
-			msg := fmt.Sprintf("%s: moved the pointer onto its entry in the menu at (%d,%d); the menu stayed open", res.ConceptName, cx, cy)
+			msg := fmt.Sprintf("%s: moved the pointer onto its entry in the menu at (%d,%d); the menu stayed open", label, cx, cy)
 			if sub {
-				msg = fmt.Sprintf("%s: moved the pointer onto its entry in the menu at (%d,%d); the submenu opened and the menu stayed open", res.ConceptName, cx, cy)
+				msg = fmt.Sprintf("%s: moved the pointer onto its entry in the menu at (%d,%d); the submenu opened and the menu stayed open", label, cx, cy)
 			}
 			r.event("met", "desktop.menu-entry", "", msg, exp.MinMs, exp.MaxMs, exp.ActualMs)
 			r.subtask(4, msg, false, nil)
-			r.s.Memory().RecordEvent("goal-met", res.ConceptID, res.ConceptName, "pointer hovered over the menu entry; the menu stayed open", exp.ActualMs)
+			r.s.Memory().RecordEvent("goal-met", res.ConceptID, label, "pointer hovered over the menu entry; the menu stayed open", exp.ActualMs)
 			return r.finish(executionengine.StatusCompleted, msg)
 		}
 		if time.Now().After(deadline) {
@@ -825,7 +887,7 @@ func (r *Runner) hoverMenuEntry(ctx context.Context, res *Resolution, inst *Inst
 		return r.cancel(ctx)
 	}
 	exp.Status = "missed"
-	return r.fail(ctx, fmt.Sprintf("hover over %s did not succeed: the pointer did not end on the entry (the menu closed or moved)", res.ConceptName))
+	return r.fail(ctx, fmt.Sprintf("hover over %s did not succeed: the pointer did not end on the entry (the menu closed or moved)", label))
 }
 
 // hoverTarget hovers the named thing on screen when no menu is open: the
