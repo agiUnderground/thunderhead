@@ -2571,8 +2571,24 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 	}
 	matched := make([]bool, len(sel))
 	n := 0
+	// The selector's words in order, as one phrase, are the strongest match:
+	// "hello-2.12.tar.gz" is not "hello-2.10.tar.gz" just because both carry
+	// "hello" and "tar".
+	if phrase := readerNorm(strings.Join(sel, " ")); phrase != "" && strings.Contains(hay, phrase) {
+		n += len(sel) + 3
+	}
 	for i, w := range sel {
 		w = readerNorm(w)
+		if allDigits(w) {
+			// A version number is matched as a whole word ("12" is not "2").
+			for _, h := range strings.Fields(hay) {
+				if h == w {
+					matched[i], n = true, n+1
+					break
+				}
+			}
+			continue
+		}
 		if len(w) >= 3 && wordReadAs(w, hay) {
 			matched[i], n = true, n+1
 		}
@@ -2591,6 +2607,62 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 		n++
 	}
 	return n
+}
+
+// phraseMatch reports whether the instance's own text reads the selector's
+// words in order as one phrase ("hello-2.12.tar.gz"): the exact item named,
+// not merely some of its words.
+func (r *Runner) phraseMatch(inst *Instance) bool {
+	if inst == nil || inst.Anchor == nil {
+		return false
+	}
+	sel := r.selectorWords()
+	if len(sel) == 0 {
+		return false
+	}
+	hay := readerNorm(inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
+	phrase := readerNorm(strings.Join(sel, " "))
+	if phrase != "" && strings.Contains(hay, phrase) {
+		return true
+	}
+	// Leading action words of the selector ("download hello 2 12 tar gz") are
+	// the request's verb or label, not text of the link: the rest of the
+	// selector in order is the phrase.
+	cut := 0
+	for cut < len(sel) && actionWords_[strings.ToLower(sel[cut])] {
+		cut++
+	}
+	if cut > 0 && cut < len(sel) {
+		rest := readerNorm(strings.Join(sel[cut:], " "))
+		return rest != "" && strings.Contains(hay, rest)
+	}
+	return false
+}
+
+// scrollPageDown scrolls the page of the browser shown down (the wheel over
+// the page area below the toolbar), so a link below the fold can be read. It
+// reports whether the scroll was sent.
+func (r *Runner) scrollPageDown(ctx context.Context, obs *Observation) bool {
+	if r.deps.Actuator == nil || obs == nil {
+		return false
+	}
+	wins := r.browserWindows(obs)
+	if len(wins) == 0 {
+		return false
+	}
+	w := wins[0]
+	for _, ww := range wins[1:] {
+		if ww.Active {
+			w = ww
+		}
+	}
+	cx := w.X + w.Width/2
+	cy := w.Y + w.Height*3/4 // in the page area, below the toolbar
+	if err := r.deps.Actuator.Scroll(ctx, cx, cy, 6); err != nil {
+		return false
+	}
+	r.event("act", "web.page", "", fmt.Sprintf("scrolled the page of %q down to look for the named link below the fold", w.Title))
+	return true
 }
 
 // anchoredTokens returns the selector words matched by an anchor: a selector
@@ -2639,7 +2711,7 @@ func anchoredTokens(sel []string, hw []string) map[int]bool {
 					}
 					if len([]rune(nsw[j])) == len([]rune(hw[i])) {
 						found[j] = true
-						found[-(i+1)] = true
+						found[-(i + 1)] = true
 						return
 					}
 				}

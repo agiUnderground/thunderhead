@@ -449,6 +449,17 @@ func (Engine) Run(ctx context.Context, task *executionengine.Task, deps *executi
 			}
 			sub := subgoalFor(s, task.ID, taskGoal, clause, cFrame)
 			chain.Reporter.UpdateSubtask(task.ID, 1, fmt.Sprintf("Task %d of %d: %s", i+1, len(clauses), clause), true, nil)
+			// "type example.org in the address bar and press enter": the
+			// address-bar way already typed the address and pressed Enter to
+			// open the site. The trailing "press enter" is what that step
+			// did — it is reported done, never pressed again (or reported
+			// broken after the page had already loaded).
+			if last != nil && clauseIsBareEnter(s.graph, clause) && stepSubmittedWithEnter(s.graph, last) {
+				msg := "already done by the step before: the address was submitted with Enter"
+				completeGoalIf(s.Memory(), sub, msg)
+				results = append(results, fmt.Sprintf("%d. %s — %s", i+1, origClause, msg))
+				continue
+			}
 			res, err := runOneInContext(ctx, task, &cdeps, s, clause, i+1, len(clauses), inTerminal, request, hints)
 			if err == nil {
 				// A step that says done while the file it named is not on disk
@@ -1620,8 +1631,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	case "act.open-in-new-window":
 		// "open a new window" with a browser on screen and nothing else
-		// named: another window of the browser (Ctrl+N).
-		if (actOn == "display" || actOn == "" || actOn == "desktop.web-browser" || r.s.graph.IsA(actOn, "desktop.web-browser")) && len(r.browserWindows(r.actionObservation())) > 0 {
+		// named: another window of the browser (Ctrl+N). The browser is
+		// looked for on a fresh frame inside newBrowserWindow: a stale
+		// observation (a frame taken before the browser showed, or while a
+		// dialog was up) must never make the request fall through to
+		// another program (Thunar's window) instead of the browser's own.
+		if actOn == "display" || actOn == "" || actOn == "desktop.web-browser" || r.s.graph.IsA(actOn, "desktop.web-browser") {
 			return r.newBrowserWindow(ctx, res)
 		}
 	case "act.move", "act.drag":
@@ -3278,6 +3293,10 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		r.ep.Instances = []*Instance{inst}
 		return inst
 	}
+	// A named link far down a long page (a directory listing): the page is
+	// scrolled down and looked at again before the pick settles for a
+	// visible link that merely shares some of its words.
+	pageScrolls := 0
 	for i := 0; i < r.deps.RecognizeAttempts; i++ {
 		obs := r.observe(ctx, true)
 		if obs == nil {
@@ -3508,6 +3527,26 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 		if nth != 0 && len(nthCands) > 0 {
 			best = pickNthInstance(nthCands, nth)
 		} else if picked {
+			// "download the link hello-2.12.tar.gz" on a long listing: a
+			// visible link that only shares some words ("hello-2.10.tar.gz")
+			// is not the one named. When the named link is not on screen the
+			// page is scrolled down and read again (a few screens); a
+			// versioned name never settles for another version — the honest
+			// answer is that it is not on the page.
+			if r.s.graph.IsA(conceptID, "web.page.link") && len(sel) > 0 && (textPick == nil || !r.phraseMatch(textPick)) && pageScrolls < 4 {
+				if r.scrollPageDown(ctx, obs) {
+					pageScrolls++
+					i--
+					continue
+				}
+			}
+			if textPick != nil && !r.phraseMatch(textPick) && containsPageAnchor(sel) {
+				// The named version is not among the links on the page: the
+				// nearest one (another version) is not clicked in its place.
+				r.selectorMiss = fmt.Sprintf("no %s matching %q on the page: a visible link with other words was not taken for it", shortName(conceptID), strings.Join(sel, " "))
+				r.event("recognize", conceptID, "", r.selectorMiss)
+				return nil
+			}
 			if best != nil && !matched {
 				kind := shortName(conceptID)
 				if c, ok := r.s.graph.Get(conceptID); ok && c.Name != "" {
@@ -7545,4 +7584,26 @@ func settling(pending []*ExpectationState) bool {
 		}
 	}
 	return false
+}
+
+// clauseIsBareEnter reports whether a clause is only a press of the Enter
+// key ("press enter", "hit enter").
+func clauseIsBareEnter(g *Graph, clause string) bool {
+	res := ResolveLocalCtx(g, clause, ResolveContext{})
+	if res == nil || res.ActionID != "act.key" {
+		return false
+	}
+	k, _ := res.Params["key"].(string)
+	return k == "enter"
+}
+
+// stepSubmittedWithEnter reports whether a step already pressed Enter on what
+// it typed: opening a site in the browser (its address bar way types the
+// address and presses Enter). A following "press enter" clause names what
+// that step did, not another key press.
+func stepSubmittedWithEnter(g *Graph, last *Resolution) bool {
+	if last == nil {
+		return false
+	}
+	return last.ActionID == "act.open" && g.IsA(last.ConceptID, "web.site")
 }
