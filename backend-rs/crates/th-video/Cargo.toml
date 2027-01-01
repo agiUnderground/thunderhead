@@ -1,0 +1,14 @@
+[package]
+name = "th-video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Screen video streaming: tile/delta encoding (port of internal/video)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+th-core.workspace = true
+th-x11.workspace = true

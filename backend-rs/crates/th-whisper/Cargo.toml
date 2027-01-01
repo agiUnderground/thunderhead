@@ -1,0 +1,15 @@
+[package]
+name = "th-whisper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Whisper speech-to-text server manager (port of internal/whisper)"
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+th-config.workspace = true
+th-core.workspace = true

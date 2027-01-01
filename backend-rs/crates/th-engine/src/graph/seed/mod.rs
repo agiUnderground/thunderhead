@@ -1,0 +1,47 @@
+//! The seeded concept graph (port of the Go `seed*.go` files).
+
+pub mod seed;
+pub mod seed_archives;
+pub mod seed_browser;
+pub mod seed_calc;
+pub mod seed_common_desktop;
+pub mod seed_download;
+pub mod seed_entropy;
+pub mod seed_file_manager;
+pub mod seed_functions;
+pub mod seed_image_editor;
+pub mod seed_integrity;
+pub mod seed_layers;
+pub mod seed_neovim;
+pub mod seed_privacy;
+pub mod seed_terminal_fs;
+pub mod seed_terminal_programs;
+pub mod seed_world;
+pub mod seed_world2;
+pub mod seed_world4;
+pub mod seed_world5;
+pub mod seed_world6;
+pub mod seed_world7;
+
+pub use seed::*;
+pub use seed_archives::*;
+pub use seed_browser::*;
+pub use seed_calc::*;
+pub use seed_common_desktop::*;
+pub use seed_download::*;
+pub use seed_entropy::*;
+pub use seed_file_manager::*;
+pub use seed_functions::*;
+pub use seed_image_editor::*;
+pub use seed_integrity::*;
+pub use seed_layers::*;
+pub use seed_neovim::*;
+pub use seed_privacy::*;
+pub use seed_terminal_fs::*;
+pub use seed_terminal_programs::*;
+pub use seed_world::*;
+pub use seed_world2::*;
+pub use seed_world4::*;
+pub use seed_world5::*;
+pub use seed_world6::*;
+pub use seed_world7::*;

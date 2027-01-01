@@ -1,0 +1,24 @@
+[package]
+name = "th-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The concept-space execution engine (port of internal/execution-engine/concept-space/v1)"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+rand.workspace = true
+chrono.workspace = true
+image.workspace = true
+ab_glyph.workspace = true
+rusqlite.workspace = true
+x11rb.workspace = true
+th-core.workspace = true
+th-config.workspace = true
+th-llm.workspace = true
+th-x11.workspace = true

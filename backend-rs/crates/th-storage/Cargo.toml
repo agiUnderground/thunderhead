@@ -1,0 +1,15 @@
+[package]
+name = "th-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Runtime data/state/cache directories, artifacts and recordings (port of internal/storage)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+th-config.workspace = true
+th-core.workspace = true

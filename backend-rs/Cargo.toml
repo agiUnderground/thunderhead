@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/th-core",
+    "crates/th-config",
+    "crates/th-storage",
+    "crates/th-db",
+    "crates/th-llm",
+    "crates/th-x11",
+    "crates/th-vision",
+    "crates/th-video",
+    "crates/th-whisper",
+    "crates/th-engine",
+    "crates/th-action",
+    "crates/th-task",
+    "crates/th-server",
+]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["agi <agi@localhost>"]
+
+[workspace.dependencies]
+# workspace crates
+th-core = { path = "crates/th-core" }
+th-config = { path = "crates/th-config" }
+th-storage = { path = "crates/th-storage" }
+th-db = { path = "crates/th-db" }
+th-llm = { path = "crates/th-llm" }
+th-x11 = { path = "crates/th-x11" }
+th-vision = { path = "crates/th-vision" }
+th-video = { path = "crates/th-video" }
+th-whisper = { path = "crates/th-whisper" }
+th-engine = { path = "crates/th-engine" }
+th-action = { path = "crates/th-action" }
+th-task = { path = "crates/th-task" }
+
+# external crates (all pinned here; crates use `dep.workspace = true`)
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+rand = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ab_glyph = "0.2"
+rusqlite = { version = "0.44", features = ["bundled"] }
+bcrypt = "0.19"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "default-tls", "gzip"] }
+x11rb = { version = "0.14", features = ["all-extensions"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+clap = { version = "4", features = ["derive"] }
+base64 = "0.23"
+sha2 = "0.11"
+hex = "0.4"
+dirs = "6"
+libc = "0.2"

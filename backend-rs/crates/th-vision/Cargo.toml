@@ -1,0 +1,14 @@
+[package]
+name = "th-vision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Image helpers for the vision pipeline (port of internal/vision and internal/image)"
+
+[dependencies]
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+th-core.workspace = true

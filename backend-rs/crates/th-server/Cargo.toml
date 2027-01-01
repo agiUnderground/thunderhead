@@ -1,0 +1,39 @@
+[package]
+name = "th-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Thunderhead backend: HTTP + WebSocket API and the server binary"
+
+[[bin]]
+name = "thunderhead"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+tower-http.workspace = true
+clap.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+th-core.workspace = true
+th-config.workspace = true
+th-storage.workspace = true
+th-db.workspace = true
+th-llm.workspace = true
+th-x11.workspace = true
+th-vision.workspace = true
+th-video.workspace = true
+th-whisper.workspace = true
+th-engine.workspace = true
+th-action.workspace = true
+th-task.workspace = true

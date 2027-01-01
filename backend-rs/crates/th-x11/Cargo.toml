@@ -1,0 +1,15 @@
+[package]
+name = "th-x11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "X11: window list/geometry/activation (EWMH), input injection, screen capture"
+
+[dependencies]
+x11rb.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+th-core.workspace = true
