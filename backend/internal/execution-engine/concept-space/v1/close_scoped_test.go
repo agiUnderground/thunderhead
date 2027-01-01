@@ -355,8 +355,15 @@ func TestCloseWindowCountRoutesPrograms(t *testing.T) {
 	}{
 		{"close all thunar instances", "app.thunar", 0, true},
 		{"close all thunar windows", "app.thunar", 0, true},
-		{"close thunar", "app.thunar", 1, true},
-		{"close the file manager", "desktop.file-manager", 1, true},
+		// A request naming only the program closes every window of it (the
+		// program is what the person wants gone); a window singled out by a
+		// side, a size or the word "window" is one window.
+		{"close thunar", "app.thunar", 0, true},
+		{"close the file manager", "desktop.file-manager", 0, true},
+		{"close the calculator", "app.calculator", 0, true},
+		{"close the terminal", "desktop.terminal", 0, true},
+		{"close the right calculator", "app.calculator", 1, true},
+		{"close the calculator window", "app.calculator", 1, true},
 		{"close the window", CWindow, 1, true},
 		{"close all the menus", CMenu, 0, false},
 		{"close everything", "display", 0, false},

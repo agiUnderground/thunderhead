@@ -104,8 +104,9 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 		}
 	}
 	if res.ActionID == "act.extract" || unpackVerb {
+		note := ""
 		if file == "" {
-			file = r.archiveForUnpackRequest(path)
+			file, note = r.archiveForUnpackRequest(path)
 		}
 		if file != "" {
 			// A folder the request names as the place to unpack into
@@ -116,7 +117,10 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 					dest = path
 				}
 			}
-			return true, r.extractArchive(ctx, file, dest)
+			if note != "" {
+				r.event("plan", "file.archive", "", "the request does not name the archive: "+note)
+			}
+			return true, r.extractArchive(ctx, file, dest, note)
 		}
 		// Still an unpacking request with no archive to unpack: say what is
 		// missing instead of falling through to a way that cannot work ("no
@@ -149,9 +153,16 @@ func (r *Runner) artifactStep(ctx context.Context, res *Resolution) (bool, error
 // archiveForUnpackRequest finds the archive an unpacking request means when
 // the request does not name the file directly ("unpack downloaded archive",
 // "extract the archive", "unzip it"): the path the request wrote out, the
-// file a download left (last.downloaded), else the newest archive in the
-// Downloads folder. "" when there is no archive to unpack.
-func (r *Runner) archiveForUnpackRequest(pathParam string) string {
+// file a download left (last.downloaded), else an archive in the Downloads
+// folder. "" when there is no archive to unpack.
+//
+// When the request names no archive and the Downloads folder holds more than
+// one, the newest is taken — a person who says "unpack the downloaded
+// archive" after downloading one means that one — but the choice is never
+// silent: note says which archive was taken and which others were there
+// ("the newest of 2 archives in Downloads: a.tar.gz (newest), b.zip"), and
+// the reply repeats it. One archive, or a named one: note is "".
+func (r *Runner) archiveForUnpackRequest(pathParam string) (file, note string) {
 	candidates := []string{}
 	if pathParam != "" {
 		candidates = append(candidates, pathParam)
@@ -168,7 +179,7 @@ func (r *Runner) archiveForUnpackRequest(pathParam string) string {
 			continue
 		}
 		if isArchiveFile(p) || c == pathParam {
-			return p
+			return p, ""
 		}
 	}
 	// A file name written without a folder ("unpack test.tar.gz"): look for
@@ -181,18 +192,33 @@ func (r *Runner) archiveForUnpackRequest(pathParam string) string {
 		}
 		if st, err := os.Stat(name); err == nil && !st.IsDir() {
 			if abs, aerr := filepath.Abs(name); aerr == nil {
-				return abs
+				return abs, ""
 			}
-			return name
+			return name, ""
 		}
 		for _, d := range downloadsFolders() {
 			p := filepath.Join(d, filepath.Base(name))
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
+				return p, ""
 			}
 		}
 	}
-	return newestArchiveInDownloads()
+	archs := downloadsArchives()
+	if len(archs) == 0 {
+		return "", ""
+	}
+	if len(archs) == 1 {
+		return archs[0].path, ""
+	}
+	names := make([]string, 0, len(archs))
+	for i, a := range archs {
+		n := filepath.Base(a.path)
+		if i == 0 {
+			n += " (newest)"
+		}
+		names = append(names, n)
+	}
+	return archs[0].path, fmt.Sprintf("the newest of %d archives in Downloads was taken: %s", len(archs), strings.Join(names, ", "))
 }
 
 // downloadsFolders lists the folders a download lands in on this computer
@@ -215,11 +241,17 @@ func downloadsFolders() []string {
 	return out
 }
 
-// newestArchiveInDownloads returns the most recently written archive file in
-// the Downloads folders: what "the downloaded archive" is when no download
-// was recorded in this session. "" when there is none.
-func newestArchiveInDownloads() string {
-	best, bestTime := "", time.Time{}
+// archiveCandidate is one archive file in a Downloads folder.
+type archiveCandidate struct {
+	path    string
+	modTime time.Time
+}
+
+// downloadsArchives lists the archive files in the Downloads folders, the
+// most recently written first (equal times in name order). An archive being
+// downloaded (.part, .crdownload, .tmp) is not one yet.
+func downloadsArchives() []archiveCandidate {
+	var out []archiveCandidate
 	for _, dir := range downloadsFolders() {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -238,12 +270,26 @@ func newestArchiveInDownloads() string {
 			if err != nil || st.Size() == 0 {
 				continue
 			}
-			if best == "" || st.ModTime().After(bestTime) {
-				best, bestTime = p, st.ModTime()
-			}
+			out = append(out, archiveCandidate{path: p, modTime: st.ModTime()})
 		}
 	}
-	return best
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].modTime.Equal(out[j].modTime) {
+			return out[i].modTime.After(out[j].modTime)
+		}
+		return out[i].path < out[j].path
+	})
+	return out
+}
+
+// newestArchiveInDownloads returns the most recently written archive file in
+// the Downloads folders: what "the downloaded archive" is when no download
+// was recorded in this session. "" when there is none.
+func newestArchiveInDownloads() string {
+	if archs := downloadsArchives(); len(archs) > 0 {
+		return archs[0].path
+	}
+	return ""
 }
 
 // archiveSuffixes are the archive file suffixes, longest first so that
@@ -429,7 +475,7 @@ func archiveUnpackLine(archive, dest string) (line, why string) {
 // archive into that folder; anything else (loose files, a zip, a .deb) into
 // a folder named after the archive. The files on disk are the proof it
 // unpacked, and what is there is reported.
-func (r *Runner) extractArchive(ctx context.Context, file string, destDir ...string) error {
+func (r *Runner) extractArchive(ctx context.Context, file, destDir, note string) error {
 	file = filepath.Clean(expandPath(file))
 	st, err := os.Stat(file)
 	if err != nil {
@@ -458,8 +504,8 @@ func (r *Runner) extractArchive(ctx context.Context, file string, destDir ...str
 	if top != "" {
 		dest = dir
 	}
-	if len(destDir) > 0 && strings.TrimSpace(destDir[0]) != "" {
-		dest = filepath.Clean(expandPath(destDir[0]))
+	if strings.TrimSpace(destDir) != "" {
+		dest = filepath.Clean(expandPath(destDir))
 	}
 	folder := dest
 	if top != "" {
@@ -503,7 +549,14 @@ func (r *Runner) extractArchive(ctx context.Context, file string, destDir ...str
 	default:
 		listing = fmt.Sprintf("%s (%d file(s) in all)", listing, n)
 	}
-	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("unpacked %s into %s: %s", base, folder, listing))
+	detail := fmt.Sprintf("unpacked %s into %s: %s", base, folder, listing)
+	if note != "" {
+		// The request named no archive and several were in Downloads: say
+		// which one was unpacked and which others were there, so the choice
+		// is never silent.
+		detail += " — " + note
+	}
+	return r.finish(executionengine.StatusCompleted, detail)
 }
 
 // isArtifactFolder reports whether a folder path is one an earlier step made

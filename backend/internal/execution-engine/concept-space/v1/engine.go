@@ -3544,9 +3544,13 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 					continue
 				}
 			}
-			if textPick != nil && !r.phraseMatch(textPick) && containsPageAnchor(sel) {
+			if textPick != nil && !r.phraseMatch(textPick) && containsPageAnchor(sel) && !r.anchorWordsMatched(textPick) {
 				// The named version is not among the links on the page: the
 				// nearest one (another version) is not clicked in its place.
+				// The digits are what decide: a candidate whose anchor digits
+				// are the selector's ("Dismiss for 7 days" with letters the
+				// letter reader misread, "7" the anchor) is the named thing
+				// and is clicked; another version ("2.10" for "2.12") is not.
 				r.selectorMiss = fmt.Sprintf("no %s matching %q on the page: a visible link with other words was not taken for it", shortName(conceptID), strings.Join(sel, " "))
 				r.event("recognize", conceptID, "", r.selectorMiss)
 				return nil
@@ -7498,10 +7502,21 @@ func waitLabel(ms int) string {
 
 // closeWindowCount reports whether an act.close / act.minimize request is
 // handled by the window-closing path (a window or one program's windows) and
-// how many: 0 means every window of the program ("close all thunar
-// instances", "close every thunar window", "minimize all firefox windows"),
-// 1 one ("close thunar", "close the terminal window"), n from "close N
-// windows". ok is false for actions that are not about a window or program.
+// how many: 0 means every window of the program, 1 one window, n from
+// "close N windows". ok is false for actions that are not about a window or
+// program.
+//
+// The rule for a request that names only a program ("close the calculator",
+// "close the terminal", "minimize firefox") is: every window of that program.
+// The program is what the person wants gone — two calculator windows open and
+// "close the calculator" leaving one behind is not what was asked. The same
+// holds for every program (two terminals and "close the terminal" closes both
+// terminals, as "close the file manager" closes every file-manager window).
+// A request that singles out one window still closes just that one: a side or
+// a size ("close the right calculator", "close the bigger terminal window",
+// "the left one"), the word "window" ("close the calculator window"), "one"
+// ("close one calculator"), or a count ("close 2 calculators", handled by the
+// caller). "all"/"every"/"each"/"both" spell the rule out and mean the same.
 func (r *Runner) closeWindowCount(res *Resolution, actOn string) (int, bool) {
 	if actOn == CWindow {
 		return 1, true
@@ -7512,7 +7527,38 @@ func (r *Runner) closeWindowCount(res *Resolution, actOn string) (int, bool) {
 	if res != nil && wantsAllWindows(r.deps.Request) {
 		return 0, true
 	}
-	return 1, true
+	if res != nil {
+		if w, _ := res.Params["where"].(string); w != "" {
+			return 1, true // "close the right calculator"
+		}
+		if s, _ := res.Params["size"].(string); s != "" {
+			return 1, true // "close the bigger terminal window"
+		}
+	}
+	if singlesOutOneWindow(r.deps.Request) {
+		return 1, true
+	}
+	return 0, true
+}
+
+// singlesOutOneWindow reports whether the request names one window of its
+// program rather than the program: a side or a size ("the right calculator",
+// "the bigger terminal"), the word "window" ("close the calculator window"),
+// or "one" ("close one calculator"). A bare program name ("close the
+// calculator") is not one window: it is the program (see closeWindowCount).
+func singlesOutOneWindow(request string) bool {
+	low := strings.ToLower(request)
+	toks := Tokenize(low)
+	for _, t := range toks {
+		switch t {
+		case "window", "one", "this", "that", "active", "focused", "current":
+			return true
+		}
+	}
+	if locationOf(toks) != "" {
+		return true
+	}
+	return windowSizeWord(low) != ""
 }
 
 // removingGoal reports whether the goal takes something away (closing or

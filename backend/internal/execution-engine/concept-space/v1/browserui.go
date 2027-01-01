@@ -2645,6 +2645,45 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 	return n*100 + direct*10
 }
 
+// anchorWordsMatched reports whether every digit-bearing selector word (the
+// version, "7") is on the candidate: matched as a whole word as the reader
+// read it, or by the digit anchor (the selector's digits in order inside a
+// word of the same length — "Dismiss for 7 days" with letters misread). A
+// candidate whose digits are other digits ("hello-2.10" for "hello-2.12") is
+// a different version and is never clicked in the named one's place.
+func (r *Runner) anchorWordsMatched(inst *Instance) bool {
+	sel := r.selectorWords()
+	if inst == nil || inst.Anchor == nil || len(sel) == 0 {
+		return false
+	}
+	hay := readerNorm(inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
+	hw := strings.Fields(hay)
+	if len(hw) == 0 {
+		return false
+	}
+	anch := anchoredTokens(sel, hw)
+	for i, w := range sel {
+		if !hasDigit(w) {
+			continue
+		}
+		if anch[i] {
+			continue
+		}
+		want := readerNorm(w)
+		found := false
+		for _, h := range hw {
+			if h == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 // phraseMatch reports whether the instance's own text reads the selector's
 // words in order as one phrase ("hello-2.12.tar.gz"): the exact item named,
 // not merely some of its words.
