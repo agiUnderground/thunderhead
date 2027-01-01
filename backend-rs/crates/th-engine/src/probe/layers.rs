@@ -2276,15 +2276,6 @@ impl LayerModel {
     }
 }
 
-/// Copies a details map, setting (or adding) some keys.
-fn copy_details(base: &Details, pairs: &[(&str, Value)]) -> Details {
-    let mut d = base.clone();
-    for (k, v) in pairs {
-        d.insert(k.to_string(), v.clone());
-    }
-    d
-}
-
 /// Exposes the layer model to the concept graph: when any layer concept
 /// (ui.layer, occlusion, overlay, split fragments, tab content) is looked
 /// for, the current evidence is gathered and the layer facts are published

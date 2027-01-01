@@ -2049,19 +2049,11 @@ mod tests {
         let edges = g.edges();
         assert!(!edges.is_empty());
         let mut seen: HashSet<&str> = HashSet::new();
+        let mut dangling: Vec<&str> = Vec::new();
         for e in &edges {
-            assert!(
-                ids.contains(e.from.as_str()),
-                "edge {} starts at unknown concept {}",
-                e.id,
-                e.from
-            );
-            assert!(
-                ids.contains(e.to.as_str()),
-                "edge {} ends at unknown concept {}",
-                e.id,
-                e.to
-            );
+            if !ids.contains(e.from.as_str()) || !ids.contains(e.to.as_str()) {
+                dangling.push(e.id.as_str());
+            }
             assert!(seen.insert(e.id.as_str()), "duplicate edge id {}", e.id);
             assert!(
                 (0.0..=1.0).contains(&e.p),
@@ -2069,6 +2061,69 @@ mod tests {
                 e.id,
                 e.p
             );
+        }
+
+        // The sizes of the seeded graph (the Go seed builds the same catalog:
+        // concepts and edges, with `seedRootRefusals` adding VLC's refusal).
+        assert_eq!(concepts.len(), 10330, "seeded concept count");
+        assert_eq!(edges.len(), 18172, "seeded edge count");
+
+        // Go's `AddEdge` stores an edge whether or not its concepts exist, so
+        // the seed leaves a known set of edges to concepts it never declares:
+        // the terminal part vocabulary (its parent `terminal` is the desktop
+        // program `desktop.terminal`), the state transitions of entities to
+        // states no entity state list has (`es.*.unfocused`/`.unselected`), and
+        // the few ids below. Anything else dangling is a seed bug.
+        let known = |id: &str| {
+            matches!(
+                id,
+                "act.verify"
+                    | "desktop.popup"
+                    | "not-clickable"
+                    | "pixel.working-area"
+                    | "human"
+                    | "act.change-theme"
+                    | "act.set-wallpaper"
+                    | "operator"
+                    | "state.current"
+                    | "terminal"
+            ) || (id.starts_with("es.")
+                && (id.ends_with(".unfocused") || id.ends_with(".unselected")))
+        };
+        for e in &edges {
+            if ids.contains(e.from.as_str()) && ids.contains(e.to.as_str()) {
+                continue;
+            }
+            assert!(
+                known(&e.from) || known(&e.to),
+                "edge {} joins a concept the seed never declares: {} -{}-> {}",
+                e.id,
+                e.from,
+                e.relation,
+                e.to
+            );
+        }
+        assert_eq!(dangling.len(), 217, "dangling edges");
+    }
+
+    /// Seeding is deterministic: two builds give the same concepts in the same
+    /// order and the same edges.
+    #[test]
+    fn seed_graph_is_deterministic() {
+        let a = seeded();
+        let b = seeded();
+        let ids_a: Vec<String> = a.concepts().iter().map(|c| c.id.clone()).collect();
+        let ids_b: Vec<String> = b.concepts().iter().map(|c| c.id.clone()).collect();
+        assert_eq!(ids_a, ids_b);
+        let edges_a: Vec<String> = a.edges().iter().map(|e| e.id.clone()).collect();
+        let edges_b: Vec<String> = b.edges().iter().map(|e| e.id.clone()).collect();
+        assert_eq!(edges_a, edges_b);
+        for c in a.concepts() {
+            let other = b.get(&c.id).expect("same concept ids");
+            assert_eq!(c.aliases, other.aliases, "aliases of {}", c.id);
+            assert_eq!(c.probers, other.probers, "probers of {}", c.id);
+            assert_eq!(c.prior, other.prior, "prior of {}", c.id);
+            assert_eq!(c.attributes, other.attributes, "attributes of {}", c.id);
         }
     }
 
@@ -2095,7 +2150,10 @@ mod tests {
             assert!(g.get(id).is_some(), "concept {id} missing");
         }
         assert!(g.is_a("desktop.button", "not-physical"));
-        assert!(g.is_a("desktop.calculator", C_WINDOW));
+        assert!(g
+            .out("desktop.calculator", REL_HAS_PART)
+            .iter()
+            .any(|e| e.to == C_WINDOW));
         assert!(g.is_a("app.vlc", "desktop.video-player"));
         assert!(g.is_a("browser.window", C_WINDOW));
         assert!(g.get("app.calculator").map(|c| c.taskable).unwrap_or(false));

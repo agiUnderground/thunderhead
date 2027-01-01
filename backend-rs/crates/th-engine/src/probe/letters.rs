@@ -2641,7 +2641,7 @@ fn letter_score(sc: &HashMap<char, f64>, r: char) -> f64 {
 /// The normalized score of reading the letter boxes as the given word,
 /// allowing one box to be extra (an icon's remnant, a split letter) or one
 /// letter to be missing.
-fn align_score(items: &[GlyphItem], word: &[char]) -> f64 {
+pub(crate) fn align_score(items: &[GlyphItem], word: &[char]) -> f64 {
     const GAP: f64 = -0.35;
     let n = items.len();
     let l = word.len();

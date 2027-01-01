@@ -1,0 +1,638 @@
+//! Auth, preferences, workspaces, inventory, disposable containers and
+//! capabilities (port of `backend/internal/http/api.go`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{OriginalUri, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::Response;
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use th_db::{DbError, User};
+
+use crate::disposable::{DisposableError, MAX_CONFIG_BYTES};
+use crate::respond::{json_ok, json_raw, parse_json, text_error, write_json, write_json_error};
+use crate::state::AppState;
+
+/// The session cookie name.
+pub const AUTH_COOKIE_NAME: &str = "ua_session";
+
+/// Format Unix milliseconds as Go's `time.Time` JSON (RFC 3339 with `Z`).
+pub fn rfc3339_ms(ms: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(SecondsFormat::Nanos, true))
+        .unwrap_or_default()
+}
+
+/// `extractAuthToken`: a `Bearer` Authorization header, else the session
+/// cookie.
+pub fn extract_auth_token(headers: &HeaderMap) -> String {
+    if let Some(auth) = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && !auth.is_empty()
+        && auth.to_ascii_lowercase().starts_with("bearer ")
+    {
+        return auth[7..].trim().to_string();
+    }
+    for value in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(cookie) = value.to_str() else { continue };
+        for part in cookie.split(';') {
+            let part = part.trim();
+            if let Some((name, val)) = part.split_once('=')
+                && name == AUTH_COOKIE_NAME
+                && !val.is_empty()
+            {
+                return val.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn session_cookie(token: &str, max_age: i64) -> String {
+    format!("{AUTH_COOKIE_NAME}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax")
+}
+
+fn set_auth_cookie(resp: &mut Response, token: &str) {
+    let max_age = th_db::SESSION_TTL.as_secs() as i64;
+    if let Ok(value) = axum::http::HeaderValue::from_str(&session_cookie(token, max_age)) {
+        resp.headers_mut().append(axum::http::header::SET_COOKIE, value);
+    }
+}
+
+fn clear_auth_cookie(resp: &mut Response) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(&session_cookie("", 0)) {
+        resp.headers_mut().append(axum::http::header::SET_COOKIE, value);
+    }
+}
+
+/// Validate the session token; on failure return the 401 response.
+pub fn require_auth(headers: &HeaderMap) -> Result<(User, th_db::AuthSession), Response> {
+    let token = extract_auth_token(headers);
+    match th_db::validate_auth_session(&token) {
+        Ok((user, sess)) => Ok((user, sess)),
+        Err(_) => Err(write_json_error(StatusCode::UNAUTHORIZED, "Unauthorized")),
+    }
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// `POST /api/auth/register`.
+pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Bytes) -> Response {
+    if method != Method::POST {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let Some(req) = parse_json::<Credentials>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    let user = match th_db::register_user(&req.username, &req.password) {
+        Ok(user) => user,
+        Err(DbError::UserExists) => {
+            return write_json_error(StatusCode::CONFLICT, "Username already exists");
+        }
+        Err(e) => return write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    };
+    let sess = match th_db::create_auth_session(&user.id, th_db::SESSION_TTL) {
+        Ok(s) => s,
+        Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
+    };
+    let payload = json!({
+        "token": sess.token,
+        "expiresAt": rfc3339_ms(sess.expires_at),
+        "user": user,
+    });
+    let mut resp = write_json(StatusCode::CREATED, &payload);
+    set_auth_cookie(&mut resp, &sess.token);
+    let _ = headers;
+    resp
+}
+
+/// `POST /api/auth/login`.
+pub async fn auth_login_handler(method: Method, body: Bytes) -> Response {
+    if method != Method::POST {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let Some(req) = parse_json::<Credentials>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    let user = match th_db::authenticate_user(&req.username, &req.password) {
+        Ok(user) => user,
+        Err(_) => return write_json_error(StatusCode::UNAUTHORIZED, "Invalid username or password"),
+    };
+    let sess = match th_db::create_auth_session(&user.id, th_db::SESSION_TTL) {
+        Ok(s) => s,
+        Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
+    };
+    let payload = json!({
+        "token": sess.token,
+        "expiresAt": rfc3339_ms(sess.expires_at),
+        "user": user,
+    });
+    let mut resp = write_json(StatusCode::OK, &payload);
+    set_auth_cookie(&mut resp, &sess.token);
+    resp
+}
+
+/// `GET /api/auth/me`.
+pub async fn auth_me_handler(method: Method, headers: HeaderMap) -> Response {
+    if method != Method::GET {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let (user, sess) = match require_auth(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    json_ok(&json!({ "user": user, "expiresAt": rfc3339_ms(sess.expires_at) }))
+}
+
+/// `POST /api/auth/logout`.
+pub async fn auth_logout_handler(method: Method, headers: HeaderMap) -> Response {
+    if method != Method::POST {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let token = extract_auth_token(&headers);
+    if !token.is_empty() {
+        let _ = th_db::delete_auth_session(&token);
+    }
+    let mut resp = json_ok(&json!({ "result": "logged out" }));
+    clear_auth_cookie(&mut resp);
+    resp
+}
+
+#[derive(Deserialize)]
+struct PreferencesRequest {
+    #[serde(rename = "activeWorkspaceId", default)]
+    active_workspace_id: Option<String>,
+    #[serde(rename = "starredModels", default)]
+    starred_models: Option<Vec<String>>,
+}
+
+/// `PUT /api/user/preferences`.
+pub async fn user_preferences_handler(method: Method, headers: HeaderMap, body: Bytes) -> Response {
+    if method != Method::PUT {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let (user, _) = match require_auth(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(req) = parse_json::<PreferencesRequest>(&body) else {
+        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+    };
+    if req.active_workspace_id.is_none() && req.starred_models.is_none() {
+        return write_json_error(
+            StatusCode::BAD_REQUEST,
+            "Nothing to update: expected activeWorkspaceId or starredModels",
+        );
+    }
+    let mut resp = json!({ "result": "saved" });
+    if let Some(ws) = &req.active_workspace_id
+        && let Err(e) = th_db::set_active_workspace(&user.id, ws)
+    {
+        return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    if let Some(models) = &req.starred_models {
+        let starred = th_db::normalize_starred_models(models);
+        if let Err(e) = th_db::set_starred_models(&user.id, &starred) {
+            return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        }
+        resp["starredModels"] = json!(starred);
+    }
+    json_ok(&resp)
+}
+
+/// `GET` and `POST /api/workspaces`.
+pub async fn workspaces_handler(
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (user, _) = match require_auth(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match method {
+        Method::GET => match th_db::list_workspaces(&user.id) {
+            Ok(workspaces) => json_ok(&json!({ "workspaces": workspaces })),
+            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        },
+        Method::POST => {
+            let Some(req) = parse_json::<WorkspaceName>(&body) else {
+                return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+            };
+            match th_db::create_workspace(&user.id, &req.name) {
+                Ok(ws) => write_json(StatusCode::CREATED, &ws),
+                Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            }
+        }
+        _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkspaceName {
+    #[serde(default)]
+    name: String,
+}
+
+/// `/api/workspaces/{id}`, `/api/workspaces/{id}/state`,
+/// `/api/workspaces/{id}/selection`.
+pub async fn workspace_by_id_handler(
+    State(_app): State<Arc<AppState>>,
+    method: Method,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Response {
+    let (user, _) = match require_auth(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let path = uri.path();
+    let rest = path.strip_prefix("/api/workspaces/").unwrap_or("");
+    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    if parts.is_empty() || parts[0].is_empty() {
+        return write_json_error(StatusCode::NOT_FOUND, "Workspace ID required");
+    }
+    let ws_id = parts[0];
+
+    // /api/workspaces/{id}/selection
+    if parts.len() == 2 && parts[1] == "selection" {
+        if method != Method::PUT {
+            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        }
+        let Some(sel) = parse_json::<th_db::WorkspaceSelection>(&body) else {
+            return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+        };
+        return match th_db::set_workspace_selection(&user.id, ws_id, &sel) {
+            Ok(()) => json_ok(&json!({ "result": "saved" })),
+            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        };
+    }
+
+    // /api/workspaces/{id}/state
+    if parts.len() == 2 && parts[1] == "state" {
+        if method != Method::PUT {
+            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        }
+        let Some(req) = parse_json::<WorkspaceStateRequest>(&body) else {
+            return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+        };
+        return match th_db::save_workspace_state(
+            &user.id,
+            ws_id,
+            &req.sessions,
+            &req.tasks,
+            req.fps,
+            req.token_usage,
+            req.network_usage,
+        ) {
+            Ok(()) => json_ok(&json!({ "result": "saved" })),
+            Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
+            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        };
+    }
+
+    if parts.len() != 1 {
+        return write_json_error(StatusCode::NOT_FOUND, "Not found");
+    }
+
+    match method {
+        Method::PATCH => {
+            let Some(req) = parse_json::<WorkspaceName>(&body) else {
+                return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+            };
+            match th_db::rename_workspace(&user.id, ws_id, &req.name) {
+                Ok(()) => json_ok(&json!({ "result": "updated" })),
+                Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
+                Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            }
+        }
+        Method::DELETE => match th_db::delete_workspace(&user.id, ws_id) {
+            Ok(()) => json_ok(&json!({ "result": "deleted" })),
+            Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
+            Err(DbError::CannotDeleteLast) => {
+                write_json_error(StatusCode::BAD_REQUEST, &DbError::CannotDeleteLast.to_string())
+            }
+            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        },
+        _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct WorkspaceStateRequest {
+    #[serde(default)]
+    sessions: Vec<th_db::WorkspaceSession>,
+    #[serde(default)]
+    tasks: Vec<th_db::WorkspaceTask>,
+    #[serde(default)]
+    fps: i32,
+    #[serde(rename = "tokenUsage", default)]
+    token_usage: i64,
+    #[serde(rename = "networkUsage", default)]
+    network_usage: i64,
+}
+
+#[derive(Deserialize)]
+struct InventoryRequest {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// `GET` and `POST /api/inventory`.
+pub async fn inventory_handler(
+    State(app): State<Arc<AppState>>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (user, _) = match require_auth(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match method {
+        Method::GET => {
+            // Rows of disposable containers that are gone (a controller
+            // restart purges them) go too.
+            let disposable = app.disposable();
+            if disposable.configured()
+                && let Ok(ids) = disposable.list().await
+            {
+                let _ = th_db::delete_missing_disposable_inventory_servers(&ids);
+            }
+            match th_db::list_inventory(&user.id) {
+                Ok(servers) => json_ok(&json!({ "servers": servers })),
+                Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            }
+        }
+        Method::POST => {
+            let Some(req) = parse_json::<InventoryRequest>(&body) else {
+                return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+            };
+            match th_db::create_inventory_server(&user.id, &req.name, &req.ip, &req.description) {
+                Ok(srv) => write_json(StatusCode::CREATED, &srv),
+                Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            }
+        }
+        _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+    }
+}
+
+/// `PATCH` and `DELETE /api/inventory/{id}`.
+pub async fn inventory_by_id_handler(
+    State(app): State<Arc<AppState>>,
+    method: Method,
+    headers: HeaderMap,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Response {
+    let (user, _) = match require_auth(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let id = uri
+        .path()
+        .strip_prefix("/api/inventory/")
+        .unwrap_or("")
+        .trim_matches('/')
+        .to_string();
+    if id.is_empty() || id.contains('/') {
+        return write_json_error(StatusCode::NOT_FOUND, "Server ID required");
+    }
+    let existing = match th_db::get_inventory_server(&user.id, &id) {
+        Ok(s) => s,
+        Err(DbError::NotFound) => return write_json_error(StatusCode::NOT_FOUND, "Server not found"),
+        Err(e) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    match method {
+        Method::PATCH => {
+            if existing.is_disposable {
+                return write_json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Disposable containers cannot be edited. Destroy it and create a new one.",
+                );
+            }
+            let Some(req) = parse_json::<InventoryRequest>(&body) else {
+                return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+            };
+            match th_db::update_inventory_server(&user.id, &id, &req.name, &req.ip, &req.description) {
+                Ok(srv) => json_ok(&srv),
+                Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Server not found"),
+                Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            }
+        }
+        Method::DELETE => {
+            if existing.is_disposable && !existing.container_id.is_empty() {
+                // Destroy the container first. If that fails the row is kept so
+                // the user can retry instead of leaking a running container.
+                if let Err(e) = destroy_disposable(&app, &existing.container_id).await {
+                    return write_json_error(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("Could not destroy container: {}", e),
+                    );
+                }
+            }
+            match th_db::delete_inventory_server(&user.id, &id) {
+                Ok(()) => json_ok(&json!({ "result": "deleted" })),
+                Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Server not found"),
+                Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            }
+        }
+        _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+    }
+}
+
+/// Remove a disposable container. A container that is already gone counts as
+/// success.
+async fn destroy_disposable(app: &Arc<AppState>, container_id: &str) -> Result<(), DisposableError> {
+    let client = app.disposable();
+    if !client.configured() {
+        return Err(DisposableError::NotConfigured);
+    }
+    match client.delete(container_id).await {
+        Err(e) if e.status_code() == Some(404) => Ok(()),
+        other => other,
+    }
+}
+
+/// `desktopKey`: Plasma under any of its names, Xfce otherwise.
+pub fn desktop_key(desktop: &str) -> &'static str {
+    match desktop.trim().to_lowercase().as_str() {
+        "kde" | "plasma" | "kde plasma" => "kde",
+        _ => "xfce",
+    }
+}
+
+/// The human desktop name for a disposable description.
+pub fn desktop_name(desktop: &str) -> &'static str {
+    if desktop_key(desktop) == "kde" { "KDE Plasma" } else { "Xfce" }
+}
+
+/// The `config.json` a disposable container should start with, or `None` when
+/// there is none.
+fn read_seed_config() -> Result<Option<Vec<u8>>, String> {
+    let path = th_config::get_config_path();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    match std::fs::read(&path) {
+        Ok(data) => {
+            if data.len() > MAX_CONFIG_BYTES {
+                return Err(format!(
+                    "{path} is too large to copy ({} bytes)",
+                    data.len()
+                ));
+            }
+            Ok(Some(data))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("could not read {path}: {e}")),
+    }
+}
+
+/// `POST /api/inventory/disposable`.
+pub async fn disposable_create_handler(
+    State(app): State<Arc<AppState>>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method != Method::POST {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let (user, _) = match require_auth(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let client = app.disposable();
+    if !client.configured() {
+        return write_json_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "Disposable containers are not available in this deployment",
+        );
+    }
+    let seed = match read_seed_config() {
+        Ok(seed) => seed.unwrap_or_default(),
+        Err(msg) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+    };
+    #[derive(Deserialize, Default)]
+    struct Body {
+        #[serde(default)]
+        desktop: String,
+        #[serde(default)]
+        network: Option<bool>,
+    }
+    let req = if body.len() > 4096 { Body::default() } else { parse_json::<Body>(&body).unwrap_or_default() };
+    let network = req.network.unwrap_or(true);
+    let mut image = String::new();
+    if desktop_key(&req.desktop) == "kde" {
+        image = std::env::var("KDE_IMAGE_TAG").unwrap_or_default();
+        if image.is_empty() {
+            image = "thunderhead-backend-kde:latest".to_string();
+        }
+    }
+    let container = match client.create(&user.id, &seed, &image, network).await {
+        Ok(c) => c,
+        Err(e) if e.status_code() == Some(503) => {
+            return write_json_error(StatusCode::SERVICE_UNAVAILABLE, &e.message());
+        }
+        Err(e) => {
+            return write_json_error(
+                StatusCode::BAD_GATEWAY,
+                &format!("Could not create container: {}", e.message()),
+            );
+        }
+    };
+    let name = container.name.strip_prefix("thunderhead-disp-").unwrap_or(&container.name);
+    let mut desc = format!(
+        "Temporary container {} ({}). Destroyed together with this entry.",
+        container.name,
+        desktop_name(&req.desktop)
+    );
+    if !network {
+        desc = format!(
+            "Temporary container {} ({}, no internet). Destroyed together with this entry.",
+            container.name,
+            desktop_name(&req.desktop)
+        );
+    }
+    let srv = match th_db::create_disposable_inventory_server(
+        &user.id,
+        &format!("disposable-{name}"),
+        &container.ip,
+        &desc,
+        &container.id,
+        desktop_key(&req.desktop),
+    ) {
+        Ok(srv) => srv,
+        Err(e) => {
+            // Do not leak a running container when the row cannot be stored.
+            let _ = client.delete(&container.id).await;
+            return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        }
+    };
+    write_json(StatusCode::CREATED, &srv)
+}
+
+/// `GET /api/capabilities`.
+pub async fn capabilities_handler(
+    State(app): State<Arc<AppState>>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if method != Method::GET {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    if let Err(resp) = require_auth(&headers) {
+        return resp;
+    }
+    let client = app.disposable();
+    let (enabled, reason) = if !client.configured() {
+        (
+            false,
+            "Disposable containers are only available when started with docker compose and a configured controller."
+                .to_string(),
+        )
+    } else {
+        match client.health().await {
+            Ok(()) => (true, String::new()),
+            Err(e) => (false, format!("Container controller is unavailable: {}", e.message())),
+        }
+    };
+    json_ok(&json!({
+        "disposableContainers": enabled,
+        "disposableContainersReason": reason,
+    }))
+}
+
+/// Write a JSON error body for a non-JSON handler (used by the tests).
+pub fn json_error_body(status: StatusCode, msg: &str) -> Response {
+    write_json_error(status, msg)
+}
+
+/// A convenience wrapper used by tests: return a raw JSON value with status.
+pub fn json_value_response(status: StatusCode, value: &Value) -> Response {
+    json_raw(status, value)
+}
+
+/// A 400 for a malformed body (shared helper).
+pub fn invalid_json() -> Response {
+    text_error(StatusCode::BAD_REQUEST, "Invalid JSON payload")
+}
+
+/// The duration Go uses for a workspace state save timeout (unused, kept for
+/// parity with the Go helpers).
+pub const _UNUSED_TIMEOUT: Duration = Duration::from_secs(3);

@@ -2822,8 +2822,8 @@ impl Prober for HeaderProber {
         );
         // Row shares are sampled inside the window only (the rest of the row is
         // other content).
-        let share = |c: Rgb| -> impl Fn(i32) -> bool + '_ {
-            move |y: i32| -> bool {
+        let share = |c: Rgb| -> Box<dyn Fn(i32) -> bool + '_> {
+            Box::new(move |y: i32| -> bool {
                 let (mut hits, mut n) = (0i32, 0i32);
                 for i in 0..16 {
                     let x = r.x0 + 8 + (2 * i + 1) * (r.w() - 16) / 32;
@@ -2833,11 +2833,10 @@ impl Prober for HeaderProber {
                     }
                 }
                 n > 0 && hits as f64 >= n as f64 * 0.5
-            }
+            })
         };
         let mut header = Rgb::default();
-        let find_height = |top: i32, lo: i32, hi: i32, is_in: &dyn Fn(i32) -> bool| -> i32 {
-            let _ = top;
+        let find_height = |lo: i32, hi: i32, is_in: &dyn Fn(i32) -> bool| -> i32 {
             if !is_in(lo) || is_in(hi) {
                 return 0;
             }
@@ -2859,7 +2858,7 @@ impl Prober for HeaderProber {
         if top.share >= 0.55 && dist(top.color, body.color) > 12 {
             header = top.color;
             let in_ = share(header);
-            let h = find_height(r.y0, r.y0 + 4, r.y0 + 120.min(r.h() / 2), &in_);
+            let h = find_height(r.y0 + 4, r.y0 + 120.min(r.h() / 2), &in_);
             if h > 0 && h - r.y0 + 1 >= 14 {
                 // A band thinner than 14 px is a border line, not a header.
                 header_rect = Rect::new(r.x0, r.y0, r.x1, h + 1);
@@ -2920,8 +2919,6 @@ impl Prober for HeaderProber {
         // the window even on flat/borderless/dark themes where header and body
         // share nearly the same color.
         if header_rect.is_empty() && r.w() >= 120 && r.h() >= 80 {
-            let hh = 34.max(24.max(r.h() / 12)).min(34);
-            let _ = hh;
             let hh = 34.min(24.max(r.h() / 12));
             let cand = Rect::new(r.x0, r.y0, r.x1, r.y1.min(r.y0 + hh));
             if !panel_band(&cand) {
@@ -3174,9 +3171,8 @@ pub fn slot_buttons(px: &Pixels, hr: Rect) -> Vec<Evidence> {
                 *deltas.entry(d).or_insert(0) += 1;
             }
         }
+        // The commonest distance wins; the smallest one wins a tie.
         let (mut best_d, mut best_n) = (0, 0);
-        // Deterministic: the smallest distance wins a tie (Go's map order is
-        // random, but the tie-break below makes it immaterial).
         let mut keys: Vec<i32> = deltas.keys().copied().collect();
         keys.sort_unstable();
         for d in keys {
@@ -3721,7 +3717,7 @@ impl Prober for ButtonProber {
             if w < 16 || w > 260 || h < 12 || h > 90 || w > body.w() * 70 / 100 {
                 continue;
             }
-            if (c.area as f64) * (STEP * STEP) as f64 < 1.max(c.rect.w() * c.rect.h()) as f64 * 0.45 {
+            if ((c.area as f64) * ((STEP * STEP) as f64)) < (1.max(c.rect.w() * c.rect.h()) as f64) * 0.45 {
                 continue;
             }
             // A button in a window's body is a button (a calculator's key, a
@@ -3866,4 +3862,1351 @@ impl Prober for EnvProber {
             json!({"static": true, "windows": wins.len(), "hits": best_n, "env": best}),
         )])
     }
+}
+
+/// Proposes the background inside each menu and window: the surface its
+/// content is drawn on.
+pub struct BackgroundProber;
+
+impl Prober for BackgroundProber {
+    fn id(&self) -> &str {
+        "pixel.background"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "The background: the screen itself, and the surface inside each menu and window; its color is sampled."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec![C_MENU.to_string(), C_WINDOW.to_string(), "desktop.dialog".to_string()]
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let Some(anchor) = scope.anchor.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut inner = anchor.rect.clamp(obs.w, obs.h);
+        if inner.w() > 16 && inner.h() > 16 {
+            inner = Rect::new(inner.x0 + 6, inner.y0 + 6, inner.x1 - 6, inner.y1 - 6);
+        } else {
+            inner = Rect::new(inner.x0 + 1, inner.y0 + 1, inner.x1 - 1, inner.y1 - 1);
+        }
+        if inner.area() <= 0 {
+            return Ok(Vec::new());
+        }
+        let est = px.rect_estimate(inner, 24, 24);
+        Ok(vec![ev(
+            "background",
+            self.id(),
+            0.8,
+            inner,
+            json!({"static": true, "area": true, "of": anchor.concept_id, "color": hex_color(est.color), "colorShare": round(est.share, 2.0)}),
+        )])
+    }
+}
+
+/// Proposes the desktop's background: the screen itself, what everything else
+/// is drawn on (menus and windows have their own).
+pub struct ScreenProber;
+
+impl Prober for ScreenProber {
+    fn id(&self) -> &str {
+        "pixel.screen"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "The background of the desktop: the screen itself; its color is sampled sparsely."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let screen = Rect::new(0, 0, obs.w, obs.h);
+        let mut est = px.rect_estimate(screen, 96, 24);
+        let mut image = false;
+        if est.share < 0.3 {
+            // Not one color but an image (a wallpaper): the desktop is what
+            // looks like the desktop image remembered at each place. Its size
+            // is the screen's: nothing on the desktop is larger than it.
+            let Some(s) = scope.space.as_deref() else {
+                return Ok(Vec::new());
+            };
+            if !s.any_background_known() {
+                return Ok(Vec::new());
+            }
+            let (mut hits, mut n) = (0i32, 0i32);
+            for gy in 0..12 {
+                for gx in 0..16 {
+                    n += 1;
+                    if is_background(px, scope, est.color, (2 * gx + 1) * obs.w / 32, (2 * gy + 1) * obs.h / 24) {
+                        hits += 1;
+                    }
+                }
+            }
+            est.share = hits as f64 / n as f64;
+            if est.share < 0.5 {
+                return Ok(Vec::new());
+            }
+            image = true;
+        }
+        Ok(vec![ev(
+            "background",
+            self.id(),
+            round(clamp(0.5 + est.share / 2.0, 0.0, 0.98), 2.0),
+            screen,
+            json!({
+                "static": true, "area": true, "screen": true, "color": hex_color(est.color),
+                "colorShare": round(est.share, 2.0), "image": image, "shape": "rectangle", "shapeConf": 0.9,
+            }),
+        )])
+    }
+}
+
+/// The surfaces of one color a region is made of: its cells (sampled on a
+/// grid) grouped by color, and the bounding box of each connected group (a
+/// menu opened over a window is one such surface).
+pub fn color_regions(px: &Pixels, r: Rect, step: i32) -> Vec<Rect> {
+    struct Cluster {
+        color: Rgb,
+        /// (gx, gy)
+        cells: Vec<(i32, i32)>,
+    }
+    let mut clusters: Vec<Cluster> = Vec::new();
+    let gw = (r.w() + step - 1) / step;
+    let mut y = r.y0 + step / 2;
+    while y < r.y1 {
+        let mut x = r.x0 + step / 2;
+        while x < r.x1 {
+            let c = px.at(x, y);
+            let found = clusters.iter_mut().find(|cl| dist(cl.color, c) < 40);
+            match found {
+                Some(cl) => cl.cells.push(((x - r.x0) / step, (y - r.y0) / step)),
+                None => {
+                    if clusters.len() >= 12 {
+                        x += step;
+                        continue;
+                    }
+                    clusters.push(Cluster { color: c, cells: vec![((x - r.x0) / step, (y - r.y0) / step)] });
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    clusters.sort_by(|a, b| b.cells.len().cmp(&a.cells.len()));
+    let mut out: Vec<Rect> = Vec::new();
+    for (i, cl) in clusters.iter().enumerate() {
+        if i >= 5 || cl.cells.len() < 60 {
+            break;
+        }
+        let gh = (r.h() + step - 1) / step;
+        let mut mask = vec![false; (gw * gh) as usize];
+        for c in &cl.cells {
+            mask[(c.1 * gw + c.0) as usize] = true;
+        }
+        // The largest connected surface of this color.
+        let best = mask_components(&mask, gw, gh).into_iter().max_by_key(|c| c.area);
+        let Some(best) = best else {
+            continue;
+        };
+        if best.area < 40 {
+            continue;
+        }
+        let b = Rect::new(
+            r.x0.max(r.x0 + best.rect.x0 * step - step / 2),
+            r.y0.max(r.y0 + best.rect.y0 * step - step / 2),
+            r.x1.min(r.x0 + best.rect.x1 * step + step / 2),
+            r.y1.min(r.y0 + best.rect.y1 * step + step / 2),
+        );
+        if b.w() < 60 || b.h() < 40 {
+            continue;
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// Finds what covers the desktop with the simplest of means: a sparse grid of
+/// samples, those unlike the desktop's remembered color, and their bounding
+/// boxes. Something that covers a large part of a Linux desktop is very
+/// likely a window — whatever finer, more particular window probers say — so
+/// this proposes it as one.
+pub struct CoverProber;
+
+impl Prober for CoverProber {
+    fn id(&self) -> &str {
+        "pixel.cover"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "What covers the desktop: a sparse grid of samples unlike the desktop's remembered color, in large patches — most likely windows."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let mut bg = Rgb::default();
+        let mut known = false;
+        if let Some(s) = scope.space.as_deref() {
+            if let Some(c) = s.desktop_color() {
+                bg = c;
+                known = true;
+            }
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
+        }
+        if !known {
+            if scope.space.as_deref().is_some_and(|s| s.any_background_known()) {
+                // Per-cell remembered wallpaper is the most accurate background model.
+                known = true;
+            } else if let Some(cbg) = corner_desktop_color(px, obs) {
+                // Screen corners/edges (outside panels) reliably reveal a solid
+                // desktop color even when a large window covers >50% of the screen.
+                bg = cbg;
+                known = true;
+            } else {
+                let est = px.rect_estimate(Rect::new(0, 0, obs.w, obs.h), 64, 24);
+                if est.share >= 0.45 {
+                    bg = est.color;
+                    known = true;
+                } else {
+                    return Ok(Vec::new());
+                }
+            }
+        }
+        let mut desktop = bg;
+        if !known || desktop == Rgb::default() {
+            desktop = desktop_color(px, scope);
+        } else if let Some(d) = scope.space.as_deref().and_then(|s| s.desktop_color()) {
+            desktop = d;
+        }
+        const STEP: i32 = 32;
+        let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
+        let mut grid = vec![false; (gw * gh) as usize];
+        let mut covered = 0;
+        for gy in 0..gh {
+            for gx in 0..gw {
+                if !is_background(px, scope, desktop, (obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2)) {
+                    grid[(gy * gw + gx) as usize] = true;
+                    covered += 1;
+                }
+            }
+        }
+        if covered < 6 {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for c in mask_components(&grid, gw, gh) {
+            let mut r = Rect::new(
+                0.max(c.rect.x0 * STEP - 8),
+                0.max(c.rect.y0 * STEP - 8),
+                obs.w.min(c.rect.x1 * STEP + 8),
+                obs.h.min(c.rect.y1 * STEP + 8),
+            );
+            if r.w() < 120 || r.h() < 80 || c.area < 6 {
+                continue;
+            }
+            // Tighten to the thing itself: the coarse grid overshoots by up to a
+            // cell; rows and columns that are desktop are trimmed.
+            let row_bg = |y: i32| -> bool {
+                let mut hits = 0;
+                for i in 0..12 {
+                    if is_background(px, scope, desktop, r.x0 + (2 * i + 1) * r.w() / 24, y) {
+                        hits += 1;
+                    }
+                }
+                hits >= 10
+            };
+            let col_bg = |x: i32| -> bool {
+                let mut hits = 0;
+                for i in 0..12 {
+                    if is_background(px, scope, desktop, x, r.y0 + (2 * i + 1) * r.h() / 24) {
+                        hits += 1;
+                    }
+                }
+                hits >= 10
+            };
+            while r.h() > 40 && row_bg(r.y0) {
+                r.y0 += 1;
+            }
+            while r.h() > 40 && row_bg(r.y1 - 1) {
+                r.y1 -= 1;
+            }
+            while r.w() > 60 && col_bg(r.x0) {
+                r.x0 += 1;
+            }
+            while r.w() > 60 && col_bg(r.x1 - 1) {
+                r.x1 -= 1;
+            }
+            let density = c.area as f64 / 1.max((c.rect.x1 - c.rect.x0) * (c.rect.y1 - c.rect.y0)) as f64;
+            // Panels and docks are strips at the screen's edges, not windows —
+            // nor is the band of desktop just under a panel that differs from
+            // the remembered color.
+            if r.h() <= 80 || r.w() <= 120 {
+                continue;
+            }
+            if r.y0 <= 2 && r.h() < obs.h / 4 && r.w() >= obs.w * 6 / 10 {
+                continue;
+            }
+            let strip = obs.evidence("desktop.panel").iter().any(|pn| pn.rect.intersection(&r).area() * 10 >= r.area() * 6);
+            if strip {
+                continue;
+            }
+            let conf = clamp(0.6 + 0.3 * density, 0.0, 0.92);
+            out.push(ev(
+                C_WINDOW,
+                self.id(),
+                round(conf, 2.0),
+                r,
+                json!({
+                    "static": true, "source": "covers the desktop", "cells": c.area, "density": round(density, 2.0),
+                    "shape": "rectangle", "shapeConf": 0.7, "color": hex_color(bg),
+                }),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Samples pixels near the 4 corners of the screen (inset past typical
+/// top/bottom panels) and returns the consensus color when at least 2 corners
+/// agree. This recovers the desktop background even when a large window
+/// covers >50% of the screen on the first frame.
+pub fn corner_desktop_color(px: &Pixels, obs: &Observation) -> Option<Rgb> {
+    if obs.w < 100 || obs.h < 100 {
+        return None;
+    }
+    let top_y = 60;
+    let bot_y = obs.h - 60;
+    let pts = [
+        (20, top_y),
+        (obs.w - 21, top_y),
+        (20, bot_y),
+        (obs.w - 21, bot_y),
+        (20, obs.h / 2),
+        (obs.w - 21, obs.h / 2),
+    ];
+    let samples: Vec<Rgb> = pts.iter().map(|pt| px.at(pt.0, pt.1)).collect();
+    let (mut best, mut best_n) = (Rgb::default(), 0);
+    for a in &samples {
+        let n = samples.iter().filter(|b| similar(*a, **b, 24)).count() as i32;
+        if n > best_n {
+            best = *a;
+            best_n = n;
+        }
+    }
+    (best_n >= 2).then_some(best)
+}
+
+/// Detects newly appeared windows directly from sparse pixel changes between
+/// the previous frame (or pre-action diff reference) and the current frame: a
+/// large, dense rectangular cluster of changed pixels after an action is
+/// almost certainly a newly opened window, regardless of wallpaper or theme.
+pub struct DeltaWindowProber;
+
+impl Prober for DeltaWindowProber {
+    fn id(&self) -> &str {
+        "pixel.delta-window"
+    }
+
+    fn kind(&self) -> &str {
+        "dynamic"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds newly appeared windows as dense rectangular clusters of pixels that changed since the previous frame (works on any wallpaper or theme)."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let ref_ = obs.diff_ref().or_else(|| obs.prev());
+        let Some(ref_) = ref_ else {
+            return Ok(Vec::new());
+        };
+        if ref_.w != obs.w || ref_.h != obs.h {
+            return Ok(Vec::new());
+        }
+        let ref_px = Pixels::new(ref_.clone(), self.id());
+        const STEP: i32 = 32;
+        let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
+        let mut grid = vec![false; (gw * gh) as usize];
+        let mut changed = 0;
+        for gy in 0..gh {
+            let y = (obs.h - 1).min(gy * STEP + STEP / 2);
+            for gx in 0..gw {
+                let x = (obs.w - 1).min(gx * STEP + STEP / 2);
+                if dist(px.at(x, y), ref_px.at(x, y)) > 26 {
+                    grid[(gy * gw + gx) as usize] = true;
+                    changed += 1;
+                }
+            }
+        }
+        if changed < 6 {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for c in mask_components(&grid, gw, gh) {
+            let r = Rect::new(
+                0.max(c.rect.x0 * STEP),
+                0.max(c.rect.y0 * STEP),
+                obs.w.min(c.rect.x1 * STEP),
+                obs.h.min(c.rect.y1 * STEP),
+            );
+            if r.w() < 120 || r.h() < 80 || c.area < 6 {
+                continue;
+            }
+            let density = c.area as f64 / 1.max((c.rect.x1 - c.rect.x0) * (c.rect.y1 - c.rect.y0)) as f64;
+            if density < 0.45 {
+                continue;
+            }
+            // Skip thin full-width panel strips.
+            if (r.y0 <= 4 || r.y1 >= obs.h - 4) && r.h() < obs.h / 6 && r.w() >= obs.w * 6 / 10 {
+                continue;
+            }
+            // A cluster that is now the empty desktop is a window that went away,
+            // not one that appeared: a hole is not a window.
+            if is_desktop_hole(px, scope, r) {
+                continue;
+            }
+            // A browser tab switch (or any content replacement) changes a large
+            // part of an existing window's working area while its chrome stays
+            // put. It is not a new window: the window layer sees a content
+            // replacement, not another window over it.
+            if content_only_change(obs, &ref_, r) {
+                continue;
+            }
+            let conf = clamp(0.68 + 0.25 * density, 0.68, 0.94);
+            out.push(ev(
+                C_WINDOW,
+                self.id(),
+                round(conf, 2.0),
+                r,
+                json!({"source": "delta cluster", "cells": c.area, "density": round(density, 2.0), "shape": "rectangle", "shapeConf": 0.8}),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Reports whether a changed rectangle now shows the desktop itself: the
+/// background continues across its edges, so the change was a window
+/// disappearing, not one appearing. A new window has a boundary — its body is
+/// not what lies just outside it. The comparison is local (a few pixels inside
+/// each edge against a few just outside it), so it holds on a gradient
+/// wallpaper too.
+pub fn is_desktop_hole(px: &Pixels, _scope: &Scope, r: Rect) -> bool {
+    let obs = px.obs();
+    if r.w() < 40 || r.h() < 40 {
+        return false;
+    }
+    let (mut same, mut total) = (0i32, 0i32);
+    let mut probe = |x0: i32, y0: i32, x1: i32, y1: i32| {
+        let (x0, y0) = (0.max((obs.w - 1).min(x0)), 0.max((obs.h - 1).min(y0)));
+        let (x1, y1) = (0.max((obs.w - 1).min(x1)), 0.max((obs.h - 1).min(y1)));
+        total += 1;
+        if dist(px.at(x0, y0), px.at(x1, y1)) <= 30 {
+            same += 1;
+        }
+    };
+    for gy in 1..7 {
+        let y = r.y0 + gy * r.h() / 7;
+        probe(r.x0 + 4, y, r.x0 - 8, y);
+        probe(r.x1 - 4, y, r.x1 + 8, y);
+    }
+    for gx in 1..7 {
+        let x = r.x0 + gx * r.w() / 7;
+        probe(x, r.y0 + 4, x, r.y0 - 8);
+        probe(x, r.y1 - 4, x, r.y1 + 8);
+    }
+    total > 0 && same * 100 >= total * 70
+}
+
+/// Recognizes a lock screen: a surface that covers the desktop and asks for a
+/// password. The locker program's own window (X11) is the strongest sign (the
+/// screen is locked whatever the pixels behind it show); from pixels alone it
+/// is one surface over the whole screen with no real panel and no menu,
+/// holding a password field or a large text.
+///
+/// It runs on the whole screen (a lock screen hides the panel, so waiting for
+/// a panel anchor would mean it never ran on a locked screen) and probes the
+/// panel itself to tell an unlocked desktop from a locked one.
+pub struct LockScreenProber;
+
+impl Prober for LockScreenProber {
+    fn id(&self) -> &str {
+        "pixel.lock-screen"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "A lock screen: a locker window over the whole screen, or one surface over the screen with no panel or menu and a password field or a large text in its middle."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let screen = Rect::new(0, 0, obs.w, obs.h);
+        if let Some(s) = scope.space.as_deref() {
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
+        }
+        let wins = x11_windows_of(obs);
+        let mut locked = locker_window_covers(obs, &wins);
+        if !locked {
+            // An application window the window manager lists covering a good part
+            // of the screen rules the lock screen out before any pixel is read: a
+            // maximised browser's New Tab page (a white page with a search field
+            // in its middle) looked like a password prompt over the desktop.
+            for w in &wins {
+                if !w.app() || w.minimized || w.rect().area() < obs.w * obs.h / 8 {
+                    continue;
+                }
+                return Ok(Vec::new());
+            }
+            // An unlocked desktop has a menu, a real full-width panel or an
+            // application window on screen. A panel-sized patch of wallpaper
+            // texture is not a panel: only a real full-width strip rules the
+            // lock screen out.
+            if !obs.evidence(C_MENU).is_empty() {
+                return Ok(Vec::new());
+            }
+            for pn in obs.evidence(C_PANEL) {
+                if !pn.detail_bool("partial")
+                    && pn.rect.w() >= obs.w / 2
+                    && pn.rect.h() >= 14
+                    && pn.rect.h() <= obs.h / 8
+                    && (pn.rect.y0 <= 4
+                        || pn.rect.y1 >= obs.h - 4
+                        || pn.rect.x0 <= 4
+                        || pn.rect.x1 >= obs.w - 4
+                        || !pn.detail_string("edge").is_empty())
+                {
+                    return Ok(Vec::new());
+                }
+            }
+            for w in obs.evidence(C_WINDOW) {
+                if w.conf >= 0.6 && w.rect.area() >= obs.w * obs.h / 8 {
+                    return Ok(Vec::new()); // a window is visible: the desktop is not hidden
+                }
+            }
+            // A window the window manager lists that covers a good part of the
+            // screen is an application window (the lock screen's own surface is
+            // the locker's window). The pixel evidence for a window may not be
+            // computed yet when this prober runs (probers run in probability
+            // order), so the window list answers it directly: a maximized file
+            // manager on a light desktop is not a lock screen.
+            for w in &wins {
+                if w.minimized || w.shaded || w.width * w.height < obs.w * obs.h / 8 {
+                    continue;
+                }
+                if is_locker_window(w) {
+                    continue;
+                }
+                return Ok(Vec::new());
+            }
+        }
+        // A text field or a large text that lies inside an application window is
+        // the window's own (a calculator's display box, its keypad rows), not a
+        // lock screen's password field or clock over the desktop.
+        let windows = obs.evidence(C_WINDOW);
+        let in_app_window = |r: &Rect| -> bool {
+            if r.area() == 0 {
+                return false;
+            }
+            windows.iter().any(|w| {
+                w.conf >= 0.6 && w.rect.area() >= obs.w * obs.h / 40 && w.rect.intersection(r).area() * 10 >= r.area() * 7
+            })
+        };
+        let mut field = false;
+        for f in obs.evidence("desktop.text-field") {
+            let (cx, cy) = (
+                (f.rect.x0 + f.rect.w() / 2) as f64 / obs.w as f64,
+                (f.rect.y0 + f.rect.h() / 2) as f64 / obs.h as f64,
+            );
+            if (0.2..0.8).contains(&cx) && (0.15..0.9).contains(&cy) && !in_app_window(&f.rect) {
+                field = true;
+                break;
+            }
+        }
+        let mut big_text = false;
+        if !field {
+            // The password prompt is a text in the middle of the screen reading
+            // "Password" (in the common languages); a lock screen's clock is a
+            // large centred text.
+            for l in obs.evidence("desktop.label") {
+                let (cx, cy) = (
+                    (l.rect.x0 + l.rect.w() / 2) as f64 / obs.w as f64,
+                    (l.rect.y0 + l.rect.h() / 2) as f64 / obs.h as f64,
+                );
+                if !(0.2..0.8).contains(&cx) || !(0.15..0.9).contains(&cy) {
+                    continue;
+                }
+                let t = l.detail_string("text").trim().to_lowercase();
+                if t.contains("password") || t.contains("passwort") || t.contains("contrase") || t.contains("mot de passe") {
+                    if !in_app_window(&l.rect) {
+                        field = true;
+                        break;
+                    }
+                    continue;
+                }
+                if l.rect.h() >= 28 && l.rect.w() >= 80 && !in_app_window(&l.rect) {
+                    big_text = true;
+                }
+            }
+        }
+        // The surface: one color, or a blurred image — a few samples far apart
+        // differ little from the screen's dominant color.
+        let share = px.rect_estimate(screen, 64, 40).share;
+        let conf = if locked {
+            0.95
+        } else if field {
+            0.88
+        } else if big_text && share >= 0.5 {
+            0.8 // a big centred clock/text over a blurred surface, no panel or window
+        } else {
+            0.0
+        };
+        if conf == 0.0 {
+            return Ok(Vec::new()); // nothing says this is a lock screen
+        }
+        Ok(vec![ev(
+            "de.lock-screen",
+            self.id(),
+            conf,
+            screen,
+            json!({"static": true, "area": true, "field": field, "locker": locked, "colorShare": round(share, 2.0), "shape": "rectangle", "shapeConf": 0.9}),
+        )])
+    }
+}
+
+/// Reports whether a window the window manager lists is a screen-locker
+/// program (its class, instance or title names the locker).
+pub fn is_locker_window(w: &X11Window) -> bool {
+    let hay = format!("{} {} {}", w.class, w.instance, w.title).to_lowercase();
+    LOCKER_CLASSES.iter().any(|cl| hay.contains(cl))
+}
+
+/// Reports whether a window the window manager lists is a screen-locker
+/// program covering (nearly) the whole screen.
+pub fn locker_window_covers(obs: &Observation, wins: &[X11Window]) -> bool {
+    if !obs.has_windows() {
+        return false;
+    }
+    for w in wins {
+        if w.minimized || w.width < obs.w * 9 / 10 || w.height < obs.h * 8 / 10 {
+            continue;
+        }
+        if is_locker_window(w) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Reports whether the screen is really locked: a locker program's window
+/// covers it, or the lock screen's own surface was seen over the desktop (its
+/// prober, or an evidence covering a good part of the screen). A word of an
+/// application window that happens to read like one of the lock screen's
+/// aliases ("greeter", "lock screen") is that window's own text, not a lock
+/// screen over the desktop: a line of a browser page or a terminal was once
+/// taken for a "greeter" label, and the whole desktop could not be used until
+/// the lock screen went away.
+pub fn lock_screen_covers(obs: &Observation) -> bool {
+    let wins = x11_windows_of(obs);
+    if locker_window_covers(obs, &wins) {
+        return true;
+    }
+    let area = obs.w * obs.h;
+    for e in obs.evidence("de.lock-screen") {
+        if e.conf < 0.6 {
+            continue;
+        }
+        match e.prober_id.as_str() {
+            "pixel.lock-screen" | "x11.env" => return true,
+            _ => {}
+        }
+        if area > 0 && e.rect.area() >= area / 4 {
+            return true; // the lock surface covers the screen, not one line of text
+        }
+    }
+    false
+}
+
+/// Finds the applications button by its place: the panel's first item. On
+/// most Linux desktops the button that opens the applications menu is the
+/// leftmost thing in the panel, whatever its icon looks like (Plasma's
+/// launcher, Xfce's whisker menu, MATE's menu) — the probability of that is
+/// the "left end" relation, which each environment states.
+///
+/// The panel's items are read here directly (`ensure_prober`): asking for the
+/// concept "panel button" would fan out to every kind of button, windows
+/// included, and cost most of the frame.
+pub struct LauncherProber;
+
+impl Prober for LauncherProber {
+    fn id(&self) -> &str {
+        "pixel.panel-end"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "The applications button as the panel's first item: the leftmost button in a full-width panel, by its place, whatever its icon."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.panel".to_string()]
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let mut pb = 0.8;
+        if let Some(s) = scope.space.as_deref() {
+            if let Err(e) = s.ensure_prober(ctx, px.obs(), "pixel.panel-items", "desktop.panel-button", "desktop.panel")
+                && ctx.is_done()
+            {
+                return Err(e);
+            }
+            for e in s.graph().out(C_APPLICATIONS_BUTTON, REL_LOCATED) {
+                if e.to == "rel.left-end" && s.edge_prob(&e) > pb {
+                    pb = s.edge_prob(&e);
+                }
+            }
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for pn in obs.evidence("desktop.panel") {
+            if pn.detail_bool("partial") || pn.rect.w() < obs.w / 2 {
+                continue; // a dock's first icon is some program, not the menu
+            }
+            let mut first: Option<Arc<Evidence>> = None;
+            for b in obs.evidence("desktop.panel-button") {
+                // Inside the panel, and a real item: a corner or a border of the
+                // panel itself is a sliver without content.
+                if b.rect.y0 < pn.rect.y0
+                    || b.rect.y1 > pn.rect.y1
+                    || b.rect.w() < 16
+                    || b.detail_float("contentW") < 10.0
+                    || !pn.rect.contains_rect(&Rect::new(b.rect.x0, pn.rect.y0 + 1, b.rect.x1, pn.rect.y0 + 2))
+                {
+                    continue;
+                }
+                if first.as_ref().is_none_or(|f| b.rect.x0 < f.rect.x0) {
+                    first = Some(b);
+                }
+            }
+            let Some(first) = first else {
+                continue;
+            };
+            if (first.rect.x0 - pn.rect.x0) as f64 / pn.rect.w() as f64 > 0.08 {
+                continue;
+            }
+            out.push(ev(
+                C_APPLICATIONS_BUTTON,
+                self.id(),
+                round(clamp(0.3 + 0.55 * pb, 0.0, 0.9), 2.0),
+                first.rect,
+                json!({
+                    "shape": "rectangle", "shapeConf": 0.6, "byPlace": true, "edge": pn.detail_string("edge"),
+                    "posLeft": round((first.rect.x0 - pn.rect.x0) as f64 / pn.rect.w() as f64, 3.0),
+                    "contentRect": first.details.get("contentRect").cloned().unwrap_or(Value::Null),
+                }),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Proposes a file manager's working area: the part of its window where the
+/// files are shown — below the toolbar, right of the sidebar, above the status
+/// bar. A right-click on its empty part opens the context menu, so the
+/// evidence sits where a folder is usually empty: the lower right.
+pub struct WorkingAreaProber;
+
+impl Prober for WorkingAreaProber {
+    fn id(&self) -> &str {
+        "pixel.working-area"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "The file manager's working area (below its toolbar, right of its sidebar): where a right-click opens the context menu."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.file-manager".to_string()]
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let mut windows: Vec<Arc<Evidence>> = obs.evidence("desktop.file-manager");
+        // If the file manager window has not been prototype-matched yet (e.g. just
+        // opened in a prior clause), fall back to the largest window on screen when
+        // working memory knows a file manager was opened.
+        if windows.is_empty()
+            && let Some(s) = scope.space.as_deref()
+            && let Some(f) = s.memory().get_fact("last.opened")
+            && f.concept_id == "desktop.file-manager"
+        {
+            let _ = s.ensure_evidence(ctx, px.obs(), C_WINDOW, 0);
+            let mut largest: Option<Arc<Evidence>> = None;
+            for w in obs.evidence(C_WINDOW) {
+                if largest.as_ref().is_none_or(|l| w.rect.area() > l.rect.area()) {
+                    largest = Some(w);
+                }
+            }
+            if let Some(l) = largest {
+                windows.push(l);
+            }
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for w in &windows {
+            let r = w.rect.clamp(obs.w, obs.h);
+            if r.w() < 240 || r.h() < 160 {
+                continue;
+            }
+            // Skip typical left places sidebar (~22% width), top header+toolbar (~90px),
+            // and bottom status bar (~30px).
+            let left_inset = 8.max(220.min(r.w() * 22 / 100));
+            let mut area = Rect::new(r.x0 + left_inset, r.y0 + 90, r.x1 - 8, r.y1 - 30).clamp(obs.w, obs.h);
+            if area.w() < 120 || area.h() < 80 {
+                area = Rect::new(r.x0 + 8, r.y0 + 90, r.x1 - 8, r.y1 - 30).clamp(obs.w, obs.h);
+            }
+            if area.w() < 100 || area.h() < 60 {
+                continue;
+            }
+            // Probe a sparse 6x4 grid to find the most uniform (empty) quadrant in
+            // the working area so right-clicking never lands on a file icon/caption.
+            let mut empty = Rect::new(area.x0 + area.w() / 2, area.y0 + area.h() / 2, area.x1, area.y1);
+            {
+                let bg = px.at(area.x1 - 12, area.y1 - 12);
+                let mut best_uniform = -1;
+                let (cols, rows) = (4, 3);
+                let (cw, ch) = (area.w() / cols, area.h() / rows);
+                for gy in (0..rows).rev() {
+                    for gx in (0..cols).rev() {
+                        let cell = Rect::new(area.x0 + gx * cw, area.y0 + gy * ch, area.x0 + (gx + 1) * cw, area.y0 + (gy + 1) * ch);
+                        let (cx, cy) = cell.center();
+                        let mut same = 0;
+                        for pt in [(cx, cy), (cell.x0 + cw / 4, cy), (cell.x1 - cw / 4, cy), (cx, cell.y0 + ch / 4), (cx, cell.y1 - ch / 4)] {
+                            if similar(px.at(pt.0, pt.1), bg, 18) {
+                                same += 1;
+                            }
+                        }
+                        if same > best_uniform {
+                            best_uniform = same;
+                            empty = cell;
+                        }
+                    }
+                }
+            }
+            out.push(ev(
+                "fm.working-area",
+                self.id(),
+                0.78,
+                area,
+                json!({"shape": "rectangle", "shapeConf": 0.8, "of": w.id, "clickRect": rect_details(empty)}),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Locates the clock widget on a desktop panel: its item on the panel reads a
+/// time ("16:09", "15:42"), and it is the rightmost item on KDE Plasma / Xfce
+/// / MATE / Cinnamon, or centered on GNOME. An item that does not read as a
+/// clock (a launcher, an icon, a tray) is not the clock, and there is no blind
+/// fallback to a panel corner: a wrong click (the applications button, the
+/// lock button) is worse than no click.
+pub struct PanelClockProber;
+
+impl Prober for PanelClockProber {
+    fn id(&self) -> &str {
+        "pixel.panel-clock"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds the clock applet on the desktop panel: the panel item that reads a time, at the right end (KDE/Xfce/MATE) or centered (GNOME)."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.panel".to_string()]
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let mut vocab: Arc<Vocab> = Arc::default();
+        let mut de = String::new();
+        if let Some(s) = scope.space.as_deref() {
+            if let Err(e) = s.ensure_prober(ctx, px.obs(), "pixel.panel-items", "desktop.panel-button", "desktop.panel")
+                && ctx.is_done()
+            {
+                return Err(e);
+            }
+            vocab = s.words();
+            de = s.graph().de().to_lowercase();
+        }
+        let panels = obs.evidence("desktop.panel");
+        if panels.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Panel items: the items prober's panel buttons, and any panel-item
+        // evidence the space has.
+        let mut items: Vec<Arc<Evidence>> = obs.evidence("desktop.panel-item");
+        items.extend(obs.evidence("desktop.panel-button"));
+        // A real panel: a long, thin strip at a screen edge (wallpaper texture
+        // never is).
+        let mut real_panels: Vec<Rect> = Vec::new();
+        for pn in &panels {
+            let pr = pn.rect.clamp(obs.w, obs.h);
+            if pr.w() < 200.max(obs.w / 2) || pr.h() < 14 || pr.h() > obs.h / 6 {
+                continue;
+            }
+            // A panel is a strip along a screen edge (a window's title bar at the
+            // top of the screen is not a panel).
+            if pr.y0 > 4 && pr.y1 < obs.h - 4 && pr.x0 > 4 && pr.x1 < obs.w - 4 {
+                continue;
+            }
+            if strip_in_window(obs, pr) {
+                continue;
+            }
+            real_panels.push(pr);
+        }
+        if real_panels.is_empty() {
+            return Ok(Vec::new());
+        }
+        #[derive(Clone, Copy)]
+        struct Cand {
+            rect: Rect,
+            conf: f64,
+        }
+        let mut cands: Vec<Cand> = Vec::new();
+        for pr in &real_panels {
+            for it in &items {
+                if !pr.pad(4).overlaps(&it.rect) {
+                    continue;
+                }
+                let r = it.rect.clamp(obs.w, obs.h);
+                if r.w() < 8 || r.h() < 8 {
+                    continue;
+                }
+                // The item's own content (or its rect) is read as text: a clock
+                // shows a time.
+                let mut read_rect = r;
+                if let Some(cr) = rect_from_details(&it.details)
+                    && cr.area() > 0
+                    && cr.w() >= 8
+                    && cr.h() >= 6
+                {
+                    read_rect = cr;
+                }
+                let reads_clock = |b: &Rect| -> bool {
+                    if b.w() < 12 || b.h() < 8 {
+                        return false;
+                    }
+                    if clock_time_in(&read_line(px, b.pad(1), Some(vocab.as_ref())).text) {
+                        return true;
+                    }
+                    // The item may hold two lines (the time above the date):
+                    // read each line of the item on its own.
+                    let bg = region_color(px, *b);
+                    for band in text_bands(px, *b, bg) {
+                        if band.h() < 5 || band.h() > b.h() {
+                            continue;
+                        }
+                        if clock_time_in(&read_line(px, band.pad(1), Some(vocab.as_ref())).text) {
+                            return true;
+                        }
+                    }
+                    false
+                };
+                let clocky = reads_clock(&read_rect) || (read_rect != r && reads_clock(&r));
+                if !clocky {
+                    continue;
+                }
+                let (cx, _) = r.center();
+                let pos = (cx - pr.x0) as f64 / 1.max(pr.w()) as f64;
+                let mut want = pos >= 0.65; // right end (KDE / Xfce / MATE / Cinnamon)
+                if de == "gnome" {
+                    want = (cx - (pr.x0 + pr.w() / 2)).abs() <= pr.w() / 5; // centered top bar
+                }
+                let conf = if want { 0.92 } else { 0.7 };
+                cands.push(Cand { rect: r, conf });
+            }
+        }
+        if cands.is_empty() {
+            return Ok(Vec::new());
+        }
+        cands.sort_by(|a, b| b.conf.partial_cmp(&a.conf).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.rect.x1.cmp(&a.rect.x1)));
+        Ok(cands
+            .into_iter()
+            .map(|c| {
+                ev(
+                    "de.panel-clock",
+                    self.id(),
+                    c.conf,
+                    c.rect,
+                    json!({"shape": "rectangle", "shapeConf": 0.85, "static": true, "clockRead": true}),
+                )
+            })
+            .collect())
+    }
+}
+
+/// Reports whether a text reads a clock time ("16:09", "4:09 pm").
+pub fn clock_time_in(text: &str) -> bool {
+    let mut t = text.trim().to_string();
+    // A zero is read as two strokes "()" now and then ("2():36" on the
+    // panel, a bold 0 on a display): a misread zero is still a zero in a
+    // time.
+    t = t.replace("()", "0");
+    t = t.replace(['O', 'o'], "0");
+    let b = t.as_bytes();
+    for i in 0..b.len().saturating_sub(2) {
+        if b[i] != b':' && b[i] != b'.' {
+            continue;
+        }
+        let mut j = i as isize - 1;
+        let mut digits = 0;
+        while j >= 0 && b[j as usize].is_ascii_digit() && digits < 2 {
+            j -= 1;
+            digits += 1;
+        }
+        let mut k = i + 1;
+        let mut md = 0;
+        while k < b.len() && b[k].is_ascii_digit() && md < 2 {
+            k += 1;
+            md += 1;
+        }
+        if digits >= 1 && md == 2 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The share of a small rectangle's pixels that differ from the ground (a
+/// glyph has a body; a border line or a gradient has little).
+pub fn ink_density(px: &Pixels, r: Rect, ground: Rgb) -> f64 {
+    if r.is_empty() {
+        return 0.0;
+    }
+    let mut ink = 0i32;
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            if dist(px.at(x, y), ground) > 60 {
+                ink += 1;
+            }
+        }
+    }
+    ink as f64 / r.area() as f64
+}
+
+/// Extends a glyph box to the full extent of its ink: sideways while the next
+/// column has ink in or just beside the box's rows, then up and down while the
+/// next row has ink in or just beside its columns.
+pub fn grow_to_ink(px: &Pixels, mut r: Rect, ground: Rgb) -> Rect {
+    let obs = px.obs();
+    let ink_col = |x: i32, y0: i32, y1: i32| -> bool {
+        let mut y = 0.max(y0);
+        while y <= (obs.h - 1).min(y1) {
+            if dist(px.at(x, y), ground) > 60 {
+                return true;
+            }
+            y += 1;
+        }
+        false
+    };
+    let ink_row = |y: i32, x0: i32, x1: i32| -> bool {
+        let mut x = 0.max(x0);
+        while x <= (obs.w - 1).min(x1) {
+            if dist(px.at(x, y), ground) > 60 {
+                return true;
+            }
+            x += 1;
+        }
+        false
+    };
+    for _ in 0..2 {
+        // two rounds: the sides, then the top and bottom
+        while r.x0 > 0 && ink_col(r.x0 - 1, r.y0 - 2, r.y1 + 1) && r.w() < 40 {
+            r.x0 -= 1;
+        }
+        while r.x1 < obs.w && ink_col(r.x1, r.y0 - 2, r.y1 + 1) && r.w() < 40 {
+            r.x1 += 1;
+        }
+        while r.y0 > 0 && ink_row(r.y0 - 1, r.x0 - 2, r.x1 + 1) && r.h() < 48 {
+            r.y0 -= 1;
+        }
+        while r.y1 < obs.h && ink_row(r.y1, r.x0 - 2, r.x1 + 1) && r.h() < 48 {
+            r.y1 += 1;
+        }
+    }
+    r
+}
+
+/// Tells whether a reading is a number (digits, a sign, a point).
+pub fn all_digits(text: &str) -> bool {
+    let mut n = 0;
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            n += 1;
+            continue;
+        }
+        if c != '.' && c != '-' && c != ',' && c != ' ' {
+            return false;
+        }
+    }
+    n > 0
+}
+
+/// Grows a rect over the pixels of its own background color (the box the
+/// thing is drawn in), up to a window's bounds: a display is the light box
+/// around its digits. Returns none when the box is not of a sensible size.
+pub fn grow_box(px: &Pixels, r: Rect, bg: Rgb) -> Option<Rect> {
+    let obs = px.obs();
+    let same = |x: i32, y: i32| -> bool {
+        if x < 0 || y < 0 || x >= obs.w || y >= obs.h {
+            return false;
+        }
+        dist(px.at(x, y), bg) <= 14
+    };
+    let mut b = r;
+    let mut i = 0;
+    while i < 300 && same(b.x0 - 1, r.y0) && same(b.x0 - 1, r.y1 - 1) {
+        b.x0 -= 1;
+        i += 1;
+    }
+    i = 0;
+    while i < 300 && same(b.x1, r.y0) && same(b.x1, r.y1 - 1) {
+        b.x1 += 1;
+        i += 1;
+    }
+    i = 0;
+    while i < 200 && same(r.x0, b.y0 - 1) && same(r.x1 - 1, b.y0 - 1) {
+        b.y0 -= 1;
+        i += 1;
+    }
+    i = 0;
+    while i < 200 && same(r.x0, b.y1) && same(r.x1 - 1, b.y1) {
+        b.y1 += 1;
+        i += 1;
+    }
+    if b.w() < 60 || b.h() < 24 || b.w() > obs.w / 2 || b.h() > obs.h / 3 {
+        return None;
+    }
+    Some(b)
+}
+
+/// Reports whether a label lies where digits are what a button shows: inside
+/// a calculator's window (the window manager names it, or the pixels
+/// identified one) or a number pad. There a small glyph is a digit or an
+/// operator, and is read by its masks.
+pub fn label_where_digits_are_expected(obs: &Observation, r: Rect) -> bool {
+    label_where_digits_are_expected_in(obs, r, None)
+}
+
+/// Reports whether the label sits in a grid of small single-glyph labels (a
+/// calculator's number pad) even when no window manager metadata is available.
+pub fn in_number_grid(obs: &Observation, r: Rect) -> bool {
+    // Only a small label can be a key of the pad: a window title or a menu
+    // row may sit close to the keys, but it is a line of words, not a key.
+    if r.w() > 34 || r.h() > 44 {
+        return false;
+    }
+    let (cx, cy) = r.center();
+    let (mut xs, mut ys): (Vec<i32>, Vec<i32>) = (Vec::new(), Vec::new());
+    for l in obs.evidence("desktop.label") {
+        if !l.detail_bool("single") || l.rect.w() > 34 || l.rect.h() > 44 {
+            continue;
+        }
+        let (lx, ly) = l.rect.center();
+        if (lx - cx).abs() > 220 || (ly - cy).abs() > 220 {
+            continue;
+        }
+        xs.push(lx);
+        ys.push(ly);
+    }
+    if xs.len() < 6 {
+        return false;
+    }
+    xs.sort_unstable();
+    ys.sort_unstable();
+    let (mut cols, mut rows) = (1, 1);
+    for i in 1..xs.len() {
+        if xs[i] - xs[i - 1] > 8.max(r.w() / 2) {
+            cols += 1;
+        }
+    }
+    for i in 1..ys.len() {
+        if ys[i] - ys[i - 1] > 8.max(r.h() / 2) {
+            rows += 1;
+        }
+    }
+    cols >= 2 && rows >= 2
+}
+
+/// Reports whether a label lies where digits are what a thing shows: inside a
+/// number pad the pixels found, else in the lower part of a calculator's
+/// window (below the display's share) — the calculator known by the names the
+/// concept space gives it (a window titled "galculator" is one: "calc" is not
+/// a substring of it, its aliases are).
+pub fn label_where_digits_are_expected_in(obs: &Observation, r: Rect, g: Option<&Graph>) -> bool {
+    let (cx, cy) = r.center();
+    for e in obs.evidence("desktop.number-pad") {
+        if e.conf >= 0.5 && e.rect.contains_point(cx, cy) {
+            return true;
+        }
+    }
+    // A keypad without window-manager metadata: a grid of small single-glyph
+    // labels with several rows and columns is a number pad.
+    if in_number_grid(obs, r) {
+        return true;
+    }
+    let mut names: Vec<String> = Vec::new();
+    if let Some(g) = g {
+        for cid in ["desktop.calculator", "app.calculator"] {
+            if let Some(c) = g.get(cid) {
+                names.push(c.name.clone());
+                names.extend(c.aliases.iter().cloned());
+            }
+        }
+    }
+    if names.is_empty() {
+        names = ["calculator", "galculator", "kcalc", "xcalc", "gnome-calculator"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    }
+    for w in x11_windows_of(obs) {
+        if !w.app() || !w.rect().contains_point(cx, cy) {
+            continue;
+        }
+        let hay = format!("{} {} {}", w.title, w.class, w.instance).to_lowercase();
+        let is_calc = names.iter().any(|n| n.len() >= 4 && hay.contains(&n.to_lowercase()));
+        if !is_calc {
+            continue;
+        }
+        // Below the display — the toolbar's keys (C, AC, ⌫) are below it too —
+        // when the pixels found the display; else below the share the concept
+        // space gives it.
+        for d in obs.evidence("calc.display") {
+            if d.conf >= 0.5 && w.rect().contains_rect(&d.rect) {
+                return cy > d.rect.y1;
+            }
+        }
+        let mut share = 0.42;
+        if let Some(g) = g {
+            for e in g.out("desktop.calculator", REL_HAS_PART) {
+                if e.to == "calc.display" {
+                    let v = e.meta_float("share");
+                    if v > 0.1 && v < 0.9 {
+                        share = v;
+                    }
+                }
+            }
+        }
+        return cy > w.y + 34 + (w.height as f64 * (share + 0.08)) as i32;
+    }
+    false
+}
+
+/// The mean confidence of a reading's glyphs.
+pub fn glyph_confidence(words: &[Vec<GlyphItem>]) -> f64 {
+    let (mut sum, mut n) = (0.0, 0i32);
+    for w in words {
+        for it in w {
+            if it.s.best != '\0' {
+                sum += it.s.conf;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    clamp(sum / n as f64, 0.0, 1.0)
+}
+
+/// The calculator key concept a one-glyph reading names: its digit or
+/// operation alias is the text itself.
+pub fn key_concept_for_text(g: Option<&Graph>, text: &str) -> String {
+    let Some(g) = g else {
+        return String::new();
+    };
+    for c in g.concepts() {
+        if !c.id.starts_with("desktop.button-digit-") && !c.id.starts_with("desktop.button-op-") {
+            continue;
+        }
+        if c.aliases.iter().any(|a| a == text) {
+            return c.id.clone();
+        }
+    }
+    String::new()
+}
+
+/// Whether a concept is among the matches.
+pub fn has_name_match(ms: &[NameMatch], cid: &str) -> bool {
+    ms.iter().any(|m| m.concept_id == cid)
+}
+
+/// The glyph concept of a read text (the written "7", "+"): a symbol concept
+/// whose alias is the text.
+pub fn symbol_concept_for(g: &Graph, text: &str) -> String {
+    for c in g.concepts() {
+        if !c.id.starts_with("symbol.") {
+            continue;
+        }
+        if c.aliases.iter().any(|a| a == text) {
+            return c.id.clone();
+        }
+    }
+    String::new()
+}
+
+/// Reports whether the name read under a desktop icon names the icon's own
+/// label ("Home", "File System"): the reader's classic letter misreads (l/I/1,
+/// rn/m) are folded and one wrong letter in a word is forgiven, so "FiIe
+/// system" still names "File System" while another icon's name never does.
+pub fn icon_label_matches(read: &str, label: &str) -> bool {
+    let (a, b) = (reader_norm(read), reader_norm(label));
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let aw: Vec<&str> = a.split_whitespace().collect();
+    let bw: Vec<&str> = b.split_whitespace().collect();
+    if aw.len() != bw.len() || aw.is_empty() {
+        return false;
+    }
+    (0..aw.len()).all(|i| aw[i] == bw[i] || text_word_matches(aw[i], bw[i]))
 }

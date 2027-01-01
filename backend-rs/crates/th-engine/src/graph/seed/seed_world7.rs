@@ -47,7 +47,7 @@ pub fn seed_the_world7(g: &Graph) {
         "mount", "clipboard", "audio", "microphone", "camera", "display", "workspace",
         "session", "user", "permission", "battery", "cpu", "memory",
     ];
-    let entityStates: [&str; 30] = [
+    let entity_states: [&str; 30] = [
         "open", "closed", "visible", "hidden", "focused", "selected", "installed",
         "uninstalled", "running", "stopped", "locked", "unlocked", "enabled", "disabled",
         "empty", "populated", "saved", "unsaved", "occluded", "ready", "busy", "present",
@@ -65,19 +65,19 @@ pub fn seed_the_world7(g: &Graph) {
         "container", "control", "indicator", "text-run", "digit-run", "icon-glyph",
         "separator", "highlight", "shadow", "backdrop",
     ];
-    let actionClasses: [&str; 40] = [
+    let action_classes: [&str; 40] = [
         "open", "close", "minimize", "maximize", "restore", "move", "resize", "drag", "click",
         "double-click", "right-click", "select", "scroll", "type", "key", "create", "delete",
         "rename", "copy", "paste", "cut", "undo", "redo", "save", "find", "search", "filter",
         "sort", "refresh", "update", "upgrade", "install", "uninstall", "lock", "unlock",
         "set", "run", "focus", "switch", "reveal",
     ];
-    let verifyModes: [&str; 12] = [
+    let verify_modes: [&str; 12] = [
         "pixel-diff-local", "pixel-diff-global", "structure-appeared", "structure-gone",
         "stacked-revealed", "color-matched", "pattern-proved", "exit-code-zero", "fs-exists",
         "window-count-delta", "cursor-position", "bounds-moved",
     ];
-    let failureModes: [&str; 15] = [
+    let failure_modes: [&str; 15] = [
         "not-found", "occluded", "stale-coords", "missing-prereq", "not-installed",
         "permission-denied", "timeout", "wrong-focus", "menu-blocking", "locked-screen",
         "wrong-de", "low-contrast", "stacked-behind", "api-unreachable", "panic-recovered",
@@ -301,7 +301,7 @@ pub fn seed_the_world7(g: &Graph) {
             KIND_ABSTRACT,
             "object",
         );
-        for st in entityStates {
+        for st in entity_states {
             let sid = format!("es.{ent}.{st}");
             add_passive(
                 &sid,
@@ -414,8 +414,8 @@ pub fn seed_the_world7(g: &Graph) {
     // 7. Action × Context × Verification-Strategy knowledge (~1,500 concepts)
     // encoding how different actions behave, what they cost, and how to prove
     // or disprove their completion efficiently.
-    for ac in actionClasses {
-        for vm in verifyModes {
+    for ac in action_classes {
+        for vm in verify_modes {
             let id = format!("verify.{ac}.{vm}");
             add_passive(
                 &id,
@@ -427,8 +427,8 @@ pub fn seed_the_world7(g: &Graph) {
         }
     }
     // Action × Failure-Mode × Recovery-Action knowledge (~600 concepts).
-    for ac in actionClasses {
-        for fm in failureModes {
+    for ac in action_classes {
+        for fm in failure_modes {
             let id = format!("recover.{ac}.{fm}");
             add_passive(
                 &id,

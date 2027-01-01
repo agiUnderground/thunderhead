@@ -29,11 +29,13 @@ pub fn seed_image_editor(g: &Graph) {
 
     // "rectangle" is a geometric form one asks to draw: its own word names it
     // as the object of "draw a rectangle".
-    if has(g, "geo.rectangle") && !list_contains(&g.concept("geo.rectangle").map(|c| c.aliases.clone()).unwrap_or_default(), "rectangle") {
-        with_concept(g, "geo.rectangle", |c| {
-            c.aliases.push("rectangle".into());
-            c.aliases.push("rect".into());
-        });
+    if let Some(c) = g.get("geo.rectangle") {
+        if !list_contains(&c.aliases, "rectangle") {
+            with_concept(g, "geo.rectangle", |c| {
+                c.aliases.push("rectangle".into());
+                c.aliases.push("rect".into());
+            });
+        }
     }
     // The drawing action: a shape is drawn in an image editor by picking the
     // shape's tool and dragging it out on the canvas.

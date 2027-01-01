@@ -210,6 +210,11 @@ pub(crate) fn grid_entropy(grid: &[f64]) -> f64 {
 }
 
 /// The most common color (quantized) of an area.
+pub(crate) fn dominant_color(img: &Observation, r: Rect, step: i32) -> Rgb {
+    dominant_color_pix(&img.pix, img.w, img.h, r, step)
+}
+
+/// `dominant_color` over a raw RGB buffer.
 fn dominant_color_pix(pix: &[Rgb], w: i32, h: i32, r: Rect, step: i32) -> Rgb {
     let step = if step < 1 { 1 } else { step };
     // Key: 5 bits per channel (Go's `key{c.R>>3<<3, c.G>>3<<3, c.B>>3<<3}`).
@@ -678,7 +683,7 @@ impl Space {
             if r.w() < 6 || r.h() < 5 {
                 continue;
             }
-            let gs = glyph_entropies(&obs, r, Some(&vocab), None);
+            let gs = glyph_entropies(&obs, r, Some(vocab.as_ref()), None);
             if gs.is_empty() {
                 continue;
             }
@@ -727,7 +732,7 @@ fn evidence_new(
 /// Whether a concept is salient on `obs`: some identified instance in the
 /// observation's default context (Go's `for _, inst := range
 /// s.NewEvaluator(obs).Evaluate(ctx, id, 1) { if inst.Identified { ... } }`).
-fn salient_on(space: &Space, ctx: &Ctx, obs: &std::sync::Arc<Observation>, id: &str) -> f64 {
+fn salient_on(space: &Space, ctx: &Ctx, obs: &Observation, id: &str) -> f64 {
     for inst in space.new_evaluator(obs).evaluate(ctx, id, 1) {
         if inst.identified {
             return 1.0;

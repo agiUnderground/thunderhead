@@ -1,0 +1,246 @@
+//! The WebSocket hub and the `/ws` endpoint (port of
+//! `backend/internal/websocket/handler.go`).
+//!
+//! Every connected client receives every broadcast as a JSON text message, in
+//! strict FIFO order, with a 2 second write deadline per message. The hub is
+//! installed as `th_task`'s broadcaster, so task updates, subtask/action
+//! updates, execution-engine updates, token updates and log lines all go
+//! through here.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::Value;
+use tokio::sync::broadcast;
+
+use crate::state::AppState;
+
+/// Deadline for writing one WebSocket message.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The process-wide WebSocket hub.
+pub struct WsHub {
+    tx: broadcast::Sender<String>,
+}
+
+impl WsHub {
+    /// Create the hub.
+    pub fn new() -> Arc<WsHub> {
+        let (tx, _rx) = broadcast::channel(4096);
+        Arc::new(WsHub { tx })
+    }
+
+    /// Send a text message to every connected client.
+    pub fn broadcast_text(&self, text: String) {
+        let _ = self.tx.send(text);
+    }
+
+    /// How many clients are connected (receivers with live subscribers).
+    pub fn receiver_count(&self) -> usize {
+        self.tx.receiver_count()
+    }
+}
+
+impl th_task::Broadcaster for WsHub {
+    fn broadcast(&self, payload: Value) {
+        self.broadcast_text(payload.to_string());
+    }
+}
+
+/// `GET /ws`: upgrade to WebSocket, register the connection, start the
+/// session log and send the current time every 2 seconds.
+pub async fn ws_handler(
+    State(app): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let hub = Arc::clone(&app.hub);
+    let client_ip = addr.ip().to_string();
+    ws.write_buffer_size(1024)
+        .max_write_buffer_size(1024)
+        .on_upgrade(move |socket| async move {
+            handle_socket(socket, hub, client_ip).await;
+        })
+        .into_response()
+}
+
+async fn handle_socket(socket: WebSocket, hub: Arc<WsHub>, client_ip: String) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    th_storage::start_session_log(&client_ip, &format!("ws-{now}"));
+
+    let (mut sink, mut stream) = socket.split();
+    use futures_util::{SinkExt, StreamExt};
+
+    let mut rx = hub.tx.subscribe();
+    let writer = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(2));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick fires immediately; skip it so the first time string
+        // is sent 2 seconds after connecting, like Go's ticker.
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    let text = match msg {
+                        Ok(text) => text,
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+                    if tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Text(text.into())))
+                        .await
+                        .map(|r| r.is_err())
+                        .unwrap_or(true)
+                    {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                    if tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Text(now.into())))
+                        .await
+                        .map(|r| r.is_err())
+                        .unwrap_or(true)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Read until the client closes the connection (messages are ignored).
+    while let Some(Ok(msg)) = stream.next().await {
+        if matches!(msg, Message::Close(_)) {
+            break;
+        }
+    }
+    writer.abort();
+}
+
+/// `GET /ws/video`: the screen delta stream (port of
+/// `backend/internal/video/handler.go`'s `Handler`).
+///
+/// The stream captures the screen at `?fps=N` (1..30, default 15) and sends
+/// only the tiles that changed since the previous frame, as binary WebSocket
+/// messages. Clients can adjust the rate mid-stream by sending
+/// `{"type":"fps","fps":N}` and request a keyframe with `{"type":"keyframe"}`.
+/// `?engine=1` selects the engine view (the concept space's overlay), which
+/// needs the engine's live overlay API.
+pub async fn ws_video_handler(
+    State(_app): State<Arc<AppState>>,
+    ws: WebSocketUpgrade,
+    query: axum::extract::RawQuery,
+) -> Response {
+    let params = parse_query(query.0.as_deref().unwrap_or(""));
+    let fps = params.get("fps").and_then(|v| v.parse::<i32>().ok());
+    let engine_view = params.get("engine").map(|v| v == "1").unwrap_or(false);
+    let pixels = params.get("pixels").map(|v| v == "1").unwrap_or(false);
+    ws.write_buffer_size(1024)
+        .max_write_buffer_size(1024)
+        .on_upgrade(move |socket| async move {
+            handle_video_socket(socket, fps, engine_view, pixels).await;
+        })
+        .into_response()
+}
+
+async fn handle_video_socket(
+    socket: WebSocket,
+    fps: Option<i32>,
+    engine_view: bool,
+    pixels: bool,
+) {
+    use futures_util::{SinkExt, StreamExt};
+    let (mut sink, mut stream) = socket.split();
+    let mut video = th_video::VideoStream::new(fps, engine_view, pixels);
+    if engine_view {
+        let _ = tokio::time::timeout(
+            WRITE_TIMEOUT,
+            sink.send(Message::Text(
+                r#"{"error":"engine view is not available in this build"}"#.into(),
+            )),
+        )
+        .await;
+        return;
+    }
+    let display = th_config::display();
+    let mut ticker = tokio::time::interval(video.frame_interval());
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            msg = stream.next() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if video.apply_control_text(text.as_str()) {
+                            ticker = tokio::time::interval(video.frame_interval());
+                            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        }
+                    }
+                    Some(Ok(Message::Binary(_))) | Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                }
+            }
+            _ = ticker.tick() => {
+                let d = display.clone();
+                let frame = tokio::task::spawn_blocking(move || th_x11::capture_x11_frame(&d)).await;
+                let Ok(Ok(frame)) = frame else { continue };
+                if let Some(bytes) = video.encode_frame(&frame) {
+                    let sent = tokio::time::timeout(
+                        th_video::WRITE_TIMEOUT,
+                        sink.send(Message::Binary(bytes.into())),
+                    ).await;
+                    if sent.map(|r| r.is_err()).unwrap_or(true) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Parse a URL query string into decoded key/value pairs.
+pub fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        out.insert(percent_decode(k), percent_decode(v));
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(b) => {
+                        out.push(b);
+                        i += 3;
+                        continue;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Unused status helper to keep the status import used in one place.
+pub fn ws_required_status() -> StatusCode {
+    StatusCode::SWITCHING_PROTOCOLS
+}

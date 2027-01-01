@@ -74,10 +74,6 @@ fn labels_from_filename(_name: &str) -> HashMap<String, Vec<Rect>> {
     HashMap::new()
 }
 
-fn score_key(prober: &str, concept: &str, source: &str) -> String {
-    format!("{prober}|{concept}|{source}")
-}
-
 /// Accumulates one (prober, concept) score while benchmarking.
 fn acc_for<'a>(
     acc: &'a mut BTreeMap<String, ProberScore>,
@@ -148,7 +144,7 @@ impl Space {
                     if !matched_label.contains(&j) {
                         // A missed label counts against every prober of the concept.
                         for pid in prober_ids_for(self, concept_id) {
-                            acc_for(&mut acc, &pid, concept_id).fn_ += 1;
+                            acc_for(&mut acc, &pid, concept_id).fn_count += 1;
                         }
                     }
                 }
@@ -168,9 +164,12 @@ impl Space {
             sc.samples = set.samples.len() as i32;
             let ms = *runs.get(&key).unwrap_or(&0);
             sc.total_latency = Duration::from_millis(ms.max(0) as u64);
-            self.store.save_score(&sc)?;
-            if let Ok(mut scores) = self.scores.lock() {
-                scores.insert(score_key(&prober, &concept, "benchmark"), sc.clone());
+            if let Some(store) = self.store() {
+                store.save_score(&sc)?;
+            }
+            {
+                let mut st = self.lock_state();
+                st.scores.insert(score_key(&prober, &concept, "benchmark"), sc.clone());
             }
             out.push(sc);
         }
@@ -203,21 +202,21 @@ fn walk_probers(
     if depth > 6 {
         return;
     }
-    let Some(c) = s.graph.get(id) else {
+    let Some(c) = s.graph().get(id) else {
         return;
     };
     for pid in &c.probers {
         if seen.insert(pid.clone()) {
             out.push(pid.clone());
         }
-        if let Some(p) = s.registry.get(pid) {
+        if let Some(p) = s.registry().get(pid) {
             let needs = p.needs();
             if !needs.is_empty() {
                 walk_probers(s, &needs[0], depth + 1, seen, out);
             }
         }
     }
-    for aid in s.graph.anchor_concepts(id) {
+    for aid in s.graph().anchor_concepts(id) {
         if aid != id {
             walk_probers(s, &aid, depth + 1, seen, out);
         }
@@ -237,7 +236,7 @@ pub fn format_score_table(scores: &[ProberScore]) -> String {
             sc.concept_id,
             sc.tp,
             sc.fp,
-            sc.fn_,
+            sc.fn_count,
             sc.precision(),
             sc.recall(),
             sc.f1(),

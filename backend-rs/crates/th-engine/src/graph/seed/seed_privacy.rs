@@ -65,3 +65,50 @@ pub fn seed_privacy(g: &Graph) {
     e("app.google-chrome", "command", REL_DONE_BY, 0.9, Some(json!({ "action":  "act.protect-privacy", "cmd":     CHROMIUM_PRIVACY_CMD, "content": CHROMIUM_PRIVACY_POLICIES, "note":    "write Chrome's policy file (/etc/opt/chrome/policies/managed): telemetry, sign-in, sync, Privacy Sandbox, generative AI, network prediction and new-tab suggestions off, DuckDuckGo the default search engine, and restore the last session on startup", })));
     e("app.firefox", "command", REL_DONE_BY, 0.9, Some(json!({ "action":  "act.protect-privacy", "cmd":     FIREFOX_PRIVACY_CMD, "content": FIREFOX_PRIVACY_POLICIES, "note":    "write Firefox's policy file: telemetry, studies, crash reports, sponsored content, new-tab widgets and AI features off and locked, DuckDuckGo the search engine, and restore the previous tabs and windows on startup", })));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Firefox policy is one JSON document whose telemetry, crash-report
+    /// and AI prefs are locked off (Go `TestFirefoxPrivacyPolicyCrashReports`).
+    #[test]
+    fn firefox_privacy_policy_is_valid_json() {
+        let doc: Value = serde_json::from_str(FIREFOX_PRIVACY_POLICIES)
+            .expect("firefoxPrivacyPolicies is valid JSON");
+        let prefs = doc["policies"]["Preferences"]
+            .as_object()
+            .expect("policies.Preferences is an object");
+        for name in [
+            "browser.crashReports.unsubmittedCheck.enabled",
+            "browser.crashReports.unsubmittedCheck.autoSubmit2",
+            "browser.tabs.crashReporting.sendReport",
+            "browser.tabs.crashReporting.includeURL",
+            "dom.ipc.reportProcessHangs",
+            "dom.reporting.crash.enabled",
+            "security.ssl.errorReporting.enabled",
+        ] {
+            let pref = prefs.get(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(pref["Value"], json!(false), "{name} must be false");
+            assert_eq!(pref["Status"], json!("locked"), "{name} must be locked");
+        }
+        assert_eq!(
+            prefs["browser.crashReports.requestedNeverShowAgain"]["Value"],
+            json!(true)
+        );
+        assert_eq!(
+            prefs["browser.crashReports.onDemand"]["Value"],
+            json!(false)
+        );
+    }
+
+    /// The Chromium policy is one JSON document that turns telemetry and the
+    /// generative features off.
+    #[test]
+    fn chromium_privacy_policy_is_valid_json() {
+        let doc: Value = serde_json::from_str(CHROMIUM_PRIVACY_POLICIES)
+            .expect("chromiumPrivacyPolicies is valid JSON");
+        let obj = doc.as_object().expect("policy is an object");
+        assert!(!obj.is_empty());
+    }
+}

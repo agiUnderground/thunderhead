@@ -1,0 +1,552 @@
+//! The main HTTP handlers (port of `backend/internal/http/handlers.go`).
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Multipart, OriginalUri, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::buildinfo;
+use crate::respond::{json_ok, json_raw, parse_json, text_error, write_json, write_json_error};
+use crate::state::AppState;
+use crate::websocket::parse_query;
+
+/// `GET /screenshot`: capture the screen and return it as PNG.
+pub async fn screenshot_handler() -> Response {
+    let frame = tokio::task::spawn_blocking(|| th_x11::capture_x11_frame(&th_config::display())).await;
+    let frame = match frame {
+        Ok(Ok(f)) => f,
+        Ok(Err(e)) => {
+            return with_cors(text_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Failed to capture screenshot: {e}"),
+            ));
+        }
+        Err(e) => {
+            return with_cors(text_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Failed to capture screenshot: {e}"),
+            ));
+        }
+    };
+    match th_x11::encode_to_png(&frame) {
+        Ok(png) => {
+            let mut resp = png.into_response();
+            resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+            with_cors(resp)
+        }
+        Err(e) => with_cors(text_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Failed to encode image: {e}"),
+        )),
+    }
+}
+
+fn with_cors(mut resp: Response) -> Response {
+    resp.headers_mut()
+        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    resp
+}
+
+#[derive(Deserialize, Default)]
+struct LlmInputRequest {
+    #[serde(default)]
+    text: String,
+    #[serde(rename = "sessionId", default)]
+    session_id: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(rename = "thinkingLevel", default)]
+    thinking_level: String,
+    #[serde(rename = "executionEngine", default)]
+    execution_engine: String,
+    #[serde(rename = "executionEngineVersion", default)]
+    execution_engine_version: String,
+}
+
+/// `POST /llm-input`: a new task for the user's prompt.
+pub async fn llm_input_handler(
+    State(_app): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let received = parse_json::<LlmInputRequest>(&body).unwrap_or_default();
+
+    // Resolve provider and model.
+    let mut provider_name = received.provider.clone();
+    let mut model_name = received.model.clone();
+    if provider_name.is_empty() && !model_name.is_empty() {
+        if let Some(resolved) = th_config::resolve_provider_for_model(&model_name) {
+            provider_name = resolved;
+        }
+    }
+    if provider_name.is_empty() && model_name.is_empty() {
+        let (p, m) = th_config::get_default_provider_and_model();
+        provider_name = p;
+        model_name = m;
+    } else if provider_name.is_empty() {
+        let (p, _) = th_config::get_default_provider_and_model();
+        provider_name = p;
+    }
+
+    // Resolve the execution engine before the credential check: engines that
+    // work without an LLM do not need provider credentials.
+    let mut engine_name = received.execution_engine.trim().to_string();
+    let mut engine_version = received.execution_engine_version.trim().to_string();
+    if engine_name.is_empty() {
+        let info = th_task::default_info();
+        engine_name = info.name;
+        engine_version = info.version;
+    } else if engine_version.is_empty() {
+        let Some(engine) = th_task::lookup(&engine_name, "") else {
+            return text_error(
+                StatusCode::BAD_REQUEST,
+                &format!("Unknown execution engine {engine_name:?}"),
+            );
+        };
+        let info = engine.info();
+        engine_name = info.name;
+        engine_version = info.version;
+    }
+    let Some(engine) = th_task::lookup(&engine_name, &engine_version) else {
+        return text_error(
+            StatusCode::BAD_REQUEST,
+            &format!("Unknown execution engine {engine_name:?}/{engine_version:?}"),
+        );
+    };
+    let llm_optional = engine.llm_optional();
+
+    if !llm_optional {
+        let has_creds = th_config::get_provider_config(&provider_name)
+            .map(|p| !p.api_key.is_empty())
+            .unwrap_or(false);
+        if !has_creds {
+            return text_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "No API credentials configured for provider {provider_name:?} (model {model_name:?})"
+                ),
+            );
+        }
+    }
+
+    // Send the acknowledgment via WebSocket.
+    let mut ack = serde_json::Map::new();
+    if !received.text.is_empty() {
+        ack.insert("Received llm input text".to_string(), json!(received.text));
+    }
+    th_task::broadcast(th_task::broadcast_message_json(
+        "llmInputReceived",
+        Value::Object(ack),
+    ));
+
+    let session_id = if received.session_id.is_empty() {
+        "default".to_string()
+    } else {
+        received.session_id.clone()
+    };
+    let client_ip = client_ip_from_headers(&headers);
+    th_storage::start_session_log(&client_ip, &session_id);
+
+    // Resolve the thinking level: only a level the model actually supports is
+    // sent.
+    let mut thinking_level = String::new();
+    if let Some(levels) = th_config::thinking_levels_for_model(&model_name)
+        && !levels.is_empty()
+    {
+        thinking_level = levels[0].clone();
+        let requested = received.thinking_level.trim();
+        for level in &levels {
+            if requested.eq_ignore_ascii_case(level) {
+                thinking_level = level.clone();
+                break;
+            }
+        }
+    }
+
+    let new_task = th_task::create_task_with_engine(
+        &received.text,
+        &provider_name,
+        &model_name,
+        &thinking_level,
+        &session_id,
+        &engine_name,
+        &engine_version,
+    );
+    eprintln!(
+        "Created task {} with message: {} (provider: {}, model: {}, engine: {}/{})",
+        new_task.id, received.text, provider_name, model_name, engine_name, engine_version
+    );
+    th_task::enqueue_task(&new_task);
+
+    let response = json!([{
+        "result": "Task queued successfully",
+        "taskId": new_task.id,
+        "sessionId": session_id,
+        "model": new_task.model,
+        "provider": new_task.provider,
+        "thinkingLevel": new_task.thinking_level,
+        "executionEngine": new_task.execution_engine,
+        "executionEngineVersion": new_task.execution_engine_version,
+    }]);
+    json_raw(StatusCode::OK, &response)
+}
+
+/// The client IP from `X-Forwarded-For` or a loopback default.
+fn client_ip_from_headers(headers: &HeaderMap) -> String {
+    if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        let first = v.split(',').next().unwrap_or("").trim();
+        if !first.is_empty() {
+            return first.to_string();
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+/// `GET /execution-engines`: all registered execution engines and the default.
+pub async fn execution_engines_handler() -> Response {
+    let info = th_task::default_info();
+    let payload = json!({
+        "defaultEngine": info.name,
+        "defaultVersion": info.version,
+        "engines": th_task::list(),
+    });
+    json_raw(StatusCode::OK, &payload)
+}
+
+/// `GET /models`: the available models and whether their providers have
+/// credentials configured.
+pub async fn models_handler() -> Response {
+    let (default_provider, default_model) = th_config::get_default_provider_and_model();
+    let payload = json!({
+        "defaultProvider": default_provider,
+        "defaultModel": default_model,
+        "models": th_config::get_available_models(),
+    });
+    json_raw(StatusCode::OK, &payload)
+}
+
+/// `GET` and `POST /artifacts`: list or upload persistent task artifacts.
+pub async fn artifacts_handler(
+    State(_app): State<Arc<AppState>>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    req: Request,
+) -> Response {
+    match method {
+        Method::GET => {
+            let query = parse_query(uri.query().unwrap_or(""));
+            let task_id = query.get("taskId").cloned().unwrap_or_default();
+            match th_storage::list_artifacts(&task_id) {
+                Ok(artifacts) => {
+                    let payload = json!({
+                        "artifactsDir": th_config::get_artifacts_dir(),
+                        "artifacts": artifacts,
+                    });
+                    json_raw(StatusCode::OK, &payload)
+                }
+                Err(e) => text_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("Failed to list artifacts: {e}"),
+                ),
+            }
+        }
+        Method::POST => {
+            let mut multipart = match Multipart::from_request(req, &()).await {
+                Ok(m) => m,
+                Err(e) => {
+                    return text_error(
+                        StatusCode::BAD_REQUEST,
+                        &format!("Expected multipart form upload: {e}"),
+                    );
+                }
+            };
+            let mut task_id = String::new();
+            let mut file: Option<(String, Vec<u8>)> = None;
+            loop {
+                let field = match multipart.next_field().await {
+                    Ok(Some(f)) => f,
+                    Ok(None) => break,
+                    Err(e) => {
+                        return text_error(
+                            StatusCode::BAD_REQUEST,
+                            &format!("Expected multipart form upload: {e}"),
+                        );
+                    }
+                };
+                let name = field.name().unwrap_or("").to_string();
+                let file_name = field.file_name().map(str::to_string);
+                let data = match field.bytes().await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return text_error(
+                            StatusCode::BAD_REQUEST,
+                            &format!("Expected multipart form upload: {e}"),
+                        );
+                    }
+                };
+                if data.len() > 100 << 20 {
+                    return text_error(StatusCode::REQUEST_ENTITY_TOO_LARGE, "Request body too large");
+                }
+                if let Some(file_name) = file_name {
+                    file = Some((file_name, data.to_vec()));
+                } else if name == "taskId" {
+                    task_id = String::from_utf8_lossy(&data).to_string();
+                }
+            }
+            let Some((file_name, data)) = file else {
+                return text_error(
+                    StatusCode::BAD_REQUEST,
+                    "Missing 'file' field: http: no such file",
+                );
+            };
+            let mut reader = Cursor::new(data);
+            match th_storage::save_artifact(&task_id, &file_name, &mut reader) {
+                Ok(info) => json_raw(StatusCode::CREATED, &info),
+                Err(e) => text_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("Failed to save artifact: {e}"),
+                ),
+            }
+        }
+        _ => text_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+    }
+}
+
+/// `/artifacts/`: serve a saved artifact file by relative path.
+pub async fn artifact_download_handler(OriginalUri(uri): OriginalUri) -> Response {
+    let rel_path = uri
+        .path()
+        .strip_prefix("/artifacts/")
+        .unwrap_or("")
+        .to_string();
+    if rel_path.is_empty() {
+        return text_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let clean = clean_path(&rel_path);
+    if clean.starts_with("..") || clean.starts_with('/') {
+        return text_error(StatusCode::BAD_REQUEST, "Invalid artifact path");
+    }
+    let full = format!("{}/{}", th_config::get_artifacts_dir().trim_end_matches('/'), clean);
+    match tokio::fs::read(&full).await {
+        Ok(data) => {
+            let mut resp = data.into_response();
+            if let Some(ct) = content_type_for(&full) {
+                resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+            }
+            resp
+        }
+        Err(_) => text_error(StatusCode::NOT_FOUND, "404 page not found"),
+    }
+}
+
+/// Go's `filepath.Clean` for relative paths.
+pub fn clean_path(p: &str) -> String {
+    let rooted = p.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if let Some(last) = parts.last() {
+                    if *last != ".." {
+                        parts.pop();
+                        continue;
+                    }
+                }
+                if !rooted {
+                    parts.push("..");
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    let out = parts.join("/");
+    if rooted { format!("/{out}") } else if out.is_empty() { ".".to_string() } else { out }
+}
+
+fn content_type_for(path: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(path).extension()?.to_str()?.to_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "json" => "application/json",
+        "txt" | "log" => "text/plain; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "pdf" => "application/pdf",
+        "webm" => "video/webm",
+        "mp4" => "video/mp4",
+        _ => return None,
+    })
+}
+
+/// `GET /task-cancel?taskId=...`: cancel a running or queued task.
+pub async fn task_cancel_handler(OriginalUri(uri): OriginalUri) -> Response {
+    let query = parse_query(uri.query().unwrap_or(""));
+    let task_id = query.get("taskId").cloned().unwrap_or_default();
+    if task_id.is_empty() {
+        return text_error(StatusCode::BAD_REQUEST, "taskId parameter is required");
+    }
+    let success = th_task::cancel_task(&task_id);
+    if success {
+        let (message, detail, model, thinking_level, engine_name, engine_version) =
+            match th_task::get_task(&task_id) {
+                Some(t) => {
+                    let detail = if t.detail.is_empty() {
+                        "Task canceled by user".to_string()
+                    } else {
+                        t.detail.clone()
+                    };
+                    (t.message, detail, t.model, t.thinking_level, t.execution_engine, t.execution_engine_version)
+                }
+                None => (
+                    String::new(),
+                    "Task canceled by user".to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ),
+            };
+        th_task::broadcast(th_task::task_update_json(
+            &task_id,
+            "canceled",
+            &message,
+            &detail,
+            &model,
+            &thinking_level,
+            &engine_name,
+            &engine_version,
+        ));
+    }
+    let result = if success {
+        "Task canceled successfully"
+    } else {
+        "Task not found or already completed/canceled"
+    };
+    json_raw(StatusCode::OK, &json!([{ "result": result, "taskId": task_id }]))
+}
+
+/// `POST /user-assist`: inject a message into a running task.
+pub async fn user_assist_handler(body: Bytes) -> Response {
+    #[derive(Deserialize, Default)]
+    struct UserAssistRequest {
+        #[serde(rename = "taskId", default)]
+        task_id: String,
+        #[serde(default)]
+        message: String,
+    }
+    let Some(request) = parse_json::<UserAssistRequest>(&body) else {
+        return text_error(StatusCode::BAD_REQUEST, "Invalid JSON request");
+    };
+    if request.task_id.is_empty() || request.message.is_empty() {
+        return text_error(StatusCode::BAD_REQUEST, "taskId and message are required");
+    }
+    eprintln!(
+        "Received user-assist message for task {}: {}",
+        request.task_id, request.message
+    );
+    let accepted = th_task::add_user_assist_message(&request.task_id, &request.message);
+    let response = json!({
+        "result": "User-assist message processed",
+        "taskId": request.task_id,
+        "accepted": accepted,
+    });
+    json_raw(StatusCode::OK, &response)
+}
+
+/// `GET /ping`.
+pub async fn ping_handler() -> Response {
+    StatusCode::OK.into_response()
+}
+
+/// `GET /api/version`: the backend's version (release number plus build time).
+pub async fn version_handler(method: Method) -> Response {
+    if method != Method::GET {
+        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    json_ok(&json!({
+        "name": "thunderhead-backend",
+        "version": buildinfo::VERSION,
+        "buildTime": buildinfo::build_time(),
+        "full": buildinfo::string(),
+    }))
+}
+
+/// `GET /execution-state`: the live task/queue/subtask state.
+pub async fn execution_state_handler() -> Response {
+    let state = th_task::get_execution_state();
+    with_cors(json_raw(StatusCode::OK, &state))
+}
+
+/// `GET /video2`: capture, find dominant colors and draw bounding boxes.
+pub async fn video2_handler() -> Response {
+    let frame = tokio::task::spawn_blocking(|| th_x11::capture_x11_frame(&th_config::display())).await;
+    let Ok(Ok(img)) = frame else {
+        return text_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to capture screenshot with BB: capture failed",
+        );
+    };
+    // Convert to grayscale, then back to RGBA.
+    let gray = th_x11::convert_to_grayscale(&img);
+    let mut rgba = th_core::Frame::new(img.w, img.h);
+    for y in 0..img.h as i32 {
+        for x in 0..img.w as i32 {
+            let v = gray.at(x, y);
+            rgba.set(x, y, [v, v, v, 255]);
+        }
+    }
+    let mut dominant = th_vision::find_dominant_colors(&rgba);
+    dominant.truncate(20);
+
+    let mut draw_img = rgba.clone();
+    let mut bb_counter = 1i32;
+    for color in dominant {
+        let mask = th_vision::create_mask(&rgba, color, 0);
+        let mut components = th_vision::find_connected_components(&mask);
+        let mask2 = th_vision::create_mask(&rgba, color, 80);
+        components.extend(th_vision::find_connected_components(&mask2));
+        for component in components {
+            let percentage = th_vision::calculate_percentage(&component, &mask);
+            if percentage < 80.0 {
+                continue;
+            }
+            let (x1, y1, x2, y2) = th_vision::find_bounding_box(&component);
+            let absy = (y2 - y1).abs();
+            let absx = (x2 - x1).abs();
+            if absy < 10 || absx < 10 {
+                continue;
+            }
+            th_vision::draw_bounding_box(&mut draw_img, x1, y1, x2, y2, [255, 0, 132, 255]);
+            if absy >= 25 && absx >= 25 {
+                th_vision::draw_bounding_box(&mut draw_img, x1 + 1, y1 + 1, x1 + 15, y1 + 15, [12, 236, 28, 255]);
+                bb_counter += 1;
+            }
+        }
+    }
+    match th_x11::encode_to_png(&draw_img) {
+        Ok(png) => {
+            let mut resp = png.into_response();
+            resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+            resp
+        }
+        Err(e) => text_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to encode image: {e}")),
+    }
+}
+
+/// Keep `write_json` reachable for the modules that only use the helpers
+/// through here.
+pub fn ok_response(value: &Value) -> Response {
+    write_json(StatusCode::OK, value)
+}

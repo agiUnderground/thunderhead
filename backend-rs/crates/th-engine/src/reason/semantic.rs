@@ -2325,7 +2325,7 @@ mod tests {
     fn semantic_command_roles() {
         let g = seed_graph();
         let intent_is = |f: &SemanticFrame, action: &str| f.intent.as_ref().is_some_and(|i| i.action_id == action);
-        let cases: Vec<(&str, Box<dyn Fn(&SemanticFrame) -> bool>), &str)> = vec![
+        let cases: Vec<(&str, &str, Box<dyn Fn(&SemanticFrame) -> bool>)> = vec![
             ("create dir with name My_Project-1 in /tmp", Box::new(|f| intent_is(f, "act.create") && f.roles.name == "My_Project-1" && f.roles.path == "/tmp"), "create name+path"),
             ("create a folder called photos", Box::new(|f| intent_is(f, "act.create") && f.roles.name == "photos"), "create name"),
             ("close 3 windows", Box::new(|f| intent_is(f, "act.close") && f.roles.quantity == 3 && f.intent.as_ref().is_some_and(|i| i.concept_id == C_WINDOW)), "close count"),
@@ -2342,7 +2342,7 @@ mod tests {
             ("change the background to orange", Box::new(|f| intent_is(f, "act.set") && f.roles.attribute == "color" && f.roles.value == "color.orange"), "property value"),
             ("launch nonexistentapp123", Box::new(|f| f.intent.is_some() && f.roles.name == "nonexistentapp123"), "unknown program"),
         ];
-        for (text, want, name) in cases {
+        for (text, name, want) in cases {
             let f = frame(&g, text);
             assert_eq!(f.kind, SEM_COMMAND, "{name}: {text:?} kind = {}, want command", f.kind);
             assert!(want(&f), "{name}: {text:?} frame = {:?} roles={:?}", f.intent, f.roles);
