@@ -624,6 +624,9 @@ func (r *Runner) readDate(ctx context.Context) string {
 // "12/31/2026") as a date in words; "" when it is not a date.
 func dateLineValue(low string) string {
 	low = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(low), "date "))
+	// The letter reader takes a zero in the panel's small date text for two
+	// strokes "()" ("2()26-12-31"): a misread zero is still a zero in a date.
+	low = normalizeClockText(low)
 	if m := regexp.MustCompile(`\b(\d{4})-(\d{1,2})-(\d{1,2})\b`).FindStringSubmatch(low); m != nil {
 		if t, err := time.Parse("2006-01-02", m[1]+"-"+m[2]+"-"+m[3]); err == nil {
 			return t.Format("Mon, 2 Jan 2006")
@@ -698,11 +701,20 @@ func (r *Runner) currentWorkspaceAnswer(ctx context.Context) string {
 	return msg
 }
 
+// normalizeClockText puts back the zero the letter reader takes for two
+// strokes "()" in the panel clock's small text ("2():36" is 20:36,
+// "2()26-12-31" is 2026-12-31).
+func normalizeClockText(t string) string {
+	return strings.ReplaceAll(t, "()", "0")
+}
+
 // clockValue finds a time of day in a reading. The letter reader may take a
 // colon for a dot, a space or a letter, and drop a leading zero: "13:33",
 // "9 05", "13.33" are all times.
 func clockValue(text string) string {
-	t := strings.ToLower(text)
+	t := normalizeClockText(strings.ToLower(text))
+	// A zero read as the letter "o"/"O" ("2O:36") is a zero in a time.
+	t = strings.NewReplacer("O", "0", "o", "0").Replace(t)
 	m := clockPattern.FindStringSubmatch(t)
 	if m == nil {
 		return ""

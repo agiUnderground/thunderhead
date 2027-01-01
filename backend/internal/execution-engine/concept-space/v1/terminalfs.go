@@ -901,40 +901,132 @@ func (r *Runner) terminalByID(ctx context.Context, id uint32) *x11Window {
 // waiting for a command: a prompt ending in "$", "#" or "%" ("user@host:~$",
 // "[user@host ~]$", "root@host:/app#", fish's "user@host:~>"). A program's
 // prompt is not one: Python's ">>> " and a continuation "... ".
+//
+// The letter reader on a terminal's small font does not always read the last
+// character of the prompt right ("$"/"#" come out as "*" or "|":
+// "root@host:/app* I"), and it reads the block cursor after the prompt as a
+// letter or two ("I", "Lj") and the scrollbar at the terminal's right edge as
+// more of them ("I |N"). A prompt-shaped head before such a character is
+// still a shell prompt; a command's output line has no prompt shape and is
+// not one.
 func shellPromptLine(line string) bool {
 	line = strings.TrimSpace(line)
 	if len(line) < 2 || len(line) > 240 {
 		return false
 	}
-	// A block cursor at the end of the prompt is read as a letter (I, l, B,
-	// N…), and the scrollbar at the terminal's right edge as another after it
-	// ("root@host:/app# I |N"): the prompt is what is left without them.
-	core := strings.TrimRight(line, "|IlB1NOMH ")
-	if len(core) < 2 {
+	if strings.HasPrefix(line, ">>>") || strings.HasPrefix(line, "...") || strings.HasPrefix(line, ">") {
 		return false
 	}
-	if strings.HasPrefix(core, ">>>") || strings.HasPrefix(core, "...") || strings.HasPrefix(core, ">") {
-		return false
+	for j := len(line) - 1; j > 0; j-- {
+		c := line[j]
+		if c != '$' && c != '#' && c != '%' && c != '>' && c != '*' && c != '|' {
+			continue
+		}
+		// What follows the prompt is at most a block cursor and the
+		// scrollbar read as letters; a command typed after the prompt is a
+		// word ("ls", "pwd") and is not a prompt waiting for a command.
+		if !promptTailNoise(line[j+1:]) {
+			continue
+		}
+		head := strings.TrimRight(line[:j], " \t")
+		if head == "" {
+			continue
+		}
+		switch c {
+		case '$', '#':
+			return true
+		case '%', '>':
+			// zsh's "%" and fish's ">" prompts read as user@host … or
+			// [user@host …]: a bare "100%" is output, not a prompt.
+			if strings.Contains(head, "@") || strings.Contains(head, "[") || strings.Contains(head, ":") {
+				return true
+			}
+		case '*', '|':
+			// The prompt's last character read as a stroke: only a real
+			// prompt shape before it ("user@host:/app", "[user@host ~]") is
+			// a shell prompt — a line of output ending in "*" or "|" (a
+			// file listing's "foo*", a pipe) is not.
+			if promptHeadShape(head) {
+				return true
+			}
+		}
 	}
-	switch core[len(core)-1] {
-	case '$', '#':
+	return false
+}
+
+// promptTailNoise reports whether the text after a prompt's last character
+// is only the block cursor and the scrollbar read as letters ("I", "Lj",
+// " I |N"): empty, or a short run of letters/digits with a capital or a
+// digit in it (a single letter is enough). Several lowercase letters are a
+// command typed at the prompt, not noise.
+func promptTailNoise(tail string) bool {
+	if strings.TrimSpace(tail) == "" {
 		return true
-	case '%', '>':
-		// zsh's "%" and fish's ">" prompts read as user@host … or [user@host …]:
-		// a bare "100%" is output, not a prompt.
-		return strings.Contains(core, "@") || strings.Contains(core, "[") || strings.Contains(core, ":")
 	}
-	// The block cursor on the line after the prompt is read as a letter or
-	// two ("Lj", "N", "I"): a shell prompt shape followed by that much noise
-	// is still a shell waiting for a command. A command typed at the prompt
-	// ("ls", "pwd") is several lowercase letters; noise right after the
-	// prompt carries a capital (or is one letter) and nothing else.
-	if i := strings.LastIndexAny(core, "$#"); i > 0 {
-		head, tail := strings.TrimSpace(core[:i]), strings.TrimSpace(core[i+1:])
-		if head != "" && (strings.Contains(head, "@") || strings.Contains(head, ":") || strings.Contains(head, "[")) &&
-			tail != "" && len(tail) <= 3 && isLettersOnly(tail) && (len(tail) == 1 || strings.ToLower(tail) != tail) {
+	var rest strings.Builder
+	for _, c := range tail {
+		switch {
+		case c == ' ' || c == '\t' || c == '|':
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'):
+			rest.WriteRune(c)
+		default:
+			return false
+		}
+	}
+	s := rest.String()
+	if s == "" {
+		return true
+	}
+	if len(s) > 3 {
+		return false
+	}
+	if len(s) == 1 {
+		return true
+	}
+	for _, c := range s {
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
 			return true
 		}
+	}
+	return false
+}
+
+// promptHeadShape reports whether a text looks like the head of a shell
+// prompt — "user@host:/app", "user@host ~", "[user@host ~]" — so that a "*"
+// or "|" after it is the prompt's misread last character. A line of a
+// command's output (a file listing, a sentence, a URL) has no such shape.
+func promptHeadShape(head string) bool {
+	head = strings.TrimSpace(head)
+	if head == "" {
+		return false
+	}
+	if strings.HasPrefix(head, "[") {
+		return strings.Contains(head, "@") && strings.Contains(head, "]")
+	}
+	at := strings.Index(head, "@")
+	if at <= 0 {
+		return false
+	}
+	rest := head[at+1:]
+	if rest == "" {
+		return false
+	}
+	if i := strings.IndexByte(rest, ':'); i >= 0 {
+		if i == 0 {
+			return false
+		}
+		p := rest[i+1:]
+		if p == "" {
+			return true
+		}
+		if strings.ContainsAny(p, " \t") {
+			return false
+		}
+		return p[0] == '/' || p[0] == '~' || p[0] == '.'
+	}
+	// fish's "user@host ~": a space then the path.
+	if i := strings.IndexAny(rest, " \t"); i > 0 {
+		return true
 	}
 	return false
 }
