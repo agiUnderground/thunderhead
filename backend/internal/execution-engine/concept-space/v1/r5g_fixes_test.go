@@ -145,3 +145,29 @@ func TestR5gBridgedBlobHasNoCleanCut(t *testing.T) {
 		t.Fatalf("no bridged blob without a clean cut was read as 197 by the bridged partition (segments: %v)", boxes)
 	}
 }
+
+// TestR5gKernelOrgVersionCellReads197 reads the real thing: the bold
+// monospace version cell of kernel.org's releases table ("6.1.197", a
+// Chromium snapshot at 1920x1080, LCD anti-aliasing), captured live. Its
+// "197" is one connected blob; read on its own the cell has no lone letter
+// to measure the glyph width, so the band it measures is the digit height
+// and the blob was cut into "W"+"7". A numeric line bounds a glyph by the
+// digit height, and the bridged partition reads the digits.
+func TestR5gKernelOrgVersionCellReads197(t *testing.T) {
+	f, err := os.Open("testdata/kernel-org-version-cell.png")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := NewObservation(1, img, nil)
+	px := &Pixels{obs: obs, prober: "test"}
+	cell := Rect{X0: 46, Y0: 12, X1: 92, Y1: 33}
+	got := readLine(px, cell, nil).Text
+	if !strings.Contains(got, "197") {
+		t.Errorf("kernel.org version cell -> %q, want it to read 197", got)
+	}
+}
