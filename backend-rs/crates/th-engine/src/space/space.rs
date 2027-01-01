@@ -1647,9 +1647,34 @@ impl Space {
         self.not_agi.store(on, Ordering::SeqCst);
     }
 
-    /// Records whether a window rectangle was already taught.
+    /// Records that a window rectangle was taught (true when it is new).
     pub fn mark_taught_rect(&self, r: Rect) -> bool {
         self.lock_state().taught_rect.insert(r)
+    }
+
+    /// Reports whether a window rectangle was already taught.
+    pub fn is_taught_rect(&self, r: Rect) -> bool {
+        self.lock_state().taught_rect.contains(&r)
+    }
+
+    /// The running sentinel (the entropy prober), when one was started.
+    pub(crate) fn sentinel(&self) -> Option<Arc<Sentinel>> {
+        self.lock_state().sentinel.clone()
+    }
+
+    /// Installs or clears the running sentinel.
+    pub(crate) fn set_sentinel(&self, sent: Option<Arc<Sentinel>>) {
+        self.lock_state().sentinel = sent;
+    }
+
+    /// The running crash watcher, when one was started.
+    pub(crate) fn crash_watch(&self) -> Option<Arc<CrashWatch>> {
+        self.lock_state().crash_watch.clone()
+    }
+
+    /// Installs or clears the running crash watcher.
+    pub(crate) fn set_crash_watch(&self, w: Option<Arc<CrashWatch>>) {
+        self.lock_state().crash_watch = w;
     }
 }
 

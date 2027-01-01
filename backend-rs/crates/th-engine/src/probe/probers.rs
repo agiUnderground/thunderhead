@@ -1,3 +1,3869 @@
 //! Port of `backend/internal/execution-engine/concept-space/v1/probers.go`.
+//!
+//! Every built-in pixel/structure prober: panels and their items, pagers,
+//! icons, text, uniform regions, menus (by change and by shape), the cursor,
+//! popups, window headers and their buttons, desktop icons, colors, framed
+//! windows, buttons, letters (the letter reader's bridge to the graph), the
+//! desktop environment, the background, the screen, what covers the desktop,
+//! new windows seen by their change, the lock screen, the launcher, the file
+//! manager's working area and the panel clock.
 
 use crate::*;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use chrono::Utc;
+use serde_json::{Value, json};
+
+/// The details of an evidence item (Go's `map[string]any`).
+pub type Details = HashMap<String, Value>;
+
+/// A prober's finding with its details (the Go struct literal
+/// `&Evidence{ConceptID: …, ProberID: …, Conf: …, Rect: …, At: now, Details: …}`).
+///
+/// `details` is a JSON object (an empty one for no details).
+pub(crate) fn ev(concept_id: &str, prober_id: &str, conf: f64, rect: Rect, details: Value) -> Evidence {
+    let mut e = Evidence::new(concept_id, prober_id, conf, rect);
+    if let Value::Object(m) = details {
+        e.details = m.into_iter().collect();
+    }
+    e.at = Utc::now();
+    e
+}
+
+/// Turns a JSON object into a details map.
+pub(crate) fn details(v: Value) -> Details {
+    match v {
+        Value::Object(m) => m.into_iter().collect(),
+        _ => Details::new(),
+    }
+}
+
+/// Installs the built-in probers. All of them derive concepts from raw pixels
+/// only: no OCR, no window-manager hints.
+pub fn register_probers(s: &Space) {
+    let r = s.registry();
+    r.register(Arc::new(PanelProber));
+    r.register(Arc::new(PanelItemsProber));
+    r.register(Arc::new(PagerProber));
+    r.register(Arc::new(CalculatorPartsProber));
+    r.register(Arc::new(IconProber));
+    r.register(Arc::new(TextProber));
+    r.register(Arc::new(RegionsProber));
+    r.register(Arc::new(MenuProber));
+    r.register(Arc::new(CursorProber));
+    r.register(Arc::new(PrototypeProber));
+    r.register(Arc::new(PopupProber));
+    r.register(Arc::new(HeaderProber));
+    r.register(Arc::new(TitlebarProber));
+    r.register(Arc::new(DesktopDeltaProber));
+    r.register(Arc::new(HeaderButtonsProber));
+    r.register(Arc::new(DesktopIconProber));
+    r.register(Arc::new(ColorProber));
+    r.register(Arc::new(FrameProber));
+    r.register(Arc::new(ButtonProber));
+    r.register(Arc::new(LettersProber));
+    r.register(Arc::new(EnvProber));
+    r.register(Arc::new(X11WindowsProber));
+    r.register(Arc::new(EntropyProber));
+    r.register(Arc::new(BackgroundProber));
+    r.register(Arc::new(ScreenProber));
+    r.register(Arc::new(CoverProber));
+    r.register(Arc::new(LockScreenProber));
+    r.register(Arc::new(WorkingAreaProber));
+    r.register(Arc::new(LauncherProber));
+    r.register(Arc::new(PanelClockProber));
+    r.register(Arc::new(SynthProber));
+    r.register(Arc::new(DeltaWindowProber));
+    r.register(Arc::new(LayerProber));
+    r.register(Arc::new(BrowserChromeProber));
+    r.register(Arc::new(PageTextProber));
+    r.register(Arc::new(LookProber));
+}
+
+/// Rounds `v` to `digits` decimal places the way Go's `round` helper does
+/// (half away from zero on the scaled value, then back).
+pub fn round(v: f64, digits: f64) -> f64 {
+    let mut p = 1.0;
+    for _ in 0..digits as i32 {
+        p *= 10.0;
+    }
+    ((v * p + 0.5) as i64) as f64 / p
+}
+
+/// The absolute value of an integer.
+pub(crate) fn abs64(v: i32) -> i32 {
+    v.abs()
+}
+
+/// The graph of the scope's space (none without a space).
+fn scope_graph(scope: &Scope) -> Option<&Graph> {
+    scope.space.as_deref().map(|s| s.graph().as_ref())
+}
+
+/// Reads the text of every label from its pixels (geometric letter forms, see
+/// `letters.rs`) and tells which named concepts the text mentions: a thing
+/// named on screen is that thing — a menu entry reading "Terminal" is the
+/// terminal, as far as opening it goes.
+///
+/// One look reads up to 128 labels (Go's `Fanout`): a calculator's number pad
+/// alone has twenty, and the panel's labels must not use up the budget
+/// before them. The fan-out is applied by `Space::ensure_evidence`.
+pub struct LettersProber;
+
+impl Prober for LettersProber {
+    fn id(&self) -> &str {
+        "pixel.letters"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Reads labels as geometric letter forms (no templates, no OCR) and names the concepts the text mentions."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.label".to_string()]
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let _ = ctx;
+        let Some(anchor) = scope.anchor.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if !obs.read_text() {
+            return Ok(Vec::new());
+        }
+        let mut r = anchor.rect.clamp(obs.w, obs.h);
+        // Small marks (a decimal point, a minus sign, '=', '/') are labels too;
+        // they are a few pixels wide and the reader handles them by position.
+        if r.w() < 1 || r.h() < 1 || r.area() < 2 {
+            return Ok(Vec::new());
+        }
+        let key = format!("pixel.letters|read|{}", anchor.id);
+        if obs.ran(&key) {
+            return Ok(Vec::new());
+        }
+        obs.mark_ran(
+            &key,
+            ProberRun {
+                prober_id: self.id().to_string(),
+                concept_id: "desktop.label".to_string(),
+                scope: anchor.id.clone(),
+                at: Utc::now(),
+                ..Default::default()
+            },
+        );
+        // A label of the web page a browser shows is page content: the page text
+        // prober reads the page's rows, bars and buttons with the page's own
+        // layout. Reading every line of a text-heavy page again as a desktop
+        // label was the same work twice — tens of seconds per look on a page
+        // like freebsd.org or a search engine's results.
+        let g = scope_graph(scope);
+        if !page_content_covering(obs, g, r).is_empty() {
+            return Ok(Vec::new());
+        }
+        if is_chrome_glyph(obs, r) || looks_like_icon_label(px, r) {
+            return Ok(Vec::new());
+        }
+        // An icon's name comes from a coarse row profile: widen its rect over
+        // the ink it names so the whole word is read ("File System").
+        if anchor.detail_string("role") == "icon-name" {
+            r = grow_label_to_ink(px, r);
+        }
+        let vocab: Arc<Vocab> = scope.space.as_ref().map(|s| s.words()).unwrap_or_default();
+        let digits_here = label_where_digits_are_expected_in(obs, r, g);
+        px.set_digits(digits_here);
+        let rd = read_line(px, r, Some(vocab.as_ref()));
+        px.set_digits(false);
+        if rd.text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (text, text_conf) = (rd.text.clone(), round(rd.score, 2.0));
+        obs.update_evidence(&anchor.id, |e| {
+            e.set_detail("text", json!(text));
+            e.set_detail("textConf", json!(text_conf));
+        });
+        let Some(s) = scope.space.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let g = s.graph();
+        let mut out: Vec<Evidence> = Vec::new();
+        // A label names the thing it is part of: the button it sits on, the
+        // icon above it. The smallest thing that holds the label is what the
+        // name is evidence for (a program named in a menu entry is the entry).
+        let holders = |label: Rect| -> Option<Arc<Evidence>> {
+            let mut best: Option<Arc<Evidence>> = None;
+            for cid in [
+                "desktop.panel-button",
+                C_APPLICATIONS_BUTTON,
+                "desktop.launcher",
+                C_ICON,
+                "desktop.press-button",
+                "desktop.window-header",
+                "desktop.button",
+            ] {
+                for h in obs.evidence(cid) {
+                    if h.rect.contains_rect(&label)
+                        && h.rect.area() >= label.area()
+                        && h.rect.area() <= label.area() * 40
+                        && best.as_ref().is_none_or(|b| h.rect.area() < b.rect.area())
+                    {
+                        best = Some(h);
+                    }
+                }
+            }
+            best
+        };
+        let mut matches = match_names(&rd.words, g);
+        // The name written under a desktop icon ("Home", "File System", "Trash")
+        // names that icon: the reading is matched against the icon concepts' own
+        // labels, so the icon the user names is the one picked (not whichever
+        // icon the prober proposed first). The evidence is the icon's box — the
+        // desktop-icon prober's rectangle around and above the label — not the
+        // label's own thin strip (an icon is never a line of text).
+        if anchor.detail_string("role") == "icon-name" {
+            // The icon's whole box: its picture (the cluster the icon prober
+            // found just above the label) joined with the label's own words.
+            let mut b = Rect::default();
+            for ic in obs.evidence(C_ICON) {
+                if ic.rect.x1 < r.x0 - 40 || ic.rect.x0 > r.x1 + 24 {
+                    continue; // not the picture above this label
+                }
+                if ic.rect.y1 < r.y0 - 48 || ic.rect.y0 > r.y1 + 8 {
+                    continue;
+                }
+                // The icon's own picture decides where it can be grabbed: the
+                // label's overhang to the side is not part of the icon (a drag
+                // started past the picture would grab the bare desktop).
+                let mut nb = union_rect(ic.rect, r);
+                if ic.rect.w() >= 24 {
+                    nb = Rect::new(ic.rect.x0, ic.rect.y0.min(r.y0), ic.rect.x1, ic.rect.y1.max(r.y1));
+                }
+                if nb.w() < 24 || nb.h() < 24 || nb.w() > 160 || nb.h() > 160 {
+                    continue;
+                }
+                if b.is_empty() || nb.area() < b.area() {
+                    b = nb;
+                }
+            }
+            if !b.is_empty() {
+                for c in g.concepts() {
+                    let l = c.attr_string("iconLabel");
+                    if !l.is_empty() && icon_label_matches(&rd.text, &l) {
+                        out.push(ev(
+                            &c.id,
+                            self.id(),
+                            0.9,
+                            b,
+                            json!({
+                                "static": true, "text": rd.text, "alias": l, "match": 0.95, "named": true,
+                                "contentRect": rect_details(b), "note": "the desktop icon its label names",
+                            }),
+                        ));
+                    }
+                }
+            }
+        }
+        // A lone glyph where digits are expected is a key's digit or sign: the
+        // keypad is the context, so the reading names the key even when an
+        // ambiguous shape (a bold display 0 looks like an o) left the general
+        // posterior below the name matcher's bar.
+        if digits_here
+            && rd.words.len() == 1
+            && rd.words[0].len() == 1
+            && rd.text.chars().count() == 1
+        {
+            let cid = key_concept_for_text(Some(g), &rd.text);
+            if !cid.is_empty() && !has_name_match(&matches, &cid) {
+                matches.push(NameMatch {
+                    concept_id: cid,
+                    alias: rd.text.clone(),
+                    score: 0.55f64.max(rd.score),
+                });
+            }
+        }
+        if !matches.is_empty() {
+            // the reading names something: it is a confirmed text
+            obs.update_evidence(&anchor.id, |e| e.set_detail("named", json!(true)));
+        }
+        // A calculator's display is read as what it is: a line of large digits
+        // (taller than a button's label) inside a calculator's window is the
+        // display area — the box of its own background around the digits.
+        if digits_here && rd.words.len() == 1 && r.h() >= 13 && all_digits(&rd.text)
+            && let Some(b) = grow_box(px, r, line_background(px, r.pad(6)))
+        {
+            out.push(ev(
+                "desktop.display-area",
+                self.id(),
+                round(0.6 + 0.3 * rd.score, 2.0),
+                b,
+                json!({
+                    "static": true, "text": rd.text, "contentRect": rect_details(r),
+                    "note": "a line of large digits above a number pad",
+                }),
+            ));
+        }
+        for m in &matches {
+            let Some(c) = g.get(&m.concept_id) else {
+                continue;
+            };
+            // A name read on screen is specific evidence (its false-positive
+            // rate is low), so a good reading of the word is strong confidence.
+            let mut conf = round(clamp(0.55 + 0.5 * m.score, 0.0, 0.98), 2.0);
+            let mut rect = r;
+            let mut d = details(json!({
+                "static": true, "text": rd.text, "alias": m.alias, "match": m.score, "named": true,
+                "contentRect": rect_details(r),
+            }));
+            let is_key = c.id.starts_with("desktop.button-digit-") || c.id.starts_with("desktop.button-op-");
+            if is_key && !digits_here {
+                // A key is named only where keys are (the number pad): the "C" of
+                // "Calculator" in the menu bar is not the clear key.
+                continue;
+            }
+            if is_key {
+                // A digit is a digit and a key is a key: the glyph read here is the
+                // symbol (the written 7) at its own box; the key — the button the
+                // digit sits in — is a rectangle the pad's layout gives (a cell of
+                // the grid, the button the pixels found around the digit), and is
+                // named when that rectangle is known.
+                let sym = symbol_concept_for(g, &rd.text);
+                if !sym.is_empty() {
+                    out.push(ev(
+                        &sym,
+                        self.id(),
+                        round(clamp(0.55 + 0.5 * m.score, 0.0, 0.98), 2.0),
+                        r,
+                        json!({"static": true, "text": rd.text, "glyph": rd.text, "named": true, "contentRect": rect_details(r)}),
+                    ));
+                }
+                let mut key = Rect::default();
+                if let Some(h) = holders(r)
+                    && h.rect.w() >= r.w() + 6
+                    && h.rect.h() >= r.h() + 4
+                    && h.rect.w() <= 60.max(r.h() * 5)
+                {
+                    key = h.rect;
+                } else if let Some(cell) = s.pad_cell_around(obs, r)
+                    && cell.w() >= 24
+                    && cell.h() >= 18
+                {
+                    key = cell;
+                }
+                if !key.is_empty() {
+                    out.push(ev(
+                        &c.id,
+                        self.id(),
+                        conf,
+                        key,
+                        json!({
+                            "static": true, "text": rd.text, "alias": m.alias, "match": m.score, "named": true,
+                            "shape": "rectangle", "shapeConf": 0.8, "contentRect": rect_details(r),
+                        }),
+                    ));
+                }
+                continue;
+            }
+            if let Some(h) = holders(r) {
+                // The thing named is the holder: it keeps the holder's form
+                // (its shape is a rectangle, as the holder's prober saw it).
+                rect = h.rect;
+                conf = round(conf * 0.95, 2.0);
+                for k in ["shape", "shapeConf", "color", "glyphs"] {
+                    if let Some(v) = h.details.get(k) {
+                        d.insert(k.to_string(), v.clone());
+                    }
+                }
+                d.insert("contentRect".to_string(), rect_details(rect));
+            }
+            out.push(ev(&c.id, self.id(), conf, rect, Value::Object(d.into_iter().collect())));
+        }
+        Ok(out)
+    }
+}
+
+/// A concept a label names, with how well its alias fits the letters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameMatch {
+    pub concept_id: String,
+    pub alias: String,
+    pub score: f64,
+}
+
+/// Tells which concepts the words of a reading name: every word of one of the
+/// concept's aliases must be read in one of the label's words.
+pub fn match_names(words: &[Vec<GlyphItem>], g: &Graph) -> Vec<NameMatch> {
+    let mut out: Vec<NameMatch> = Vec::new();
+    for c in g.concepts() {
+        if c.hidden
+            || c.kind == KIND_ACTION
+            || c.kind == KIND_RELATION
+            || c.kind == KIND_TIME
+            || c.aliases.is_empty()
+        {
+            continue;
+        }
+        let (mut best, mut best_alias) = (0.0, String::new());
+        let mut text = String::new();
+        for w in words {
+            for it in w {
+                if it.s.best != '\0' {
+                    text.push(it.s.best);
+                }
+            }
+            text.push(' ');
+        }
+        for alias in &c.aliases {
+            let tokens = tokenize(alias);
+            if tokens.is_empty() {
+                // A symbol alias ("+", "=", "×") has no word tokens: it is
+                // the whole reading of a one-symbol label.
+                if alias.len() <= 2 && text.trim() == alias {
+                    let sc = glyph_confidence(words);
+                    if sc > best {
+                        best = sc;
+                        best_alias = alias.clone();
+                    }
+                }
+                continue;
+            }
+            if tokens.len() > words.len() {
+                continue;
+            }
+            let mut total = 0.0;
+            let mut ok = true;
+            for tok in &tokens {
+                let runes: Vec<char> = tok.chars().collect();
+                // The token is looked for in each word of the label and in each
+                // pair of adjacent words (a capital may be cut off its word).
+                let (mut best_tok, mut best_len) = (0.0, 0usize);
+                let mut consider = |w: &[GlyphItem]| {
+                    if ((w.len() as i32) - (runes.len() as i32)).abs() > 1 && runes.len() > 2 {
+                        return;
+                    }
+                    let sc = align_score(w, &runes);
+                    if sc > best_tok {
+                        best_tok = sc;
+                        best_len = w.len();
+                    }
+                };
+                for (i, w) in words.iter().enumerate() {
+                    consider(w);
+                    if i + 1 < words.len() {
+                        let mut joined: Vec<GlyphItem> = w.clone();
+                        joined.extend(words[i + 1].iter().cloned());
+                        consider(&joined);
+                    }
+                }
+                // A short word is easily read into garbage; a word read with
+                // another length must fit all the better.
+                let mut need = 0.64;
+                if runes.len() > 5 {
+                    need = 0.6;
+                }
+                if runes.len() == 1 && !runes[0].is_alphabetic() {
+                    need = 0.5; // a digit or a sign read by its masks: a reading of one glyph is all there is
+                }
+                if best_len != runes.len() {
+                    need = need.max(0.68);
+                }
+                if best_tok < need {
+                    ok = false;
+                    break;
+                }
+                total += best_tok;
+            }
+            if ok {
+                let sc = total / tokens.len() as f64;
+                if sc > best {
+                    best = sc;
+                    best_alias = alias.clone();
+                }
+            }
+        }
+        if best > 0.0 {
+            out.push(NameMatch { concept_id: c.id.clone(), alias: best_alias, score: round(best, 3.0) });
+        }
+    }
+    out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// Reports a label that is really window chrome: a window button's glyph
+/// (minimise, maximise, close) or an icon's artwork. The window-button and
+/// icon probers already described those; reading them as text turns a close
+/// cross into a "×" named multiply key.
+pub fn is_chrome_glyph(obs: &Observation, r: Rect) -> bool {
+    let (cx, cy) = r.center();
+    for cid in [
+        "desktop.window-button",
+        "desktop.window-button.close",
+        "desktop.window-button.maximize",
+        "desktop.window-button.minimize",
+        "desktop.window-button.shade",
+    ] {
+        for e in obs.evidence(cid) {
+            if e.conf < 0.4 {
+                continue;
+            }
+            if e.rect.contains_point(cx, cy) || e.rect.iou(&r) >= 0.5 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Reports a colored icon's artwork read as a "label": text is one ink color
+/// (grey, black, white or a single hue), while an icon's pixels carry several
+/// saturated colors.
+pub fn looks_like_icon_label(px: &Pixels, r: Rect) -> bool {
+    if r.area() < 16 || r.area() > 80 * 80 {
+        return false;
+    }
+    let bg = line_background(px, r);
+    let (mut ink, mut sat, mut n) = (0i32, 0i32, 0i32);
+    let mut buckets: HashSet<u32> = HashSet::new();
+    let mut step = 1;
+    if r.w() * r.h() > 1200 {
+        step = 2;
+    }
+    let mut y = r.y0;
+    while y < r.y1 {
+        let mut x = r.x0;
+        while x < r.x1 {
+            let c = px.at(x, y);
+            if dist(c, bg) <= 40 {
+                x += step;
+                continue;
+            }
+            ink += 1;
+            let mx = i32::from(c.r).max(i32::from(c.g)).max(i32::from(c.b));
+            let mn = i32::from(c.r).min(i32::from(c.g)).min(i32::from(c.b));
+            if mx - mn > 50 {
+                sat += 1;
+            }
+            buckets.insert((u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5));
+            n += 1;
+            x += step;
+        }
+        y += step;
+    }
+    if ink < 8 {
+        return false;
+    }
+    sat * 10 >= ink * 3 && buckets.len() >= 3
+}
+
+/// Widens a coarse label rect (an icon's name from a row profile) to the
+/// text's own ink extent: the rows and columns around it that still carry ink
+/// of the same line, stopping at a real gap.
+pub fn grow_label_to_ink(px: &Pixels, r: Rect) -> Rect {
+    let obs = px.obs();
+    // Black is a real background (a desktop can be black), so there is no
+    // "empty colour" here: the loops simply do not grow over no ink.
+    let bg = line_background(px, r.pad(4));
+    let (mut x0, mut y0, mut x1, mut y1) = (r.x0, r.y0, r.x1, r.y1);
+    let ink_row = |y: i32, xa: i32, xb: i32| -> i32 {
+        let mut n = 0;
+        let mut x = 0.max(xa);
+        while x < obs.w.min(xb) {
+            if dist(px.at(x, y), bg) > 40 {
+                n += 1;
+            }
+            x += 1;
+        }
+        n
+    };
+    let ink_col = |x: i32, ya: i32, yb: i32| -> i32 {
+        let mut n = 0;
+        let mut y = 0.max(ya);
+        while y < obs.h.min(yb) {
+            if dist(px.at(x, y), bg) > 40 {
+                n += 1;
+            }
+            y += 1;
+        }
+        n
+    };
+    let mut k = 0;
+    while k < 6 && y0 - 1 >= 0 && ink_row(y0 - 1, x0, x1) > 0 {
+        y0 -= 1;
+        k += 1;
+    }
+    k = 0;
+    while k < 6 && y1 < obs.h && ink_row(y1, x0, x1) > 0 {
+        y1 += 1;
+        k += 1;
+    }
+    // Horizontally: walk out up to a word's width, stepping over letter gaps
+    // (a space is 3-4 px at this size) but stopping at a real separation —
+    // the coarse rect can cut a letter or two off a word ("File System"
+    // came as "e Syste").
+    let mut empty = 0;
+    let mut x = x0 - 1;
+    let lim = x0 - 24;
+    while x >= 0 && x >= lim && empty <= 5 {
+        if ink_col(x, y0, y1) > 0 {
+            x0 = x;
+            empty = 0;
+        } else {
+            empty += 1;
+        }
+        x -= 1;
+    }
+    empty = 0;
+    let mut x = x1;
+    let lim = x1 + 24;
+    while x < obs.w && x < lim && empty <= 5 {
+        if ink_col(x, y0, y1) > 0 {
+            x1 = x + 1;
+            empty = 0;
+        } else {
+            empty += 1;
+        }
+        x += 1;
+    }
+    Rect::new(x0, y0, x1, y1)
+}
+
+/// The color of the empty desktop: the one remembered from frames where the
+/// desktop was mostly empty when known (a big window or an open menu would
+/// otherwise make the frame's dominant color the "desktop", and the desktop
+/// itself a "window"), else the frame's dominant color.
+pub fn desktop_color(px: &Pixels, scope: &Scope) -> Rgb {
+    let obs = px.obs();
+    if let Some(s) = scope.space.as_deref()
+        && let Some(c) = s.desktop_color()
+    {
+        // The remembered desktop color is trusted only while it is still
+        // on screen: a remembered sample gone wrong (a window covering the
+        // screen when it was learned) must not make the wallpaper read as
+        // window content.
+        let (mut same, mut n) = (0i32, 0i32);
+        for i in 0..32 {
+            let x = (i * 67 + 13) % 1.max(obs.w);
+            let y = ((i * 0x9e37 + 7) & 0x7fff) % 1.max(obs.h);
+            n += 1;
+            if dist(px.at(x, y), c) <= 40 {
+                same += 1;
+            }
+        }
+        if n > 0 && same * 100 >= n * 15 {
+            return c;
+        }
+    }
+    // Prefer consensus of screen corners/edges (inset past panels): if a large
+    // window covers >50% of the screen, whole-screen mode would mistake the
+    // window's body for the desktop background!
+    if let Some(cbg) = corner_desktop_color(px, obs) {
+        return cbg;
+    }
+    px.rect_estimate(Rect::new(0, 0, obs.w, obs.h), 64, 24).color
+}
+
+/// Says whether the pixel at (x, y) looks like the empty desktop: like the
+/// desktop image remembered at that very place (a wallpaper), else like
+/// `desktop`, the desktop's color (computed once by the caller).
+pub fn is_background(px: &Pixels, scope: &Scope, desktop: Rgb, x: i32, y: i32) -> bool {
+    let c = px.at(x, y);
+    if let Some(s) = scope.space.as_deref()
+        && let Some(f) = s.background_at(x, y)
+    {
+        return dist(c, f) <= BG_TOLERANCE;
+    }
+    dist(c, desktop) <= 40
+}
+
+/// The CSS spelling of a color (`#rrggbb`).
+pub fn hex_color(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+}
+
+/// Parses a `#rrggbb` (or `rrggbb`) color.
+pub fn parse_hex_color(s: &str) -> Option<Rgb> {
+    let s = s.trim().to_lowercase();
+    let s = s.strip_prefix('#').unwrap_or(&s);
+    if s.len() != 6 {
+        return None;
+    }
+    let b = (0..3)
+        .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    Some(Rgb::new(b[0], b[1], b[2]))
+}
+
+/// The details form of a rectangle (`{"x0", "y0", "x1", "y1"}`).
+pub fn rect_details(r: Rect) -> Value {
+    json!({"x0": r.x0, "y0": r.y0, "x1": r.x1, "y1": r.y1})
+}
+
+/// The `contentRect` of a details map, when it holds one.
+pub fn rect_from_details(m: &Details) -> Option<Rect> {
+    let Value::Object(v) = m.get("contentRect")? else {
+        return None;
+    };
+    let n = |k: &str| match v.get(k) {
+        Some(Value::Number(n)) => n.as_i64().map(|i| i as i32),
+        _ => None,
+    };
+    Some(Rect::new(n("x0")?, n("y0")?, n("x1")?, n("y1")?))
+}
+
+/// A sparse column profile of a horizontal strip (a panel or one of its
+/// items): how many content pixels each sampled column has on a few sampled
+/// rows. It is computed once per strip and rectangle (cached on the
+/// observation) and shared by the panel-item, icon and text probers.
+#[derive(Clone, Debug, Default)]
+pub struct StripProfile {
+    pub rect: Rect,
+    pub stride: i32,
+    /// Color distance from the background that counts as content.
+    pub tol: i32,
+    pub rows: Vec<i32>,
+    pub cols: i32,
+    pub count: Vec<i32>,
+    pub y_min: Vec<i32>,
+    pub y_max: Vec<i32>,
+    pub bg: Rgb,
+    /// The rows that are a border line spanning the whole strip.
+    pub line: HashSet<i32>,
+}
+
+impl StripProfile {
+    /// Whether a row is a border line (no content is read on it).
+    pub fn is_line(&self, y: i32) -> bool {
+        self.line.contains(&y)
+    }
+}
+
+impl Pixels {
+    /// The cached sparse profile of a strip.
+    pub fn strip_profile(&self, r: Rect) -> Arc<StripProfile> {
+        self.strip_profile_tol(r, 48)
+    }
+
+    /// [`Pixels::strip_profile`] with an explicit content tolerance.
+    pub fn strip_profile_tol(&self, r: Rect, tol: i32) -> Arc<StripProfile> {
+        let r = r.clamp(self.obs.w, self.obs.h);
+        let key = format!("{},{},{},{},{}", r.x0, r.y0, r.x1, r.y1, tol);
+        if let Some(sp) = self.obs.profile(&key) {
+            return sp;
+        }
+        let mut stride = 3;
+        if r.w() <= 160 {
+            stride = 1;
+        }
+        let mut sp = StripProfile { rect: r, stride, tol, line: HashSet::new(), ..Default::default() };
+        sp.cols = (r.w() + stride - 1) / stride;
+        let step = 1.max(r.h() / 6);
+        let mut y = r.y0;
+        while y < r.y1 - 1 {
+            sp.rows.push(y);
+            y += step;
+        }
+        if sp.rows.last() != Some(&(r.y1 - 2)) {
+            sp.rows.push(r.y1 - 2);
+        }
+        // The strip's background: sampled along its top and bottom rows (where
+        // the background shows even in a strip full of icons), deterministically.
+        {
+            let mut samples: Vec<Rgb> = Vec::new();
+            for y in [r.y0 + 1, r.y1 - 2] {
+                for i in 0..24 {
+                    samples.push(self.at(r.x0 + (2 * i + 1) * r.w() / 48, y));
+                }
+            }
+            sp.bg = dominant_of(&samples, 24).color;
+        }
+        for &y in &sp.rows {
+            let mut content = 0;
+            for j in 0..sp.cols {
+                if !similar(self.at(r.x0 + j * stride, y), sp.bg, 48) {
+                    content += 1;
+                }
+            }
+            // A border line spans the whole strip; a large icon filling most of a
+            // narrow item does not count as one.
+            if content >= sp.cols * 95 / 100 && sp.cols >= 8 {
+                sp.line.insert(y);
+            }
+        }
+        sp.count = vec![0; sp.cols as usize];
+        sp.y_min = vec![-1; sp.cols as usize];
+        sp.y_max = vec![0; sp.cols as usize];
+        for &y in &sp.rows {
+            if sp.line.contains(&y) {
+                continue;
+            }
+            for j in 0..sp.cols {
+                let x = r.x0 + j * stride;
+                if similar(self.at(x, y), sp.bg, 48) {
+                    continue;
+                }
+                sp.count[j as usize] += 1;
+                if sp.y_min[j as usize] < 0 || y < sp.y_min[j as usize] {
+                    sp.y_min[j as usize] = y;
+                }
+                if y > sp.y_max[j as usize] {
+                    sp.y_max[j as usize] = y;
+                }
+            }
+        }
+        let sp = Arc::new(sp);
+        self.obs.set_profile(&key, sp.clone());
+        sp
+    }
+
+    /// A full-resolution profile for text lines (every column and every row):
+    /// a header or label is only a few hundred pixels wide, and its thin
+    /// strokes and last letter must not be skipped.
+    pub fn strip_profile_exact(&self, r: Rect, tol: i32) -> Arc<StripProfile> {
+        let r = r.clamp(self.obs.w, self.obs.h);
+        let key = format!("exact:{},{},{},{},{}", r.x0, r.y0, r.x1, r.y1, tol);
+        if let Some(sp) = self.obs.profile(&key) {
+            return sp;
+        }
+        let mut sp = StripProfile { rect: r, stride: 1, tol, line: HashSet::new(), ..Default::default() };
+        sp.cols = r.w();
+        let mut samples: Vec<Rgb> = Vec::new();
+        for y in [r.y0 + 1, r.y1 - 2] {
+            for i in 0..24 {
+                samples.push(self.at(r.x0 + (2 * i + 1) * r.w() / 48, y));
+            }
+        }
+        sp.bg = dominant_of(&samples, 24).color;
+        for y in r.y0..r.y1 {
+            sp.rows.push(y);
+            let mut content = 0;
+            for x in r.x0..r.x1 {
+                if !similar(self.at(x, y), sp.bg, 48) {
+                    content += 1;
+                }
+            }
+            if content >= r.w() * 95 / 100 && r.w() >= 8 {
+                sp.line.insert(y);
+            }
+        }
+        sp.count = vec![0; sp.cols as usize];
+        sp.y_min = vec![-1; sp.cols as usize];
+        sp.y_max = vec![0; sp.cols as usize];
+        for &y in &sp.rows {
+            if sp.line.contains(&y) {
+                continue;
+            }
+            for j in 0..sp.cols {
+                let x = r.x0 + j;
+                if similar(self.at(x, y), sp.bg, 48) {
+                    continue;
+                }
+                sp.count[j as usize] += 1;
+                if sp.y_min[j as usize] < 0 || y < sp.y_min[j as usize] {
+                    sp.y_min[j as usize] = y;
+                }
+                if y > sp.y_max[j as usize] {
+                    sp.y_max[j as usize] = y;
+                }
+            }
+        }
+        let sp = Arc::new(sp);
+        self.obs.set_profile(&key, sp.clone());
+        sp
+    }
+
+    /// A full-resolution profile of a text band (every sampled column on every
+    /// row): bands are only a few rows tall, and a sparse calculator row (one
+    /// glyph per button) cannot be segmented from a coarse seven-row sample.
+    pub fn band_profile(&self, r: Rect, bg: Rgb, tol: i32) -> Arc<StripProfile> {
+        let r = r.clamp(self.obs.w, self.obs.h);
+        let mut stride = 1;
+        if r.w() > 400 {
+            stride = 2;
+        }
+        let key = format!(
+            "band:{},{},{},{},{},{},{},{},{}",
+            r.x0, r.y0, r.x1, r.y1, tol, bg.r, bg.g, bg.b, stride
+        );
+        if let Some(sp) = self.obs.profile(&key) {
+            return sp;
+        }
+        let mut sp = StripProfile { rect: r, stride, tol, bg, line: HashSet::new(), ..Default::default() };
+        sp.cols = (r.w() + stride - 1) / stride;
+        for y in r.y0..r.y1 {
+            sp.rows.push(y);
+        }
+        sp.count = vec![0; sp.cols as usize];
+        sp.y_min = vec![-1; sp.cols as usize];
+        sp.y_max = vec![0; sp.cols as usize];
+        for j in 0..sp.cols {
+            let x = r.x0 + j * stride;
+            for &y in &sp.rows {
+                if similar(self.at(x, y), bg, tol) {
+                    continue;
+                }
+                sp.count[j as usize] += 1;
+                if sp.y_min[j as usize] < 0 || y < sp.y_min[j as usize] {
+                    sp.y_min[j as usize] = y;
+                }
+                if y > sp.y_max[j as usize] {
+                    sp.y_max[j as usize] = y;
+                }
+            }
+        }
+        let sp = Arc::new(sp);
+        self.obs.set_profile(&key, sp.clone());
+        sp
+    }
+
+    /// The content clusters of the profile, merging gaps up to `gap_tol`
+    /// pixels, with the exact boundaries of each cluster probed.
+    pub fn segments(&self, sp: &StripProfile, gap_tol: i32) -> Vec<Segment> {
+        let mut out: Vec<Segment> = Vec::new();
+        let gap_cols = gap_tol / sp.stride;
+        let (mut start, mut last, mut gap) = (-1i32, -1i32, 0i32);
+        let (mut ymin, mut ymax, mut pixels) = (0i32, 0i32, 0i32);
+        macro_rules! flush {
+            () => {
+                if start >= 0 {
+                    let mut seg = Segment {
+                        x0: sp.rect.x0 + start * sp.stride,
+                        x1: sp.rect.x0 + last * sp.stride + sp.stride - 1,
+                        y_min: ymin,
+                        y_max: ymax,
+                        pixels,
+                    };
+                    // Exact boundaries: probe the columns around the stride-resolution edges.
+                    let mut x = seg.x0 - sp.stride;
+                    while x < seg.x0 {
+                        if self.column_content(sp, x) {
+                            seg.x0 = x;
+                            break;
+                        }
+                        x += 1;
+                    }
+                    let mut x = seg.x1 + sp.stride;
+                    while x > seg.x1 {
+                        if self.column_content(sp, x) {
+                            seg.x1 = x;
+                            break;
+                        }
+                        x -= 1;
+                    }
+                    let mut x = seg.x0;
+                    while x < seg.x0 + sp.stride && x <= seg.x1 {
+                        if self.column_content(sp, x) {
+                            seg.x0 = x;
+                            break;
+                        }
+                        x += 1;
+                    }
+                    let mut x = seg.x1;
+                    while x > seg.x1 - sp.stride && x >= seg.x0 {
+                        if self.column_content(sp, x) {
+                            seg.x1 = x;
+                            break;
+                        }
+                        x -= 1;
+                    }
+                    seg.x0 = sp.rect.x0.max(seg.x0);
+                    seg.x1 = (sp.rect.x1 - 1).min(seg.x1);
+                    if seg.x1 >= seg.x0 {
+                        // Exact vertical extent: probe the rows just above and below the
+                        // sampled extent for the cluster's columns.
+                        let step = sp.rows[1] - sp.rows[0];
+                        let mut y = seg.y_min - 1;
+                        while y >= sp.rect.y0 && y >= seg.y_min - step {
+                            if self.row_has_content(sp, y, seg.x0, seg.x1) {
+                                seg.y_min = y;
+                            }
+                            y -= 1;
+                        }
+                        let mut y = seg.y_max + 1;
+                        while y < sp.rect.y1 && y <= seg.y_max + step {
+                            if self.row_has_content(sp, y, seg.x0, seg.x1) {
+                                seg.y_max = y;
+                            }
+                            y += 1;
+                        }
+                    }
+                    out.push(seg);
+                }
+            };
+        }
+        for j in 0..sp.cols {
+            let j = j as usize;
+            if sp.count[j] > 0 {
+                if start < 0 {
+                    start = j as i32;
+                    ymin = sp.y_min[j];
+                    ymax = sp.y_max[j];
+                    pixels = 0;
+                }
+                last = j as i32;
+                if sp.y_min[j] < ymin {
+                    ymin = sp.y_min[j];
+                }
+                if sp.y_max[j] > ymax {
+                    ymax = sp.y_max[j];
+                }
+                pixels += sp.count[j];
+                gap = 0;
+            } else if start >= 0 {
+                gap += 1;
+                if gap > gap_cols {
+                    flush!();
+                    start = -1;
+                }
+            }
+        }
+        flush!();
+        out
+    }
+
+    /// Whether any column of `[x0, x1]` has content on a row.
+    pub fn row_has_content(&self, sp: &StripProfile, y: i32, x0: i32, x1: i32) -> bool {
+        if sp.is_line(y) {
+            return false;
+        }
+        (x0..=x1).any(|x| !similar(self.at(x, y), sp.bg, sp.tol))
+    }
+
+    /// Whether a column has content on the sampled rows.
+    pub fn column_content(&self, sp: &StripProfile, x: i32) -> bool {
+        if x < sp.rect.x0 || x >= sp.rect.x1 {
+            return false;
+        }
+        for &y in &sp.rows {
+            if sp.is_line(y) {
+                continue;
+            }
+            if !similar(self.at(x, y), sp.bg, sp.tol) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// One content cluster of a strip with exact horizontal bounds (`x0`/`x1`
+/// inclusive).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Segment {
+    pub x0: i32,
+    pub x1: i32,
+    pub y_min: i32,
+    pub y_max: i32,
+    pub pixels: i32,
+}
+
+impl Segment {
+    /// The width of the cluster.
+    pub fn width(&self) -> i32 {
+        self.x1 - self.x0 + 1
+    }
+
+    /// The height of the cluster's content.
+    pub fn height(&self) -> i32 {
+        self.y_max - self.y_min + 1
+    }
+}
+
+/// Detects panel strips along the top and bottom screen edges by probing a
+/// few pixels per row: it walks inward while rows keep the dominant color and
+/// requires a color transition (the desktop) to end the strip.
+pub struct PanelProber;
+
+impl Prober for PanelProber {
+    fn id(&self) -> &str {
+        "pixel.panel"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Probes a few pixels per row from the top and bottom screen edges; rows of one color ending at a color transition are a panel."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let mut out: Vec<Evidence> = Vec::new();
+        for (edge_y0, step, name) in [(0, 1, "top"), (obs.h - 1, -1, "bottom")] {
+            // A floating panel (Plasma) leaves a strip of desktop between itself
+            // and the screen edge: its own first row is a few rows further in, a
+            // row of one color unlike the edge's.
+            let mut y0 = edge_y0;
+            let mut est = px.row_estimate(y0, 24, 20);
+            if est.share < 0.75 {
+                let edge_color = est.color;
+                let mut found = false;
+                for d in 1..=24 {
+                    let y = edge_y0 + step * d;
+                    if y < 0 || y >= obs.h {
+                        break;
+                    }
+                    let e2 = px.row_estimate(y, 24, 20);
+                    if e2.share >= 0.75 && dist(e2.color, edge_color) > 30 {
+                        y0 = y;
+                        est = e2;
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    continue;
+                }
+            }
+            let bg = est.color;
+            let row_share = |d: i32| -> f64 {
+                let y = y0 + step * d;
+                px.row_share(y, 12, bg, 24)
+            };
+            let (mut last_good, mut first_bad) = (0, -1);
+            for d in [1, 2, 3, 5, 8, 12, 17, 24, 32, 45, 64, 90, 128, 159] {
+                if y0 + step * d < 0 || y0 + step * d >= obs.h {
+                    break;
+                }
+                if row_share(d) < 0.5 {
+                    first_bad = d;
+                    break;
+                }
+                last_good = d;
+            }
+            if first_bad < 0 {
+                continue; // no transition: this is the desktop background, not a panel
+            }
+            let (mut lo, mut hi) = (last_good, first_bad);
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2;
+                if row_share(mid) >= 0.5 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let mut height = lo + 1;
+            // A single uniform border row in a different color belongs to the panel.
+            let y = y0 + step * hi;
+            let border = px.row_estimate(y, 12, 20);
+            if border.share >= 0.7 && !similar(border.color, bg, 30) {
+                let ny = y + step;
+                if ny >= 0 && ny < obs.h && px.row_share(ny, 12, bg, 24) < 0.2 {
+                    height += 1;
+                }
+            }
+            if height < 14 || height >= 160 {
+                continue;
+            }
+            let rect = if step < 0 {
+                Rect::new(0, y0 + 1 - height, obs.w, y0 + 1)
+            } else {
+                Rect::new(0, y0, obs.w, y0 + height)
+            };
+            let uniformity = px.similar_share(rect, 96, bg, 24);
+            if uniformity < 0.5 {
+                continue;
+            }
+            let conf = round(clamp(0.4 + 0.6 * uniformity, 0.0, 0.98), 2.0);
+            if strip_in_window_checked(ctx, obs, px, scope, rect) {
+                continue; // a window touching the screen edge (its title bar), not a panel
+            }
+            out.push(ev(
+                "desktop.panel",
+                self.id(),
+                conf,
+                rect,
+                json!({
+                    "shape": "rectangle", "shapeConf": conf, "edge": name, "height": rect.h(), "width": rect.w(),
+                    "uniformity": round(uniformity, 3.0), "color": hex_color(bg),
+                }),
+            ));
+        }
+        out.extend(self.partial_strips(ctx, obs, px, &out, scope));
+        Ok(out)
+    }
+}
+
+/// Reports whether a strip along the screen edge is part of a window: the
+/// window manager's list of application windows is consulted first, then —
+/// when there is no WM list (a screenshot) — the pixels below the strip (a
+/// window's content lies under its title bar; a dock sits on the desktop
+/// background).
+pub fn strip_in_window_checked(ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope, r: Rect) -> bool {
+    let _ = ctx;
+    if strip_in_window(obs, r) {
+        return true;
+    }
+    if r.is_empty() {
+        return false;
+    }
+    // The window manager's list is the ground truth when there is one: no
+    // application window covers this strip, so it is a real panel above the
+    // windows — not a window's title bar just because windows fill the rows
+    // below it (a panel over maximized windows has window content under it).
+    if obs.has_windows() {
+        return false;
+    }
+    // Only a strip along the top edge can be the top of a window (its content
+    // continues below the strip): a bottom panel has the screen edge under it.
+    if r.y0 > 4 {
+        return false;
+    }
+    let desktop = desktop_color(px, scope);
+    let y = (obs.h - 1).min(r.y1 + 12);
+    if y <= r.y1 + 4 {
+        return false;
+    }
+    let (mut hits, mut n) = (0i32, 0i32);
+    for i in 0..16 {
+        let x = r.x0 + (2 * i + 1) * 1.max(r.w()) / 32;
+        if x < 0 || x >= obs.w {
+            continue;
+        }
+        n += 1;
+        if dist(px.at(x, y), desktop) > 40 {
+            hits += 1;
+        }
+    }
+    // The strip sits on window content (not on the desktop): it is a window's
+    // own title bar / top band, not a panel.
+    n > 0 && hits * 10 >= n * 6
+}
+
+/// Reports whether a strip along the screen edge is really part of a window:
+/// a window that touches the screen edge (its title bar or body along the
+/// top/bottom of the screen) is not a panel or a dock. The window manager's
+/// list of application windows is consulted first, then the window headers
+/// the pixel probers read when they belong to a window.
+pub fn strip_in_window(obs: &Observation, r: Rect) -> bool {
+    if r.is_empty() {
+        return false;
+    }
+    for w in x11_windows_of(obs) {
+        if !w.app() || w.minimized {
+            continue;
+        }
+        let wr = w.rect();
+        if wr.overlaps(&r) && wr.intersection(&r).area() * 10 >= r.area() * 6 {
+            return true; // an application window covers most of the strip
+        }
+    }
+    let mut wins: Vec<Rect> = Vec::new();
+    for w in obs.evidence(C_WINDOW) {
+        if w.conf >= 0.5 && !w.rect.is_empty() {
+            wins.push(w.rect);
+        }
+    }
+    for h in obs.evidence("desktop.window-header") {
+        if h.conf < 0.5 {
+            continue;
+        }
+        if h.rect.intersection(&r).area() * 10 < r.area() * 5 {
+            continue;
+        }
+        // A header lying inside a window the probers found is that window's
+        // own strip (a panel's band is not inside a window).
+        for wr in &wins {
+            if wr.contains_rect(&h.rect) || wr.pad(8).overlaps(&h.rect) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl PanelProber {
+    /// Finds strips along the top and bottom edges that do not span the whole
+    /// screen (a dock, a taskbar): runs of the edge row whose color differs
+    /// from the desktop background, extending inward like a panel. Docks are
+    /// full of icons, so a row counts as part of the strip when a fifth of it
+    /// keeps the strip's color.
+    fn partial_strips(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        found: &[Evidence],
+        scope: &Scope,
+    ) -> Vec<Evidence> {
+        let desktop = desktop_color(px, scope);
+        const SAMPLE_STEP: i32 = 8;
+        let mut out: Vec<Evidence> = Vec::new();
+        // Runs that lie inside a full-width panel are its items, not panels.
+        let inside_found = |r: Rect| -> bool { found.iter().any(|e| e.rect.contains_rect(&r)) };
+        #[derive(Clone, Copy)]
+        struct Run {
+            x0: i32,
+            x1: i32,
+            color: Rgb,
+        }
+        for (edge_y0, step, name) in [(0, 1, "top"), (obs.h - 1, -1, "bottom")] {
+            let mut runs: Vec<Run> = Vec::new();
+            let mut cur = Run { x0: -1, x1: 0, color: Rgb::default() };
+            let mut x = 0;
+            while x < obs.w {
+                let c = px.at((obs.w - 1).min(x + SAMPLE_STEP / 2), edge_y0);
+                let foreground = dist(c, desktop) > 40;
+                if foreground && cur.x0 >= 0 && similar(c, cur.color, 24) {
+                    cur.x1 = x + SAMPLE_STEP;
+                    x += SAMPLE_STEP;
+                    continue;
+                }
+                if cur.x0 >= 0 {
+                    runs.push(cur);
+                }
+                cur = Run { x0: -1, x1: 0, color: Rgb::default() };
+                if foreground {
+                    cur = Run { x0: x, x1: x + SAMPLE_STEP, color: c };
+                }
+                x += SAMPLE_STEP;
+            }
+            if cur.x0 >= 0 {
+                runs.push(cur);
+            }
+            for rn in &runs {
+                let width = rn.x1 - rn.x0;
+                if width < 80 || width > obs.w * 6 / 10 {
+                    continue; // full-width strips are found by the main pass
+                }
+                let in_strip = |y: i32| -> bool {
+                    let (mut hits, mut n) = (0i32, 0i32);
+                    for i in 0..16 {
+                        let x = rn.x0 + (2 * i + 1) * width / 32;
+                        n += 1;
+                        if similar(px.at(x, y), rn.color, 24) {
+                            hits += 1;
+                        }
+                    }
+                    hits * 5 >= n
+                };
+                let (mut last_good, mut first_bad) = (0, -1);
+                for d in [1, 2, 3, 5, 8, 12, 17, 24, 32, 45, 64, 90, 128, 159] {
+                    let y = edge_y0 + step * d;
+                    if y < 0 || y >= obs.h {
+                        break;
+                    }
+                    if !in_strip(y) {
+                        first_bad = d;
+                        break;
+                    }
+                    last_good = d;
+                }
+                if first_bad < 0 {
+                    continue;
+                }
+                let (mut lo, mut hi) = (last_good, first_bad);
+                while hi - lo > 1 {
+                    let mid = (lo + hi) / 2;
+                    if in_strip(edge_y0 + step * mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let height = lo + 1;
+                if height < 14 || height >= 160 {
+                    continue;
+                }
+                let rect = if step < 0 {
+                    Rect::new(rn.x0, obs.h - height, rn.x1, obs.h)
+                } else {
+                    Rect::new(rn.x0, 0, rn.x1, height)
+                };
+                if inside_found(Rect::new(rn.x0, edge_y0, rn.x1, edge_y0 + 1)) {
+                    continue;
+                }
+                let uniformity = px.grid_share(rect, rn.color, 24);
+                if uniformity < 0.3 {
+                    continue;
+                }
+                let conf = round(clamp(0.45 + 0.5 * uniformity, 0.0, 0.95), 2.0);
+                if strip_in_window_checked(ctx, obs, px, scope, rect) {
+                    continue; // a window's strip along the edge (a title bar at the top), not a dock
+                }
+                out.push(ev(
+                    "desktop.panel",
+                    self.id(),
+                    conf,
+                    rect,
+                    json!({
+                        "shape": "rectangle", "shapeConf": round(0.5 + uniformity / 2.0, 2.0), "edge": name, "partial": true,
+                        "height": rect.h(), "width": rect.w(), "uniformity": round(uniformity, 3.0), "color": hex_color(rn.color),
+                    }),
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// Splits a panel into its content items (buttons, labels, clocks) with a
+/// sparse column profile shared with the icon and text probers.
+pub struct PanelItemsProber;
+
+impl Prober for PanelItemsProber {
+    fn id(&self) -> &str {
+        "pixel.panel-items"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Samples a few rows across the panel; clusters of pixels that differ from the panel color become button candidates."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.panel".to_string()]
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let pr = scope.rect.clamp(obs.w, obs.h);
+        if pr.area() == 0 || pr.h() < 10 || pr.w() < 30 {
+            return Ok(Vec::new());
+        }
+        // Light separators between items are not content; icons and text are.
+        let sp = px.strip_profile_tol(pr, 60);
+        if px.grid_share(pr, sp.bg, 24) < 0.25 {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for seg in merge_text_runs(&px.segments(&sp, 5), pr.h()) {
+            if seg.x1 - seg.x0 + 1 < 6 || seg.pixels < 4 {
+                continue;
+            }
+            let r = Rect::new(pr.x0.max(seg.x0 - 3), pr.y0, pr.x1.min(seg.x1 + 4), pr.y1);
+            let content_h = (seg.y_max - seg.y_min + 1) as f64 / pr.h() as f64;
+            let density = seg.pixels as f64 / ((seg.x1 - seg.x0 + 1) * sp.rows.len() as i32) as f64;
+            let mut conf = 0.55;
+            if (0.25..=0.95).contains(&content_h) {
+                conf += 0.25;
+            }
+            if (0.04..=0.8).contains(&density) {
+                conf += 0.1;
+            }
+            let content = Rect::new(seg.x0, seg.y_min, seg.x1 + 1, seg.y_max + 1);
+            out.push(ev(
+                "desktop.panel-button",
+                self.id(),
+                round(conf, 2.0),
+                r,
+                json!({
+                    "shape": "rectangle", "shapeConf": 0.6, "contentH": round(content_h, 2.0), "density": round(density, 3.0),
+                    "posLeft": round((seg.x0 - pr.x0) as f64 / pr.w() as f64, 3.0), "panelColor": hex_color(sp.bg),
+                    "contentRect": rect_details(content), "contentW": content.w(),
+                }),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Joins neighboring clusters that are both short (lines of text) and close
+/// to each other: words are split by wider letter gaps than icons are split
+/// from each other, so a plain gap rule would cut "Appli cations" in two
+/// while gluing dock icons together.
+pub fn merge_text_runs(segs: Vec<Segment>, panel_h: i32) -> Vec<Segment> {
+    if segs.len() < 2 {
+        return segs;
+    }
+    let mut out = vec![segs[0]];
+    let short = |s: &Segment| -> bool { s.y_max - s.y_min + 1 <= panel_h * 60 / 100 };
+    for cur in segs.into_iter().skip(1) {
+        let last = out.last_mut().expect("out is non-empty");
+        let gap = cur.x0 - last.x1 - 1;
+        if short(last) && short(&cur) && gap <= 14 {
+            last.x1 = cur.x1;
+            if cur.y_min < last.y_min {
+                last.y_min = cur.y_min;
+            }
+            if cur.y_max > last.y_max {
+                last.y_max = cur.y_max;
+            }
+            last.pixels += cur.pixels;
+            continue;
+        }
+        out.push(cur);
+    }
+    out
+}
+
+/// The panel color behind an item.
+pub fn item_background(scope: &Scope, sp: &StripProfile) -> Rgb {
+    if let Some(anchor) = scope.anchor.as_ref()
+        && let Some(c) = parse_hex_color(&anchor.detail_string("panelColor"))
+    {
+        return c;
+    }
+    sp.bg
+}
+
+/// Looks for a compact, colorful or structured cluster at the left of a panel
+/// item: an icon. Text (thin strokes, no saturation) is rejected.
+pub struct IconProber;
+
+impl Prober for IconProber {
+    fn id(&self) -> &str {
+        "pixel.icon"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds a compact cluster of saturated colors or sizeable blobs at the left of an item (an icon, as opposed to text)."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.panel-button".to_string(), "desktop.window-button".to_string()]
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let pr = scope.rect.clamp(obs.w, obs.h);
+        if pr.area() == 0 || pr.w() < 8 {
+            return Ok(Vec::new());
+        }
+        let sp = px.strip_profile_tol(pr, 60);
+        let bg = item_background(scope, &sp);
+        let segs = px.segments(&sp, 3);
+        if segs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut cand = segs[0];
+        // An icon directly followed by text forms one cluster: split it at the
+        // first gap and keep the compact left part.
+        if cand.x1 - cand.x0 + 1 > 48 {
+            for x in cand.x0..=cand.x1 {
+                if !px.column_content(&sp, x) {
+                    if x - cand.x0 >= 8 && x - cand.x0 <= 48 && cand.x1 - x >= 8 {
+                        cand.x1 = x - 1;
+                    }
+                    break;
+                }
+            }
+        }
+        let cw = cand.x1 - cand.x0 + 1;
+        if cw < 8 || cw > 48 {
+            return Ok(Vec::new());
+        }
+        // Exact vertical extent and features: the candidate is small, so probe it fully.
+        let (mut y0, mut y1) = (pr.y1, pr.y0);
+        for y in pr.y0..pr.y1 {
+            for x in cand.x0..=cand.x1 {
+                if !similar(px.at(x, y), bg, 48) {
+                    if y < y0 {
+                        y0 = y;
+                    }
+                    if y > y1 {
+                        y1 = y;
+                    }
+                    break;
+                }
+            }
+        }
+        if y1 < y0 {
+            return Ok(Vec::new());
+        }
+        let ch = y1 - y0 + 1;
+        let aspect = cw as f64 / ch as f64;
+        if ch < 8 || ch > 48 || aspect < 0.5 || aspect > 2.0 {
+            return Ok(Vec::new());
+        }
+        let (mut sat, mut content) = (0i32, 0i32);
+        let mut colors: HashMap<u32, i32> = HashMap::new();
+        let (cw2, ch2) = (cw, ch);
+        let mut mask = vec![false; (cw2 * ch2) as usize];
+        for y in y0..=y1 {
+            for x in cand.x0..=cand.x1 {
+                let c = px.at(x, y);
+                let fg = !similar(c, bg, 48);
+                mask[((y - y0) * cw2 + (x - cand.x0)) as usize] = fg;
+                if !fg {
+                    continue;
+                }
+                content += 1;
+                let mx = i32::from(c.r).max(i32::from(c.g)).max(i32::from(c.b));
+                let mn = i32::from(c.r).min(i32::from(c.g)).min(i32::from(c.b));
+                if mx - mn > 60 {
+                    sat += 1;
+                }
+                *colors
+                    .entry((u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5))
+                    .or_insert(0) += 1;
+            }
+        }
+        let mut blob_share = 0.0;
+        let (mut total, mut big) = (0i32, 0i32);
+        for comp in mask_components(&mask, cw2, ch2) {
+            total += comp.area;
+            if comp.area >= 40 {
+                big += comp.area;
+            }
+        }
+        if total > 0 {
+            blob_share = big as f64 / total as f64;
+        }
+        let mut structure = 0;
+        for n in colors.values() {
+            if *n >= 3.max(content / 20) {
+                structure += 1;
+            }
+        }
+        let mut sat_share = 0.0;
+        if content > 0 {
+            sat_share = sat as f64 / content as f64;
+        }
+        let mut conf = 0.45;
+        if sat_share >= 0.08 {
+            conf += 0.3;
+        }
+        if blob_share >= 0.5 && structure >= 2 {
+            conf += 0.2;
+        }
+        if (0.7..=1.4).contains(&aspect) {
+            conf += 0.05;
+        }
+        // A run of narrow clusters is text, not an icon (the digits of a clock).
+        let mut glyphs = 0;
+        for g in px.segments(&sp, 0) {
+            if g.x0 >= cand.x0
+                && g.x1 <= cand.x1
+                && g.x1 - g.x0 + 1 <= 12
+                && g.y_max - g.y_min + 1 >= 6
+                && g.y_max - g.y_min + 1 <= 22
+            {
+                glyphs += 1;
+            }
+        }
+        if glyphs >= 4 && glyphs as f64 * 8.0 >= cw as f64 {
+            return Ok(Vec::new());
+        }
+        let r = Rect::new(cand.x0, y0, cand.x1 + 1, y1 + 1);
+        Ok(vec![ev(
+            "desktop.icon",
+            self.id(),
+            round(conf, 2.0),
+            r,
+            json!({
+                "w": cw, "h": ch, "satShare": round(sat_share, 2.0), "blobShare": round(blob_share, 2.0),
+                "colors": structure, "shape": "rectangle", "shapeConf": 0.8, "contentRect": rect_details(r),
+            }),
+        )])
+    }
+}
+
+/// A region's dominant color from a fixed grid of samples. Deterministic on
+/// purpose: a random estimate moves the background by a few tones between
+/// looks, and the band and glyph thresholds with it, so the same frame's
+/// labels shift a pixel from one look to the next.
+pub fn region_color(px: &Pixels, r: Rect) -> Rgb {
+    let r = r.clamp(px.obs().w, px.obs().h);
+    if r.area() == 0 {
+        return Rgb::default();
+    }
+    const COLS: i32 = 16;
+    const ROWS: i32 = 8;
+    let mut samples: Vec<Rgb> = Vec::with_capacity((COLS * ROWS) as usize);
+    for j in 0..ROWS {
+        let y = r.y0 + (2 * j + 1) * r.h() / (2 * ROWS);
+        for i in 0..COLS {
+            let x = r.x0 + (2 * i + 1) * r.w() / (2 * COLS);
+            samples.push(px.at(x, y));
+        }
+    }
+    dominant_of(&samples, 24).color
+}
+
+/// Reports whether the ink at (x,y) is a thin vertical line: the horizontal
+/// run of ink through it is at most 6 px wide (a table's border, a frame),
+/// never a filled bar or a box.
+pub fn narrow_ink(px: &Pixels, x: i32, y: i32, bg: Rgb, thr: i32) -> bool {
+    let obs = px.obs();
+    if x < 0 || y < 0 || x >= obs.w || y >= obs.h {
+        return false;
+    }
+    if dist(px.at(x, y), bg) <= thr {
+        return false;
+    }
+    let (mut lo, mut hi) = (x, x);
+    while lo - 1 >= 0 && x - lo < 12 && dist(px.at(lo - 1, y), bg) > thr {
+        lo -= 1;
+    }
+    while hi + 1 < obs.w && hi - x < 12 && dist(px.at(hi + 1, y), bg) > thr {
+        hi += 1;
+    }
+    hi - lo + 1 <= 6
+}
+
+/// Cuts a window's content into the lines of text it shows: a line is a run
+/// of rows carrying ink, ended by two blank rows. A row that is content
+/// across almost the whole width is a border or a filled bar, not a line of
+/// text. The row test counts ink (not separate runs), so a sparse row of one
+/// glyph per button is a text line too.
+pub fn text_bands(px: &Pixels, pr: Rect, bg: Rgb) -> Vec<Rect> {
+    let obs = px.obs();
+    let cols = 1.max((pr.w() + 1) / 2);
+    // Columns that are ink on most rows are borders or rules: a window's
+    // frame, a separator. A column with one long unbroken run of ink is a
+    // vertical rule as well — a table's border (bordered directory listing,
+    // a boxed form) spans only its own rows, so it is not inky over most of
+    // the page, yet it runs through every row of the table: without catching
+    // it every row of the table looks like it carries ink and the whole table
+    // is read as one line (its rows lost). They are not text.
+    let mut col_ink = vec![0i32; cols as usize];
+    let mut col_rule = vec![false; cols as usize];
+    let nrows = pr.h();
+    // The band scan samples two pixels per column over the whole area: read
+    // the frame buffer directly when no overlay or pixel recording applies.
+    let fast = px.hide.is_empty() && !obs.space().is_some_and(|s| s.record_pixels());
+    let sw = obs.w;
+    let frame = &obs.pix;
+    for i in 0..cols {
+        let x = pr.x0 + i * 2;
+        let (mut n, mut run, mut best, mut best_y) = (0i32, 0i32, 0i32, 0i32);
+        let mut y = pr.y0;
+        while y < pr.y1 {
+            let d = if fast { dist(frame[(y * sw + x) as usize], bg) } else { dist(px.at(x, y), bg) };
+            if d > 48 {
+                n += 1;
+                run += 1;
+                if run > best {
+                    best = run;
+                    best_y = y - run / 2;
+                }
+            } else {
+                run = 0;
+            }
+            y += 1;
+        }
+        col_ink[i as usize] = n;
+        // A vertical rule is a long unbroken run of ink that is narrow across
+        // (a table's border, a frame) — never a filled bar or a box, whose
+        // ink run is as wide as the page.
+        col_rule[i as usize] = best >= 40 && narrow_ink(px, x, best_y, bg, 48);
+    }
+    let border = |i: usize| -> bool { col_ink[i] * 100 >= nrows * 60 || col_rule[i] };
+    let mut out: Vec<Rect> = Vec::new();
+    let (mut run, mut blank) = (-1i32, 0i32);
+    let mut y = pr.y0;
+    while y < pr.y1 {
+        let mut n = 0i32;
+        for i in 0..cols {
+            if border(i as usize) {
+                continue;
+            }
+            let d = if fast { dist(frame[(y * sw + pr.x0 + i * 2) as usize], bg) } else { dist(px.at(pr.x0 + i * 2, y), bg) };
+            if d > 48 {
+                n += 1;
+            }
+        }
+        // A row with a solid bar across most of the window is a rule or a
+        // filled control, not text.
+        let texty = n >= 1 && n <= cols * 92 / 100;
+        if texty {
+            if run < 0 {
+                run = y;
+            }
+            blank = 0;
+        } else if run >= 0 {
+            blank += 1;
+            if blank > 1 {
+                if y - blank + 1 - run >= 5 {
+                    out.push(Rect::new(pr.x0, run, pr.x1, y - blank + 1));
+                }
+                run = -1;
+            }
+        }
+        y += 1;
+    }
+    if run >= 0 && pr.y1 - run >= 5 {
+        out.push(Rect::new(pr.x0, run, pr.x1, pr.y1));
+    }
+    if fast {
+        px.add_reads((cols * nrows * 2) as usize);
+    }
+    out
+}
+
+/// Recognizes text as a pixel pattern without OCR: a run of small glyph-like
+/// clusters (narrow, similar height, aligned on a baseline, evenly spaced).
+/// Which word it is stays unknown to pixels alone; identity comes from
+/// learned prototypes.
+pub struct TextProber;
+
+impl Prober for TextProber {
+    fn id(&self) -> &str {
+        "pixel.text"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Recognizes text as a run of glyph-like pixel clusters (narrow, same height, evenly spaced); no OCR."
+    }
+
+    /// Text is looked for on panel buttons, in window headers and inside
+    /// windows (a button's digit, a field's caption): wherever labels are
+    /// drawn.
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.panel-button".to_string(), "desktop.window-header".to_string(), C_WINDOW.to_string()]
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let pr = scope.rect.clamp(obs.w, obs.h);
+        if pr.area() == 0 || pr.w() < 12 {
+            return Ok(Vec::new());
+        }
+        // A strip (a panel button, a header) is read as one line; a tall area (a
+        // window's content) is cut into its text lines by the rows that carry
+        // ink: fixed bands cut ascenders and merged two lines of a message.
+        if pr.h() > 40 {
+            let bg = region_color(px, pr);
+            let bands = text_bands(px, pr, bg);
+            if !bands.is_empty() {
+                let mut out: Vec<Evidence> = Vec::new();
+                for band in bands {
+                    if band.h() < 6 {
+                        continue;
+                    }
+                    for e in self.probe_band(px, band, bg) {
+                        // A glyph found in two lines at once is one label.
+                        let dup = out.iter().any(|o| {
+                            o.rect.iou(&e.rect) > 0.5 || o.rect.contains_rect(&e.rect) || e.rect.contains_rect(&o.rect)
+                        });
+                        if !dup {
+                            out.push(e);
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+        }
+        self.probe_strip(ctx, obs, px, scope, pr)
+    }
+}
+
+impl TextProber {
+    /// Reads one line band of a window's body: segments close together are
+    /// one line of text — a single label the letter reader splits into
+    /// letters and words itself (the strip's coarse segments merge the
+    /// letters of a proportional font); segments far apart are separate
+    /// things (a key's digit, an icon).
+    fn probe_band(&self, px: &Pixels, band: Rect, bg: Rgb) -> Vec<Evidence> {
+        let sp = px.band_profile(band, bg, 60);
+        let segs = px.segments(&sp, 0);
+        // Drop a vertical frame/border column near the band's left/right edge
+        // (a window edge is not a glyph). The margin scales with the band: the
+        // window's rect can come a few pixels wider or narrower than its frame,
+        // and a frame column that slips past a fixed 3 px margin would join the
+        // display's digits into one wide "label" — taking away their keypad
+        // context (inNumberGrid) and with it the digit reading.
+        let margin = 3.max(band.h() / 2);
+        let segs: Vec<Segment> = segs
+            .into_iter()
+            .filter(|sg| {
+                let (w, h) = (sg.x1 - sg.x0 + 1, sg.y_max - sg.y_min + 1);
+                !(w <= 8 && h * 10 >= band.h() * 9 && (sg.x0 <= band.x0 + margin || sg.x1 >= band.x1 - margin))
+            })
+            .collect();
+        let line_h = 1.max(band.h());
+        let split = 6.max(line_h * 2);
+        let mut groups: Vec<Vec<Segment>> = Vec::new();
+        for sg in segs {
+            if let Some(last) = groups.last_mut()
+                && sg.x0 - last.last().expect("group is non-empty").x1 - 1 <= split
+            {
+                last.push(sg);
+                continue;
+            }
+            groups.push(vec![sg]);
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for g in &mut groups {
+            // Drop a small vertically-centred chevron icon after a button's text
+            // ("MS v", "M+ v"): it is chrome, not a glyph of the word.
+            if g.len() >= 2 {
+                let mut hs: Vec<i32> = g.iter().map(|sg| sg.y_max - sg.y_min + 1).collect();
+                hs.sort_unstable();
+                let med_h = hs[hs.len() / 2];
+                g.retain(|sg| {
+                    let (h, w) = (sg.y_max - sg.y_min + 1, sg.x1 - sg.x0 + 1);
+                    let centered = sg.y_min > band.y0 + band.h() / 5 && sg.y_max < band.y1 - band.h() / 6;
+                    let icon = h >= 4 && h * 100 <= med_h * 80 && centered && w * 10 >= h * 10 && w * 10 <= h * 22;
+                    !icon
+                });
+            }
+            if g.len() >= 2 {
+                let (mut x0, mut x1) = (g[0].x0, g[0].x1);
+                for sg in g.iter() {
+                    x0 = x0.min(sg.x0);
+                    x1 = x1.max(sg.x1);
+                }
+                let r = Rect::new(x0 - 1, band.y0, x1 + 2, band.y1).clamp(px.obs().w, px.obs().h);
+                if r.w() >= 4.max(line_h * 3 / 4) && r.h() >= 5 {
+                    out.push(ev(
+                        "desktop.label",
+                        self.id(),
+                        0.7,
+                        r,
+                        json!({"glyphs": g.len(), "glyphH": r.h(), "line": true, "contentRect": rect_details(r)}),
+                    ));
+                }
+                continue;
+            }
+            for sg in g.iter() {
+                if let Some(e) = self.single_glyph(px, sg, bg, 2) {
+                    out.push(e);
+                }
+            }
+        }
+        out
+    }
+
+    /// A lone glyph of a band as a label (a digit or sign on a key): a shape,
+    /// not a block, of glyph size. Small marks (a minus sign, a decimal point,
+    /// the bars of '=') are glyphs too.
+    fn single_glyph(&self, px: &Pixels, sg: &Segment, bg: Rgb, min_h: i32) -> Option<Evidence> {
+        let (sw, sh) = (sg.x1 - sg.x0 + 1, sg.y_max - sg.y_min + 1);
+        let density = ink_density(px, Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1), bg);
+        if sw >= 1
+            && sw <= 34
+            && sh >= 1
+            && sh <= 44
+            && density >= 0.04
+            && (density <= 0.98 || sh <= 3)
+            && (sh >= min_h || (sw >= 3 && sh >= 1))
+        {
+            let r = grow_to_ink(px, Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1), bg);
+            return Some(ev(
+                "desktop.label",
+                self.id(),
+                0.62,
+                r,
+                json!({"glyphs": 1, "glyphH": sh, "glyphW": sw, "single": true, "contentRect": rect_details(r)}),
+            ));
+        }
+        None
+    }
+
+    /// Reads one strip (a line of text) as a run of glyphs.
+    fn probe_strip(&self, _ctx: &Ctx, _obs: &Observation, px: &Pixels, _scope: &Scope, pr: Rect) -> anyhow::Result<Vec<Evidence>> {
+        let obs = px.obs();
+        let sp = px.strip_profile_exact(pr, 60);
+        let segs = px.segments(&sp, 0); // every gap separates glyphs
+        let mut out: Vec<Evidence> = Vec::new();
+        let n = segs.len();
+        // Pass 1: runs of glyphs (words).
+        let mut used = vec![false; n];
+        let mut i = 0usize;
+        while i < n {
+            // Glyphs must be narrow; a pair of touching letters is at most about
+            // twice a glyph's height (at 12 px, "to" merges into one 14 px
+            // segment). A large square icon is still rejected by its height.
+            let (w0, h0) = (segs[i].x1 - segs[i].x0 + 1, segs[i].y_max - segs[i].y_min + 1);
+            if w0 > 12.max(h0 * 2) || (w0 > 12 && w0 * 10 < h0 * 14) {
+                i += 1;
+                continue; // icons are large/square; touching letters are wide and short
+            }
+            let mut run: Vec<Segment> = vec![segs[i]];
+            let mut j = i + 1;
+            while j < n {
+                let g = segs[j];
+                let (w, h) = (g.x1 - g.x0 + 1, g.y_max - g.y_min + 1);
+                if h < 6 || h > 22 || w > 12.max(h * 2) || (w > 12 && w * 10 < h * 14) {
+                    break;
+                }
+                if (g.y_min - run[0].y_min).abs() > 3 || g.x0 - segs[j - 1].x1 - 1 > 6 {
+                    break;
+                }
+                run.push(g);
+                j += 1;
+            }
+            if run.len() < 4 {
+                i += 1;
+                continue;
+            }
+            let h = run[0].y_max - run[0].y_min + 1;
+            if !(6..=22).contains(&h) {
+                i += 1;
+                continue;
+            }
+            let gaps: Vec<f64> = (1..run.len()).map(|k| (run[k].x0 - run[k - 1].x1 - 1) as f64).collect();
+            let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+            let variance = gaps.iter().map(|g| (g - mean) * (g - mean)).sum::<f64>() / gaps.len() as f64;
+            let mut regularity = 0.0;
+            if mean > 0.0 {
+                regularity = variance / (mean * mean);
+            }
+            let mut conf = 0.45 + 0.25 * (run.len() as i32 - 3).min(4) as f64 / 4.0;
+            if run.len() >= 5 {
+                conf += 0.15;
+            }
+            if regularity <= 0.6 {
+                conf += 0.15;
+            }
+            let (mut y0, mut y1) = (run[0].y_min, run[0].y_max);
+            for g in &run {
+                y0 = y0.min(g.y_min);
+                y1 = y1.max(g.y_max);
+            }
+            let r = Rect::new(run[0].x0 - 1, y0 - 1, run[run.len() - 1].x1 + 2, y1 + 2).clamp(obs.w, obs.h);
+            out.push(ev(
+                "desktop.label",
+                self.id(),
+                round(conf, 2.0),
+                r,
+                json!({
+                    "glyphs": run.len(), "glyphH": h, "glyphW": round(r.w() as f64 / run.len() as f64, 1.0),
+                    "regularity": round(regularity, 2.0), "contentRect": rect_details(r),
+                }),
+            ));
+            for k in i..i + run.len() {
+                used[k] = true;
+            }
+            i += run.len(); // runs do not overlap: continue after this one
+        }
+        // Pass 1b: letters with a gradient shadow split into pieces the strict run
+        // test rejects; clusters that sit in a line with letter gaps are a word
+        // all the same — one label for the word, never one per letter.
+        let mut lines: Vec<Vec<Segment>> = Vec::new();
+        for (i, sg) in segs.iter().enumerate() {
+            if used[i] || sg.x1 - sg.x0 + 1 > 34 || !(5..=44).contains(&(sg.y_max - sg.y_min + 1)) {
+                continue;
+            }
+            if let Some(l) = lines.last_mut() {
+                let last = l.last().expect("line is non-empty");
+                if sg.x0 - last.x1 - 1 <= 5 && (sg.y_max - last.y_max).abs() <= 5 {
+                    l.push(*sg);
+                    continue;
+                }
+            }
+            lines.push(vec![*sg]);
+        }
+        for l in &lines {
+            if l.len() < 4 {
+                continue;
+            }
+            let (first, last) = (l[0], l[l.len() - 1]);
+            let (mut y0, mut y1) = (first.y_min, first.y_max);
+            for sg in l {
+                y0 = y0.min(sg.y_min);
+                y1 = y1.max(sg.y_max);
+            }
+            let r = Rect::new(first.x0 - 1, y0 - 1, last.x1 + 2, y1 + 2).clamp(obs.w, obs.h);
+            out.push(ev(
+                "desktop.label",
+                self.id(),
+                0.55,
+                r,
+                json!({
+                    "glyphs": l.len(), "glyphH": y1 - y0 + 1, "glyphW": round(r.w() as f64 / l.len() as f64, 1.0),
+                    "word": true, "contentRect": rect_details(r),
+                }),
+            ));
+            for sg in l {
+                for (i, o) in segs.iter().enumerate() {
+                    if !used[i] && o.x0 == sg.x0 && o.x1 == sg.x1 && o.y_min == sg.y_min {
+                        used[i] = true;
+                    }
+                }
+            }
+        }
+        // Pass 2: a lone glyph is a label too — a digit on a button, a sign on a
+        // key, a letter on a keycap. It must have a body (not a border line or a
+        // gradient: at least 3 px wide and a real share of ink) and be of glyph
+        // size. A glyph that lies inside a label already found (a word's letter,
+        // a title's letter with its shadow) is not a label of its own.
+        for (i, sg) in segs.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            let inside = out.iter().any(|o| {
+                o.rect.pad(2).contains_rect(&Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1))
+            });
+            if inside {
+                continue;
+            }
+            let (sw, sh) = (sg.x1 - sg.x0 + 1, sg.y_max - sg.y_min + 1);
+            // A glyph is a shape, not a block: a solid rectangle (an icon, a
+            // swatch, a colour chip) has no background inside and is no label.
+            let density = ink_density(px, Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1), sp.bg);
+            if (3..=34).contains(&sw) && (8..=44).contains(&sh) && (0.12..=0.82).contains(&density) {
+                // The sampled rows may have cut the glyph (a 4's bar, a J's hook):
+                // the box grows to the glyph's full ink extent.
+                let r = grow_to_ink(px, Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1), sp.bg);
+                out.push(ev(
+                    "desktop.label",
+                    self.id(),
+                    0.62,
+                    r,
+                    json!({"glyphs": 1, "glyphH": sh, "glyphW": sw, "single": true, "contentRect": rect_details(r)}),
+                ));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Finds uniform rectangular regions with a coarse grid of samples (every
+/// 24 px) and confirms the largest candidates by probing their interior,
+/// edges and surroundings.
+pub struct RegionsProber;
+
+impl Prober for RegionsProber {
+    fn id(&self) -> &str {
+        "pixel.regions"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Samples a coarse grid (one pixel per 24x24 cell), groups same-colored cells into rectangles and confirms the largest ones by probing their edges and surroundings."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        const STEP: i32 = 24;
+        let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
+        if gw < 2 || gh < 2 {
+            return Ok(Vec::new());
+        }
+        let mut grid = vec![Rgb::default(); (gw * gh) as usize];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                grid[(gy * gw + gx) as usize] = px.at((obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2));
+            }
+        }
+        #[derive(Clone, Copy)]
+        struct Cand {
+            gx: i32,
+            gy: i32,
+            w: i32,
+            h: i32,
+            color: Rgb,
+        }
+        let mut cands: Vec<Cand> = Vec::new();
+        let mut visited = vec![false; (gw * gh) as usize];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let i = gy * gw + gx;
+                if visited[i as usize] {
+                    continue;
+                }
+                let c = grid[i as usize];
+                let mut w = 1;
+                while gx + w < gw && !visited[(i + w) as usize] && similar(grid[(i + w) as usize], c, 8) {
+                    w += 1;
+                }
+                let mut h = 1;
+                'grow: while gy + h < gh {
+                    for k in 0..w {
+                        let j = (gy + h) * gw + gx + k;
+                        if visited[j as usize] || !similar(grid[j as usize], c, 8) {
+                            break 'grow;
+                        }
+                    }
+                    h += 1;
+                }
+                for yy in gy..gy + h {
+                    for xx in gx..gx + w {
+                        visited[(yy * gw + xx) as usize] = true;
+                    }
+                }
+                if w >= 2 && h >= 2 && !(w >= gw * 9 / 10 && h >= gh * 9 / 10) {
+                    cands.push(Cand { gx, gy, w, h, color: c });
+                }
+            }
+        }
+        cands.sort_by(|a, b| (b.w * b.h).cmp(&(a.w * a.h)));
+        let mut out: Vec<Evidence> = Vec::new();
+        for (k, c) in cands.iter().enumerate() {
+            if k >= 12 {
+                break;
+            }
+            let mut r = Rect::new(
+                c.gx * STEP + 2,
+                c.gy * STEP + 2,
+                obs.w.min((c.gx + c.w) * STEP - 2),
+                obs.h.min((c.gy + c.h) * STEP - 2),
+            );
+            let refined = px.refine_rect(r, c.color, 28, STEP);
+            if !refined.is_empty() {
+                r = refined;
+            }
+            let cf = px.uniform_rect(r, c.color, 28, 24);
+            if cf.inside < 0.6 || cf.border < 0.7 || cf.outside > 0.3 {
+                continue;
+            }
+            let score = round(cf.inside * cf.border * (1.0 - cf.outside), 2.0);
+            let conf = round(0.5 + 0.5 * score, 2.0);
+            let aspect = r.aspect();
+            out.push(ev(
+                "geo.rectangle",
+                self.id(),
+                conf,
+                r,
+                json!({"shape": "rectangle", "shapeConf": conf, "color": hex_color(c.color), "w": r.w(), "h": r.h(), "uniform": score}),
+            ));
+            if (0.8..=1.25).contains(&aspect) {
+                out.push(ev(
+                    "geo.square",
+                    self.id(),
+                    round(conf * 0.95, 2.0),
+                    r,
+                    json!({"shape": "square", "shapeConf": round(conf * 0.95, 2.0), "color": hex_color(c.color)}),
+                ));
+            }
+            let desktop = desktop_color(px, scope);
+            if r.w() >= 240 && r.h() >= 150 && !(dist(c.color, desktop) < 40 && r.area() > obs.w * obs.h * 35 / 100) {
+                out.push(ev(
+                    "desktop.window",
+                    self.id(),
+                    round(0.3 * score, 2.0),
+                    r,
+                    json!({"shape": "rectangle", "shapeConf": 0.9, "color": hex_color(c.color), "source": "uniform region"}),
+                ));
+            }
+            if (r.y1 >= obs.h - 1 || r.y0 <= 0)
+                && r.w() >= 80
+                && r.w() <= obs.w * 6 / 10
+                && r.h() >= 16
+                && r.h() <= 160
+                && !strip_in_window_checked(ctx, obs, px, scope, r)
+            {
+                out.push(ev(
+                    "desktop.panel",
+                    self.id(),
+                    round(0.35 + 0.4 * score, 2.0),
+                    r,
+                    json!({"shape": "rectangle", "shapeConf": round(0.5 + score / 2.0, 2.0), "color": hex_color(c.color), "edge": "framed-strip"}),
+                ));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Detects a popup that just appeared: it samples a grid against the
+/// reference frame (the frame before an action), clusters the changed samples
+/// into a rectangle and confirms it with a sequential test, adding probes
+/// until the rectangle is confirmed or refuted.
+pub struct MenuProber;
+
+impl Prober for MenuProber {
+    fn id(&self) -> &str {
+        "pixel.menu"
+    }
+
+    fn kind(&self) -> &str {
+        "dynamic"
+    }
+
+    fn desc(&self) -> &str {
+        "Compares sampled pixels with the frame before the action; a changed rectangle is confirmed with a sequential test and must hold text lines before a menu is declared."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let (out, err) = match self.by_diff(obs, px) {
+            Ok(out) => (out, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        if err.is_some() || !out.is_empty() || ctx.is_done() {
+            return match err {
+                Some(e) => Err(e),
+                None => Ok(out),
+            };
+        }
+        // Nothing appeared: a menu that was already there (closing it is verified
+        // against a frame that shows it) is found by what it is — a surface with
+        // text lines — among the things that are not the desktop.
+        self.by_shape(ctx, obs, px, scope)
+    }
+}
+
+impl MenuProber {
+    /// Finds menus without a change to compare with: a rectangle that is not
+    /// the desktop, without a window's header, made of regular text lines.
+    fn by_shape(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let Some(s) = scope.space.as_deref() else {
+            return Ok(Vec::new());
+        };
+        if let Err(e) = s.ensure_evidence(ctx, px.obs(), C_WINDOW, 0)
+            && ctx.is_done()
+        {
+            return Err(e);
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        let mut n = 0;
+        for w in obs.evidence(C_WINDOW) {
+            if !obs.hint().is_empty() && w.rect.intersection(obs.hint()).area() * 4 < w.rect.area() {
+                continue;
+            }
+            if w.rect.area() < 3000 || w.rect.area() > obs.w * obs.h * 9 / 10 {
+                continue;
+            }
+            let header = obs.evidence("desktop.window-header").iter().any(|h| {
+                w.rect.contains_rect(&h.rect) || h.rect.intersection(&w.rect).area() * 2 >= h.rect.area()
+            });
+            if header {
+                continue;
+            }
+            let (_, lines) = px.text_lines(w.rect, 3);
+            if lines.len() < 3 {
+                continue;
+            }
+            // A menu's rows are evenly spaced: the regularity is the spread of
+            // the pitches between the lines, so a small value is what a menu's
+            // rows look like (0 = perfectly even).
+            let reg = line_regularity(&lines);
+            if reg > 0.7 {
+                continue;
+            }
+            let mut conf = 0.5 + 0.3 * (lines.len() as f64 / 5.0).min(1.0);
+            if reg <= 0.35 {
+                conf += 0.2;
+            } else if reg <= 0.7 {
+                conf += 0.1;
+            }
+            conf = round(clamp(conf, 0.0, 0.9), 2.0);
+            out.push(ev(
+                "desktop.menu",
+                self.id(),
+                conf,
+                w.rect,
+                json!({"byShape": true, "lines": lines.len(), "regularity": round(reg, 2.0), "contentRect": rect_details(w.rect)}),
+            ));
+            for (i, l) in lines.iter().enumerate() {
+                out.push(ev(
+                    "desktop.label",
+                    self.id(),
+                    0.75,
+                    l.rect,
+                    json!({"line": i, "ink": round(l.ink, 2.0), "contentRect": rect_details(l.rect)}),
+                ));
+            }
+            n += 1;
+            if n >= 2 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn by_diff(&self, obs: &Observation, px: &Pixels) -> anyhow::Result<Vec<Evidence>> {
+        let Some(ref_) = obs.prev() else {
+            return Ok(Vec::new());
+        };
+        if ref_.w != obs.w || ref_.h != obs.h || ref_.pix.len() != obs.pix.len() {
+            return Ok(Vec::new());
+        }
+        let mut area = obs.hint();
+        let hinted = !area.is_empty();
+        if !hinted {
+            area = Rect::new(0, 0, obs.w, obs.h);
+        }
+        let mut step = 24;
+        if hinted && area.w() * area.h() < obs.w * obs.h / 4 {
+            step = 16;
+        }
+        let (mut xs, mut ys): (Vec<i32>, Vec<i32>) = (Vec::new(), Vec::new());
+        let mut y = area.y0 + step / 2;
+        while y < area.y1 {
+            let mut x = area.x0 + step / 2;
+            while x < area.x1 {
+                if dist(px.at(x, y), ref_.pix[(y * obs.w + x) as usize]) > 40 {
+                    xs.push(x);
+                    ys.push(y);
+                }
+                x += step;
+            }
+            y += step;
+        }
+        if xs.len() < 3 {
+            return Ok(Vec::new());
+        }
+        let (bounds, density) = trimmed_bounds(&xs, &ys, area.area());
+        if bounds.area() < 3000 {
+            return Ok(Vec::new());
+        }
+        let inner = Rect::new(
+            bounds.x0 + bounds.w() / 10,
+            bounds.y0 + bounds.h() / 10,
+            bounds.x1 - bounds.w() / 10,
+            bounds.y1 - bounds.h() / 10,
+        );
+        let ring = bounds.pad(24).clamp(obs.w, obs.h);
+        let mut test = SeqTest::new(0.08, 0.85, 3.0);
+        for batch in [(24, 12), (48, 24), (96, 48)] {
+            let mut i = 0;
+            while i < batch.0 && inner.area() > 0 {
+                let (x, y) = (inner.x0 + px.rng_intn(inner.w()), inner.y0 + px.rng_intn(inner.h()));
+                test.add(dist(px.at(x, y), ref_.pix[(y * obs.w + x) as usize]) > 40);
+                i += 1;
+            }
+            for _ in 0..batch.1 {
+                let (x, y) = (ring.x0 + px.rng_intn(ring.w()), ring.y0 + px.rng_intn(ring.h()));
+                if bounds.contains_point(x, y) {
+                    continue;
+                }
+                test.add(dist(px.at(x, y), ref_.pix[(y * obs.w + x) as usize]) <= 40);
+            }
+            if test.status() != "continue" {
+                break;
+            }
+        }
+        if test.status() != "confirmed" {
+            return Ok(Vec::new());
+        }
+        // A change is only a menu if what appeared is made of text lines.
+        let (bg, lines) = px.text_lines(bounds, 3);
+        if lines.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let reg = line_regularity(&lines);
+        let conf = round(clamp((0.5 + 0.5 * test.confidence()) * (0.7 + 0.3 * (density / 2.0).min(1.0)), 0.0, 0.98), 2.0);
+        let mut out: Vec<Evidence> = Vec::new();
+        out.push(ev(
+            "desktop.menu",
+            self.id(),
+            conf,
+            bounds,
+            json!({
+                "appearedMs": (obs.at - ref_.at).num_milliseconds(), "test": test.view(), "density": round(density, 2.0),
+                "lines": lines.len(), "regularity": round(reg, 2.0), "color": hex_color(bg), "shape": "rectangle",
+                "shapeConf": conf, "area": bounds.area(),
+            }),
+        ));
+        for (i, l) in lines.iter().enumerate() {
+            out.push(ev(
+                "desktop.label",
+                self.id(),
+                0.8,
+                l.rect,
+                json!({"line": i, "ink": round(l.ink, 2.0), "contentRect": rect_details(l.rect)}),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Reports the cursor position captured with the frame (metadata, not
+/// recognition).
+pub struct CursorProber;
+
+impl Prober for CursorProber {
+    fn id(&self) -> &str {
+        "x.cursor"
+    }
+
+    fn kind(&self) -> &str {
+        "meta"
+    }
+
+    fn desc(&self) -> &str {
+        "Cursor position captured with the frame."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, _px: &Pixels, _scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        if !obs.has_cursor() {
+            return Ok(Vec::new());
+        }
+        let (cx, cy, _) = obs.cursor();
+        let rect = Rect::new(cx - 8, cy - 8, cx + 8, cy + 8).clamp(obs.w, obs.h);
+        Ok(vec![ev(
+            "desktop.cursor",
+            self.id(),
+            1.0,
+            rect,
+            json!({"x": cx, "y": cy}),
+        )])
+    }
+}
+
+/// Finds connected components of set mask pixels on a `w` x `h` grid.
+pub fn mask_components(mask: &[bool], w: i32, h: i32) -> Vec<Component> {
+    let n = (w * h) as usize;
+    let mut parent: Vec<i64> = vec![-1; n];
+    fn find(parent: &mut [i64], mut i: usize) -> usize {
+        while parent[i] != i as i64 {
+            parent[i] = parent[parent[i] as usize];
+            i = parent[i] as usize;
+        }
+        i
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            if !mask[i] {
+                continue;
+            }
+            parent[i] = i as i64;
+            if x > 0 && parent[i - 1] >= 0 {
+                let (ra, rb) = (find(&mut parent, i), find(&mut parent, i - 1));
+                if ra != rb {
+                    parent[rb] = ra as i64;
+                }
+            }
+            if y > 0 && parent[i - w as usize] >= 0 {
+                let (ra, rb) = (find(&mut parent, i), find(&mut parent, i - w as usize));
+                if ra != rb {
+                    parent[rb] = ra as i64;
+                }
+            }
+        }
+    }
+    let mut index: HashMap<usize, usize> = HashMap::new();
+    let mut out: Vec<Component> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            if parent[i] < 0 {
+                continue;
+            }
+            let root = find(&mut parent, i);
+            let idx = match index.get(&root) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = out.len();
+                    index.insert(root, idx);
+                    out.push(Component {
+                        id: idx as i32,
+                        rect: Rect::new(x, y, x + 1, y + 1),
+                        ..Default::default()
+                    });
+                    idx
+                }
+            };
+            let c = &mut out[idx];
+            c.area += 1;
+            if x + 1 > c.rect.x1 {
+                c.rect.x1 = x + 1;
+            }
+            if y + 1 > c.rect.y1 {
+                c.rect.y1 = y + 1;
+            }
+        }
+    }
+    out
+}
+
+/// Recognizes a menu that is already open (no frame difference): a light
+/// region made of several evenly spaced text lines. It works on the uniform
+/// rectangles the regions prober found, merging neighbours of the same color
+/// (text rows split a menu into strips on the coarse grid).
+pub struct PopupProber;
+
+impl Prober for PopupProber {
+    fn id(&self) -> &str {
+        "pixel.popup"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Recognizes an open menu by structure: a region of one color holding several evenly spaced text lines."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        if let Some(s) = scope.space.as_deref() {
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
+            let _ = s.ensure_evidence(ctx, px.obs(), C_WINDOW, 0);
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.window-header", 0);
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.window-button", 0);
+        }
+        let panels = obs.evidence("desktop.panel");
+        // The body of a window is also a region of one color with text lines;
+        // what tells a menu from it is that no header sits on top of a menu
+        // and no window buttons sit in its top-right corner.
+        let headers = obs.evidence("desktop.window-header");
+        let buttons = obs.evidence("desktop.window-button");
+        let under_header = |r: &Rect| -> bool {
+            for h in &headers {
+                // A header spanning the region's width whose band lies in the
+                // region's top rows: the region is a window's body.
+                if h.rect.x0 <= r.x0 + 12 && h.rect.x1 >= r.x1 - 12 && h.rect.y0 >= r.y0 - 6 && h.rect.y0 <= r.y0 + 40 {
+                    return true;
+                }
+            }
+            for b in &buttons {
+                let (cx, cy) = b.rect.center();
+                if r.contains_point(cx, cy) && cy - r.y0 <= 40 && cx >= r.x1 - 80 {
+                    return true;
+                }
+            }
+            false
+        };
+        let in_panel = |r: &Rect| -> bool {
+            for pn in &panels {
+                // Mostly inside a panel, or mostly made of the panel.
+                if pn.rect.intersection(r).area() * 10 >= r.area() * 3 || pn.rect.iou(r) >= 0.3 || pn.rect.contains_rect(r) {
+                    return true;
+                }
+            }
+            false
+        };
+        // Everything that is not desktop background, on a coarse grid.
+        const STEP: i32 = 16;
+        let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
+        let bg = desktop_color(px, scope);
+        let mut grid = vec![false; (gw * gh) as usize];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let cell = Rect::new(gx * STEP, gy * STEP, (gx + 1) * STEP, (gy + 1) * STEP);
+                if in_panel(&cell) {
+                    continue; // panels are not popups, and must not glue a menu to them
+                }
+                grid[(gy * gw + gx) as usize] =
+                    dist(px.at((obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2)), bg) > 48;
+            }
+        }
+        let mut cands: Vec<Rect> = Vec::new();
+        for c in mask_components(&grid, gw, gh) {
+            if c.area < 4 || c.area > 60 * 60 {
+                continue;
+            }
+            let r = Rect::new(
+                c.rect.x0 * STEP,
+                c.rect.y0 * STEP,
+                obs.w.min(c.rect.x1 * STEP),
+                obs.h.min(c.rect.y1 * STEP),
+            );
+            if r.w() < 60 || r.h() < 40 || r.area() > obs.w * obs.h / 2 || in_panel(&r) {
+                continue;
+            }
+            cands.push(r);
+        }
+        cands.sort_by(|a, b| b.area().cmp(&a.area()));
+        // A menu opened over a window joins it into one region of "not
+        // desktop": the regions of one color inside a candidate are tried on
+        // their own (the menu is a rectangle of one color holding text lines).
+        let mut regions: Vec<Rect> = Vec::new();
+        for c in &cands {
+            let r = Rect::new(c.x0 + 4, c.y0 + 4, c.x1 - 4, c.y1 - 4).clamp(obs.w, obs.h);
+            if r.w() < 40 || r.h() < 30 {
+                continue;
+            }
+            regions.push(r);
+            if r.w() >= 120 && r.h() >= 120 {
+                regions.extend(color_regions(px, r, 8));
+            }
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        let mut checked = 0;
+        let mut seen: HashSet<(i32, i32, i32, i32)> = HashSet::new();
+        for r in &regions {
+            if checked >= 10 || seen.contains(&(r.x0, r.y0, r.x1, r.y1)) {
+                continue;
+            }
+            seen.insert((r.x0, r.y0, r.x1, r.y1));
+            checked += 1;
+            if r.w() < 40 || r.h() < 30 {
+                continue;
+            }
+            // A window has a header band of its own color at the top; a menu does
+            // not. The body color is the region's dominant color (sampling a band
+            // in the middle could land on a line of text).
+            let top = px.rect_estimate(Rect::new(r.x0 + 8, r.y0 + 2, r.x1 - 8, r.y1.min(r.y0 + 8)), 32, 24);
+            let body = px.rect_estimate(*r, 48, 24);
+            if top.share >= 0.6 && dist(top.color, body.color) > 30 {
+                continue;
+            }
+            let (menu_bg, lines) = px.text_lines(*r, 3);
+            if lines.len() < 3 {
+                continue;
+            }
+            let reg = line_regularity(&lines);
+            let mut conf = 0.5 + 0.3 * (lines.len() as f64 / 5.0).min(1.0);
+            if reg <= 0.35 {
+                conf += 0.2;
+            } else if reg <= 0.7 {
+                conf += 0.1;
+            }
+            let rect = *r;
+            if under_header(&rect) {
+                continue;
+            }
+            // The body of a window is of the window's own color; a menu that
+            // opens over a window is of another color than what it covers.
+            let mut body_of_window = false;
+            for w in obs.evidence(C_WINDOW) {
+                if w.prober_id == "pixel.cover" {
+                    continue; // "something covers the desktop" is as well this very menu
+                }
+                if w.rect.containment_of(&rect) >= 0.7 {
+                    let wc = px.rect_estimate(w.rect, 32, 24);
+                    if dist(wc.color, menu_bg) < 75 {
+                        body_of_window = true;
+                        break;
+                    }
+                }
+            }
+            if body_of_window {
+                continue;
+            }
+            out.push(ev(
+                "desktop.menu",
+                self.id(),
+                round(clamp(conf, 0.0, 0.98), 2.0),
+                rect,
+                json!({"static": true, "lines": lines.len(), "regularity": round(reg, 2.0), "color": hex_color(menu_bg), "shape": "rectangle", "shapeConf": 0.8}),
+            ));
+            for (i, l) in lines.iter().enumerate() {
+                out.push(ev(
+                    "desktop.label",
+                    self.id(),
+                    0.75,
+                    l.rect,
+                    json!({"static": true, "line": i, "ink": round(l.ink, 2.0), "contentRect": rect_details(l.rect)}),
+                ));
+                // Each line of a menu is one entry: a label (with its icon) that
+                // can be clicked for what it names.
+                let mut entry = l.rect;
+                if entry.x0 > rect.x0 {
+                    entry.x0 = (rect.x0 + 2).max(entry.x0 - 18); // the entry begins at its icon
+                }
+                out.push(ev(
+                    "desktop.menu-entry",
+                    self.id(),
+                    0.7,
+                    entry,
+                    json!({"static": true, "line": i, "contentRect": rect_details(entry)}),
+                ));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Finds the header of a window: a band of one color at the top of the window
+/// that differs from the window's body.
+pub struct HeaderProber;
+
+impl Prober for HeaderProber {
+    fn id(&self) -> &str {
+        "pixel.header"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds a window's header: a band of one color at the top of the window, found with a few samples per row, that differs from the window body."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.window".to_string()]
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let mut r = scope.rect.clamp(obs.w, obs.h);
+        if let Some(s) = scope.space.as_deref() {
+            // A box in the body of a browser page (a picture or a paragraph of
+            // the site) is not a window: its top band is no window header.
+            if page_body_box(obs, Some(s.graph()), r) {
+                return Ok(Vec::new());
+            }
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
+        }
+        // A window that reaches the screen's top (a maximized one) has the
+        // panel over it: its header is looked for under the panel.
+        if r.y0 <= 2 {
+            for pn in obs.evidence("desktop.panel") {
+                if pn.rect.y0 <= 4 && pn.rect.w() >= obs.w / 2 && pn.rect.y1 < r.y1 - 40 && pn.rect.y1 > r.y0 {
+                    r.y0 = pn.rect.y1;
+                }
+            }
+        }
+        // A panel is a band at the screen's edge, not a window's header: the
+        // check is made on the header band once found (below).
+        let panels = obs.evidence("desktop.panel");
+        let panel_band = |h: &Rect| -> bool {
+            panels.iter().any(|pn| pn.rect.intersection(h).area() * 10 >= h.area() * 7 && pn.rect.w() >= obs.w / 2)
+        };
+        if r.w() < 80 || r.h() < 50 {
+            return Ok(Vec::new());
+        }
+        let body = px.rect_estimate(
+            Rect::new(r.x0 + r.w() / 4, r.y0 + r.h() / 2 - 8, r.x1 - r.w() / 4, r.y1.min(r.y0 + r.h() / 2 + 8)),
+            24,
+            24,
+        );
+        // Row shares are sampled inside the window only (the rest of the row is
+        // other content).
+        let share = |c: Rgb| -> impl Fn(i32) -> bool + '_ {
+            move |y: i32| -> bool {
+                let (mut hits, mut n) = (0i32, 0i32);
+                for i in 0..16 {
+                    let x = r.x0 + 8 + (2 * i + 1) * (r.w() - 16) / 32;
+                    n += 1;
+                    if similar(px.at(x, y), c, 28) {
+                        hits += 1;
+                    }
+                }
+                n > 0 && hits as f64 >= n as f64 * 0.5
+            }
+        };
+        let mut header = Rgb::default();
+        let find_height = |top: i32, lo: i32, hi: i32, is_in: &dyn Fn(i32) -> bool| -> i32 {
+            let _ = top;
+            if !is_in(lo) || is_in(hi) {
+                return 0;
+            }
+            let (mut lo, mut hi) = (lo, hi);
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2;
+                if is_in(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        // A header inside the window area: a band at its top of another color.
+        let top = px.rect_estimate(Rect::new(r.x0 + 8, r.y0 + 2, r.x1 - 8, r.y1.min(r.y0 + 8)), 24, 24);
+        let mut header_rect = Rect::default();
+        let mut conf = 0.0;
+        if top.share >= 0.55 && dist(top.color, body.color) > 12 {
+            header = top.color;
+            let in_ = share(header);
+            let h = find_height(r.y0, r.y0 + 4, r.y0 + 120.min(r.h() / 2), &in_);
+            if h > 0 && h - r.y0 + 1 >= 14 {
+                // A band thinner than 14 px is a border line, not a header.
+                header_rect = Rect::new(r.x0, r.y0, r.x1, h + 1);
+                conf = 0.85;
+            }
+        }
+        if !header_rect.is_empty() && panel_band(&header_rect) {
+            return Ok(Vec::new());
+        }
+        // A header above the window area: the regions prober usually finds only
+        // the body (the header is another color). Never mistake the desktop
+        // background above the window for a header.
+        if header_rect.is_empty() && r.y0 >= 30 {
+            let above = px.rect_estimate(Rect::new(r.x0 + 8, r.y0 - 30, r.x1 - 8, r.y0 - 4), 24, 24);
+            let bg = desktop_color(px, scope);
+            let above_is_desktop = is_background(px, scope, bg, r.x0 + r.w() / 2, r.y0 - 14);
+            if !above_is_desktop && above.share >= 0.55 && dist(above.color, body.color) > 12 {
+                header = above.color;
+                let in_ = share(header);
+                let (mut lo, mut hi) = (0.max(r.y0 - 120), r.y0 - 1);
+                if in_(hi) && !in_(lo) {
+                    while hi - lo > 1 {
+                        let mid = (lo + hi) / 2;
+                        if in_(mid) {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    header_rect = Rect::new(r.x0, hi, r.x1, r.y0);
+                    conf = 0.8;
+                }
+            }
+        }
+        // A header of the same color as the body (client-side decorations): what
+        // gives it away is its window buttons at the top-right of the window.
+        if header_rect.is_empty() {
+            let band = Rect::new(r.x0, r.y0, r.x1, r.y1.min(r.y0 + 40));
+            let sp = px.strip_profile_tol(band, 20);
+            let mut segs: Vec<Segment> = Vec::new();
+            for seg in px.segments(&sp, 2) {
+                let w = seg.x1 - seg.x0 + 1;
+                if w >= 6 && w <= 80 && seg.y_max - seg.y_min + 1 >= 6 && seg.x0 >= r.x0 + r.w() * 60 / 100 {
+                    segs.push(seg);
+                }
+            }
+            if !segs.is_empty() {
+                let mut bottom = 0;
+                for seg in &segs {
+                    bottom = bottom.max(seg.y_max);
+                }
+                header_rect = Rect::new(r.x0, r.y0, r.x1, r.y1.min(bottom + 10));
+                header = body.color;
+                conf = 0.72;
+            }
+        }
+        // Universal geometric fallback: a window's header sits at the very top of
+        // the window even on flat/borderless/dark themes where header and body
+        // share nearly the same color.
+        if header_rect.is_empty() && r.w() >= 120 && r.h() >= 80 {
+            let hh = 34.max(24.max(r.h() / 12)).min(34);
+            let _ = hh;
+            let hh = 34.min(24.max(r.h() / 12));
+            let cand = Rect::new(r.x0, r.y0, r.x1, r.y1.min(r.y0 + hh));
+            if !panel_band(&cand) {
+                header_rect = cand;
+                header = top.color;
+                conf = 0.89;
+            }
+        }
+        if header_rect.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![ev(
+            "desktop.window-header",
+            self.id(),
+            round(conf, 2.0),
+            header_rect,
+            json!({
+                "color": hex_color(header), "bodyColor": hex_color(body.color), "height": header_rect.h(),
+                "shape": "rectangle", "shapeConf": 0.85, "panelColor": hex_color(header),
+            }),
+        )])
+    }
+}
+
+/// Finds the buttons at the right end of a window header: clusters of pixels
+/// that differ from the header color.
+pub struct HeaderButtonsProber;
+
+impl Prober for HeaderButtonsProber {
+    fn id(&self) -> &str {
+        "pixel.header-buttons"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds the buttons at the right end of a window header: clusters of pixels that differ from the header color."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.window-header".to_string()]
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let hr = scope.rect.clamp(obs.w, obs.h);
+        if hr.w() < 60 || hr.h() < 12 {
+            return Ok(Vec::new());
+        }
+        // Button faces differ only a little from the header color; if the default
+        // tolerance misses faint/dark-theme icons, retry once with a tighter threshold.
+        let mut sp = px.strip_profile_tol(hr, 24);
+        let mut segs = px.segments(&sp, 2);
+        let mut right_segs = 0;
+        for seg in &segs {
+            let w = seg.x1 - seg.x0 + 1;
+            if w >= 6 && w <= 90 && seg.y_max - seg.y_min + 1 >= 5 && seg.x0 >= hr.x0 + hr.w() * 55 / 100 {
+                right_segs += 1;
+            }
+        }
+        if right_segs == 0 {
+            sp = px.strip_profile_tol(hr, 14);
+            segs = px.segments(&sp, 2);
+        }
+        // Slots first: the window manager's themes draw the buttons as squares
+        // the height of the header, flush against its right end — close, maximize,
+        // minimize, shade from the right. A slot with ink in its middle is a
+        // button; this does not depend on reading glyphs on a gradient.
+        let slotted = slot_buttons(px, hr);
+        if slotted.len() >= 2 {
+            return Ok(slotted);
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for seg in &segs {
+            let w = seg.x1 - seg.x0 + 1;
+            if w < 6 || w > 90 || seg.y_max - seg.y_min + 1 < 5 {
+                continue;
+            }
+            if seg.x0 < hr.x0 + hr.w() * 55 / 100 {
+                continue; // the title sits on the left; the buttons on the right
+            }
+            let rect = Rect::new(hr.x0.max(seg.x0 - 6), hr.y0, hr.x1.min(seg.x1 + 7), hr.y1);
+            let mut conf = 0.7;
+            if (rect.w() - hr.h()).abs() <= 6.max(hr.h() / 3) {
+                conf += 0.1; // buttons are roughly square
+            }
+            let content = Rect::new(seg.x0, seg.y_min, seg.x1 + 1, seg.y_max + 1);
+            out.push(ev(
+                "desktop.window-button",
+                self.id(),
+                round(conf, 2.0),
+                rect,
+                json!({
+                    "shape": "rectangle", "shapeConf": 0.8, "contentRect": rect_details(content),
+                    "headerColor": hex_color(sp.bg), "panelColor": hex_color(sp.bg),
+                    "posRight": round((hr.x1 - seg.x1) as f64 / hr.w() as f64, 3.0),
+                }),
+            ));
+        }
+        // Which button is which is a matter of order: on Linux desktops the
+        // close button is the rightmost, the maximize button next to it, the
+        // minimize button next (minimize, maximize, close from left to right).
+        // The title's glyphs — dark letters with a light gradient shadow — are
+        // clusters too, and a header with a gradient yields dozens of them. The
+        // buttons are one group at the right end: from the rightmost cluster the
+        // group extends left only while the next cluster is a button's width
+        // away and about as wide; the first large gap is the title.
+        out.sort_by(|a, b| b.rect.x0.cmp(&a.rect.x0));
+        let mut group: Vec<Evidence> = Vec::new();
+        if let Some(first) = out.first().cloned() {
+            group.push(first.clone());
+            for c in out.into_iter().skip(1) {
+                let prev = group.last().expect("group is non-empty");
+                let gap = prev.rect.x0 - c.rect.x1;
+                if gap > 28.max(prev.rect.w() * 3 / 2) || (c.rect.w() - first.rect.w()).abs() > first.rect.w() * 2 / 5 {
+                    break;
+                }
+                group.push(c);
+            }
+        }
+        let buttons: Vec<Evidence> = group;
+        let mut out: Vec<Evidence> = Vec::new();
+        // A fourth button left of the three is the shade button (the window rolls
+        // up into its header): Xfce's default theme has it.
+        let names = [
+            "desktop.window-button.close",
+            "desktop.window-button.maximize",
+            "desktop.window-button.minimize",
+            "desktop.window-button.shade",
+        ];
+        let confs = [0.9, 0.8, 0.7, 0.6];
+        for (i, b) in buttons.iter().enumerate() {
+            if i >= names.len() {
+                break;
+            }
+            out.push(ev(
+                names[i],
+                self.id(),
+                confs[i],
+                b.rect,
+                json!({"shape": "rectangle", "shapeConf": 0.8, "contentRect": b.details.get("contentRect").cloned().unwrap_or(Value::Null), "order": i, "static": true}),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Finds the window buttons as square slots at the right end of a window
+/// header: the buttons' glyphs (the close x, the maximize square, the
+/// minimize bar, the shade caret) are the small ink clusters in the header's
+/// right part, and each button's slot is the square of the button pitch
+/// centred on its own glyph — so the slot's centre is the glyph's centre.
+/// Clusters that span the header's height or touch its right edge are the
+/// window's border (or the desktop beyond a header a few pixels too wide), not
+/// glyphs, and are left out: otherwise such a cluster became the rightmost
+/// "button" and every button was named one place off (maximize on close).
+/// Named from the right: close, maximize, minimize, shade. At least two are
+/// needed to count.
+pub fn slot_buttons(px: &Pixels, hr: Rect) -> Vec<Evidence> {
+    let h = hr.h();
+    if hr.w() < 60 || h < 10 {
+        return Vec::new();
+    }
+    let pid = HeaderButtonsProber.id();
+    // The header's own color: the glyphs are what differs from it. Measured
+    // directly on the pixels — a gradient header defeats the strip profile.
+    let ground = dominant_color(px.obs(), hr, 2);
+    #[derive(Clone, Copy)]
+    struct GlyphRun {
+        x0: i32,
+        x1: i32,
+        y0: i32,
+        y1: i32,
+    }
+    let mut runs: Vec<GlyphRun> = Vec::new();
+    let x_from = hr.x0 + hr.w() * 55 / 100;
+    // Ink columns in the right 45% of the header's middle rows: consecutive
+    // ink columns are one glyph, a gap of more than 3 px separates glyphs.
+    let ncol = (hr.x1 - x_from + 1).max(0) as usize;
+    let mut ink_col = vec![false; ncol];
+    for x in x_from..=hr.x1 {
+        let mut y = hr.y0 + 2;
+        while y < hr.y1 - 1 {
+            if dist(px.at(x, y), ground) > 70 {
+                ink_col[(x - x_from) as usize] = true;
+                break;
+            }
+            y += 2;
+        }
+    }
+    let flush = |runs: &mut Vec<GlyphRun>, x0: i32, x1: i32| {
+        let width = x1 - x0 + 1;
+        // A glyph is a compact mark: not a line spanning the header's height
+        // (a border) nor the ink at its very right edge.
+        if width < 4 || width > 24.max(h) || x1 >= hr.x1 - 1 {
+            return;
+        }
+        // The glyph's own rows: the extent of its ink, read finely (a thin
+        // bar for minimize is two rows high; a sampled row would miss it).
+        let (mut y0, mut y1) = (hr.y1, hr.y0);
+        for x in x0..=x1 {
+            for y in hr.y0..hr.y1 {
+                if dist(px.at(x, y), ground) > 70 {
+                    y0 = y0.min(y);
+                    y1 = y1.max(y + 1);
+                }
+            }
+        }
+        let height = y1 - y0;
+        if height < 2 || height >= h - 2 {
+            return;
+        }
+        runs.push(GlyphRun { x0, x1, y0, y1 });
+    };
+    let (mut start, mut gap) = (-1i32, 0i32);
+    for (i, &ink) in ink_col.iter().enumerate() {
+        let i = i as i32;
+        if ink {
+            if start < 0 {
+                start = i;
+            }
+            gap = 0;
+            continue;
+        }
+        if start >= 0 {
+            gap += 1;
+            if gap > 3 {
+                flush(&mut runs, x_from + start, x_from + i - gap);
+                start = -1;
+            }
+        }
+    }
+    if start >= 0 {
+        flush(&mut runs, x_from + start, x_from + ncol as i32 - 1);
+    }
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    // The buttons are evenly spaced: the pitch is the commonest distance
+    // between neighbouring glyphs (23 px on Xfce's Greybird, the header
+    // height on other themes).
+    let center = |r: &GlyphRun| -> i32 { (r.x0 + r.x1) / 2 };
+    let mut w = 14.max(h);
+    if runs.len() >= 2 {
+        let mut deltas: HashMap<i32, i32> = HashMap::new();
+        for i in 1..runs.len() {
+            let d = center(&runs[i]) - center(&runs[i - 1]);
+            if (12..=64.min(h + 24)).contains(&d) {
+                *deltas.entry(d).or_insert(0) += 1;
+            }
+        }
+        let (mut best_d, mut best_n) = (0, 0);
+        // Deterministic: the smallest distance wins a tie (Go's map order is
+        // random, but the tie-break below makes it immaterial).
+        let mut keys: Vec<i32> = deltas.keys().copied().collect();
+        keys.sort_unstable();
+        for d in keys {
+            let n = deltas[&d];
+            if n > best_n || (n == best_n && d < best_d) {
+                best_d = d;
+                best_n = n;
+            }
+        }
+        if best_d > 0 {
+            w = best_d;
+        }
+    }
+    // The button group: from the rightmost glyph, the glyphs that follow at
+    // the button pitch; anything further left (the title's words) is not one.
+    let mut group: &[GlyphRun] = &runs;
+    if runs.len() >= 2 {
+        let mut i = runs.len() - 1;
+        while i > 0 {
+            let d = center(&runs[i]) - center(&runs[i - 1]);
+            if d < w * 3 / 4 || d > w * 5 / 4 {
+                break;
+            }
+            i -= 1;
+        }
+        group = &runs[i..];
+    }
+    if group.len() > 4 {
+        group = &group[group.len() - 4..];
+    }
+    let ground2 = px
+        .rect_estimate(Rect::new(hr.x0 + 8, hr.y0 + 2, hr.x0 + hr.w() / 2, hr.y1 - 2), 24, 24)
+        .color;
+    let names = [
+        "desktop.window-button.close",
+        "desktop.window-button.maximize",
+        "desktop.window-button.minimize",
+        "desktop.window-button.shade",
+    ];
+    let confs = [0.9, 0.8, 0.75, 0.65];
+    let mut out: Vec<Evidence> = Vec::new();
+    for i in 0..group.len() {
+        let run = group[group.len() - 1 - i]; // the rightmost glyph is the close button
+        let glyph = Rect::new(run.x0, run.y0, run.x1 + 1, run.y1);
+        let (cx, cy) = glyph.center();
+        let mut slot = Rect::new(cx - w / 2, cy - w / 2, cx - w / 2 + w, cy - w / 2 + w);
+        slot.x0 = hr.x0.max(slot.x0);
+        slot.x1 = hr.x1.min(slot.x1);
+        slot.y0 = hr.y0.max(slot.y0);
+        slot.y1 = hr.y1.min(slot.y1);
+        if ink_density(px, glyph, ground2) < 0.015 {
+            continue;
+        }
+        out.push(ev(
+            "desktop.window-button",
+            pid,
+            confs[i],
+            slot,
+            json!({"shape": "rectangle", "shapeConf": 0.8, "slot": i, "contentRect": rect_details(glyph), "static": true}),
+        ));
+        out.push(ev(
+            names[i],
+            pid,
+            confs[i],
+            slot,
+            json!({"shape": "rectangle", "shapeConf": 0.8, "slot": i, "order": i, "contentRect": rect_details(glyph), "static": true}),
+        ));
+        // The glyph in the slot is the button's icon, and the slot is a rectangle
+        // by construction: what the chain requires of a button is thus met by
+        // the window manager's own header rather than by reading the glyph.
+        out.push(ev(C_ICON, pid, 0.8, glyph, json!({"shape": "rectangle", "shapeConf": 0.7, "glyph": true, "static": true})));
+        out.push(ev("geo.rectangle", pid, 0.85, slot, json!({"shape": "rectangle", "shapeConf": 0.9, "static": true})));
+    }
+    out
+}
+
+/// Finds icons lying on the desktop: compact clusters of colored pixels
+/// outside panels, found with a coarse grid.
+pub struct DesktopIconProber;
+
+impl Prober for DesktopIconProber {
+    fn id(&self) -> &str {
+        "pixel.desktop-icon"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds icons on the desktop: compact clusters of colored pixels outside panels (coarse grid, then confirmed by sampling)."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        const STEP: i32 = 16;
+        let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
+        if gw < 2 || gh < 2 {
+            return Ok(Vec::new());
+        }
+        let bg = desktop_color(px, scope);
+        if let Some(s) = scope.space.as_deref() {
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
+            let _ = s.ensure_evidence(ctx, px.obs(), C_WINDOW, 0);
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.window-header", 0);
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.window-button", 0);
+        }
+        let panels = obs.evidence("desktop.panel");
+        let in_panel = |r: &Rect| -> bool { panels.iter().any(|pn| pn.rect.pad(4).overlaps(r)) };
+        let mut grid = vec![false; (gw * gh) as usize];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let cell = Rect::new(gx * STEP, gy * STEP, (gx + 1) * STEP, (gy + 1) * STEP);
+                if in_panel(&cell) {
+                    continue;
+                }
+                let mut hits = 0;
+                for off in [(4, 4), (12, 4), (4, 12), (12, 12), (8, 8)] {
+                    if dist(px.at((obs.w - 1).min(cell.x0 + off.0), (obs.h - 1).min(cell.y0 + off.1)), bg) > 48 {
+                        hits += 1;
+                    }
+                }
+                grid[(gy * gw + gx) as usize] = hits >= 2;
+            }
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for c in mask_components(&grid, gw, gh) {
+            let cells = c.area;
+            if cells < 1 || cells > 40 {
+                continue;
+            }
+            let mut r = Rect::new(c.rect.x0 * STEP, c.rect.y0 * STEP, c.rect.x1 * STEP, c.rect.y1 * STEP);
+            if r.w() > 140 || r.h() > 140 || in_panel(&r) {
+                continue;
+            }
+            // Confirm: a compact colored picture, not a thin line of text.
+            let (mut sat, mut n) = (0i32, 0i32);
+            let mut colors: HashMap<u32, i32> = HashMap::new();
+            for _ in 0..48 {
+                let (x, y) = (r.x0 + px.rng_intn(r.w()), r.y0 + px.rng_intn(r.h()));
+                let c = px.at(x, y);
+                if dist(c, bg) <= 48 {
+                    continue;
+                }
+                n += 1;
+                let mx = i32::from(c.r).max(i32::from(c.g)).max(i32::from(c.b));
+                let mn = i32::from(c.r).min(i32::from(c.g)).min(i32::from(c.b));
+                if mx - mn > 60 {
+                    sat += 1;
+                }
+                *colors
+                    .entry((u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5))
+                    .or_insert(0) += 1;
+            }
+            if n < 6 {
+                continue;
+            }
+            let mut conf = 0.5;
+            if sat as f64 / n as f64 >= 0.15 {
+                conf += 0.25;
+            }
+            let mut distinct = 0;
+            for k in colors.values() {
+                if *k >= 2.max(n / 10) {
+                    distinct += 1;
+                }
+            }
+            if distinct >= 2 {
+                conf += 0.15;
+            }
+            // An icon usually has its name right below it; the name belongs to it.
+            let (_, lines) = px.text_lines(Rect::new(r.x0 - 10, r.y1 + 2, r.x1 + 10, obs.h.min(r.y1 + 26)), 3);
+            if !lines.is_empty() {
+                conf += 0.1;
+                r.y1 = lines[lines.len() - 1].rect.y1;
+            }
+            if conf < 0.6 {
+                continue;
+            }
+            out.push(ev(
+                "desktop.icon",
+                self.id(),
+                round(clamp(conf, 0.0, 0.95), 2.0),
+                r,
+                json!({
+                    "w": r.w(), "h": r.h(), "satShare": round(sat as f64 / 1.max(n) as f64, 2.0), "colors": distinct,
+                    "shape": "rectangle", "shapeConf": 0.8, "contentRect": rect_details(r),
+                }),
+            ));
+            // Its name: text lines in the lower part of the cluster.
+            let lower = Rect::new(0.max(r.x0 - 10), r.y0 + r.h() * 55 / 100, r.x1 + 10, obs.h.min(r.y1 + 4)).clamp(obs.w, obs.h);
+            let (_, lines) = px.text_lines(lower, 3);
+            if !lines.is_empty() {
+                let name = lines[lines.len() - 1].rect;
+                out.push(ev(
+                    "desktop.label",
+                    self.id(),
+                    0.75,
+                    name,
+                    json!({"role": "icon-name", "contentRect": rect_details(name)}),
+                ));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Names the color of regions: the nearest color concept of the graph, by RGB
+/// distance.
+pub struct ColorProber;
+
+impl Prober for ColorProber {
+    fn id(&self) -> &str {
+        "pixel.color"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Names the dominant color of a region with the nearest color concept of the graph (by RGB distance)."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        [
+            "background",
+            "desktop.panel",
+            "desktop.window",
+            "desktop.window-header",
+            "desktop.window-button",
+            "desktop.menu",
+            "desktop.button",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let (Some(s), Some(anchor)) = (scope.space.as_deref(), scope.anchor.as_ref()) else {
+            return Ok(Vec::new());
+        };
+        if scope.rect.area() == 0 {
+            return Ok(Vec::new());
+        }
+        // The region's color: reported by the prober that found it, else sampled.
+        let mut region = px.rect_estimate(scope.rect, 24, 24).color;
+        if let Some(v) = parse_hex_color(&anchor.detail_string("color")) {
+            region = v;
+        }
+        let mut best: Option<(String, Rgb, i32)> = None;
+        for c in s.graph().concepts() {
+            if c.kind != KIND_COLOR {
+                continue;
+            }
+            let col = match parse_hex_color(&c.attr_string("rgb")) {
+                Some(col) => col,
+                None => continue,
+            };
+            let d = dist(region, col);
+            if best.as_ref().is_none_or(|b| d < b.2) {
+                best = Some((c.id.clone(), col, d));
+            }
+        }
+        let Some((best_id, best_rgb, best_dist)) = best else {
+            return Ok(Vec::new());
+        };
+        let conf = clamp(1.0 - best_dist as f64 / 300.0, 0.0, 0.98);
+        if conf < 0.5 {
+            return Ok(Vec::new());
+        }
+        Ok(vec![ev(
+            &best_id,
+            self.id(),
+            round(conf, 2.0),
+            scope.rect,
+            json!({"rgb": hex_color(best_rgb), "regionColor": hex_color(region), "distance": best_dist, "of": anchor.concept_id}),
+        )])
+    }
+}
+
+/// Finds windows as framed regions: a large area that differs from the
+/// desktop background (found by clustering a coarse grid against it) and
+/// holds structured content (text lines). A window is rarely one uniform
+/// color — it has a toolbar, a sidebar, a content area — so this finds
+/// windows the uniform-region pass cannot.
+pub struct FrameProber;
+
+impl Prober for FrameProber {
+    fn id(&self) -> &str {
+        "pixel.frame"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds windows as framed regions: a large area differing from the desktop background that holds text lines (toolbar, sidebar and content need not share a color)."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        if let Some(s) = scope.space.as_deref() {
+            let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
+        }
+        let panels = obs.evidence("desktop.panel");
+        const STEP: i32 = 16;
+        let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
+        let desktop = desktop_color(px, scope);
+        let mut grid = vec![false; (gw * gh) as usize];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let cell = Rect::new(gx * STEP, gy * STEP, (gx + 1) * STEP, (gy + 1) * STEP);
+                let skip = panels.iter().any(|pn| {
+                    pn.rect.intersection(&cell).area() * 10 >= cell.area() * 3 || pn.rect.contains_rect(&cell)
+                });
+                if skip {
+                    continue;
+                }
+                grid[(gy * gw + gx) as usize] =
+                    !is_background(px, scope, desktop, (obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2));
+            }
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        let mut checked = 0;
+        for c in mask_components(&grid, gw, gh) {
+            let mut r = Rect::new(
+                c.rect.x0 * STEP,
+                c.rect.y0 * STEP,
+                obs.w.min(c.rect.x1 * STEP),
+                obs.h.min(c.rect.y1 * STEP),
+            );
+            if r.w() < 200 || r.h() < 120 || r.area() > obs.w * obs.h * 99 / 100 {
+                continue;
+            }
+            // Mostly filled: a window is a solid area, not scattered icons. A
+            // hollow frame (a black terminal on a black desktop shows only its
+            // header and border lines) counts when its top and both sides are
+            // visible; the bottom line may share the desktop's color.
+            let filled = c.area as f64 * (STEP * STEP) as f64 >= r.area() as f64 * 0.6;
+            let mut hollow = false;
+            if !filled {
+                let side = |x0: i32, y0: i32, x1: i32, y1: i32| -> f64 {
+                    let (mut hits, mut n) = (0.0f64, 0.0f64);
+                    for i in 0..16 {
+                        let t = i as f64 / 15.0;
+                        let (x, y) = (x0 + (t * (x1 - x0) as f64) as i32, y0 + (t * (y1 - y0) as f64) as i32);
+                        n += 1.0;
+                        if !is_background(px, scope, desktop, x, y) {
+                            hits += 1.0;
+                        }
+                    }
+                    hits / n
+                };
+                // The side lines sit within a grid step of the coarse edges.
+                let mid = r.y0 + r.h() / 2;
+                let line_x = |from: i32, to: i32| -> i32 {
+                    let mut x = from;
+                    while x != to {
+                        if !is_background(px, scope, desktop, x, mid) {
+                            return x;
+                        }
+                        x += if from < to { 1 } else { -1 };
+                    }
+                    -1
+                };
+                let (lx, rx) = (line_x(r.x0, r.x0 + STEP + 1), line_x(r.x1 - 1, r.x1 - STEP - 2));
+                if lx >= 0 && rx >= 0 && rx - lx >= 200 {
+                    r.x0 = 0.max(lx - 1);
+                    r.x1 = obs.w.min(rx + 2);
+                }
+                if side(r.x0, r.y0, r.x1 - 2, r.y0) >= 0.7
+                    && side(r.x0, r.y0, r.x0, r.y1 - 1) >= 0.7
+                    && side(r.x1 - 2, r.y0, r.x1 - 2, r.y1 - 1) >= 0.7
+                {
+                    hollow = true;
+                }
+            }
+            if !filled && !hollow {
+                continue;
+            }
+            // The panel's bottom edge and shadow, joined with whatever sits under
+            // it, must not pass for a hollow frame.
+            let under_panel = panels.iter().any(|pn| {
+                (pn.rect.w() >= obs.w / 2 && pn.rect.y0 <= 4 && (r.y0 - pn.rect.y1).abs() <= 10 && !hollow)
+                    || (pn.rect.w() >= obs.w / 2 && pn.rect.y0 <= 4 && (r.y0 - pn.rect.y1).abs() <= 10 && hollow && r.w() >= obs.w * 9 / 10)
+            });
+            if under_panel {
+                continue;
+            }
+            if checked >= 6 {
+                break;
+            }
+            checked += 1;
+            let inner = Rect::new(r.x0 + 6, r.y0 + 6, r.x1 - 6, r.y1 - 6);
+            let (_, lines) = px.text_lines(inner, 3);
+            if lines.len() < 2 && !hollow {
+                continue;
+            }
+            // Refine the frame: where the foreground ends on each side (a hollow
+            // frame's body is background, so its coarse extent is kept).
+            if !hollow {
+                let refined = px.refine_foreground(inner.pad(6), desktop, STEP);
+                if !refined.is_empty() {
+                    r = refined;
+                }
+            }
+            if r.y0 <= 2 && r.w() >= obs.w * 6 / 10 {
+                // Windows sit under the panel, not on top of the screen's edge.
+                continue;
+            }
+            out.push(ev(
+                "desktop.window",
+                self.id(),
+                0.55,
+                r,
+                json!({
+                    "shape": "rectangle", "shapeConf": 0.9, "source": "framed region", "hollow": hollow,
+                    "lines": lines.len(), "color": hex_color(desktop),
+                }),
+            ));
+        }
+        // A window that fills the screen leaves no desktop to compare against:
+        // the screen's dominant color is then the window's own. The whole area
+        // below the panel is tried as one window when a header band sits at
+        // its top (a band of another color than the body).
+        let mut biggest = 0;
+        for e in &out {
+            biggest = biggest.max(e.rect.area());
+        }
+        if biggest < obs.w * obs.h / 2 {
+            let mut top = 0;
+            for pn in &panels {
+                if pn.rect.y0 <= 4 && pn.rect.w() >= obs.w / 2 && pn.rect.y1 > top && pn.rect.y1 < obs.h / 4 {
+                    top = pn.rect.y1;
+                }
+            }
+            let r = Rect::new(0, top, obs.w, obs.h);
+            let band = px.rect_estimate(Rect::new(obs.w / 4, r.y0 + 2, obs.w * 3 / 4, r.y0 + 8), 32, 24);
+            let body = px.rect_estimate(
+                Rect::new(obs.w / 4, r.y0 + r.h() / 2 - 8, obs.w * 3 / 4, r.y0 + r.h() / 2 + 8),
+                32,
+                24,
+            );
+            let mut corners = 0;
+            for c in [(obs.w / 10, obs.h - 12), (obs.w / 2, obs.h - 12), (obs.w - obs.w / 10, obs.h - 12)] {
+                if dist(px.at(c.0, c.1), body.color) < 40 {
+                    corners += 1;
+                }
+            }
+            if band.share >= 0.6 && body.share >= 0.5 && corners >= 2 && dist(band.color, body.color) > 30 {
+                out.push(ev(
+                    "desktop.window",
+                    self.id(),
+                    0.7,
+                    r,
+                    json!({
+                        "shape": "rectangle", "shapeConf": 0.9, "source": "fills the screen", "hollow": false,
+                        "lines": 0, "color": hex_color(desktop), "maximized": true,
+                    }),
+                ));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Finds button-like clusters anywhere inside a window (a dialog without a
+/// header has its buttons in its body): compact groups of content that differ
+/// from the window's background. Which button is which (close, cancel…) is
+/// knowledge: a taught or learned pixel pattern matched on each candidate
+/// names it.
+pub struct ButtonProber;
+
+impl Prober for ButtonProber {
+    fn id(&self) -> &str {
+        "pixel.buttons"
+    }
+
+    fn kind(&self) -> &str {
+        "pixel"
+    }
+
+    fn desc(&self) -> &str {
+        "Finds button-like clusters of content inside a window body (dialogs without a header keep their buttons there); pixel patterns name them."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        vec!["desktop.window".to_string()]
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let r = scope.rect.clamp(obs.w, obs.h);
+        if r.w() < 60 || r.h() < 40 {
+            return Ok(Vec::new());
+        }
+        // The header's buttons are found by the header probers.
+        let headers = obs.evidence("desktop.window-header");
+        let mut top = r.y0;
+        for h in &headers {
+            if h.rect.y0 >= r.y0 - 4 && h.rect.y1 <= r.y0 + 60 && h.rect.overlaps(&r) {
+                top = top.max(h.rect.y1);
+            }
+        }
+        let body = Rect::new(r.x0 + 4, top + 4, r.x1 - 4, r.y1 - 4);
+        if body.w() < 40 || body.h() < 24 {
+            return Ok(Vec::new());
+        }
+        let bg = px.rect_estimate(body, 48, 24).color;
+        const STEP: i32 = 8;
+        let (gw, gh) = ((body.w() + STEP - 1) / STEP, (body.h() + STEP - 1) / STEP);
+        let mut grid = vec![false; (gw * gh) as usize];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let x = (body.x1 - 1).min(body.x0 + gx * STEP + STEP / 2);
+                let y = (body.y1 - 1).min(body.y0 + gy * STEP + STEP / 2);
+                grid[(gy * gw + gx) as usize] = dist(px.at(x, y), bg) > 40;
+            }
+        }
+        let mut out: Vec<Evidence> = Vec::new();
+        for c in mask_components(&grid, gw, gh) {
+            if c.area < 3 {
+                continue;
+            }
+            let b = Rect::new(
+                body.x0 + c.rect.x0 * STEP - 4,
+                body.y0 + c.rect.y0 * STEP - 4,
+                body.x0 + c.rect.x1 * STEP + 4,
+                body.y0 + c.rect.y1 * STEP + 4,
+            )
+            .clamp(obs.w, obs.h);
+            let (w, h) = (b.w(), b.h());
+            // A button: compact, wider than tall or square, not a full line of text.
+            if w < 16 || w > 260 || h < 12 || h > 90 || w > body.w() * 70 / 100 {
+                continue;
+            }
+            if (c.area as f64) * (STEP * STEP) as f64 < 1.max(c.rect.w() * c.rect.h()) as f64 * 0.45 {
+                continue;
+            }
+            // A button in a window's body is a button (a calculator's key, a
+            // dialog's OK), not a window button: those sit in the header.
+            let mut concept = "desktop.press-button";
+            for h in &headers {
+                if h.rect.pad(4).contains_rect(&b) {
+                    concept = "desktop.window-button";
+                    break;
+                }
+            }
+            out.push(ev(
+                concept,
+                self.id(),
+                0.5,
+                b,
+                json!({
+                    "shape": "rectangle", "shapeConf": 0.8, "contentRect": rect_details(b),
+                    "bodyColor": hex_color(bg), "panelColor": hex_color(bg),
+                }),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// The window classes of the programs that lock a screen.
+pub const LOCKER_CLASSES: [&str; 9] = [
+    "kscreenlock",
+    "light-locker",
+    "xscreensaver",
+    "gnome-screensaver",
+    "loginwindow",
+    "xsecurelock",
+    "i3lock",
+    "swaylock",
+    "betterlockscreen",
+];
+
+/// The window classes of the programs that draw each desktop environment.
+pub fn env_classes() -> &'static [(&'static str, &'static [&'static str])] {
+    &[
+        ("xfce", &["xfce4-panel", "xfwm4", "xfce4-session", "xfdesktop", "xfce4-appfinder", "whiskermenu"]),
+        ("kde", &["plasmashell", "kwin", "krunner", "plasma"]),
+        ("gnome", &["gnome-shell", "mutter", "gnome-terminal"]),
+        ("mate", &["mate-panel", "marco", "mate-session"]),
+        ("cinnamon", &["cinnamon", "nemo"]),
+    ]
+}
+
+/// Names the desktop environment from the X11 window classes of the session:
+/// an environment probing (like asking the disk's size), not a pixel pattern
+/// — the panels and the window manager of each environment are known
+/// programs.
+pub struct EnvProber;
+
+impl Prober for EnvProber {
+    fn id(&self) -> &str {
+        "x11.env"
+    }
+
+    fn kind(&self) -> &str {
+        "env"
+    }
+
+    fn desc(&self) -> &str {
+        "Names the desktop environment from the programs that draw the session (X11 window classes)."
+    }
+
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn probe(&self, _ctx: &Ctx, obs: &Observation, _px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let Some(s) = scope.space.as_deref() else {
+            return Ok(Vec::new());
+        };
+        if !obs.has_windows() {
+            return Ok(Vec::new());
+        }
+        let wins = x11_windows_of(obs);
+        // The locker is a known program too: whatever the lock screen looks
+        // like (a password field, a clock, a blank), its window names it.
+        if scope.concept_id == "de.lock-screen" {
+            let mut n = 0;
+            for w in &wins {
+                let c = format!("{} {}", w.class, w.instance).to_lowercase();
+                for cl in LOCKER_CLASSES {
+                    if c.contains(cl) {
+                        n += cl.len() as i32;
+                    }
+                }
+            }
+            if n > 0 {
+                let screen = Rect::new(0, 0, obs.w, obs.h);
+                return Ok(vec![ev(
+                    "de.lock-screen",
+                    self.id(),
+                    0.95,
+                    screen,
+                    json!({"static": true, "area": true, "program": n, "shape": "rectangle", "shapeConf": 0.9}),
+                )]);
+            }
+            return Ok(Vec::new());
+        }
+        let mut hits: HashMap<&str, i32> = HashMap::new();
+        for w in &wins {
+            let c = format!("{} {}", w.class, w.instance).to_lowercase();
+            for (env, classes) in env_classes() {
+                for cl in *classes {
+                    if c.contains(cl) {
+                        *hits.entry(env).or_insert(0) += cl.len() as i32;
+                    }
+                }
+            }
+        }
+        let (mut best, mut best_n) = ("", 0);
+        // Deterministic order (Go's map order is random but only the maximum matters).
+        let mut envs: Vec<&&str> = hits.keys().collect();
+        envs.sort_unstable();
+        for env in envs {
+            let n = hits[*env];
+            if n > best_n {
+                best = env;
+                best_n = n;
+            }
+        }
+        if !best.is_empty() {
+            // the context of every edge tagged with "de"
+            s.graph().set_de(best);
+            s.memory().set_fact("env.de", "env.de", json!(best), 0.95, "probe", std::time::Duration::ZERO);
+        }
+        if best.is_empty() || scope.concept_id != best {
+            return Ok(Vec::new());
+        }
+        let screen = Rect::new(0, 0, obs.w, obs.h);
+        Ok(vec![ev(
+            best,
+            self.id(),
+            0.95,
+            screen,
+            json!({"static": true, "windows": wins.len(), "hits": best_n, "env": best}),
+        )])
+    }
+}

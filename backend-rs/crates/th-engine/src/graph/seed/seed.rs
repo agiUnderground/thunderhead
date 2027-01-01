@@ -98,6 +98,23 @@ pub fn split_comma(s: &str) -> Vec<&str> {
     s.split(',').collect()
 }
 
+/// A number written as a Go untyped constant: an integer or a float literal
+/// both stand for an f64 value.
+pub trait AsF64 {
+    /// The value as f64.
+    fn as_f64(self) -> f64;
+}
+impl AsF64 for f64 {
+    fn as_f64(self) -> f64 {
+        self
+    }
+}
+impl AsF64 for i32 {
+    fn as_f64(self) -> f64 {
+        self as f64
+    }
+}
+
 /// A JSON number for a float64 value: integral values become integers, as
 /// Go's `encoding/json` writes them.
 pub fn json_num(x: f64) -> Value {
@@ -1982,5 +1999,155 @@ pub fn seed_window_placement(g: &Graph) {
                 "scope": "desktop.window", "target": "desktop.window-header",
                 "note": "a window is put over another: moved and resized to cover half of the other window"})),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// The seeded graph, built once for every check here.
+    fn seeded() -> Graph {
+        seed_graph()
+    }
+
+    /// The seed graph has the size the Go seed aims for (Go `TestWorldSize`:
+    /// at least 1000 concepts) and every edge joins two concepts that exist.
+    #[test]
+    fn seed_graph_is_complete() {
+        let g = seeded();
+        let concepts = g.concepts();
+        assert!(
+            concepts.len() >= 1000,
+            "concept space has {} concepts, want at least 1000",
+            concepts.len()
+        );
+        let ids: HashSet<&str> = concepts.iter().map(|c| c.id.as_str()).collect();
+        for c in &concepts {
+            assert!(!c.id.is_empty());
+            assert!(!c.name.is_empty(), "concept {} has no name", c.id);
+            assert!(
+                !c.description.is_empty(),
+                "concept {} has no description",
+                c.id
+            );
+            assert!(!c.kind.is_empty(), "concept {} has no kind", c.id);
+            assert!(
+                c.prior > 0.0 && c.prior <= 1.0,
+                "concept {} prior {}",
+                c.id,
+                c.prior
+            );
+            assert!(
+                c.false_positive > 0.0 && c.false_positive <= 1.0,
+                "concept {} false-positive {}",
+                c.id,
+                c.false_positive
+            );
+        }
+        let edges = g.edges();
+        assert!(!edges.is_empty());
+        let mut seen: HashSet<&str> = HashSet::new();
+        for e in &edges {
+            assert!(
+                ids.contains(e.from.as_str()),
+                "edge {} starts at unknown concept {}",
+                e.id,
+                e.from
+            );
+            assert!(
+                ids.contains(e.to.as_str()),
+                "edge {} ends at unknown concept {}",
+                e.id,
+                e.to
+            );
+            assert!(seen.insert(e.id.as_str()), "duplicate edge id {}", e.id);
+            assert!(
+                (0.0..=1.0).contains(&e.p),
+                "edge {} p out of range: {}",
+                e.id,
+                e.p
+            );
+        }
+    }
+
+    /// The fundamental concepts and the desktop the seed derives from them.
+    #[test]
+    fn fundamental_concepts_exist() {
+        let g = seeded();
+        for id in [
+            C_EXIST,
+            "not-exist",
+            "physical",
+            "not-physical",
+            "information",
+            "action",
+            "time",
+            "color",
+            C_WINDOW,
+            C_PANEL,
+            C_LABEL,
+            C_ICON,
+            C_MENU,
+            C_ABSTRACT_ACT_CLICK,
+        ] {
+            assert!(g.get(id).is_some(), "concept {id} missing");
+        }
+        assert!(g.is_a("desktop.button", "not-physical"));
+        assert!(g.is_a("desktop.calculator", C_WINDOW));
+        assert!(g.is_a("app.vlc", "desktop.video-player"));
+        assert!(g.is_a("browser.window", C_WINDOW));
+        assert!(g.get("app.calculator").map(|c| c.taskable).unwrap_or(false));
+    }
+
+    /// The browser and the web are in the concept space as a connected
+    /// hierarchy (Go `TestBrowserAndWebConcepts`).
+    #[test]
+    fn browser_and_web_concepts() {
+        let g = seeded();
+        let has_edge = |from: &str, rel: &str, to: &str| {
+            g.out(from, rel).iter().any(|e| e.to == to)
+        };
+        for (from, rel, to) in [
+            ("browser.window", REL_IS_A, C_WINDOW),
+            ("browser.viewport", REL_SHOWS, "web-page"),
+            ("browser.url-bar", REL_HAS_PART, "browser.url-field"),
+            ("desktop.web-browser", REL_SHOWS, "web-page"),
+            ("web.page", REL_IS_A, "web.document"),
+            ("net.scheme.https", REL_REQUIRES, "net.tls"),
+            ("net.client", REL_CAUSES, "net.request"),
+            ("net.server", REL_CAUSES, "net.response"),
+            ("net.exchange", REL_HAS_PART, "net.request"),
+        ] {
+            assert!(has_edge(from, rel, to), "missing edge {from} -{rel}-> {to}");
+        }
+    }
+
+    /// The file manager seed wires the functions to their ways and the file
+    /// manager to its programs (Go `TestFileManagerConcepts`).
+    #[test]
+    fn file_manager_concepts() {
+        let g = seeded();
+        let has_edge = |from: &str, rel: &str, to: &str| {
+            g.out(from, rel).iter().any(|e| e.to == to)
+        };
+        assert!(has_edge("app.thunar", REL_IS, "desktop.file-manager"));
+        assert!(has_edge("app.thunar", REL_EXCLUDES, "fm.tab"));
+        assert!(has_edge("app.dolphin", REL_SHOWS, "fm.dual-pane"));
+        assert!(has_edge("app.nautilus", REL_SHOWS, "fm.tab-bar"));
+        assert!(has_edge("fn.create-folder", REL_MEANS, "act.key"));
+        let key_of = |goal: &str| {
+            g.out(goal, REL_MEANS)
+                .iter()
+                .map(|e| e.meta_string("key"))
+                .find(|k| !k.is_empty())
+                .unwrap_or_default()
+        };
+        assert_eq!(key_of("fn.create-folder"), "ctrl+shift+n");
+        assert_eq!(key_of("fn.rename-file"), "f2");
+        assert_eq!(key_of("fn.delete-file"), "delete");
+        assert_eq!(key_of("fn.search-files"), "ctrl+f");
+        assert_eq!(key_of("fn.toggle-hidden"), "ctrl+h");
     }
 }

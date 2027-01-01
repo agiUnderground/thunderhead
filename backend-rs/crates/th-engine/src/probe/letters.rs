@@ -1109,7 +1109,9 @@ pub(crate) fn same_glyph_components(a: &InkComp, b: &InkComp, xh: i32) -> bool {
         // A tiny detached arm/serif beside the top of a larger glyph (an r's
         // terminal split off by the threshold) belongs to that glyph. A
         // baseline comma/period sits low and is not merged.
-        let (small, big) = if rb.area() > ra.area() { (ra, rb) } else { (rb, ra) };
+        // Faithful to the Go source: when `b` is the larger box the pair is
+        // swapped the other way round (so `small` is the bigger one).
+        let (small, big) = if rb.area() > ra.area() { (rb, ra) } else { (ra, rb) };
         if gap >= 0
             && gap <= 1
             && small.w() <= 2.max(xh / 2)

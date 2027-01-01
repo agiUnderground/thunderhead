@@ -2129,9 +2129,9 @@ dependencies = [
  "th-action",
  "th-config",
  "th-core",
- "th-db",
- "th-engine",
  "th-llm",
+ "th-storage",
+ "th-x11",
  "thiserror",
 ]
 

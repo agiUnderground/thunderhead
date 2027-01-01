@@ -601,8 +601,10 @@ impl Space {
             Some(v) if v.is_null() => None,
             Some(v) => Some(v.clone()),
         };
-        if existed && value.is_some() && values_equal(&Some(old.clone().unwrap()), &value) {
-            return Ok(None);
+        if let (Some(old_v), Some(_)) = (&old, &value) {
+            if values_equal(&Some(old_v.clone()), &value) {
+                return Ok(None);
+            }
         }
         if !existed && value.is_none() {
             return Ok(None);

@@ -175,9 +175,10 @@ impl Space {
     /// request.
     fn renamed_paths_of(&self, ep: &Episode) -> Option<(String, String)> {
         let target = ep.target.as_deref()?;
+        let space = self.arc_opt()?;
         let r = Runner {
-            s: self.clone(),
-            deps: RunnerDeps { space: self.clone(), request: ep.request.clone(), ..Default::default() },
+            s: space.clone(),
+            deps: RunnerDeps { space, request: ep.request.clone(), ..Default::default() },
         };
         let (old_name, new_name) = r.rename_names(target);
         if old_name.is_empty() || new_name.is_empty() {
@@ -372,7 +373,7 @@ pub fn undo_previous(ctx: &Ctx, task: &Task, deps: &Dependencies, s: &Arc<Space>
                 task_id: task.id.clone(),
                 request: what.clone(),
                 reporter: Some(chain.reporter()),
-                actuator: Some(Arc::new(HostActuator::default())),
+                actuator: Arc::new(HostActuator::default()),
                 no_sentinel: true,
                 ..Default::default()
             })?;

@@ -115,16 +115,20 @@ impl GlyphFace {
         self.px
     }
 
-    /// The horizontal advance of a rune in pixels (Go's `face.GlyphAdvance`).
+    /// The horizontal advance of a rune in pixels (Go's `face.GlyphAdvance`,
+    /// which rounds to the 1/64 px fixed-point grid).
     pub fn advance(&self, r: char) -> f32 {
         let scaled = self.font.as_scaled(self.scale);
-        scaled.h_advance(self.font.glyph_id(r))
+        let adv = scaled.h_advance(self.font.glyph_id(r));
+        (adv * 64.0).round() / 64.0
     }
 
-    /// The kerning between two runes in pixels (Go's `face.Kern`).
+    /// The kerning between two runes in pixels (Go's `face.Kern`, rounded to
+    /// 1/64 px).
     pub fn kern(&self, prev: char, next: char) -> f32 {
         let scaled = self.font.as_scaled(self.scale);
-        scaled.kern(self.font.glyph_id(prev), self.font.glyph_id(next))
+        let k = scaled.kern(self.font.glyph_id(prev), self.font.glyph_id(next));
+        (k * 64.0).round() / 64.0
     }
 
     /// Draws a string black on the frame with its baseline origin at (`dot_x`,

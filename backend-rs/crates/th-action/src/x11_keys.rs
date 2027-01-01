@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use th_x11::{X11Error, XConnection, key_keysym, shared_connection};
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt as XprotoExt, KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
 use x11rb::protocol::xtest::ConnectionExt as XtestExt;
 
@@ -201,10 +200,10 @@ pub(crate) fn x11_type_str_delay(display: &str, text: &str, delay_ms: u64) -> Re
 mod tests {
     use super::*;
 
-    /// A synthetic 2-column map: keycode 10 = 'a'/'A', 11 = shift, 12 = altgr
-    /// (+ col 4 'é'), 13 = 'b'/'B'.
+    /// A synthetic core-compatibility map (6 columns): keycode 10 = 'a'/'A',
+    /// 11 = shift, 12 = altgr (with 'é' at column 4), 13 = 'b'/'B'.
     fn test_keymap() -> Keymap {
-        let per = 4usize;
+        let per = 6usize;
         let mut keysyms = vec![0u32; per * 6];
         let mut set = |keycode_index: usize, col: usize, ks: u32| {
             keysyms[keycode_index * per + col] = ks;

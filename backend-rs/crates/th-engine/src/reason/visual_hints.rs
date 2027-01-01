@@ -1016,11 +1016,15 @@ mod tests {
         }
         fill(&mut img, Rect::new(40, 40, 100, 80), [50, 110, 220, 255]); // blue
         fill(&mut img, Rect::new(140, 40, 200, 80), [220, 45, 45, 255]); // red
-        new_observation(1, img, None)
+        Observation::new(1, Some(Arc::new(img)), None)
     }
 
     fn rgb(r: u8, g: u8, b: u8) -> Rgb {
         Rgb::new(r, g, b)
+    }
+
+    fn hypothesis() -> VisualHypothesis {
+        VisualHypothesis { concept_id: String::new(), container_id: String::new(), region: String::new(), shape: String::new(), pattern: String::new(), min_w: 12, max_w: 1600, min_h: 8, max_h: 1000, prior: 0.0 }
     }
 
     #[test]
@@ -1082,7 +1086,7 @@ mod tests {
     #[test]
     fn hint_score_rect_and_evidence_adjustment() {
         let obs = test_hint_screen();
-        let px = Pixels::new(&obs, "test");
+        let px = Pixels::new(Arc::new(obs), "test");
         let blue_hints = parse_visual_hints("a little blue rectangle").unwrap();
         let red_hints = parse_visual_hints("a little red rectangle").unwrap();
         let blue_box = Rect::new(40, 40, 100, 80);
@@ -1113,16 +1117,16 @@ mod tests {
 
     #[test]
     fn apply_hints_to_hypothesis_and_order() {
-        let mut h = VisualHypothesis { min_w: 12, max_w: 1600, min_h: 8, max_h: 1000, ..Default::default() };
+        let mut h = hypothesis();
         apply_hints_to_hypothesis(&mut h, parse_visual_hints("a big blue circle on the right in the panel").as_ref());
         assert!(h.container_id == C_PANEL && h.region == "right" && h.shape == "circle", "hypothesis not narrowed: {h:?}");
         assert!(h.min_w >= 64 && h.min_h >= 64, "large size did not raise the bounds: {h:?}");
-        let mut h2 = VisualHypothesis { min_w: 12, max_w: 1600, min_h: 8, max_h: 1000, ..Default::default() };
+        let mut h2 = hypothesis();
         apply_hints_to_hypothesis(&mut h2, parse_visual_hints("a little blue rectangle").as_ref());
         assert!(h2.max_w <= 128 && h2.max_h <= 128, "small size did not cap the bounds: {h2:?}");
 
         let obs = test_hint_screen();
-        let px = Pixels::new(&obs, "test");
+        let px = Pixels::new(Arc::new(obs), "test");
         let boxes = [Rect::new(140, 40, 200, 80), Rect::new(40, 40, 100, 80)];
         let ordered = hint_order_boxes(&obs, &px, &boxes, parse_visual_hints("a little blue rectangle").as_ref());
         assert_eq!(ordered[0], boxes[1], "blue hint did not put the blue box first: {ordered:?}");

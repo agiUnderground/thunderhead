@@ -140,7 +140,7 @@ pub struct SemanticClause {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<Arc<SemanticIntent>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<Arc<Question>>,
+    pub question: Option<Box<Question>>,
 }
 
 /// SemanticRoles are the parts the words of a message play: what is acted
@@ -358,7 +358,7 @@ pub struct SemanticFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feedback: Option<Box<FeedbackMention>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<Arc<Question>>,
+    pub question: Option<Box<Question>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Box<SemanticContext>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
