@@ -5914,3 +5914,130 @@ mod tests {
         assert!(!locker_window_covers(&locked, &x11_windows_of(&locked)), "the locker window does not cover a 100x100 screen");
     }
 }
+
+#[cfg(test)]
+mod workday_prober_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A top panel above maximized windows is still a panel: the rows below
+    /// the panel are window content, not the desktop. The panel must not be
+    /// taken for a window's title bar (the clock on it could then never be
+    /// found).
+    ///
+    /// Go: `TestPanelAboveMaximizedWindowIsAPanel` (workday_fixes_test.go).
+    #[test]
+    fn test_panel_above_maximized_window_is_a_panel() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the panel");
+            return;
+        };
+        let s = new_test_space();
+        let mut img = new_synth_screen(1920, 1080).img;
+        // The desktop with a top panel and its clock at the right end.
+        fill(&mut img, Rect::new(0, 0, 1920, 27), PANEL_COLOR);
+        draw_test_line(&mut img, &raw, 14, "16:09", 1830, 3);
+        // A maximized window filling the rest of the screen.
+        let win = Rect::new(0, 27, 1920, 1080);
+        fill(&mut img, win, WINDOW_BODY);
+        fill(&mut img, Rect::new(win.x0, win.y0, win.x1, win.y0 + 26), WINDOW_HEADER);
+        let wj = format!(
+            r#"{{"windows":[{}]}}"#,
+            kde_app_window(7, "notes - Mousepad", "Mousepad", 5, win)
+        );
+        let obs = s.new_observation(Some(Arc::new(img)), &wj, Point::new(960, 540), true, std::time::Duration::ZERO);
+        obs.set_read_text(true);
+        let evs = probe(
+            &PanelProber,
+            &obs,
+            Scope { space: Some(s.clone()), ..Default::default() },
+        );
+        let found = evs
+            .iter()
+            .any(|e| e.concept_id == "desktop.panel" && e.rect.y0 == 0 && e.rect.w() >= 1800);
+        assert!(found, "the top panel above a maximized window was not found: {evs:?}");
+        // And the clock on it is identified.
+        let ctx = Ctx::background();
+        let _ = s.ensure_evidence(&ctx, &obs, "desktop.panel", 0);
+        let _ = s.ensure_prober(&ctx, &obs, "pixel.panel-items", "desktop.panel-button", "desktop.panel");
+        let mut clock: Option<Arc<Instance>> = None;
+        for inst in s.new_evaluator(&obs).evaluate(&ctx, "de.panel-clock", 8) {
+            if inst.identified {
+                clock = Some(inst);
+                break;
+            }
+        }
+        let Some(clock) = clock else {
+            panic!(
+                "no panel clock on the panel above the maximized window (panels: {:?})",
+                obs.evidence("desktop.panel")
+            );
+        };
+        let (_, cy) = clock.rect.center();
+        assert!(cy <= 100, "clock found at {:?}, not on the top panel", clock.rect);
+    }
+}
+
+#[cfg(test)]
+mod workday_panel_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A busy panel (many window buttons) is still a panel: the pixels of a
+    /// top panel filled with window buttons, a workspace switcher and a clock
+    /// are no longer one uniform strip: the window manager's dock window says
+    /// where the panel is, and the clock on it is found again.
+    ///
+    /// Go: `TestBusyPanelFromWindowManagerCarriesTheClock` (workday_fixes_test.go).
+    #[test]
+    fn test_busy_panel_from_window_manager_carries_the_clock() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the panel");
+            return;
+        };
+        let s = new_test_space();
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 0, 1920, 27), PANEL_COLOR);
+        // many window buttons across the panel
+        for i in 0..9 {
+            let x = 130 + i * 170;
+            fill(&mut img, Rect::new(x, 2, x + 140, 25), GREY_BLOCK);
+        }
+        draw_test_line(&mut img, &raw, 14, "16:09", 1830, 3);
+        // a maximized window right below the panel
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), WINDOW_BODY);
+        let wj = format!(
+            r#"{{"workArea":{{"x":0,"y":27,"width":1920,"height":1053}},"windows":[{},{}]}}"#,
+            r#"{"id":1,"title":"xfce4-panel","class":"Xfce4-panel","instance":"xfce4-panel","type":"dock","x":0,"y":0,"width":1920,"height":27,"stackRank":9,"state":[]}"#,
+            kde_app_window(7, "notes - Mousepad", "Mousepad", 5, Rect::new(0, 27, 1920, 1080))
+        );
+        let obs = s.new_observation(Some(Arc::new(img)), &wj, Point::new(960, 540), true, std::time::Duration::ZERO);
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        let _ = s.ensure_evidence(&ctx, &obs, C_PANEL, 0);
+        let mut from_wm = false;
+        for e in obs.evidence(C_PANEL) {
+            if e.prober_id == "x11.windows" && e.rect.y0 == 0 && e.rect.w() == 1920 && e.rect.h() == 27 {
+                from_wm = true;
+            }
+        }
+        assert!(from_wm, "the dock window did not become the panel: {:?}", obs.evidence(C_PANEL));
+        let _ = s.ensure_prober(&ctx, &obs, "pixel.panel-items", "desktop.panel-button", "desktop.panel");
+        let mut clock: Option<Arc<Instance>> = None;
+        for inst in s.new_evaluator(&obs).evaluate(&ctx, "de.panel-clock", 8) {
+            if inst.identified {
+                clock = Some(inst);
+                break;
+            }
+        }
+        let Some(clock) = clock else {
+            panic!(
+                "no panel clock on the busy panel (panels: {:?}, items: {})",
+                obs.evidence(C_PANEL),
+                obs.evidence("desktop.panel-button").len()
+            );
+        };
+        let (_, cy) = clock.rect.center();
+        assert!(cy <= 100, "clock found at {:?}, not on the top panel", clock.rect);
+    }
+}

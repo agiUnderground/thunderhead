@@ -36,7 +36,10 @@ pub fn wiki_get(ctx: &Ctx, raw_url: &str) -> anyhow::Result<Vec<u8>> {
     }
     let resp = wiki_http()
         .get(raw_url)
-        .header(reqwest::header::USER_AGENT, "Thunderhead/1.0 (Linux desktop agent)")
+        .header(
+            reqwest::header::USER_AGENT,
+            "Thunderhead/1.0 (Linux desktop agent)",
+        )
         .send()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let status = resp.status();
@@ -55,7 +58,9 @@ fn query_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -68,7 +73,9 @@ fn path_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -120,7 +127,10 @@ pub fn wikipedia_article_official_url(ctx: &Ctx, title: &str) -> anyhow::Result<
     if !item.is_empty()
         && let Ok(data) = wiki_get(
             ctx,
-            &format!("https://www.wikidata.org/wiki/Special:EntityData/{}.json", path_escape(&item)),
+            &format!(
+                "https://www.wikidata.org/wiki/Special:EntityData/{}.json",
+                path_escape(&item)
+            ),
         )
     {
         let u = wikidata_official_website(&data, &item);
@@ -196,9 +206,7 @@ pub fn wikidata_official_website(raw: &[u8], item: &str) -> String {
     let Some(entities) = doc.get("entities").and_then(Value::as_object) else {
         return String::new();
     };
-    let ent = entities
-        .get(item)
-        .or_else(|| entities.values().next());
+    let ent = entities.get(item).or_else(|| entities.values().next());
     let Some(ent) = ent else { return String::new() };
     let Some(claims) = ent
         .get("claims")
@@ -233,7 +241,11 @@ pub fn parse_externallinks(raw: &[u8]) -> Vec<String> {
     };
     doc.pointer("/parse/externallinks")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -266,7 +278,9 @@ pub fn pick_official_from_extlinks(title: &str, links: &[String]) -> String {
         let label = d.splitn(2, '.').next().unwrap_or("").replace('-', "");
         let matched = !name.is_empty()
             && !label.is_empty()
-            && (label == name || name.starts_with(label.as_str()) || label.starts_with(name.as_str()));
+            && (label == name
+                || name.starts_with(label.as_str())
+                || label.starts_with(name.as_str()));
         if !matched {
             continue;
         }
@@ -327,7 +341,9 @@ pub fn domain_of_url(raw: &str) -> String {
     if !raw.contains("://") {
         raw = format!("https://{raw}");
     }
-    let Some((_, rest)) = raw.split_once("://") else { return String::new() };
+    let Some((_, rest)) = raw.split_once("://") else {
+        return String::new();
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let hostport = authority.rsplit('@').next().unwrap_or(authority);
     let host = if let Some(stripped) = hostport.strip_prefix('[') {
@@ -352,9 +368,7 @@ pub fn registrable_domain(host: &str) -> String {
         return host.to_string();
     }
     let second = parts[parts.len() - 2];
-    if second.len() == 2
-        || matches!(second, "co" | "com" | "org" | "net" | "gov" | "ac" | "edu")
-    {
+    if second.len() == 2 || matches!(second, "co" | "com" | "org" | "net" | "gov" | "ac" | "edu") {
         return parts[parts.len() - 3..].join(".");
     }
     parts[parts.len() - 2..].join(".")
@@ -394,7 +408,11 @@ pub fn page_link_domains(obs: &Observation) -> Vec<String> {
         );
         for m in domain_token_re().find_iter(&hay) {
             let d = registrable_domain(&m.as_str().to_lowercase());
-            if d.is_empty() || seen.contains(&d) || is_reference_domain(&d) || is_search_engine_domain(&d) {
+            if d.is_empty()
+                || seen.contains(&d)
+                || is_reference_domain(&d)
+                || is_search_engine_domain(&d)
+            {
                 continue;
             }
             seen.insert(d.clone());
@@ -406,7 +424,14 @@ pub fn page_link_domains(obs: &Observation) -> Vec<String> {
 
 /// Reports whether a domain is a search engine (never a program's site).
 pub fn is_search_engine_domain(d: &str) -> bool {
-    for s in ["duckduckgo.com", "google.com", "bing.com", "search.brave.com", "startpage.com", "yandex.com"] {
+    for s in [
+        "duckduckgo.com",
+        "google.com",
+        "bing.com",
+        "search.brave.com",
+        "startpage.com",
+        "yandex.com",
+    ] {
         if d == s || d.ends_with(&format!(".{s}")) {
             return true;
         }
@@ -466,15 +491,27 @@ mod tests {
             {"rank":"preferred","mainsnak":{"datavalue":{"value":"https://www.gimp.org/"}}},
             {"rank":"normal","mainsnak":{"datavalue":{"value":"ftp://ignored"}}}
         ]}}}}"#;
-        assert_eq!(wikidata_official_website(wikidata, "Q1234"), "https://www.gimp.org/");
+        assert_eq!(
+            wikidata_official_website(wikidata, "Q1234"),
+            "https://www.gimp.org/"
+        );
         let normal_only = br#"{"entities":{"Q1":{"claims":{"P856":[
             {"rank":"normal","mainsnak":{"datavalue":{"value":"https://example.org"}}}
         ]}}}}"#;
-        assert_eq!(wikidata_official_website(normal_only, "Q1"), "https://example.org");
+        assert_eq!(
+            wikidata_official_website(normal_only, "Q1"),
+            "https://example.org"
+        );
         assert_eq!(wikidata_official_website(b"{}", "Q1"), "");
 
         let parse = br#"{"parse":{"externallinks":["https://www.gimp.org/","https://en.wikipedia.org/wiki/GIMP"]}}"#;
-        assert_eq!(parse_externallinks(parse), vec!["https://www.gimp.org/", "https://en.wikipedia.org/wiki/GIMP"]);
+        assert_eq!(
+            parse_externallinks(parse),
+            vec![
+                "https://www.gimp.org/",
+                "https://en.wikipedia.org/wiki/GIMP"
+            ]
+        );
     }
 
     #[test]
@@ -488,21 +525,40 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        assert_eq!(pick_official_from_extlinks("GIMP", &links), "https://gimp.org");
+        assert_eq!(
+            pick_official_from_extlinks("GIMP", &links),
+            "https://gimp.org"
+        );
         // No name match: the commonest domain named at least twice.
-        let stray: Vec<String> = ["https://a.example", "https://b.example", "https://b.example/2"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(pick_official_from_extlinks("zzz", &stray), "https://b.example");
-        assert_eq!(pick_official_from_extlinks("zzz", &["https://a.example".to_string()]), "");
+        let stray: Vec<String> = [
+            "https://a.example",
+            "https://b.example",
+            "https://b.example/2",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            pick_official_from_extlinks("zzz", &stray),
+            "https://b.example"
+        );
+        assert_eq!(
+            pick_official_from_extlinks("zzz", &["https://a.example".to_string()]),
+            ""
+        );
         assert_eq!(pick_official_from_extlinks("GIMP", &[]), "");
     }
 
     #[test]
     fn url_and_domain_helpers() {
-        assert_eq!(domain_of_url("https://www.gimp.org/downloads"), "www.gimp.org");
-        assert_eq!(domain_of_url("http://user@example.org:8080/x"), "example.org");
+        assert_eq!(
+            domain_of_url("https://www.gimp.org/downloads"),
+            "www.gimp.org"
+        );
+        assert_eq!(
+            domain_of_url("http://user@example.org:8080/x"),
+            "example.org"
+        );
         assert_eq!(domain_of_url("example.org."), "example.org");
         assert_eq!(domain_of_url(""), "");
         assert_eq!(registrable_domain("download.mozilla.org"), "mozilla.org");
@@ -516,7 +572,10 @@ mod tests {
 
     #[test]
     fn arch_keywords_match_go() {
-        assert_eq!(arch_keywords("amd64"), vec!["amd64", "x86_64", "x86-64", "x64", "64-bit", "64bit"]);
+        assert_eq!(
+            arch_keywords("amd64"),
+            vec!["amd64", "x86_64", "x86-64", "x64", "64-bit", "64bit"]
+        );
         assert_eq!(arch_keywords("arm64"), vec!["arm64", "aarch64"]);
         assert_eq!(arch_keywords("riscv64"), vec!["riscv64"]);
         assert!(arch_keywords("").is_empty());
@@ -546,11 +605,17 @@ mod download_program_tests {
         let props = br#"{"query":{"pages":{"12628":{"pageid":12628,"title":"GIMP","pageprops":{"wikibase_item":"Q8038"}}}}}"#;
         assert_eq!(wikibase_item_of(props), "Q8038");
         let entity = br#"{"entities":{"Q8038":{"claims":{"P856":[{"rank":"normal","mainsnak":{"datavalue":{"type":"string","value":"https://www.gimp.org/"}}},{"rank":"preferred","mainsnak":{"datavalue":{"type":"string","value":"https://gimp.org"}}}],"P1324":[{"rank":"normal","mainsnak":{"datavalue":{"value":"https://gitlab.gnome.org/GNOME/gimp"}}}]}}}}"#;
-        assert_eq!(wikidata_official_website(entity, "Q8038"), "https://gimp.org");
+        assert_eq!(
+            wikidata_official_website(entity, "Q8038"),
+            "https://gimp.org"
+        );
         let parse = br#"{"parse":{"externallinks":["https://www.gimp.org/news/","https://docs.gimp.org/2.10/","https://gitlab.gnome.org/GNOME/gimp","https://en.wikipedia.org/wiki/GIMP","https://web.archive.org/web/1/https://gimp.org"]}}"#;
         let links = parse_externallinks(parse);
         assert_eq!(links.len(), 5, "externallinks = {links:?}");
-        assert_eq!(pick_official_from_extlinks("GIMP", &links), "https://gimp.org");
+        assert_eq!(
+            pick_official_from_extlinks("GIMP", &links),
+            "https://gimp.org"
+        );
         // A lookalike domain among the links is not the official one.
         let lookalike = [
             "https://gimp-download.com/",
@@ -558,6 +623,96 @@ mod download_program_tests {
             "https://www.gimp.org/docs/",
         ]
         .map(String::from);
-        assert_eq!(pick_official_from_extlinks("GIMP", &lookalike), "https://gimp.org");
+        assert_eq!(
+            pick_official_from_extlinks("GIMP", &lookalike),
+            "https://gimp.org"
+        );
+    }
+}
+
+/// Go: `download_program_test.go` — the cases whose functions the Rust module
+/// has (the download flow itself — `pickDownloadTool`, `packageDownloadCommand`,
+/// `aptCacheShowHasPackage`, `newDownloadFile`, `pickArchDownloadLink`,
+/// `downloadProgramStep`, `downloadProgramPackage` — is still to be ported).
+#[cfg(test)]
+mod download_flow_tests {
+    use super::*;
+    use crate::test_support::new_test_space;
+
+    /// A program can be downloaded, not only a page link: the plans of
+    /// `act.download` on a program include a package-manager way (`act.run`)
+    /// and an official-site way (`act.click`), and the page-link way is still
+    /// there (Go: `TestDownloadProgramResolutionAndPlans`).
+    #[test]
+    fn download_program_resolution_and_plans() {
+        let g = crate::seed_graph();
+        let res = resolve_local(&g, "download gimp installer");
+        match &res {
+            Some(r) => {
+                assert_eq!(r.concept_id, "app.gimp", "download gimp installer → {r:?}");
+                assert_eq!(
+                    r.action_id, "act.download",
+                    "download gimp installer → {r:?}"
+                );
+            }
+            None => panic!("download gimp installer → nil"),
+        }
+        let s = new_test_space();
+        let plans = s.plans("act.download", "app.gimp");
+        assert!(
+            !plans.is_empty(),
+            "no way to download a program (only page links had ways)"
+        );
+        let mut run_way = false;
+        let mut click_way = false;
+        for p in &plans {
+            if p.scope != "program" {
+                continue;
+            }
+            if p.primitive == "act.run" {
+                run_way = true;
+            }
+            if p.primitive == "act.click" {
+                click_way = true;
+            }
+        }
+        assert!(
+            run_way,
+            "no package-manager (act.run) way for a program: {plans:?}"
+        );
+        assert!(
+            click_way,
+            "no official-site (act.click) way for a program: {plans:?}"
+        );
+        // The page-link download way is still there.
+        let link_plans = s.plans("act.download", "web.page.link");
+        assert!(
+            !link_plans.is_empty() && link_plans[0].primitive == "act.click",
+            "page link download way lost: {link_plans:?}"
+        );
+    }
+
+    /// A candidate domain is the official one when it is the same registrable
+    /// domain (or a subdomain); a lookalike is not
+    /// (Go: `TestDomainIsOfficial`).
+    #[test]
+    fn domain_is_official_matches_the_registrable_domain() {
+        for (candidate, official, want) in [
+            ("www.gimp.org", "gimp.org", true),
+            ("gimp.org", "gimp.org", true),
+            ("https://www.gimp.org/downloads/", "https://gimp.org", true),
+            ("download.mozilla.org", "mozilla.org", true),
+            ("gimp-download.com", "gimp.org", false),
+            ("gimp.org.evil.com", "gimp.org", false),
+            ("notgimp.org", "gimp.org", false),
+            ("gimp.org", "example.com", false),
+            ("", "gimp.org", false),
+        ] {
+            assert_eq!(
+                domain_is_official(candidate, official),
+                want,
+                "domain_is_official({candidate:?}, {official:?})"
+            );
+        }
     }
 }

@@ -5994,3 +5994,36 @@ mod understanding_tests {
         assert!(cls.len() == 2 && cls[0] == "open file manager" && cls[1] == "create dir MyFolder_2", "clauses = {cls:?}");
     }
 }
+
+#[cfg(test)]
+mod workday_resolve_tests {
+    use super::*;
+
+    /// Go: `TestProgramsInTextPrefersTheLongerName` (workday_fixes_test.go).
+    #[test]
+    fn test_programs_in_text_prefers_the_longer_name() {
+        let g = seed_graph();
+        let tokens = tokenize("tile the terminal and the file manager side by side");
+        let vocab = vocabulary(&g);
+        let progs = programs_in_text(&g, &tokens, &vocab);
+        let ids: Vec<String> = progs.iter().map(|p| p.id.clone()).collect();
+        assert!(
+            ids.len() == 2 && ids[0] == "desktop.terminal" && ids[1] == "desktop.file-manager",
+            "programsInText = {ids:?}, want [desktop.terminal desktop.file-manager] (never Nautilus via its one-word alias \"files\")"
+        );
+    }
+
+    /// Go: `TestClausesKeepTwoProgramsTiledTogether` (workday_fixes_test.go).
+    #[test]
+    fn test_clauses_keep_two_programs_tiled_together() {
+        let got = clauses("tile the terminal and the file manager side by side");
+        assert_eq!(got.len(), 1, "Clauses = {got:?}, want one clause (one tiling of two windows)");
+        let got = clauses("put the calculator and the terminal side by side");
+        assert_eq!(got.len(), 1, "Clauses = {got:?}, want one clause");
+        // Real two-step requests still split.
+        let c = clauses("open a terminal and create a folder called work");
+        assert_eq!(c.len(), 2, "Clauses = {c:?}, want two clauses");
+        let c = clauses("close the terminal and move the file manager to the left half");
+        assert_eq!(c.len(), 2, "Clauses = {c:?}, want two clauses");
+    }
+}

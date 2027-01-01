@@ -711,6 +711,10 @@ impl FrameSource {
         let i = self.acted.load(Ordering::SeqCst).min(self.frames.len() - 1);
         Ok(self.frames[i].clone())
     }
+    /// How many frames have been advanced past (Go: `src.acted`).
+    pub fn acted_count(&self) -> usize {
+        self.acted.load(Ordering::SeqCst)
+    }
     /// Moves to the next frame (called by the fake actuator; Go: `advance`).
     pub fn advance(&self) {
         let a = self.acted.load(Ordering::SeqCst);
@@ -3416,5 +3420,158 @@ impl Actuator for StuckActuator {
     }
     fn run_sync(&self, _ctx: &Ctx, _command: &str) -> anyhow::Result<()> {
         anyhow::bail!("commands disabled in this test")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing test lines with font bytes (Go: crash_test.go `drawTestLine` /
+// `crashPageTestFont`; menuentry_test.go `paintMenuScreen`)
+// ---------------------------------------------------------------------------
+
+/// A bold sans font file for the crash-page / menu-entry screens, or `None`
+/// when the machine has none (Go: `crashPageTestFont(t)` skips then).
+pub fn crash_page_test_font() -> Option<Vec<u8>> {
+    for p in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ] {
+        if let Ok(raw) = std::fs::read(p) {
+            if !raw.is_empty() {
+                return Some(raw);
+            }
+        }
+    }
+    None
+}
+
+/// Draws a line of text with the font `raw` at `px` pixels, dark grey on the
+/// frame, baseline at `y + ascent`, returning the line's box (Go's
+/// `drawTestLine`).
+pub fn draw_test_line(img: &mut Frame, raw: &[u8], px: i32, text: &str, x: i32, y: i32) -> Rect {
+    let Ok(font) = FontArc::try_from_vec(raw.to_vec()) else {
+        return Rect::default();
+    };
+    let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    let height_unscaled = {
+        let h = font.height_unscaled();
+        if h > 0.0 { h } else { 1.0 }
+    };
+    let scale = PxScale::from(px as f32 * height_unscaled / em);
+    let scaled = font.as_scaled(scale);
+    let asc = scaled.ascent().ceil() as i32;
+    // Draw with the same colour as Go's drawTestLine (dark grey 20,20,20).
+    draw_text_at(img, text, px as f32, x, y + asc, [20, 20, 20, 255]);
+    let mut pen = 0.0f32;
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if let Some(p) = prev {
+            pen += scaled.kern(font.glyph_id(p), font.glyph_id(c));
+        }
+        pen += scaled.h_advance(font.glyph_id(c));
+        prev = Some(c);
+    }
+    Rect::new(x - 2, y, x + pen.ceil() as i32 + 2, y + scaled.height().ceil() as i32 + 6)
+}
+
+// ---------------------------------------------------------------------------
+// More test helpers (Go: kde_panel_test.go `kdeAppWindow`,
+// terminalfs_test.go `textDrawer`)
+// ---------------------------------------------------------------------------
+
+/// A window entry of the engine's own window-list spelling (Go's
+/// `kdeAppWindow`).
+pub fn kde_app_window(id: i32, title: &str, class: &str, stack_rank: i32, r: Rect) -> String {
+    json!({
+        "id": id,
+        "title": title,
+        "class": class,
+        "instance": class,
+        "type": "normal",
+        "x": r.x0,
+        "y": r.y0,
+        "width": r.w(),
+        "height": r.h(),
+        "stackRank": stack_rank,
+        "state": [],
+    })
+    .to_string()
+}
+
+/// A text drawer for the fake terminals and file managers (Go's `textDrawer`):
+/// a monospace font at 14 px whose baseline origin is the point given.
+pub struct TextDrawer {
+    font: FontArc,
+    scale: PxScale,
+}
+
+impl TextDrawer {
+    /// A drawer over an installed monospace font (DejaVu Sans Mono or
+    /// Liberation Mono), or `None` when the machine has none (Go's
+    /// `newTextDrawer(t)` skips then).
+    pub fn new() -> Option<TextDrawer> {
+        let raw = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        ]
+        .into_iter()
+        .find_map(|p| std::fs::read(p).ok())?;
+        let font = FontArc::try_from_vec(raw).ok()?;
+        let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+        let height_unscaled = {
+            let h = font.height_unscaled();
+            if h > 0.0 { h } else { 1.0 }
+        };
+        let scale = PxScale::from(14.0 * height_unscaled / em);
+        Some(TextDrawer { font, scale })
+    }
+    /// Draws `text` with its baseline origin at (`x`, `y`).
+    pub fn draw(&self, img: &mut Frame, x: i32, y: i32, text: &str, c: [u8; 4]) {
+        let scaled = self.font.as_scaled(self.scale);
+        let mut pen = x as f32;
+        let mut prev: Option<char> = None;
+        for ch in text.chars() {
+            if let Some(p) = prev {
+                pen += scaled.kern(self.font.glyph_id(p), self.font.glyph_id(ch));
+            }
+            let id = self.font.glyph_id(ch);
+            if id.0 != 0 {
+                let glyph = id.with_scale_and_position(self.scale, point(pen, y as f32));
+                if let Some(outlined) = self.font.outline_glyph(glyph) {
+                    let bounds = outlined.px_bounds();
+                    let (bx, by) = (bounds.min.x as i32, bounds.min.y as i32);
+                    outlined.draw(|gx, gy, coverage| {
+                        let px = bx + gx as i32;
+                        let py = by + gy as i32;
+                        if !img.contains(px, py) {
+                            return;
+                        }
+                        let a = coverage.clamp(0.0, 1.0);
+                        let dst = img.at(px, py);
+                        let mix = |s: u8, d: u8| -> u8 {
+                            (s as f32 * a + d as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8
+                        };
+                        img.set(px, py, [mix(c[0], dst[0]), mix(c[1], dst[1]), mix(c[2], dst[2]), 255]);
+                    });
+                }
+                pen += scaled.h_advance(id);
+            }
+            prev = Some(ch);
+        }
+    }
+    /// The drawn width of `text` in whole pixels (Go's
+    /// `font.MeasureString(d.face, text).Ceil()`).
+    pub fn measure(&self, text: &str) -> i32 {
+        let scaled = self.font.as_scaled(self.scale);
+        let mut pen = 0.0f32;
+        let mut prev: Option<char> = None;
+        for ch in text.chars() {
+            if let Some(p) = prev {
+                pen += scaled.kern(self.font.glyph_id(p), self.font.glyph_id(ch));
+            }
+            pen += scaled.h_advance(self.font.glyph_id(ch));
+            prev = Some(ch);
+        }
+        pen.ceil() as i32
     }
 }

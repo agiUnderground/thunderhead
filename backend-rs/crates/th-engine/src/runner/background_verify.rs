@@ -330,3 +330,44 @@ impl Runner {
         );
     }
 }
+
+#[cfg(test)]
+mod workday_readback_tests {
+    use super::*;
+
+    /// Go: `TestSettingReadbackCommand` (workday_fixes_test.go).
+    #[test]
+    fn test_setting_readback_command() {
+        // colorOfOrange is the hex the seed graph gives the color orange.
+        const COLOR_OF_ORANGE: &str = "#f08020";
+        let xfce = r#"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color-style -s 1 --create -t int; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color1 -s '#ff8000' --create -t string"#;
+        let Some(got) = setting_readback_command(xfce, "#ff8000") else {
+            panic!("no readback for the xfce color command");
+        };
+        assert!(
+            got.starts_with("mon=$(xrandr")
+                && got.ends_with("xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/color1"),
+            "xfce readback = {got:?}, want the shell set-up kept and the color query without -s"
+        );
+        assert!(
+            !got.contains(COLOR_OF_ORANGE),
+            "xfce readback still names the color it wrote: {got:?}"
+        );
+        assert!(
+            setting_readback_command(xfce, "#00ff00").is_none(),
+            "a color the command never wrote must not be read back"
+        );
+        // The Xfce way that sets a flat image of the color as the wallpaper.
+        let xfce_img = r#"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/last-image -s /tmp/concept-space/colorff8000.png --create -t string; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/image-style -s 5 --create -t int"#;
+        match setting_readback_command(xfce_img, "#ff8000") {
+            Some(got) if got.ends_with("xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$mon/workspace0/last-image") => {}
+            other => panic!("xfce image readback = {other:?}"),
+        }
+        // The GNOME way: gsettings set ... primary-color '#ff8000'.
+        let gnome = "gsettings set org.gnome.desktop.background picture-options 'none' && gsettings set org.gnome.desktop.background primary-color '#ff8000'";
+        match setting_readback_command(gnome, "#ff8000") {
+            Some(got) if got == "gsettings get org.gnome.desktop.background primary-color" => {}
+            other => panic!("gsettings readback = {other:?}"),
+        }
+    }
+}

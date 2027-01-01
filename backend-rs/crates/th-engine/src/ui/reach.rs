@@ -7,8 +7,8 @@
 
 use crate::*;
 use rand::Rng;
-use serde_json::Value;
 use regex::Regex;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
@@ -113,7 +113,11 @@ impl Runner {
                     continue;
                 }
                 for a in e.meta_strings("after") {
-                    cands.push(Source { from: e.from.clone(), action: a, edge: e.clone() });
+                    cands.push(Source {
+                        from: e.from.clone(),
+                        action: a,
+                        edge: e.clone(),
+                    });
                 }
             }
         }
@@ -140,7 +144,8 @@ impl Runner {
             }
             let mut way: Option<Plan> = None;
             for p in self.s.plans(&c.action, &c.from) {
-                if p.primitive == "act.wait" || (p.command && self.commands_for(res, &p).is_empty()) {
+                if p.primitive == "act.wait" || (p.command && self.commands_for(res, &p).is_empty())
+                {
                     continue;
                 }
                 way = Some(p);
@@ -183,7 +188,10 @@ impl Runner {
                 "reach",
                 &need,
                 "",
-                &format!("{} is not on screen; the {} produces it: {}", what, name, desc),
+                &format!(
+                    "{} is not on screen; the {} produces it: {}",
+                    what, name, desc
+                ),
             );
             self.subtask(
                 2,
@@ -192,7 +200,12 @@ impl Runner {
                 None,
             );
             let Some(inst) = self.recognize(ctx, &c.from) else {
-                self.event("reach", &c.from, "", &format!("the {} is not on screen either", name));
+                self.event(
+                    "reach",
+                    &c.from,
+                    "",
+                    &format!("the {} is not on screen either", name),
+                );
                 continue;
             };
             let syn = Resolution {
@@ -211,7 +224,12 @@ impl Runner {
                 self.event("reach", &need, "", &format!("{} now on screen", what));
                 return true;
             }
-            self.event("reach", &c.from, "", &format!("did not get the {}: {}", what, att.note));
+            self.event(
+                "reach",
+                &c.from,
+                "",
+                &format!("did not get the {}: {}", what, att.note),
+            );
         }
         false
     }
@@ -247,7 +265,13 @@ impl Runner {
                 }
             }
         }
-        for alias in ["settings", "preferences", "system", "accessories", "administration"] {
+        for alias in [
+            "settings",
+            "preferences",
+            "system",
+            "accessories",
+            "administration",
+        ] {
             names.push(alias.to_string());
         }
         for l in obs.evidence("desktop.label") {
@@ -290,7 +314,12 @@ impl Runner {
                         fmt_rect(l.rect)
                     ),
                 );
-                self.subtask(2, &format!("Open the {} category of the menu", n), true, None);
+                self.subtask(
+                    2,
+                    &format!("Open the {} category of the menu", n),
+                    true,
+                    None,
+                );
                 if let Some(act) = self.deps.actuator.clone() {
                     let _ = act.move_to(ctx, cx, cy);
                     sleep_ctx(ctx, Duration::from_millis(200));
@@ -329,11 +358,16 @@ impl Runner {
         if t.is_empty() || ctx.is_done() {
             return;
         }
-        if !self.s.graph().is_a(&t, C_MENU) && !self.s.graph().is_a(&t, "desktop.dialog") && t != C_MENU {
+        if !self.s.graph().is_a(&t, C_MENU)
+            && !self.s.graph().is_a(&t, "desktop.dialog")
+            && t != C_MENU
+        {
             return;
         }
         if !self.on_screen(&t)
-            || (t != C_MENU && !self.s.graph().is_a(&t, C_MENU) && !self.s.graph().is_a(&t, "desktop.dialog"))
+            || (t != C_MENU
+                && !self.s.graph().is_a(&t, C_MENU)
+                && !self.s.graph().is_a(&t, "desktop.dialog"))
         {
             return;
         }
@@ -343,8 +377,11 @@ impl Runner {
         // lists is left alone.
         if t == C_MENU {
             if let Some(obs) = self.s.latest_frame() {
-                let on_screen: Vec<Arc<Instance>> =
-                    self.ep.as_ref().map(|e| e.on_screen.clone()).unwrap_or_default();
+                let on_screen: Vec<Arc<Instance>> = self
+                    .ep
+                    .as_ref()
+                    .map(|e| e.on_screen.clone())
+                    .unwrap_or_default();
                 for inst in &on_screen {
                     if inst.identified && inst.concept_id == C_MENU {
                         for w in x11_windows_of(&obs) {
@@ -409,7 +446,11 @@ impl Runner {
                 }
             }
         }
-        for env_var in ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP"] {
+        for env_var in [
+            "XDG_CURRENT_DESKTOP",
+            "DESKTOP_SESSION",
+            "XDG_SESSION_DESKTOP",
+        ] {
             let v = std::env::var(env_var).unwrap_or_default().to_lowercase();
             if v.contains("kde") || v.contains("plasma") {
                 return "kde".to_string();
@@ -449,9 +490,9 @@ impl Runner {
             cmd: String,
             p: f64,
             installed: bool,
-            install: bool, // installs the program with a package manager: last resort
-            de_match: i32, // 2 = matches active DE, 1 = generic, 0 = other DE
-            named: bool,   // the request names this very command ("open thunar")
+            install: bool,  // installs the program with a package manager: last resort
+            de_match: i32,  // 2 = matches active DE, 1 = generic, 0 = other DE
+            named: bool,    // the request names this very command ("open thunar")
             delegate: bool, // hands off to the desktop's default; not the program itself
             skip: bool,
             why: String,
@@ -522,7 +563,11 @@ impl Runner {
                     } else if self.on_screen(&req) {
                         c.de_match = 2;
                     } else if !de.is_empty()
-                        && (req == "xfce" || req == "kde" || req == "gnome" || req == "mate" || req == "cinnamon")
+                        && (req == "xfce"
+                            || req == "kde"
+                            || req == "gnome"
+                            || req == "mate"
+                            || req == "cinnamon")
                     {
                         c.de_match = 0;
                         c.skip = true;
@@ -614,7 +659,13 @@ impl Runner {
     ///
     /// Go: `browserCommand`.
     pub fn browser_command(&self) -> String {
-        for tool in ["chromium", "firefox", "google-chrome", "chromium-browser", "brave-browser"] {
+        for tool in [
+            "chromium",
+            "firefox",
+            "google-chrome",
+            "chromium-browser",
+            "brave-browser",
+        ] {
             if tool_available(tool) {
                 return tool.to_string();
             }
@@ -714,7 +765,10 @@ impl Runner {
             // requested place.
             let p = str_param(&res.params, "path");
             if !p.is_empty() && res.action_id == "act.create" {
-                name = Path::new(&expand_path(&p)).join(&name).to_string_lossy().into_owned();
+                name = Path::new(&expand_path(&p))
+                    .join(&name)
+                    .to_string_lossy()
+                    .into_owned();
             }
             // Quote names containing spaces safely for sh -c.
             if name.contains(' ') || name.contains('\t') {
@@ -742,7 +796,11 @@ impl Runner {
                     // host with a port: "127.0.0.1:8001", "192.168.1.10") is
                     // served over plain HTTP: a browser would not fail it on
                     // TLS.
-                    let scheme = if site_is_local_or_port(&u) { "http://" } else { "https://" };
+                    let scheme = if site_is_local_or_port(&u) {
+                        "http://"
+                    } else {
+                        "https://"
+                    };
                     u = format!("{scheme}{u}");
                 }
                 if u.contains(|c: char| "\"'`$;&|<> \t".contains(c)) {
@@ -812,7 +870,12 @@ impl Runner {
     /// point, or a shift.
     ///
     /// Go: `dragGeometry`.
-    pub fn drag_geometry(&mut self, res: &Resolution, plan: &Plan, inst: &Instance) -> anyhow::Result<(i32, i32, i32, i32)> {
+    pub fn drag_geometry(
+        &mut self,
+        res: &Resolution,
+        plan: &Plan,
+        inst: &Instance,
+    ) -> anyhow::Result<(i32, i32, i32, i32)> {
         let screen = obs_rect_size(self);
         // A window the window manager lists: its whole frame is what moves or
         // resizes, kept inside the work area — never a word or a menu line read
@@ -886,18 +949,30 @@ impl Runner {
             // further in is the body.
             let gx = inst.rect.x1 - 2;
             let gy = inst.rect.y1 - 2;
-            return Ok((gx, gy, (screen.x1 - 4).min(gx + dx), (screen.y1 - 4).min(gy + dy)));
+            return Ok((
+                gx,
+                gy,
+                (screen.x1 - 4).min(gx + dx),
+                (screen.y1 - 4).min(gy + dy),
+            ));
         }
         let mut extent = inst.rect;
         if let Some(rr) = &self.recog_ref {
             extent = self.s.extent_on(&Ctx::background(), Some(rr), inst);
         }
-        let mut header = Rect::new(extent.x0, extent.y0, extent.x1, extent.y0 + 12.max(extent.h() / 10));
+        let mut header = Rect::new(
+            extent.x0,
+            extent.y0,
+            extent.x1,
+            extent.y0 + 12.max(extent.h() / 10),
+        );
         if let Some(rr) = &self.recog_ref {
-            if let Some(h) = self
-                .s
-                .find_inside(&Ctx::background(), Some(rr), "desktop.window-header", extent.pad(4))
-            {
+            if let Some(h) = self.s.find_inside(
+                &Ctx::background(),
+                Some(rr),
+                "desktop.window-header",
+                extent.pad(4),
+            ) {
                 header = h.rect;
             }
         }
@@ -905,10 +980,10 @@ impl Runner {
         // in no identified window button.
         let mut buttons: Vec<Rect> = Vec::new();
         if let Some(rr) = &self.recog_ref {
-            for b in self
-                .s
-                .new_evaluator(rr)
-                .evaluate(&Ctx::background(), "desktop.window-button", 12)
+            for b in
+                self.s
+                    .new_evaluator(rr)
+                    .evaluate(&Ctx::background(), "desktop.window-button", 12)
             {
                 if b.identified && header.pad(6).contains_rect(&b.rect) {
                     buttons.push(b.rect.pad(6));
@@ -1119,10 +1194,16 @@ impl Runner {
             Err(e) => return Err(e),
             Ok(t) => t,
         };
-        let resize = res.action_id == "act.resize" || s_param(&plan.params, "grab") == "bottom-right";
+        let resize =
+            res.action_id == "act.resize" || s_param(&plan.params, "grab") == "bottom-right";
         let (gx, gy, mut tx, mut ty) = if resize {
             let (gx, gy) = (cur.x1 - 2, cur.y1 - 2);
-            (gx, gy, gx + (target.w() - cur.w()), gy + (target.h() - cur.h()))
+            (
+                gx,
+                gy,
+                gx + (target.w() - cur.w()),
+                gy + (target.h() - cur.h()),
+            )
         } else {
             let (gx, gy) = self.header_grab_point(obs.as_ref(), cur);
             (gx, gy, gx + (target.x0 - cur.x0), gy + (target.y0 - cur.y0))
@@ -1137,12 +1218,19 @@ impl Runner {
     ///
     /// Go: `headerGrabPoint`.
     pub fn header_grab_point(&self, obs: Option<&Arc<Observation>>, win: Rect) -> (i32, i32) {
-        let mut header = Rect::new(win.x0, win.y0, win.x1, win.y0 + 34.min(12.max(win.h() / 10)));
+        let mut header = Rect::new(
+            win.x0,
+            win.y0,
+            win.x1,
+            win.y0 + 34.min(12.max(win.h() / 10)),
+        );
         if let Some(obs) = obs {
-            if let Some(h) = self
-                .s
-                .find_inside(&Ctx::background(), Some(obs), "desktop.window-header", win.pad(6))
-            {
+            if let Some(h) = self.s.find_inside(
+                &Ctx::background(),
+                Some(obs),
+                "desktop.window-header",
+                win.pad(6),
+            ) {
                 if h.rect.w() >= win.w() * 60 / 100 && h.rect.h() <= 60.max(win.h() / 2) {
                     header = h.rect;
                 }
@@ -1151,10 +1239,10 @@ impl Runner {
         let (_, gy) = header.center();
         let mut buttons: Vec<Rect> = Vec::new();
         if let Some(obs) = obs {
-            for b in self
-                .s
-                .new_evaluator(obs)
-                .evaluate(&Ctx::background(), "desktop.window-button", 12)
+            for b in
+                self.s
+                    .new_evaluator(obs)
+                    .evaluate(&Ctx::background(), "desktop.window-button", 12)
             {
                 if b.identified && header.pad(6).contains_rect(&b.rect) {
                     buttons.push(b.rect.pad(6));
@@ -1185,7 +1273,12 @@ impl Runner {
     /// Where the window should be after the drag.
     ///
     /// Go: `dragExpectation` (may return nil).
-    pub fn drag_expectation(&mut self, res: &Resolution, plan: &Plan, inst: &Instance) -> Option<Arc<ExpectationState>> {
+    pub fn drag_expectation(
+        &mut self,
+        res: &Resolution,
+        plan: &Plan,
+        inst: &Instance,
+    ) -> Option<Arc<ExpectationState>> {
         let obs = self.action_observation();
         let screen = obs_rect_size(self);
         let mut work = match &obs {
@@ -1213,7 +1306,8 @@ impl Runner {
                         clamped = true;
                     }
                 }
-                let resize = res.action_id == "act.resize" || s_param(&plan.params, "grab") == "bottom-right";
+                let resize = res.action_id == "act.resize"
+                    || s_param(&plan.params, "grab") == "bottom-right";
                 let relation = if resize { "resized" } else { "at-rect" };
                 let mut name = inst.concept_name.clone();
                 if name.is_empty() {
@@ -1409,17 +1503,35 @@ static RUNNING_AS_ROOT: LazyLock<bool> = LazyLock::new(|| {
         .ok()
         .and_then(|s| {
             s.lines().find_map(|l| {
-                l.strip_prefix("Uid:").and_then(|rest| rest.split_whitespace().next().map(|u| u == "0"))
+                l.strip_prefix("Uid:")
+                    .and_then(|rest| rest.split_whitespace().next().map(|u| u == "0"))
             })
         })
         .unwrap_or(false)
 });
+
+/// Test seam for [`running_as_root`] (Go's `runningAsRoot` package variable,
+/// which the tests replace).
+static RUNNING_AS_ROOT_OVERRIDE: Mutex<Option<fn() -> bool>> = Mutex::new(None);
+
+/// Replaces what [`running_as_root`] reports (`None` restores the real check).
+pub fn set_running_as_root(f: Option<fn() -> bool>) {
+    *RUNNING_AS_ROOT_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = f;
+}
 
 /// Whether the engine runs as root (a container): a Chromium-based browser
 /// refuses to start as root without --no-sandbox.
 ///
 /// Go: `runningAsRoot`.
 fn running_as_root() -> bool {
+    if let Some(f) = *RUNNING_AS_ROOT_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+    {
+        return f();
+    }
     *RUNNING_AS_ROOT
 }
 
@@ -1429,10 +1541,17 @@ fn running_as_root() -> bool {
 /// Go: `chromiumFamily`.
 pub fn chromium_family(cmd: &str) -> bool {
     let bin = command_binary(cmd);
-    let base = Path::new(&bin).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = Path::new(&bin)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     matches!(
         base.as_str(),
-        "chromium" | "chromium-browser" | "google-chrome" | "google-chrome-stable" | "brave-browser"
+        "chromium"
+            | "chromium-browser"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "brave-browser"
     )
 }
 
@@ -1529,7 +1648,8 @@ pub fn add_arg_after_verb(cmd: &str, verb: &str, arg: &str) -> String {
     if !re.is_match(cmd) {
         return cmd.to_string();
     }
-    re.replace_all(cmd, format!("${{1}} {arg}${{2}}").as_str()).into_owned()
+    re.replace_all(cmd, format!("${{1}} {arg}${{2}}").as_str())
+        .into_owned()
 }
 
 /// Reports whether a written website address is a local page or a device on the
@@ -1563,8 +1683,14 @@ pub fn random_hex_color() -> String {
 /// `res.Params["valueHex"]`, which a borrowed `Resolution` cannot carry here):
 /// the same request gets the same color on its next fill.
 fn remember_value_hex(res: &Resolution, hex: &str) {
-    static COLORS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let key = format!("{}|{}|{}", res.concept_id, res.action_id, res.tokens.join(" "));
+    static COLORS: LazyLock<Mutex<HashMap<String, String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = format!(
+        "{}|{}|{}",
+        res.concept_id,
+        res.action_id,
+        res.tokens.join(" ")
+    );
     if let Ok(mut g) = COLORS.lock() {
         if g.len() > 64 {
             g.clear();
@@ -1580,8 +1706,8 @@ fn remember_value_hex(res: &Resolution, hex: &str) {
 pub fn explicitly_offscreen(res: &Resolution) -> bool {
     for t in &res.tokens {
         match t.as_str() {
-            "offscreen" | "off-screen" | "outside" | "hidden" | "partly" | "partially" | "beyond" | "past"
-            | "overhang" => return true,
+            "offscreen" | "off-screen" | "outside" | "hidden" | "partly" | "partially"
+            | "beyond" | "past" | "overhang" => return true,
             _ => {}
         }
     }
@@ -1623,7 +1749,10 @@ pub fn launch_package(r: &mut Runner, target: &str) -> String {
         concept_name: target.to_string(),
         ..Default::default()
     };
-    let plan = Plan { command: true, ..Default::default() };
+    let plan = Plan {
+        command: true,
+        ..Default::default()
+    };
     for c in r.commands_for(&res, &plan) {
         if c.contains('{') {
             continue;
@@ -1648,8 +1777,15 @@ mod tests {
     #[test]
     fn r3v_command_binary_skips_flowed_for_list() {
         let cmd = r#"mon=$(xrandr --query | awk '/ connected/{print $1; exit}'); for d in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E '^/backdrop/[^/]+/[^/]+/workspace[0-9]+/color1$' | sed -E 's#/color1$##' | sort -u) /backdrop/screen0/monitor$mon/workspace0; do xfconf-query -c xfce4-desktop -p $d/color1 -s '#2060e0' --create -t string; done"#;
-        assert_eq!(command_binary(cmd), "xfconf-query", "commandBinary(xfce backdrop)");
-        assert_eq!(command_binary("until test -e /tmp/x; do xdotool key Escape; done"), "xdotool");
+        assert_eq!(
+            command_binary(cmd),
+            "xfconf-query",
+            "commandBinary(xfce backdrop)"
+        );
+        assert_eq!(
+            command_binary("until test -e /tmp/x; do xdotool key Escape; done"),
+            "xdotool"
+        );
         assert_eq!(command_binary("while true; do sleep 1; done"), "sleep");
     }
 
@@ -1662,7 +1798,10 @@ mod tests {
         for e in g.out("desktop.wallpaper", REL_DONE_BY) {
             let cmd = e.meta_string("cmd");
             let bin = command_binary(&cmd);
-            assert!(!bin.starts_with('/'), "commandBinary({cmd:?}) = {bin:?}: a for-list value is not the binary");
+            assert!(
+                !bin.starts_with('/'),
+                "commandBinary({cmd:?}) = {bin:?}: a for-list value is not the binary"
+            );
             if cmd.contains("xfconf-query") {
                 assert_eq!(bin, "xfconf-query", "commandBinary({cmd:?})");
             }
@@ -1677,18 +1816,38 @@ mod tests {
     #[test]
     fn faster_install_command_fills_the_package_manager_flags() {
         for (tool, input, want) in [
-            ("apt-get", "{installer} install -y {name}", "DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y {name}"),
-            ("apt", "{installer} install -y {name}", "DEBIAN_FRONTEND=noninteractive apt install --no-install-recommends -y {name}"),
+            (
+                "apt-get",
+                "{installer} install -y {name}",
+                "DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y {name}",
+            ),
+            (
+                "apt",
+                "{installer} install -y {name}",
+                "DEBIAN_FRONTEND=noninteractive apt install --no-install-recommends -y {name}",
+            ),
             (
                 "apt-get",
                 "DEBIAN_FRONTEND=noninteractive {installer} install -y --no-install-recommends chromium",
                 "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium",
             ),
             ("apt-get", "{installer} update", "apt-get update"),
-            ("dnf", "{installer} install -y {name}", "dnf install --setopt=install_weak_deps=False -y {name}"),
-            ("zypper", "{installer} install -y {name}", "zypper install --no-recommends -y {name}"),
+            (
+                "dnf",
+                "{installer} install -y {name}",
+                "dnf install --setopt=install_weak_deps=False -y {name}",
+            ),
+            (
+                "zypper",
+                "{installer} install -y {name}",
+                "zypper install --no-recommends -y {name}",
+            ),
         ] {
-            assert_eq!(faster_install_command(tool, input), want, "fasterInstallCommand({tool:?}, {input:?})");
+            assert_eq!(
+                faster_install_command(tool, input),
+                want,
+                "fasterInstallCommand({tool:?}, {input:?})"
+            );
         }
     }
 
@@ -1740,7 +1899,11 @@ mod tests {
             return; // no package manager on this machine
         }
         let s = test_space();
-        let mut r = Runner::new(RunnerDeps { space: Some(s), no_sentinel: true, ..Default::default() });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s),
+            no_sentinel: true,
+            ..Default::default()
+        });
         let res = Resolution {
             concept_id: "app.gimp".into(),
             act_on: "app.gimp".into(),
@@ -1748,14 +1911,17 @@ mod tests {
             concept_name: "GIMP".into(),
             ..Default::default()
         };
-        let got = r.fill_command(&res, "{installer} install -y {name}").expect("fillCommand");
+        let got = r
+            .fill_command(&res, "{installer} install -y {name}")
+            .expect("fillCommand");
         assert!(
             got.contains(&tool) && got.contains("gimp"),
             "fillCommand = {got:?}, want {tool} installing gimp"
         );
         if tool == "apt-get" || tool == "apt" {
             assert!(
-                got.contains("--no-install-recommends") && got.contains("DEBIAN_FRONTEND=noninteractive"),
+                got.contains("--no-install-recommends")
+                    && got.contains("DEBIAN_FRONTEND=noninteractive"),
                 "fillCommand = {got:?}, want an apt install without recommends and non-interactive"
             );
         }
@@ -1776,9 +1942,19 @@ mod tests {
             return; // no package manager on this machine
         }
         let s = test_space();
-        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), no_sentinel: true, ..Default::default() });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            no_sentinel: true,
+            ..Default::default()
+        });
         let mut n = 0;
-        for id in ["app.calculator", "app.system-monitor", "app.gimp", "app.vlc", "app.text-editor"] {
+        for id in [
+            "app.calculator",
+            "app.system-monitor",
+            "app.gimp",
+            "app.vlc",
+            "app.text-editor",
+        ] {
             let Some(c) = s.graph().get(id) else { continue };
             if !s.graph().is_a(id, "program") {
                 continue;
@@ -1795,7 +1971,9 @@ mod tests {
                 concept_name: c.name.clone(),
                 ..Default::default()
             };
-            let got = r.fill_command(&res, "{installer} install -y {name}").expect("fillCommand");
+            let got = r
+                .fill_command(&res, "{installer} install -y {name}")
+                .expect("fillCommand");
             let t = got.trim();
             let ok = t.ends_with(&format!(" {pkg}")) || t.ends_with(&format!(" '{pkg}'"));
             assert!(
@@ -1804,7 +1982,10 @@ mod tests {
                 c.name
             );
             if got.contains(&c.name) && c.name.to_lowercase() != pkg {
-                panic!("fillCommand({id}) = {got:?} names the display name {:?} instead of the package", c.name);
+                panic!(
+                    "fillCommand({id}) = {got:?} names the display name {:?} instead of the package",
+                    c.name
+                );
             }
         }
         assert!(n > 0, "no program with an install way to check");

@@ -176,10 +176,12 @@ impl Space {
     fn renamed_paths_of(&self, ep: &Episode) -> Option<(String, String)> {
         let target = ep.target.as_deref()?;
         let space = self.arc_opt()?;
-        let r = Runner {
-            s: space.clone(),
-            deps: RunnerDeps { space, request: ep.request.clone(), ..Default::default() },
-        };
+        let r = Runner::new(RunnerDeps {
+            space: Some(space),
+            request: ep.request.clone(),
+            no_sentinel: true,
+            ..Default::default()
+        });
         let (old_name, new_name) = r.rename_names(target);
         if old_name.is_empty() || new_name.is_empty() {
             return None;
@@ -369,17 +371,19 @@ pub fn undo_previous(ctx: &Ctx, task: &Task, deps: &Dependencies, s: &Arc<Space>
         }
         if st.erase > 0 {
             let nr = Runner::new(RunnerDeps {
-                space: s.clone(),
+                space: Some(s.clone()),
                 task_id: task.id.clone(),
                 request: what.clone(),
                 reporter: Some(chain.reporter()),
-                actuator: Arc::new(HostActuator::default()),
+                actuator: Some(Arc::new(HostActuator::default()) as Arc<dyn Actuator>),
                 no_sentinel: true,
                 ..Default::default()
-            })?;
+            });
             let mut k = 0;
             while k < st.erase && !ctx.is_done() {
-                let _ = nr.deps.actuator.tap_key(ctx, "backspace", None);
+                if let Some(a) = nr.deps.actuator.clone() {
+                    let _ = a.tap_key(ctx, "backspace", None);
+                }
                 sleep_ctx(ctx, Duration::from_millis(40));
                 k += 1;
             }

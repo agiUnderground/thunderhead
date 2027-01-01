@@ -2071,24 +2071,24 @@ impl Runner {
         let why = self.realism(&res);
         if !why.is_empty() {
             self.event("judge", &res.concept_id, "", &why);
-            return self.fail(ctx, &why);
+            return Err(self.fail(ctx, &why));
         }
         let (level, cwhy) = self.criticality(&res);
         if critical_rank(&level) >= 3 && !confirmed(&self.deps.request) {
             self.event("judge", &res.concept_id, "", &format!("refused without confirmation: {cwhy}"));
-            return self.fail(
+            return Err(self.fail(
                 ctx,
                 &format!(
                     "{cwhy} — {}. Nothing was done; ask again with an explicit confirmation to do it anyway",
                     res.action_name
                 ),
-            );
+            ));
         }
         // Explicit unlock / log in request ("unlock", "unlock the lock screen").
         if res.concept_id == "de.lock-screen" || res.action_id == "act.unlock" {
             let obs = self.observe(ctx, true);
             if obs.is_none() && ctx.is_done() {
-                return self.cancel(ctx);
+                return Err(self.cancel(ctx));
             }
             if !self.on_screen("de.lock-screen") || !obs.as_ref().is_some_and(|o| lock_screen_covers(o)) {
                 return self.finish(STATUS_COMPLETED, "screen is already unlocked");
@@ -2096,7 +2096,7 @@ impl Runner {
             if self.unlock_screen(ctx) {
                 return self.finish(STATUS_COMPLETED, "unlocked the lock screen");
             }
-            return self.fail(ctx, "lock screen is still active after unlock attempts");
+            return Err(self.fail(ctx, "lock screen is still active after unlock attempts"));
         }
         // A question asks for information, not a change: the engine looks for
         // the answer and reports it.
@@ -2129,14 +2129,14 @@ impl Runner {
                     ),
                 );
             }
-            return self.fail(
+            Err(self.fail(
                 ctx,
                 &format!(
                     "{}: the policy of the {} could not be written and read back, so its telemetry and AI features are not confirmed off",
                     self.ep_ref().request,
                     res.concept_name
                 ),
-            );
+            ));
         }
         // Updating the packages: a person opens a terminal and runs the update
         // there, visibly.
@@ -2226,10 +2226,10 @@ impl Runner {
         }
         // A lock screen hides the desktop: get past it before anything is tried.
         if !self.unlock_if_locked(ctx) {
-            return self.fail(
+            Err(self.fail(
                 ctx,
                 "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked",
-            );
+            ));
         }
         // A request that works in the browser: another window may cover it; a
         // person brings the browser window to the front first.
@@ -2438,14 +2438,14 @@ impl Runner {
                                     ),
                                 );
                             }
-                            return self.fail(
+                            Err(self.fail(
                                 ctx,
                                 &format!(
                                     "{} runs minimized ({}) but its window could not be shown again",
                                     res.concept_name,
                                     x11_titles(&min)
                                 ),
-                            );
+                            ));
                         }
                     }
                 }
@@ -2505,7 +2505,7 @@ impl Runner {
             let owned = self.term_owned;
             let why = self.allow_root_launch(ctx, &res, &res.concept_id);
             if !why.is_empty() {
-                return self.fail(ctx, &why);
+                Err(self.fail(ctx, &why));
             }
             if !owned && self.term_owned {
                 self.close_visible_terminal(ctx);
@@ -2524,7 +2524,7 @@ impl Runner {
             if res.action_id == "act.set" {
                 if let Some(v) = res.params.get("value").and_then(|v| v.as_str()) {
                     if let Some(c) = self.s.graph().get(v) {
-                        return self.fail(
+                        Err(self.fail(
                             ctx,
                             &format!(
                                 "the request is understood — give the {} the {} {} — but the concept space knows no way to set a property yet (it would be done through the desktop's settings; teach that sequence when skills can be learned)",
@@ -2532,11 +2532,11 @@ impl Runner {
                                 res.params.get("property").map(|p| p.to_string()).unwrap_or_default(),
                                 c.name
                             ),
-                        );
+                        ));
                     }
                 }
             }
-            return self.fail(ctx, &format!("the concept space knows no way to {goal}"));
+            Err(self.fail(ctx, &format!("the concept space knows no way to {goal}")));
         }
         for (i, p) in plans.iter().enumerate() {
             let desc = self.describe_plan(p);
@@ -2548,7 +2548,7 @@ impl Runner {
         // can be used.
         let obs0 = self.observe(ctx, true);
         if obs0.is_none() && ctx.is_done() {
-            return self.cancel(ctx);
+            Err(self.cancel(ctx));
         }
         // A message from the user while the task runs steers it.
         let (done, err) = self.steer_by_assist(ctx);
@@ -2567,7 +2567,7 @@ impl Runner {
             if let Some(obs) = self.observe(ctx, false) {
                 let _ = obs;
             } else if ctx.is_done() {
-                return self.cancel(ctx);
+                Err(self.cancel(ctx));
             }
         }
         // Backward-chain from the target goal to the current observed state:
@@ -2599,7 +2599,7 @@ impl Runner {
         // What the ways need on screen is brought there first.
         if self.open_requirements(ctx, &plans, &res, &act_on) {
             if self.observe(ctx, true).is_none() && ctx.is_done() {
-                return self.cancel(ctx);
+                Err(self.cancel(ctx));
             }
         }
         // A described look is on screen when the look prober finds it.
@@ -2638,7 +2638,7 @@ impl Runner {
                 let (saved_scope_kind, saved_scope_win) = self.s.look_scope();
                 for (i, st) in path.iter().enumerate() {
                     if ctx.is_done() {
-                        return self.cancel(ctx);
+                        Err(self.cancel(ctx));
                     }
                     self.subtask(
                         2,
@@ -2654,19 +2654,19 @@ impl Runner {
                     self.s.set_look_target(&saved_target);
                     self.s.set_look_scope(&saved_scope_kind, &saved_scope_win);
                     if let Err(e) = res_run {
-                        return self.fail(ctx, &format!("{goal} needs {} first, and that step did not succeed: {e}", st.request));
+                        Err(self.fail(ctx, &format!("{goal} needs {} first, and that step did not succeed: {e}", st.request)));
                     }
                     let nep = nr.episode();
                     if !nep.outcome.is_empty() && nep.outcome != STATUS_COMPLETED {
-                        return self.fail(
+                        Err(self.fail(
                             ctx,
                             &format!("{goal} needs {} first, and that step did not succeed: {}", st.request, nep.summary),
-                        );
+                        ));
                     }
                     sleep_ctx(ctx, Duration::from_millis(300));
                 }
                 if self.observe(ctx, true).is_none() && ctx.is_done() {
-                    return self.cancel(ctx);
+                    Err(self.cancel(ctx));
                 }
                 // A terminal-hosted program the path just installed is opened
                 // now: in a terminal, confirmed by its screen there.
@@ -2678,14 +2678,14 @@ impl Runner {
                 if plans.is_empty() {
                     let names = self.taskable_names();
                     let shown: Vec<String> = names.iter().take(4).cloned().collect();
-                    return self.fail(
+                    Err(self.fail(
                         ctx,
                         &format!(
                             "{goal}: the path ({}) was walked but the goal is still not reachable: {}",
                             reqs.join(", "),
                             shown.join(", ")
                         ),
-                    );
+                    ));
                 }
             }
         }
@@ -2706,7 +2706,7 @@ impl Runner {
             }
             if round > 0 {
                 if ctx.is_done() {
-                    return self.cancel(ctx);
+                    Err(self.cancel(ctx));
                 }
                 self.event(
                     "explore",
@@ -2733,16 +2733,16 @@ impl Runner {
                 );
                 let obs_r = self.observe(ctx, true);
                 if obs_r.is_none() && ctx.is_done() {
-                    return self.cancel(ctx);
+                    Err(self.cancel(ctx));
                 }
                 // The screen is put back in order: a browser tab may have
                 // crashed meanwhile, and is restored before the ways are tried.
                 self.recover_crashed_tab(ctx, obs_r);
                 if !self.unlock_if_locked(ctx) {
-                    return self.fail(
+                    Err(self.fail(
                         ctx,
                         "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked",
-                    );
+                    ));
                 }
             }
             let mut attempt = 0;
@@ -2750,7 +2750,7 @@ impl Runner {
             let usable = self.usable_plans(&plans, &res, &act_on);
             for (pi, plan_orig) in usable.iter().enumerate() {
                 if ctx.is_done() {
-                    return self.cancel(ctx);
+                    Err(self.cancel(ctx));
                 }
                 let mut plan = plan_orig.clone();
                 // The supervisor: a way that failed twice is not tried a third
@@ -3154,7 +3154,7 @@ impl Runner {
                         );
                     }
                     if ctx.is_done() {
-                        return self.cancel(ctx);
+                        Err(self.cancel(ctx));
                     }
                     if att.outcome == "interrupted" && interrupted_tries < 2 {
                         // The screen changed under the way: the way is tried
@@ -3237,7 +3237,7 @@ impl Runner {
                     Duration::from_secs(120),
                 );
                 self.event("judge", &act_on, "env.installed", &msg);
-                return self.fail(ctx, &msg);
+                Err(self.fail(ctx, &msg));
             }
         }
         if notes.is_empty() {
@@ -7254,6 +7254,9 @@ impl Runner {
         inst: &Arc<Instance>,
         act_start: DateTime<Utc>,
     ) -> bool {
+        // The evaluator borrows the space: a local handle keeps `self`
+        // free for the events written while the loop runs.
+        let s_ev = self.s.clone();
         let mut poll = self.deps.poll_base;
         let mut prev_frame: Option<Arc<Observation>> = None;
         // The last observation whose expectations were evaluated: while the
@@ -7391,7 +7394,7 @@ impl Runner {
             }
             // Publish the layer facts on the verification frame too.
             obs.refresh_layers(Some(&self.s));
-            let mut ev = self.s.new_evaluator(&obs);
+            let mut ev = s_ev.new_evaluator(&obs);
             for pass in 0..2 {
                 if pass == 1 {
                     // The places the thing was looked for were a focus, not a
@@ -7411,7 +7414,7 @@ impl Runner {
                     ] {
                         obs.rerun(pid);
                     }
-                    ev = self.s.new_evaluator(&obs);
+                    ev = s_ev.new_evaluator(&obs);
                     pending = pending_indices(&work);
                     self.event("explore", "", "", "not seen where it was expected: looking over the whole screen");
                 }
@@ -9654,7 +9657,7 @@ pub fn read_display(obs: &Arc<Observation>, r: Rect) -> String {
 /// color): text, output. The border and the top rows (a prompt line) are left
 /// out, so a cleared terminal is near zero and one with output is not (Go's
 /// `textInk`).
-pub fn text_ink(obs: &Arc<Observation>, r: Rect) -> f64 {
+pub fn text_ink(obs: &Observation, r: Rect) -> f64 {
     if r.w() < 60 || r.h() < 90 {
         return 0.0;
     }
@@ -9663,7 +9666,6 @@ pub fn text_ink(obs: &Arc<Observation>, r: Rect) -> f64 {
     if body.w() < 40 || body.h() < 40 {
         return 0.0;
     }
-    let px = Pixels::new(obs.clone(), "verify");
     let ground = dominant_color(obs, body, 8);
     let (mut ink, mut n) = (0i32, 0i32);
     let mut y = body.y0;
@@ -9671,7 +9673,7 @@ pub fn text_ink(obs: &Arc<Observation>, r: Rect) -> f64 {
         let mut x = body.x0;
         while x < body.x1 {
             n += 1;
-            if dist(px.at(x, y), ground) > 60 {
+            if dist(pixel_at(obs, x, y), ground) > 60 {
                 ink += 1;
             }
             x += 2;
@@ -9682,6 +9684,14 @@ pub fn text_ink(obs: &Arc<Observation>, r: Rect) -> f64 {
         return 0.0;
     }
     ink as f64 / n as f64
+}
+
+/// The colour at (x, y) of a frame, black outside it.
+fn pixel_at(obs: &Observation, x: i32, y: i32) -> Rgb {
+    if x < 0 || y < 0 || x >= obs.w || y >= obs.h {
+        return Rgb::default();
+    }
+    obs.pix.get((y * obs.w + x) as usize).copied().unwrap_or_default()
 }
 
 /// Whether a visible application window of the window manager lies over the

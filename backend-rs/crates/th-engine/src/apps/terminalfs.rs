@@ -43,12 +43,6 @@ static RE_MOVE_TO_TRASH_REQ: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:delete|move|put|send)\s+(?:the\s+)?(?:(?:folder|file|directory|dir|item|document)\s+)?(.+?)\s+(?:in)?to\s+the\s+trash\s*$")
         .expect("valid regex")
 });
-/// "to trash" / "into the trash" at the end of a delete request: the trash is
-/// where the entry goes, not part of its name.
-static RE_TRASH_TAIL_REQ: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\s*(?:in)?to\s+the\s+trash\s*$").expect("valid regex")
-});
-
 impl Runner {
     /// Runs a request about a folder (go to it, list it, make a folder in it)
     /// the way a person would. It reports whether the request was such a
@@ -450,7 +444,9 @@ impl Runner {
         }
         // "delete notes.md to trash", "move budget.csv into the trash": the
         // trash is where the entry goes, not part of its name.
-        name = RE_TRASH_TAIL_REQ.replace_all(&name, "").trim().to_string();
+        // The trash tail matcher is Go's `reTrashTailReq` (fmdepth.go), shared
+        // with the file manager's deeper jobs.
+        name = re_trash_tail_req().replace_all(&name, "").trim().to_string();
         // "delete foo dir", "remove the folder foo": the kind word said after
         // the name is the kind of thing, not part of its name.
         name = strip_trailing_kind_word(&name);
@@ -3558,7 +3554,7 @@ impl Runner {
         // desktop has no trash backend (no gvfs: Thunar's Delete is permanent
         // and it has no Trash place), the entry is put into the freedesktop
         // trash folder itself instead of being deleted for good.
-        if RE_TRASH_TAIL_REQ.is_match(&self.deps.request.to_lowercase()) && !trash_backend_installed() {
+        if re_trash_tail_req().is_match(&self.deps.request.to_lowercase()) && !trash_backend_installed() {
             let (_label, found) = self.fm_select_item_in(ctx, &fmw, &dir, &base);
             if !found {
                 return Err(self.fail(
@@ -6965,7 +6961,7 @@ pub(crate) mod test_harness {
             windows: Some(Arc::new(move |_ctx: &Ctx| {
                 Ok(d_win.lock().unwrap_or_else(|e| e.into_inner()).windows_json())
             })),
-            cursor: Some(Box::new(|| Some(Point::new(960, 540)))),
+            cursor: Some(Arc::new(|| Some(Point::new(960, 540)))),
             no_sentinel: true,
             prefer_terminal,
             poll_base: Duration::from_millis(1),
@@ -7830,6 +7826,103 @@ mod tests_integration {
             !rep.detail().contains('~'),
             "the literal ~ is in the detail: {:?}",
             rep.detail()
+        );
+    }
+}
+
+#[cfg(test)]
+mod r3an_terminalfs_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A delete request that says where the entry goes ("delete notes.md to
+    /// trash", "delete it to trash") names the entry, not the trash.
+    ///
+    /// Go: `TestR3anDeleteNameToTrash` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_delete_name_to_trash() {
+        let s = new_test_space();
+        for (req, want) in [
+            ("delete notes.md", "notes.md"),
+            ("delete notes.md to trash", "notes.md"),
+            ("delete the file report.txt to the trash", "report.txt"),
+            ("move budget.csv into the trash", "budget.csv"),
+        ] {
+            let r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                request: req.to_string(),
+                ..Default::default()
+            });
+            let got = r.delete_name(&Resolution::default());
+            assert_eq!(got, want, "deleteName({req:?}) = {got:?}, want {want:?}");
+        }
+        // "delete it to trash": the entry the session named last.
+        s.memory().set_fact("last.deleted", "file", serde_json::json!("notes.md"), 0.95, "action", Duration::ZERO);
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "delete it to trash".to_string(),
+            ..Default::default()
+        });
+        let got = r.delete_name(&Resolution::default());
+        assert_eq!(got, "notes.md", "deleteName(delete it to trash) = {got:?}, want the entry named last (notes.md)");
+    }
+}
+
+#[cfg(test)]
+mod workday_terminal_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A terminal prompt with a block cursor at its end: the block cursor
+    /// after the prompt reads as a letter ("I"), and the scrollbar down the
+    /// right edge reads as more of them: the prompt line comes out as
+    /// "root@host:/app# I |N" and must still be a shell prompt.
+    ///
+    /// Go: `TestShellPromptLineWithCursorNoise` (workday_fixes_test.go).
+    #[test]
+    fn test_shell_prompt_line_with_cursor_noise() {
+        for line in [
+            "root@f7ee75f3897l:/app# I",
+            "root@f7ee75f3897l:/app# I |N",
+            "user@host:~$ l",
+            "user@host:~$ B",
+        ] {
+            assert!(
+                shell_prompt_line(line),
+                "shellPromptLine({line:?}) = false, want true (the cursor read as a letter after the prompt)"
+            );
+        }
+        // A prompt with a command typed after it is not a bare prompt.
+        for line in ["user@host:/tmp$ python3", "root@host:/app# rm -f -- /tmp/x"] {
+            assert!(!shell_prompt_line(line), "shellPromptLine({line:?}) = true, want false");
+        }
+    }
+
+    /// Go: `TestTerminalPromptWithCursorAndScrollbarRecognized` (workday_fixes_test.go).
+    #[test]
+    fn test_terminal_prompt_with_cursor_and_scrollbar_recognized() {
+        let Some(drawer) = TextDrawer::new() else {
+            eprintln!("skipping: no monospace font installed to draw the fake terminal");
+            return;
+        };
+        let (w, h) = (900u32, 400u32);
+        let mut img = Frame::filled(w, h, [24, 24, 24, 255]);
+        // the scrollbar down the right edge, as a terminal draws one
+        fill(&mut img, Rect::new(w as i32 - 12, 0, w as i32, h as i32), [110, 110, 110, 255]);
+        let ink = [232, 232, 232, 255];
+        let prompt = "root@f7ee75f38971:/app#";
+        drawer.draw(&mut img, 8, 40, prompt, ink);
+        // the block cursor right after the prompt
+        let tw = drawer.measure(prompt);
+        fill(&mut img, Rect::new(8 + tw + 3, 29, 8 + tw + 12, 43), ink);
+        let s = new_test_space();
+        let obs = s.new_observation(Some(Arc::new(img)), r#"{"windows":[]}"#, Point::new(0, 0), false, Duration::ZERO);
+        let term = X11Window { width: w as i32, height: h as i32, ..Default::default() };
+        let lines = terminal_last_lines(&obs, &term, 3);
+        let (at, ok) = terminal_at_shell_prompt(&obs, &term);
+        assert!(
+            at && ok,
+            "terminalAtShellPrompt = ({at}, {ok}), want the prompt recognized (lines {lines:?})"
         );
     }
 }

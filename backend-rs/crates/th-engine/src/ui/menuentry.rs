@@ -1658,3 +1658,448 @@ mod tests {
         assert_eq!(menu_entry_name_from_request(&none), "");
     }
 }
+
+#[cfg(test)]
+mod menuentry_suite_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// Paints the applications menu open under the panel's button, with
+    /// real-text entries the letter reader reads (a "Settings" entry names
+    /// the settings program). Go: `paintMenuScreen`.
+    fn paint_menu_screen(raw: &[u8], entries: &[&str]) -> (Frame, HashMap<String, Rect>) {
+        let mut sc = new_synth_screen(1920, 1080).with_panel().with_applications_button();
+        let menu = Rect::new(0, 27, 320, 27 + 70 + entries.len() as i32 * 36);
+        fill(&mut sc.img, menu, [0xf7, 0xf7, 0xf7, 255]);
+        let mut rects = HashMap::new();
+        for (i, name) in entries.iter().enumerate() {
+            let r = draw_test_line(&mut sc.img, raw, 18, name, menu.x0 + 40, menu.y0 + 30 + i as i32 * 36);
+            rects.insert((*name).to_string(), r);
+        }
+        (sc.img, rects)
+    }
+
+    /// Whether a point lies on the menu row of a drawn entry (the menu items
+    /// span the whole menu width, at the label's height). Go: `inMenuRow`.
+    fn in_menu_row(label: Rect, x: i32, y: i32) -> bool {
+        y >= label.y0 - 6 && y <= label.y1 + 6 && (0..=320).contains(&x)
+    }
+
+    /// "settings submenu" (the clause after "open applications menu") is
+    /// opening the Settings entry of the open menu — never closing the menu.
+    ///
+    /// Go: `TestSettingsSubmenuClauseResolution` (menuentry_test.go).
+    #[test]
+    fn test_settings_submenu_clause_resolution() {
+        let g = seed_graph();
+        let whole = "open applications menu and then settings submenu";
+        let clauses = clauses(whole);
+        assert_eq!(clauses.len(), 2, "clauses = {clauses:?}");
+        let ctx = ResolveContext { whole: whole.to_string(), ..Default::default() };
+        let Some(res) = resolve_local_ctx(&g, &clauses[1], &ctx) else {
+            panic!("{:?} -> nil", clauses[1]);
+        };
+        assert!(
+            res.action_id != "act.close",
+            "{:?} resolved to {} ({}): the submenu is opened, not closed",
+            clauses[1],
+            res.concept_id,
+            res.action_id
+        );
+        assert_eq!(res.action_id, "act.open", "{:?} resolved to action {}, want act.open", clauses[1], res.action_id);
+        assert!(
+            res.concept_id == "desktop.settings" || res.concept_id == "app.settings",
+            "{:?} resolved to {}, want the Settings entry",
+            clauses[1],
+            res.concept_id
+        );
+        assert_eq!(
+            res.params.get("menuEntry").and_then(|v| v.as_bool()),
+            Some(true),
+            "params = {:?}, want menuEntry (an entry of the open menu)",
+            res.params
+        );
+        // "open the settings submenu" is the same reading.
+        match resolve_local_ctx(&g, "open the settings submenu", &ResolveContext::default()) {
+            Some(res)
+                if res.action_id == "act.open"
+                    && res.params.get("menuEntry").and_then(|v| v.as_bool()) == Some(true) => {}
+            other => panic!("open the settings submenu = {other:?}"),
+        }
+        // "close the settings submenu" still closes it.
+        match resolve_local_ctx(&g, "close the settings submenu", &ResolveContext::default()) {
+            Some(res) if res.action_id == "act.close" => {}
+            other => panic!("close the settings submenu = {other:?}"),
+        }
+        // "close the menu" is closing the menu.
+        match resolve_local_ctx(&g, "close the menu", &ResolveContext::default()) {
+            Some(res) if res.concept_id == C_MENU && res.action_id == "act.close" => {}
+            other => panic!("close the menu = {other:?}"),
+        }
+        // "hover over settings" moves the pointer (a hover), not a window drag.
+        match resolve_local_ctx(&g, "hover over settings", &ResolveContext::default()) {
+            Some(res)
+                if res.action_id == "act.move"
+                    && res.params.get("hover").and_then(|v| v.as_bool()) == Some(true) => {}
+            other => panic!("hover over settings = {other:?}"),
+        }
+    }
+
+    /// Clicking "Settings" inside the open applications menu: the pointer is
+    /// moved into the item first, the click opens the settings window, and
+    /// the task is confirmed by that window — not by the menu closing.
+    ///
+    /// Go: `TestMenuEntryClickOpensSettingsWindow` (menuentry_test.go).
+    #[test]
+    fn test_menu_entry_click_opens_settings_window() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img, rects) = paint_menu_screen(&raw, &["Falkon", "Settings", "Help"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+            let src = src.clone();
+            Arc::new(move |_ctx: &Ctx| {
+                if src.acted_count() == 0 {
+                    return Ok(r#"{"windows":[]}"#.to_string());
+                }
+                Ok(r#"{"windows":[{"id":42,"title":"Settings Manager","class":"xfce4-settings-manager","instance":"xfce4-settings-manager","type":"normal","x":300,"y":200,"width":900,"height":600,"active":true}]}"#.to_string())
+            })
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "menu1".to_string(),
+            request: "settings submenu".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("settings submenu");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({}), want completed", rep.status(), rep.message());
+        let moves = act.moves();
+        let clicks = act.clicks();
+        assert!(
+            !moves.is_empty() && !clicks.is_empty(),
+            "moves = {moves:?} clicks = {clicks:?}, want the pointer moved into the item then clicked"
+        );
+        let (mx, my) = moves[0];
+        let (cx, cy) = clicks[0];
+        let settings = rects["Settings"];
+        assert!(
+            in_menu_row(settings, mx, my) && in_menu_row(settings, cx, cy),
+            "move ({mx},{my}) / click ({cx},{cy}) are not inside the Settings menu item row {settings:?}"
+        );
+        assert!(
+            mx == cx && my == cy,
+            "the click ({cx},{cy}) is not where the pointer was moved ({mx},{my})"
+        );
+        assert!(
+            rep.detail().contains("Settings Manager"),
+            "detail = {:?}, want the opened window named",
+            rep.detail()
+        );
+    }
+
+    /// A click on a category/submenu entry that keeps the menu open and
+    /// changes its contents is success too ("the submenu opened").
+    ///
+    /// Go: `TestMenuEntryClickOpensSubmenuKeepingMenuOpen` (menuentry_test.go).
+    #[test]
+    fn test_menu_entry_click_opens_submenu_keeping_menu_open() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img1, rects) = paint_menu_screen(&raw, &["Falkon", "Settings", "Help"]);
+        let (img2, _) = paint_menu_screen(&raw, &["General", "Privacy", "About"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img1), Arc::new(img2)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "menu2".to_string(),
+            request: "settings submenu".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("settings submenu");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({}), want completed", rep.status(), rep.message());
+        assert!(
+            rep.detail().contains("submenu opened") && rep.detail().contains("menu stayed open"),
+            "detail = {:?}, want the submenu + menu-stayed-open confirmation",
+            rep.detail()
+        );
+        let clicks = act.clicks();
+        assert!(
+            !clicks.is_empty() && in_menu_row(rects["Settings"], clicks[0].0, clicks[0].1),
+            "clicks = {clicks:?}, want a click inside the Settings menu item row {:?}",
+            rects["Settings"]
+        );
+    }
+
+    /// The bug: the click closed the menu (the pointer was outside the item)
+    /// and the engine still reported success. A menu that merely closed is a
+    /// failure.
+    ///
+    /// Go: `TestMenuEntryClickClosingTheMenuFails` (menuentry_test.go).
+    #[test]
+    fn test_menu_entry_click_closing_the_menu_fails() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img1, _) = paint_menu_screen(&raw, &["Falkon", "Settings", "Help"]);
+        let closed = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img1), Arc::new(closed)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "menu3".to_string(),
+            request: "settings submenu".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("settings submenu");
+        assert!(
+            rep.status() != STATUS_COMPLETED,
+            "the menu closed without opening anything, yet the task reported {}: {}",
+            rep.status(),
+            rep.message()
+        );
+        assert_eq!(rep.status(), STATUS_BROKEN, "status = {}, want broken", rep.status());
+        assert!(
+            rep.detail().contains("closed without opening"),
+            "detail = {:?}, want it to say the menu closed without opening the entry",
+            rep.detail()
+        );
+    }
+
+    /// A menu open without the named entry: "settings submenu" fails honestly
+    /// (saying the menu has no Settings entry, leaving the menu open and
+    /// clicking nothing else in it).
+    ///
+    /// Go: `TestMenuEntryMissingFromMenuFailsHonestly` (menuentry_test.go).
+    #[test]
+    fn test_menu_entry_missing_from_menu_fails_honestly() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img, _) = paint_menu_screen(&raw, &["Falkon", "Help", "Terminal"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "menu6".to_string(),
+            request: "settings submenu".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(6),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("settings submenu");
+        assert_eq!(rep.status(), STATUS_BROKEN, "status = {} ({}), want broken", rep.status(), rep.message());
+        assert!(
+            rep.detail().to_lowercase().contains("no settings entry"),
+            "detail = {:?}, want the missing entry named",
+            rep.detail()
+        );
+        assert!(
+            act.clicks().is_empty() && act.keys().is_empty(),
+            "clicked/typed something in a menu without the entry: clicks={:?} keys={:?}",
+            act.clicks(),
+            act.keys()
+        );
+    }
+
+    /// "hover over settings" with the applications menu open: the pointer is
+    /// moved into the Settings entry and rests there; the menu stays open.
+    ///
+    /// Go: `TestHoverMenuEntryKeepsTheMenuOpen` (menuentry_test.go).
+    #[test]
+    fn test_hover_menu_entry_keeps_the_menu_open() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img, rects) = paint_menu_screen(&raw, &["Falkon", "Settings", "Help"]);
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "menu4".to_string(),
+            request: "hover over settings".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("hover over settings");
+        assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({}), want completed", rep.status(), rep.message());
+        assert!(act.clicks().is_empty(), "a hover must not click: clicks = {:?}", act.clicks());
+        let moves = act.moves();
+        assert!(
+            !moves.is_empty() && in_menu_row(rects["Settings"], moves[0].0, moves[0].1),
+            "moves = {moves:?}, want the pointer moved into the Settings menu item row {:?}",
+            rects["Settings"]
+        );
+    }
+
+    /// Go: `TestHoverMenuEntryFailsIfMenuCloses` (menuentry_test.go).
+    #[test]
+    fn test_hover_menu_entry_fails_if_menu_closes() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the menu");
+            return;
+        };
+        let (img1, _) = paint_menu_screen(&raw, &["Falkon", "Settings", "Help"]);
+        let closed = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img1), Arc::new(closed)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(move |_ctx: &Ctx| Ok(r#"{"windows":[]}"#.to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "menu5".to_string(),
+            request: "hover over settings".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(6),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("hover over settings");
+        assert!(
+            rep.status() != STATUS_COMPLETED,
+            "the menu closed, yet the hover reported {}: {}",
+            rep.status(),
+            rep.message()
+        );
+        assert!(rep.detail().contains("menu closed"), "detail = {:?}", rep.detail());
+    }
+
+    /// The applications button's menu and the Application Finder are
+    /// alternative outcomes: the menu opening satisfies the open even when
+    /// the finder (which this desktop does not have) never appears.
+    ///
+    /// Go: `TestApplicationsMenuExpectationsAreAlternatives` (menuentry_test.go).
+    #[test]
+    fn test_applications_menu_expectations_are_alternatives() {
+        let mut exps: Vec<Arc<ExpectationState>> = vec![
+            Arc::new(ExpectationState {
+                concept_id: "desktop.applications-menu".to_string(),
+                group: "applications-button-opens".to_string(),
+                status: "met".to_string(),
+                ..Default::default()
+            }),
+            Arc::new(ExpectationState {
+                concept_id: "de.appfinder".to_string(),
+                group: "applications-button-opens".to_string(),
+                status: "waiting".to_string(),
+                ..Default::default()
+            }),
+        ];
+        meet_alternatives(&mut exps);
+        assert_eq!(exps[1].status, "met", "the alternative expectation stayed {}", exps[1].status);
+        // Different groups are not alternatives.
+        let mut other: Vec<Arc<ExpectationState>> = vec![
+            Arc::new(ExpectationState {
+                concept_id: "desktop.applications-menu".to_string(),
+                status: "met".to_string(),
+                ..Default::default()
+            }),
+            Arc::new(ExpectationState {
+                concept_id: "de.appfinder".to_string(),
+                status: "waiting".to_string(),
+                ..Default::default()
+            }),
+        ];
+        meet_alternatives(&mut other);
+        assert_eq!(other[1].status, "waiting", "an unrelated expectation was marked met");
+    }
+}

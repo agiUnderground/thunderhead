@@ -3137,3 +3137,38 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod r3an_qa_tests {
+    use super::*;
+
+    /// "what files are in this folder?" is a question about a folder's
+    /// listing, answered from disk; a command to list keeps its own way.
+    ///
+    /// Go: `TestR3anFolderListQuestion` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_folder_list_question() {
+        for text in [
+            "what files are in this folder?",
+            "what is in this folder?",
+            "what's in /root/docs?",
+            "which files are in /root/docs",
+        ] {
+            let q = parse_question(text, "", "");
+            let Some(q) = q else {
+                panic!("parseQuestion({text:?}) = nil, want a files question");
+            };
+            assert_eq!(q.kind, "files", "parseQuestion({text:?}) kind = {}, want a files question", q.kind);
+            if text.contains("/root/docs") {
+                assert_eq!(q.query, "/root/docs", "parseQuestion({text:?}).Query = {:?}, want /root/docs", q.query);
+            }
+        }
+        if let Some(q) = parse_question("list the files in /root/docs", "", "") {
+            assert_ne!(q.kind, "files", "a list command was read as a question: {q:?}");
+        }
+        match parse_question("what does the file say?", "", "") {
+            Some(q) if q.kind == "file" => {}
+            other => panic!("what does the file say? = {other:?}, want a file read"),
+        }
+    }
+}

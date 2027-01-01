@@ -57,7 +57,10 @@ pub fn official_website_request(g: &Graph, text: &str) -> Option<Resolution> {
     let mut named: Vec<String> = Vec::new();
     let mut b = before.to_string();
     b = b.strip_suffix("official").unwrap_or(&b).to_string();
-    b = b.trim_matches(|c: char| " ,;:-'".contains(c)).trim().to_string();
+    b = b
+        .trim_matches(|c: char| " ,;:-'".contains(c))
+        .trim()
+        .to_string();
     if !b.is_empty() {
         named.push(b.strip_suffix("'s").unwrap_or(&b).to_string());
         named.push(b.strip_suffix("’s").unwrap_or(&b).to_string());
@@ -72,7 +75,11 @@ pub fn official_website_request(g: &Graph, text: &str) -> Option<Resolution> {
     }
     let vocab = vocabulary(g);
     for n in named {
-        let n = n.trim().trim_matches(|c: char| " ,;:".contains(c)).trim().to_string();
+        let n = n
+            .trim()
+            .trim_matches(|c: char| " ,;:".contains(c))
+            .trim()
+            .to_string();
         if n.is_empty() || n.contains("./") {
             continue; // an address ("videolan.org website") is the usual site request
         }
@@ -83,15 +90,24 @@ pub fn official_website_request(g: &Graph, text: &str) -> Option<Resolution> {
         let mut official_of = String::new();
         let mut name = String::new();
         let progs = programs_in_text(g, &tokens, &vocab);
-        if progs.len() == 1 && progs[0].at == 0 && progs[0].end == tokens.len() && !not_a_program_word(&tokens, &progs[0]) {
+        if progs.len() == 1
+            && progs[0].at == 0
+            && progs[0].end == tokens.len()
+            && !not_a_program_word(&tokens, &progs[0])
+        {
             // The whole name is a program the space knows ("vlc's", "the gimp").
-            let Some(c) = g.get(&progs[0].id) else { continue };
+            let Some(c) = g.get(&progs[0].id) else {
+                continue;
+            };
             official_of = progs[0].id.clone();
             name = c.name.clone();
             if name.is_empty() {
                 name = n.clone();
             }
-        } else if rest.to_lowercase().contains("official") && !tokens.is_empty() && tokens.len() <= 6 {
+        } else if rest.to_lowercase().contains("official")
+            && !tokens.is_empty()
+            && tokens.len() <= 6
+        {
             // "the official website of the linux kernel": a topic that is not
             // a program — the name is looked up on Wikipedia as written.
             official_of = "web.site".to_string();
@@ -180,8 +196,17 @@ pub fn resolution_subject(g: Option<&Graph>, res: Option<&Resolution>) -> String
             return name.to_string();
         }
     }
-    if res.params.get("web").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let q = res.params.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    if res
+        .params
+        .get("web")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        let q = res
+            .params
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let t = search_topic(g, q);
         if !t.is_empty() {
             return t;
@@ -200,7 +225,15 @@ pub fn possessive_request(request: &str, subject: &str) -> Option<String> {
     let caps = re_possessive_it().captures(request)?;
     let whole = caps.get(0)?;
     let word = caps.get(1)?;
-    Some(format!("{}{subject}'s {}", &request[..whole.start()], &request[word.start()..]).trim().to_string())
+    Some(
+        format!(
+            "{}{subject}'s {}",
+            &request[..whole.start()],
+            &request[word.start()..]
+        )
+        .trim()
+        .to_string(),
+    )
 }
 
 /// Reports whether a request asks for an official website without naming
@@ -208,13 +241,23 @@ pub fn possessive_request(request: &str, subject: &str) -> Option<String> {
 /// subject is whose website is meant.
 pub fn bare_official_site(request: &str) -> bool {
     let text = request.trim();
-    let Some(m) = re_site_go_verb().find(text) else { return false };
+    let Some(m) = re_site_go_verb().find(text) else {
+        return false;
+    };
     let mut rest = text[m.end()..].trim().to_lowercase();
-    rest = rest.strip_prefix("the ").unwrap_or(&rest).trim().to_string();
+    rest = rest
+        .strip_prefix("the ")
+        .unwrap_or(&rest)
+        .trim()
+        .to_string();
     rest = rest.strip_suffix('.').unwrap_or(&rest).to_string();
     matches!(
         rest.as_str(),
-        "official website" | "official web site" | "official site" | "official homepage" | "official home page"
+        "official website"
+            | "official web site"
+            | "official site"
+            | "official homepage"
+            | "official home page"
     )
 }
 
@@ -225,13 +268,23 @@ pub fn with_official_site_of(request: &str, subject: &str) -> String {
         return request.to_string();
     }
     let text = request.trim();
-    let Some(m) = re_site_go_verb().find(text) else { return request.to_string() };
+    let Some(m) = re_site_go_verb().find(text) else {
+        return request.to_string();
+    };
     let rest = text[m.end()..].trim();
     let lower = rest.to_lowercase();
-    let Some(i) = lower.find("the ") else { return request.to_string() };
-    format!("{}{}{}'s {}", &text[..m.end()], &rest[..i], subject, &rest[i + "the ".len()..])
-        .trim()
-        .to_string()
+    let Some(i) = lower.find("the ") else {
+        return request.to_string();
+    };
+    format!(
+        "{}{}{}'s {}",
+        &text[..m.end()],
+        &rest[..i],
+        subject,
+        &rest[i + "the ".len()..]
+    )
+    .trim()
+    .to_string()
 }
 
 // ---- Opening the official website -------------------------------------------
@@ -241,36 +294,57 @@ impl Runner {
     /// for it is the official one; the search results a browser shows now are
     /// clicked when one of them is that site, else the site is opened by its
     /// address. Returns whether the request was such a step.
-    pub fn official_website_step(&mut self, ctx: &Ctx, res: &Resolution) -> (bool, anyhow::Result<()>) {
-        let prog = res.params.get("officialOf").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    pub fn official_website_step(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+    ) -> (bool, anyhow::Result<()>) {
+        let prog = res
+            .params
+            .get("officialOf")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if prog.is_empty() {
             return (false, Ok(()));
         }
-        let mut name = res.params.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut name = res
+            .params
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if name.is_empty() {
             name = res.concept_name.clone();
         }
         let official = match wikipedia_official_url(ctx, &name) {
             Ok(u) => u,
             Err(err) => {
-                let msg = format!("the official website of {name} could not be looked up (Wikipedia: {err})");
-                return (true, self.fail(ctx, &msg));
+                let msg = format!(
+                    "the official website of {name} could not be looked up (Wikipedia: {err})"
+                );
+                return (true, Err(self.fail(ctx, &msg)));
             }
         };
         if official.is_empty() {
-            let msg = format!("Wikipedia names no official website for {name}: not opening an unverified site");
-            return (true, self.fail(ctx, &msg));
+            let msg = format!(
+                "Wikipedia names no official website for {name}: not opening an unverified site"
+            );
+            return (true, Err(self.fail(ctx, &msg)));
         }
         let official_domain = registrable_domain(&domain_of_url(&official));
         self.event(
             "plan",
             &prog,
             "wikipedia",
-            &format!("the official website of {name} on Wikipedia is {official} ({official_domain})"),
+            &format!(
+                "the official website of {name} on Wikipedia is {official} ({official_domain})"
+            ),
         );
         if official_domain.is_empty() {
-            let msg = format!("the official website {official:?} of {name} is not a usable address");
-            return (true, self.fail(ctx, &msg));
+            let msg =
+                format!("the official website {official:?} of {name} is not a usable address");
+            return (true, Err(self.fail(ctx, &msg)));
         }
         let (_shown, site) = self.browser_shows_site(ctx);
         if !site.is_empty() && domain_is_official(&site, &official_domain) {
@@ -336,18 +410,29 @@ impl Runner {
             true,
             None,
         );
-        if let Err(err) = self.run_sub_request(ctx, &format!("go to {target}"), &format!("opening the official website of {name}")) {
+        if let Err(err) = self.run_sub_request(
+            ctx,
+            &format!("go to {target}"),
+            &format!("opening the official website of {name}"),
+        ) {
             let msg = format!("{name}'s official website {official_domain} did not open: {err}");
-            return (true, self.fail(ctx, &msg));
+            return (true, Err(self.fail(ctx, &msg)));
         }
-        let msg = format!("opened {name}'s official website {official_domain} (the site Wikipedia names for it)");
+        let msg = format!(
+            "opened {name}'s official website {official_domain} (the site Wikipedia names for it)"
+        );
         (true, self.finish(STATUS_COMPLETED, &msg))
     }
 
     /// Read the site the browser's address bar shows now (`""` when no
     /// browser is on screen or the bar shows no site).
-    pub fn browser_shows_site(&mut self, ctx: &Ctx) -> (Option<std::sync::Arc<Observation>>, String) {
-        let Some(obs) = self.observe(ctx, true) else { return (None, String::new()) };
+    pub fn browser_shows_site(
+        &mut self,
+        ctx: &Ctx,
+    ) -> (Option<std::sync::Arc<Observation>>, String) {
+        let Some(obs) = self.observe(ctx, true) else {
+            return (None, String::new());
+        };
         if let Err(e) = self.s.ensure_evidence(ctx, &obs, "web.site", 0) {
             if ctx.is_done() {
                 return (Some(obs), String::new());
@@ -366,7 +451,9 @@ impl Runner {
     /// Read the address the browser's address bar shows now (`""` when no
     /// browser is on screen or the bar shows no address).
     pub fn browser_address(&mut self, ctx: &Ctx) -> String {
-        let Some(obs) = self.observe(ctx, true) else { return String::new() };
+        let Some(obs) = self.observe(ctx, true) else {
+            return String::new();
+        };
         if let Err(e) = self.s.ensure_evidence(ctx, &obs, "web.site", 0) {
             if ctx.is_done() {
                 return String::new();
@@ -469,7 +556,10 @@ fn percent_decode(s: &str) -> String {
 /// Pick among the page links on screen one whose text names the official
 /// domain (a search result's displayed address "videolan.org"), the first one
 /// on screen.
-pub fn official_result_link(obs: &Observation, official_domain: &str) -> Option<std::sync::Arc<Evidence>> {
+pub fn official_result_link(
+    obs: &Observation,
+    official_domain: &str,
+) -> Option<std::sync::Arc<Evidence>> {
     let mut best: Option<std::sync::Arc<Evidence>> = None;
     for e in obs.evidence("web.page.link") {
         let hay = format!(
@@ -526,30 +616,48 @@ mod tests {
             with_official_site_of("open the official website", "linux kernel"),
             "open linux kernel's official website"
         );
-        assert_eq!(with_official_site_of("open the official website of vlc", "vlc"), "open the official website of vlc");
+        assert_eq!(
+            with_official_site_of("open the official website of vlc", "vlc"),
+            "open the official website of vlc"
+        );
     }
 
     #[test]
     fn search_topic_drops_question_words() {
         assert_eq!(search_topic(None, "what is vlc"), "vlc");
         assert_eq!(search_topic(None, "how to download gimp"), "gimp");
-        assert_eq!(search_topic(None, "tell me about the linux kernel"), "linux kernel");
+        assert_eq!(
+            search_topic(None, "tell me about the linux kernel"),
+            "linux kernel"
+        );
         assert_eq!(search_topic(None, "what is the gimp?"), "gimp");
         assert_eq!(search_topic(None, "   "), "");
     }
 
     #[test]
     fn address_has_query_matches_words_not_escapes() {
-        assert!(address_has_query("https://duckduckgo.com/?q=what+is+vlc&ia=web", "what is vlc"));
-        assert!(address_has_query("https://duckduckgo.com/?q=what%20is%20vlc", "what is vlc"));
-        assert!(!address_has_query("https://duckduckgo.com/?q=what+is+gimp", "what is vlc"));
+        assert!(address_has_query(
+            "https://duckduckgo.com/?q=what+is+vlc&ia=web",
+            "what is vlc"
+        ));
+        assert!(address_has_query(
+            "https://duckduckgo.com/?q=what%20is%20vlc",
+            "what is vlc"
+        ));
+        assert!(!address_has_query(
+            "https://duckduckgo.com/?q=what+is+gimp",
+            "what is vlc"
+        ));
         assert!(!address_has_query("https://example.org/", "what is vlc"));
         assert!(!address_has_query("https://duckduckgo.com/?q=anything", ""));
     }
 
     #[test]
     fn domains_match_what_is_official() {
-        assert_eq!(domain_of_url("https://www.gimp.org/downloads"), "www.gimp.org");
+        assert_eq!(
+            domain_of_url("https://www.gimp.org/downloads"),
+            "www.gimp.org"
+        );
         assert_eq!(domain_of_url("gimp.org"), "gimp.org");
         assert_eq!(domain_of_url(""), "");
         assert_eq!(registrable_domain("www.gimp.org"), "gimp.org");
@@ -561,5 +669,280 @@ mod tests {
         assert!(!domain_is_official("gimp-download.com", "gimp.org"));
         assert!(!domain_is_official("gimp.org.evil.com", "gimp.org"));
         assert!(!domain_is_official("", "gimp.org"));
+    }
+}
+
+/// Go: `install_flows_test.go` — a program's official website, the web
+/// search query, its topic carried into the next clause, the address bar's
+/// search query and a browser window ruling out the lock screen.
+#[cfg(test)]
+mod install_flows_tests {
+    use super::*;
+    use crate::test_support::{fill, new_synth_screen, new_test_space, probe};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// "go to VLC's official website" is the program's website, never the
+    /// program itself ("open the official website of vlc" used to resolve to
+    /// opening VLC) (Go: `TestOfficialWebsiteOfProgramResolvesToSite`).
+    #[test]
+    fn official_website_of_program_resolves_to_site() {
+        let s = new_test_space();
+        for text in [
+            "go to VLC's official website",
+            "open the official website of vlc",
+            "visit the vlc website",
+            "show me the official website of gimp",
+            "go to VLC official site",
+        ] {
+            let res = resolve_local(s.graph(), text).unwrap_or_else(|| panic!("{text:?} -> nil"));
+            assert_eq!(
+                res.concept_id, "web.site",
+                "{text:?} -> {:?}, want web.site / act.open",
+                res.concept_id
+            );
+            assert_eq!(
+                res.action_id, "act.open",
+                "{text:?} -> action {:?}",
+                res.action_id
+            );
+            let prog = res
+                .params
+                .get("officialOf")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let want = if text.to_lowercase().contains("gimp") {
+                "app.gimp"
+            } else {
+                "app.vlc"
+            };
+            assert_eq!(prog, want, "{text:?} -> officialOf {prog:?}, want {want}");
+            let name = res
+                .params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            assert!(!name.is_empty(), "{text:?} names no program name");
+        }
+        // Not a program's site: the usual resolutions.
+        let res = resolve_local(s.graph(), "go to videolan.org").expect("videolan.org resolves");
+        assert!(
+            res.params.get("domain").is_some(),
+            "a site address must still resolve to the site: {:?}",
+            res.params
+        );
+        let res = resolve_local(s.graph(), "open vlc").expect("open vlc resolves");
+        assert_eq!(res.act_on, "app.vlc");
+        assert_eq!(res.action_id, "act.open");
+        assert!(
+            res.params.get("officialOf").is_none(),
+            "opening the program itself must be unchanged: {:?}",
+            res.params
+        );
+        let res = resolve_local(s.graph(), "download vlc").expect("download vlc resolves");
+        assert_eq!(res.act_on, "app.vlc");
+        assert_eq!(res.action_id, "act.download");
+    }
+
+    /// A web search's query is the words after the verb: "search the web for
+    /// vlc" searches for "vlc", not for "web for vlc"
+    /// (Go: `TestWebSearchQueryDropsTheWebWords`).
+    #[test]
+    fn web_search_query_drops_the_web_words() {
+        let s = new_test_space();
+        for (text, want) in [
+            ("search the web for vlc", "vlc"),
+            ("search online for gimp", "gimp"),
+            ("search what is vlc", "what is vlc"),
+            ("google what is thunar", "what is thunar"),
+            ("search the web for slack", "slack"),
+        ] {
+            let res = resolve_local(s.graph(), text).unwrap_or_else(|| panic!("{text:?} -> nil"));
+            assert_eq!(
+                res.params.get("web"),
+                Some(&json!(true)),
+                "{text:?} -> {:?}, want a web search",
+                res.params
+            );
+            let q = res
+                .params
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            assert_eq!(q, want, "{text:?} -> query {q:?}, want {want:?}");
+        }
+        // A disk search is still a disk search.
+        let res = resolve_local(s.graph(), "find config.json in file system")
+            .expect("find in file system resolves");
+        assert_ne!(
+            res.params.get("web"),
+            Some(&json!(true)),
+            "a file search became a web search: {:?}",
+            res.params
+        );
+    }
+
+    /// The subject of a web search is its topic: "go to its official website"
+    /// after "search what is vlc" is VLC's website, and "download it" after
+    /// that is VLC's download (Go: `TestSearchTopicCarriesToNextClause`).
+    #[test]
+    fn search_topic_carries_to_next_clause() {
+        let s = new_test_space();
+        assert_eq!(search_topic(Some(s.graph()), "what is vlc"), "VLC");
+        assert_eq!(search_topic(Some(s.graph()), "how to install gimp"), "GIMP");
+        assert_eq!(
+            search_topic(None, "what is the united nations"),
+            "united nations"
+        );
+        let eff = possessive_request("go to its official website", "VLC");
+        assert_eq!(
+            eff.as_deref(),
+            Some("go to VLC's official website"),
+            "possessiveRequest"
+        );
+        assert!(
+            possessive_request("go to its window", "VLC").is_none(),
+            "its window is not a website request"
+        );
+        // A web search resolution is about its topic; a program's website
+        // about the program; anything else about its concept.
+        let search = resolve_local(s.graph(), "search what is vlc");
+        assert_eq!(
+            resolution_subject(Some(s.graph()), search.as_ref()),
+            "VLC",
+            "subject of the web search"
+        );
+        let site = resolve_local(s.graph(), "go to VLC's official website");
+        assert_eq!(
+            resolution_subject(None, site.as_ref()),
+            "VLC",
+            "subject of the website request"
+        );
+        let term =
+            resolve_local(s.graph(), "open the terminal").expect("open the terminal resolves");
+        assert_eq!(
+            resolution_subject(Some(s.graph()), Some(&term)),
+            term.concept_name,
+            "subject of a program request"
+        );
+        // As a follow-up message: "go to its official website" after the search.
+        let eff = complete_followup(
+            s.graph(),
+            "go to its official website",
+            "search what is vlc",
+        );
+        assert_eq!(
+            eff.as_deref(),
+            Some("go to VLC's official website"),
+            "CompleteFollowup"
+        );
+        let eff2 = complete_followup(s.graph(), "download it", "go to VLC's official website");
+        assert_eq!(
+            eff2.as_deref(),
+            Some("download VLC"),
+            "download it after the website request"
+        );
+        let res = resolve_local(s.graph(), eff2.as_deref().unwrap_or("")).expect("resolves");
+        assert_eq!(res.act_on, "app.vlc");
+        assert_eq!(res.action_id, "act.download");
+        // The whole chain splits into its three steps.
+        let clauses = clauses("search what is vlc, go to its official website and download it");
+        assert_eq!(clauses.len(), 3, "clauses = {clauses:?}");
+        assert_eq!(clauses[1], "go to its official website");
+        assert_eq!(clauses[2], "download it");
+    }
+
+    /// The address bar's reading of a search address is lossy (small text):
+    /// the query is recognised whatever its spacing
+    /// (Go: `TestAddressCarriesSearchQuery`).
+    #[test]
+    fn address_carries_search_query() {
+        for (addr, query, want) in [
+            ("https://duckduckgo.com/?q=what+is+vlc", "what is vlc", true),
+            (
+                "duckduckgo.com/?q=what%20is%20vlc&ia=web",
+                "what is vlc",
+                true,
+            ),
+            ("duckduckgo.com/?q=what is vlc", "what is vlc", true),
+            ("duckduckgo.com/?q=vlc", "what is vlc", false),
+            ("https://www.videolan.org/vlc/", "what is vlc", false),
+            (
+                "https://duckduckgo.com/?q=vls+media+player&t=hl_kenak",
+                "vlc media player",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                address_has_query(addr, query),
+                want,
+                "address_has_query({addr:?}, {query:?})"
+            );
+        }
+    }
+
+    /// A maximised browser's New Tab page (a white page with a search field in
+    /// its middle) is not a lock screen: an application window the window
+    /// manager lists covering a good part of the screen rules the lock screen
+    /// out (Go: `TestAppWindowRulesOutLockScreen`).
+    #[test]
+    fn app_window_rules_out_lock_screen() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).img;
+        let firefox = r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"firefox","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":true,"state":[]}]}"#;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            firefox,
+            Point::default(),
+            true,
+            Duration::ZERO,
+        );
+        // A centred text field and no pixel window: what the lock-screen
+        // prober reads on a sparse white page.
+        obs.add(Evidence {
+            concept_id: "desktop.text-field".into(),
+            prober_id: "pixel.text-field".into(),
+            conf: 0.8,
+            rect: Rect::new(534, 478, 1384, 522),
+            ..Default::default()
+        });
+        let scope = Scope {
+            space: Some(s.clone()),
+            concept_id: "de.lock-screen".into(),
+            ..Default::default()
+        };
+        let evs = probe(&LockScreenProber, &obs, scope.clone());
+        assert!(
+            evs.is_empty(),
+            "a browser window was taken for a lock screen: {evs:?}"
+        );
+        // A small window does not rule it out: a lock screen with a small
+        // window listed over it is still a lock screen.
+        let small = r#"{"windows":[{"id":7,"title":"galculator","class":"galculator","instance":"galculator","type":"normal","x":800,"y":400,"width":300,"height":200,"active":true,"state":[]}]}"#;
+        let mut locked = new_synth_screen(1920, 1080).img;
+        fill(
+            &mut locked,
+            Rect::new(0, 0, 1920, 1080),
+            [0x2c, 0x4a, 0x3a, 255],
+        );
+        let obs2 = s.new_observation(
+            Some(Arc::new(locked)),
+            small,
+            Point::default(),
+            true,
+            Duration::ZERO,
+        );
+        obs2.add(Evidence {
+            concept_id: "desktop.text-field".into(),
+            prober_id: "pixel.text-field".into(),
+            conf: 0.8,
+            rect: Rect::new(534, 478, 1384, 522),
+            ..Default::default()
+        });
+        let evs = probe(&LockScreenProber, &obs2, scope);
+        assert!(
+            !evs.is_empty(),
+            "a centred text field over the bare desktop with only a small window listed was not taken for a lock screen"
+        );
     }
 }

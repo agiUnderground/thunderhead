@@ -1246,3 +1246,44 @@ mod tests {
         assert_eq!(calc_bare_operation("open terminal"), None);
     }
 }
+
+#[cfg(test)]
+mod r3an_followup_tests {
+    use super::*;
+
+    /// A request that names its own file ("rename report.txt to summary.txt",
+    /// "delete notes.md", "move summary.txt to archive") is self-contained:
+    /// the follow-up completion must not append the previous request's
+    /// subject.
+    ///
+    /// Go: `TestR3anFollowupKeepsOwnFileName` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_followup_keeps_own_file_name() {
+        let g = seed_graph();
+        for (req, prev) in [
+            ("rename report.txt to summary.txt", "create a new folder called invoices"),
+            ("rename invoices to bills", "rename report.txt to summary.txt"),
+            ("delete notes.md", "move summary.txt to archive"),
+            ("delete budget.csv to trash", "delete notes.md"),
+            ("move summary.txt to archive", "copy notes.md to archive"),
+            ("copy notes.md to archive", "create a new folder called invoices"),
+            ("change the permissions of script.sh to executable", "find all .txt files in /root/docs"),
+        ] {
+            let got = complete_followup(&g, req, prev);
+            let unchanged = got.as_deref() == Some(req) || got.is_none();
+            // Go: ok false and eff == req (or ok true with eff == req: both mean unchanged)
+            assert!(
+                unchanged,
+                "CompleteFollowup({req:?} after {prev:?}) = {got:?}, want the request unchanged"
+            );
+            if let Some(eff) = &got {
+                assert_eq!(eff, req, "CompleteFollowup({req:?} after {prev:?}) changed the request");
+            }
+        }
+        // A subject-less follow-up still takes the previous subject.
+        match complete_followup(&g, "maximize", "open a calculator") {
+            Some(eff) if eff.contains("calculator") => {}
+            other => panic!("CompleteFollowup(maximize after open a calculator) = {other:?}, want the calculator maximized"),
+        }
+    }
+}

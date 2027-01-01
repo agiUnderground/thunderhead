@@ -374,6 +374,13 @@ static SHELL_VERB_PROGRAMS: LazyLock<std::collections::HashSet<&'static str>> = 
     .collect()
 });
 
+/// Reports whether `w` is a program or shell command a request uses as a verb
+/// in a terminal clause (Go's `shellVerbPrograms[w]`; callers pass the
+/// lowercased, unquoted word, as Go does).
+pub fn is_shell_verb_program(w: &str) -> bool {
+    SHELL_VERB_PROGRAMS.contains(w)
+}
+
 /// Returns the command line a terminal clause opens with a program used as a
 /// verb ("ping 9.9.9.9", "grep asdf", "git status"), "" when the clause does
 /// not.
@@ -1593,6 +1600,18 @@ mod tests {
         ] {
             assert_eq!(redirect_target(cmd), want, "redirect_target({cmd:?})");
         }
+    }
+
+    #[test]
+    fn is_shell_verb_program_reads_the_go_table() {
+        for w in ["ping", "grep", "git", "df", "htop", "apt-get", "python3", "tar", "which", "zsh"] {
+            assert!(is_shell_verb_program(w), "{w:?} is a shell verb program");
+        }
+        for w in ["open", "show", "firefox", "go", "the", "PING", ""] {
+            assert!(!is_shell_verb_program(w), "{w:?} is not a shell verb program");
+        }
+        // The table is Go's `shellVerbPrograms` verbatim (115 entries).
+        assert_eq!(SHELL_VERB_PROGRAMS.len(), 115);
     }
 
     #[test]

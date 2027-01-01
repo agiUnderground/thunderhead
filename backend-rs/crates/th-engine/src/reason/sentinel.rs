@@ -155,7 +155,8 @@ impl Sentinel {
         self.running.load(Ordering::SeqCst)
     }
 
-    fn stop(&self) {
+    /// Stops the sentinel's background thread (Go's `(*Sentinel).Stop`).
+    pub fn stop(&self) {
         if !self.is_running() {
             return;
         }
@@ -225,17 +226,16 @@ impl Sentinel {
                 return interval;
             }
         };
-        let (obs, prev, foci, subs, seq, cols, rows) = {
+        let (obs, prev, foci, subs, cols, rows) = {
             let mut inner = self.lock();
             inner.seq += 1;
-            seq = inner.seq;
+            let seq = inner.seq;
             let prev = inner.prev.clone();
             let obs = Arc::new(Observation::new(seq, Some(img), prev.clone()));
             inner.prev = Some(obs.clone());
             inner.latest_obs = Some(obs.clone());
-            (obs, prev, inner.focus.values().cloned().collect::<Vec<_>>(), inner.subs.values().cloned().collect::<Vec<_>>(), seq, inner.cols, inner.rows)
+            (obs, prev, inner.focus.values().cloned().collect::<Vec<_>>(), inner.subs.values().cloned().collect::<Vec<_>>(), inner.cols, inner.rows)
         };
-        let _ = seq;
         // Cells: a regular grid of samples per screen square.
         let mut report = self.report(&obs, prev.as_deref(), Rect::new(0, 0, obs.w, obs.h), cols, rows, "");
         report.interval = interval;
@@ -254,7 +254,7 @@ impl Sentinel {
         report.next = next;
         // Focus watchers: denser reports on their regions when due.
         for f in foci {
-            let due = (Utc::now() - f.last).to_std().map(|d| d >= f.interval).unwrap_or(true);
+            let due = Utc::now().signed_duration_since(f.last).to_std().map(|d| d >= f.interval).unwrap_or(true);
             if !due {
                 continue;
             }

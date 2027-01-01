@@ -682,3 +682,427 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod close_scoped_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    fn close_win(id: i32, title: &str, class: &str, instance: &str, rect: Rect) -> CloseWin {
+        CloseWin {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            rect,
+            ..CloseWin::default()
+        }
+    }
+
+    /// "close all thunar instances" closes every Thunar window and no other
+    /// window: the browser's window is left alone, untouched.
+    ///
+    /// Go: `TestCloseAllThunarInstancesClosesOnlyThunarWindows` (close_scoped_test.go).
+    #[test]
+    fn test_close_all_thunar_instances_closes_only_thunar_windows() {
+        for request in ["close all thunar instances", "close all thunar windows", "close every thunar window"] {
+            let browser = Rect::new(200, 80, 1100, 780);
+            let th1 = Rect::new(60, 320, 660, 900);
+            let th2 = Rect::new(1000, 240, 1600, 820);
+            let d = FakeDesktop::new(vec![
+                close_win(1, "Mozilla Firefox", "firefox", "Navigator", browser),
+                close_win(2, "Home - Thunar", "Thunar", "thunar", th1),
+                close_win(3, "Downloads - Thunar", "Thunar", "thunar", th2),
+            ]);
+            let (rep, act) = run_close_request(&d, request);
+            assert_eq!(rep.status(), "completed", "{request:?}: status = {} ({})", rep.status(), rep.detail());
+            assert!(!d.has(2) && !d.has(3), "{request:?}: Thunar windows are still open: {:?} (detail {:?})", d.wins(), rep.detail());
+            assert!(d.has(1), "{request:?}: the browser window was closed: clicks={:?} keys={:?} commands={:?} detail={:?}", act.clicks(), act.keys(), act.commands(), rep.detail());
+            for c in act.clicks() {
+                assert!(
+                    !close_button_rect(browser).pad(2).contains_point(c.0, c.1),
+                    "clicked the browser's close button at {c:?} (detail {:?})",
+                    rep.detail()
+                );
+            }
+            assert!(act.keys().is_empty(), "sent keys while closing Thunar: {:?}", act.keys());
+            assert!(act.commands().is_empty(), "ran commands while closing Thunar: {:?}", act.commands());
+        }
+    }
+
+    /// A browser page titled after Thunar is still the browser's window: the
+    /// window manager's WM_CLASS (not the title) names the program.
+    ///
+    /// Go: `TestCloseAllThunarInstancesBrowserTitleDoesNotSpoof` (close_scoped_test.go).
+    #[test]
+    fn test_close_all_thunar_instances_browser_title_does_not_spoof() {
+        let d = FakeDesktop::new(vec![
+            close_win(1, "Thunar - Mozilla Firefox", "firefox", "Navigator", Rect::new(200, 80, 1100, 780)),
+            close_win(2, "Home - Thunar", "Thunar", "thunar", Rect::new(60, 320, 660, 900)),
+        ]);
+        let (rep, act) = run_close_request(&d, "close all thunar instances");
+        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert!(
+            d.has(1),
+            "the browser window (titled after Thunar) was closed: clicks={:?} detail={:?}",
+            act.clicks(),
+            rep.detail()
+        );
+        assert!(!d.has(2), "the Thunar window is still open: {:?}", rep.detail());
+    }
+
+    /// A minimized Thunar window is closed by the window manager by its id:
+    /// its saved rectangle is where the browser now is, and nothing may be
+    /// clicked there — nor may Thunar be opened from a panel to close it.
+    ///
+    /// Go: `TestCloseAllThunarInstancesClosesMinimizedWithoutOpening` (close_scoped_test.go).
+    #[test]
+    fn test_close_all_thunar_instances_closes_minimized_without_opening() {
+        let rect = Rect::new(200, 80, 1100, 780);
+        let d = FakeDesktop::new(vec![
+            close_win(1, "Mozilla Firefox", "firefox", "Navigator", rect),
+            // Minimized Thunar windows at the geometry the browser occupies.
+            CloseWin { minimized: true, ..close_win(2, "Home - Thunar", "Thunar", "thunar", rect) },
+            CloseWin {
+                minimized: true,
+                ..close_win(3, "Downloads - Thunar", "Thunar", "thunar", Rect::new(120, 60, 1460, 900))
+            },
+        ]);
+        let (rep, act) = run_close_request(&d, "close all thunar instances");
+        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert!(
+            act.clicks().is_empty() && act.keys().is_empty(),
+            "clicked or typed to close minimized windows: clicks={:?} keys={:?} detail={:?}",
+            act.clicks(),
+            act.keys(),
+            rep.detail()
+        );
+        assert!(
+            !d.has(2) && !d.has(3),
+            "minimized Thunar windows are still open: {:?} commands={:?} detail={:?}",
+            d.wins(),
+            act.commands(),
+            rep.detail()
+        );
+        assert!(d.has(1), "the browser window was closed ({:?}): detail={:?}", act.commands(), rep.detail());
+        assert!(
+            act.commands().len() >= 2,
+            "expected a window-manager close per minimized window, got {:?}",
+            act.commands()
+        );
+        for c in act.commands() {
+            assert!(
+                re_wmctrl_close_test().is_match(&c) || re_xdotool_close_test().is_match(&c),
+                "unexpected command while closing minimized windows: {c:?}"
+            );
+        }
+    }
+
+    /// With no Thunar window open there is nothing to close: Thunar is not
+    /// opened (nor clicked, nor run) just to be closed.
+    ///
+    /// Go: `TestCloseAllThunarInstancesDoesNotOpenThunar` (close_scoped_test.go).
+    #[test]
+    fn test_close_all_thunar_instances_does_not_open_thunar() {
+        let d = FakeDesktop::new(vec![close_win(
+            1,
+            "Mozilla Firefox",
+            "firefox",
+            "Navigator",
+            Rect::new(200, 80, 1100, 780),
+        )]);
+        let (rep, act) = run_close_request(&d, "close all thunar instances");
+        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        let acted = act.clicks().len()
+            + act.keys().len()
+            + act.double_clicks().len()
+            + act.right_clicks().len()
+            + act.commands().len();
+        assert_eq!(acted, 0, "acted with no Thunar window open");
+        assert!(d.has(1), "the browser window was closed: {:?}", rep.detail());
+        assert!(rep.detail().contains("nothing"), "detail should say there was nothing to close: {:?}", rep.detail());
+    }
+
+    /// "close all windows" still closes every window — the program filter
+    /// applies only when the request names a program.
+    ///
+    /// Go: `TestCloseAllWindowsWithWindowManagerList` (close_scoped_test.go).
+    #[test]
+    fn test_close_all_windows_with_window_manager_list() {
+        let d = FakeDesktop::new(vec![
+            close_win(1, "Mozilla Firefox", "firefox", "Navigator", Rect::new(200, 80, 1100, 780)),
+            close_win(2, "Home - Thunar", "Thunar", "thunar", Rect::new(60, 320, 660, 900)),
+        ]);
+        let (rep, act) = run_close_request(&d, "close all windows");
+        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert!(
+            d.wins().is_empty(),
+            "windows left open: {:?} (clicks={:?} detail={:?})",
+            d.wins(),
+            act.clicks(),
+            rep.detail()
+        );
+    }
+
+    /// "close all windows at the left side" closes only the left windows,
+    /// with the window manager's list present too (a window on the right is
+    /// never added to the targets).
+    ///
+    /// Go: `TestCloseLeftWindowsWithWindowManagerList` (close_scoped_test.go).
+    #[test]
+    fn test_close_left_windows_with_window_manager_list() {
+        let d = FakeDesktop::new(vec![
+            close_win(1, "Home - Thunar", "Thunar", "thunar", Rect::new(40, 80, 520, 440)),
+            close_win(2, "Mozilla Firefox", "firefox", "Navigator", Rect::new(1250, 180, 1820, 760)),
+        ]);
+        let (rep, act) = run_close_request(&d, "close all windows at the left side of the screen");
+        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert!(!d.has(1), "the left window was not closed: clicks={:?} detail={:?}", act.clicks(), rep.detail());
+        assert!(d.has(2), "the right window was closed: clicks={:?} detail={:?}", act.clicks(), rep.detail());
+        for c in act.clicks() {
+            assert!(c.0 < 960, "clicked the right-side window at {c:?}");
+        }
+    }
+
+    /// Go: `TestWantsAllWindows` (close_scoped_test.go).
+    #[test]
+    fn test_wants_all_windows() {
+        for r in [
+            "close all thunar instances",
+            "close all thunar windows",
+            "close every thunar window",
+            "minimize all thunar windows",
+            "close both terminal windows",
+        ] {
+            assert!(wants_all_windows(r), "{r:?} should ask for all windows");
+        }
+        for r in [
+            "close thunar",
+            "close the file manager",
+            "close the right terminal window",
+            "close the window",
+            "close 2 windows",
+        ] {
+            assert!(!wants_all_windows(r), "{r:?} should not ask for all windows");
+        }
+    }
+
+    /// Go: `TestCloseWindowCountRoutesPrograms` (close_scoped_test.go).
+    #[test]
+    fn test_close_window_count_routes_programs() {
+        let s = new_test_space();
+        let g = s.graph();
+        let cases: &[(&str, &str, i32, bool)] = &[
+            ("close all thunar instances", "app.thunar", 0, true),
+            ("close all thunar windows", "app.thunar", 0, true),
+            // A request naming only the program closes every window of it (the
+            // program is what the person wants gone); a window singled out by a
+            // side, a size or the word "window" is one window.
+            ("close thunar", "app.thunar", 0, true),
+            ("close the file manager", "desktop.file-manager", 0, true),
+            ("close the calculator", "app.calculator", 0, true),
+            ("close the terminal", "desktop.terminal", 0, true),
+            ("close the right calculator", "app.calculator", 1, true),
+            ("close the calculator window", "app.calculator", 1, true),
+            ("close the window", C_WINDOW, 1, true),
+            ("close all the menus", C_MENU, 0, false),
+            ("close everything", "display", 0, false),
+            ("close the desktop", "desktop", 0, false),
+        ];
+        for (request, act_on, want, ok) in cases {
+            let r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "t".to_string(),
+                request: request.to_string(),
+                ..Default::default()
+            });
+            let got = r.close_window_count(&Resolution::default(), act_on);
+            let expected = if *ok { Some(*want) } else { None };
+            assert_eq!(got, expected, "{request:?} on {act_on} → {got:?}, want ({want}, {ok})");
+        }
+        // "close all windows" names no program: the desktop's windows are all closed.
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            request: "close all windows".to_string(),
+            ..Default::default()
+        });
+        let res = resolve_local(g, "close all windows").expect("close all windows resolves");
+        assert_eq!(r.close_program_scope(&res), "", "close all windows program scope, want none");
+        let res = resolve_local(g, "close all thunar instances").expect("close all thunar instances resolves");
+        assert_eq!(r.close_program_scope(&res), "app.thunar", "close all thunar instances program scope");
+    }
+
+    /// Go: `TestWindowNamesProgramUsesClassNotTitle` (close_scoped_test.go).
+    #[test]
+    fn test_window_names_program_uses_class_not_title() {
+        let s = new_test_space();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            request: "x".to_string(),
+            ..Default::default()
+        });
+        let win = |title: &str, class: &str, instance: &str| X11Window {
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            ..Default::default()
+        };
+        let cases: Vec<(X11Window, &str, bool)> = vec![
+            (win("Home - Thunar", "Thunar", "thunar"), "app.thunar", true),
+            // A browser page titled after Thunar is the browser's window.
+            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.thunar", false),
+            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.firefox", true),
+            // A window whose class names no program is still named by its title.
+            (win("Thunar", "", ""), "app.thunar", true),
+            (
+                win("Terminal - root@host: ~", "xfce4-terminal", "xfce4-terminal"),
+                "desktop.terminal",
+                true,
+            ),
+        ];
+        for (w, concept, want) in &cases {
+            let got = r.window_names_program(w, concept);
+            assert_eq!(got, *want, "windowNamesProgram({:?}/{:?}, {concept}) = {got}, want {want}", w.title, w.class);
+        }
+    }
+
+    /// Go: `TestReconcileWithX11KeepsProgramFilter` (close_scoped_test.go).
+    #[test]
+    fn test_reconcile_with_x11_keeps_program_filter() {
+        let s = new_test_space();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            request: "close all thunar instances".to_string(),
+            ..Default::default()
+        });
+        let img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(200, 80, 1100, 780))
+            .with_window(Rect::new(60, 320, 660, 900))
+            .with_window(Rect::new(1000, 240, 1600, 820))
+            .img;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            r#"{"windows":[
+                {"id":1,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","visible":true,"state":[],"position":{"x":200,"y":80},"size":{"width":900,"height":700},"windowType":"NORMAL"},
+                {"id":2,"title":"Home - Thunar","class":"Thunar","instance":"thunar","visible":true,"state":[],"position":{"x":60,"y":320},"size":{"width":600,"height":580},"windowType":"NORMAL"},
+                {"id":3,"title":"Downloads - Thunar","class":"Thunar","instance":"thunar","visible":true,"state":[],"position":{"x":1000,"y":240},"size":{"width":600,"height":580},"windowType":"NORMAL"}
+            ]}"#,
+            Point::new(0, 0),
+            true,
+            Duration::ZERO,
+        );
+        // Program-filtered: only the Thunar windows, never the browser.
+        let res = Resolution {
+            concept_id: "app.thunar".to_string(),
+            act_on: "app.thunar".to_string(),
+            ..Default::default()
+        };
+        let out = r.reconcile_with_x11(Vec::new(), &obs, &res, "app.thunar");
+        assert_eq!(
+            out.len(),
+            2,
+            "program-filtered reconcile = {} targets {out:?}, want the 2 Thunar windows",
+            out.len()
+        );
+        for o in &out {
+            assert!(
+                !(o.rect.x0 == 200 && o.rect.y0 == 80),
+                "the browser window was added to a Thunar close request: {out:?}"
+            );
+        }
+        // Unfiltered ("close all windows"): every window is reconciled.
+        let res = Resolution {
+            concept_id: "display".to_string(),
+            act_on: "display".to_string(),
+            ..Default::default()
+        };
+        let out = r.reconcile_with_x11(Vec::new(), &obs, &res, "");
+        assert_eq!(out.len(), 3, "unfiltered reconcile = {} targets, want 3 windows", out.len());
+    }
+
+    /// Go: `TestRemainingWindowsCountsOnlyRequestedProgram` (close_scoped_test.go).
+    #[test]
+    fn test_remaining_windows_counts_only_requested_program() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            request: "close all thunar instances".to_string(),
+            ..Default::default()
+        });
+        let img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(200, 80, 1100, 780))
+            .with_window(Rect::new(60, 320, 660, 900))
+            .img;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            r#"{"windows":[
+                {"id":1,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","visible":true,"state":[],"position":{"x":200,"y":80},"size":{"width":900,"height":700},"windowType":"NORMAL"},
+                {"id":2,"title":"Home - Thunar","class":"Thunar","instance":"thunar","visible":true,"state":[],"position":{"x":60,"y":320},"size":{"width":600,"height":580},"windowType":"NORMAL"}
+            ]}"#,
+            Point::new(0, 0),
+            true,
+            Duration::ZERO,
+        );
+        let res = Resolution {
+            concept_id: "app.thunar".to_string(),
+            act_on: "app.thunar".to_string(),
+            ..Default::default()
+        };
+        let ctx = Ctx::background();
+        let n = r.remaining_windows(&ctx, &obs, &res, "app.thunar", "");
+        assert_eq!(n, 1, "remaining Thunar windows = {n}, want 1 (the browser is not Thunar)");
+        let n = r.remaining_windows(&ctx, &obs, &res, "", "");
+        assert_eq!(n, 2, "remaining windows = {n}, want 2 when every window was asked");
+    }
+
+    /// A window the window manager lists as another program is never
+    /// identified as Thunar from the generic "program" anchor every
+    /// application window carries (only the program's own evidence names it).
+    ///
+    /// Go: `TestEvaluateDirectDoesNotIdentifyOtherProgramsAsThunar` (close_scoped_test.go).
+    #[test]
+    fn test_evaluate_direct_does_not_identify_other_programs_as_thunar() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).with_panel().with_window(Rect::new(200, 80, 1100, 780)).img;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            r#"{"windows":[{"id":1,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","visible":true,"state":[],"position":{"x":200,"y":80},"size":{"width":900,"height":700},"windowType":"NORMAL"}]}"#,
+            Point::new(0, 0),
+            true,
+            Duration::ZERO,
+        );
+        let ctx = Ctx::background();
+        for inst in s.new_evaluator(&obs).evaluate_direct(&ctx, "app.thunar", 12) {
+            assert!(
+                !inst.identified,
+                "a browser window was identified as Thunar from the generic program anchor: {inst:?}"
+            );
+        }
+        // The browser is still identified as itself, and as a browser.
+        let ff = s.new_evaluator(&obs).evaluate_direct(&ctx, "app.firefox", 12);
+        assert!(
+            !ff.is_empty() && ff[0].identified,
+            "the browser window was not identified as Firefox: {ff:?}"
+        );
+        let wb = s.new_evaluator(&obs).evaluate_direct(&ctx, "desktop.web-browser", 12);
+        assert!(
+            !wb.is_empty() && wb[0].identified,
+            "the browser window was not identified as a web browser: {wb:?}"
+        );
+    }
+
+    fn re_wmctrl_close_test() -> &'static regex::Regex {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new(r"wmctrl -i -c 0x([0-9a-fA-F]+)").expect("static regex"))
+    }
+    fn re_xdotool_close_test() -> &'static regex::Regex {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new(r"xdotool windowclose ([0-9]+)").expect("static regex"))
+    }
+}

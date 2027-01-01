@@ -2380,7 +2380,7 @@ mod calc_work_tests {
         }
     }
 
-    fn calc_runner(
+    fn calc_desk_runner(
         s: &Arc<Space>,
         desk: Arc<Mutex<CalcDesktop>>,
         act: Arc<dyn Actuator>,
@@ -2416,7 +2416,7 @@ mod calc_work_tests {
         act: Arc<CalcActuator>,
         request: &str,
     ) -> (Arc<FakeReporter>, Runner) {
-        let (rep, mut r) = calc_runner(s, desk, act, request, None);
+        let (rep, mut r) = calc_desk_runner(s, desk, act, request, None);
         let _ = r.run(&Ctx::background());
         (rep, r)
     }
@@ -2540,6 +2540,7 @@ mod calc_work_tests {
         };
         let err = Engine::new().run(&Ctx::background(), &mut task, &deps);
         set_default(None);
+        s.stop_crash_watch();
         (rep, act, err)
     }
 
@@ -2743,7 +2744,7 @@ mod calc_work_tests {
         let inner = calc_launch_actuator(desk.clone());
         let act: Arc<dyn Actuator> = Arc::new(GeomActuator { inner });
         let s = new_test_space();
-        let (rep, mut r) = calc_runner(
+        let (rep, mut r) = calc_desk_runner(
             &s,
             desk.clone(),
             act,
@@ -2952,7 +2953,7 @@ mod calc_work_tests {
             }
             d2.lock().unwrap().windows_json()
         });
-        let (rep, mut r) = calc_runner(
+        let (rep, mut r) = calc_desk_runner(
             &s,
             desk.clone(),
             act.clone(),
@@ -3054,7 +3055,7 @@ mod calc_work_tests {
         ]);
         let act = calc_launch_actuator(desk.clone());
         let s = new_test_space();
-        let (rep, mut r) = calc_runner(
+        let (rep, mut r) = calc_desk_runner(
             &s,
             desk.clone(),
             act,
@@ -3207,6 +3208,7 @@ mod calc_work_tests {
         };
         let res = Engine::new().run(&Ctx::background(), &mut task, &deps);
         set_default(None);
+        s.stop_crash_watch();
         if let Err(e) = res {
             panic!("task failed: {e}");
         }
@@ -3275,5 +3277,151 @@ mod calc_work_tests {
             disp.h() <= 120 && disp.w() >= 200,
             "display box {disp:?} is not the display (the upper light box under the menu bar)"
         );
+    }
+
+    // ---- xcalc's display (Go: xcalc_display_test.go) -----------------------
+
+    /// `drawXcalcScreen` draws the KDE image's calculator (xcalc): a window
+    /// whose white display box has the number at the top right and the mode
+    /// labels (DEG, DEC) at the bottom.
+    fn draw_xcalc_screen(digits: &str) -> (Arc<Frame>, Rect) {
+        let win = Rect::new(700, 300, 926, 722);
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(win)
+            .img;
+        // The display: a black frame around a white box at the top of the window.
+        let frame = Rect::new(win.x0 + 6, win.y0 + 26, win.x1 - 6, win.y0 + 74);
+        fill(&mut img, frame, [0, 0, 0, 255]);
+        let box_ = Rect::new(frame.x0 + 5, frame.y0 + 5, frame.x1 - 5, frame.y1 - 5);
+        fill(&mut img, box_, [255, 255, 255, 255]);
+        // The keypad: light buttons like xcalc's.
+        for row in 0..8 {
+            for col in 0..5 {
+                let x0 = win.x0 + 14 + col * 42;
+                let y0 = win.y0 + 90 + row * 36;
+                fill(
+                    &mut img,
+                    Rect::new(x0, y0, x0 + 36, y0 + 30),
+                    [0xf0, 0xf0, 0xf0, 255],
+                );
+            }
+        }
+        if !digits.is_empty() {
+            // Top right, 16 px: the width is taken from the drawn line.
+            let w = digits.chars().count() as i32 * 10;
+            draw_text_at(
+                &mut img,
+                digits,
+                16.0,
+                box_.x1 - 6 - w,
+                box_.y0 + 16,
+                [0, 0, 0, 255],
+            );
+        }
+        draw_text_at(
+            &mut img,
+            "DEG",
+            11.0,
+            box_.x0 + 24,
+            box_.y1 - 4,
+            [0, 0, 0, 255],
+        );
+        draw_text_at(
+            &mut img,
+            "DEC",
+            11.0,
+            box_.x1 - 70,
+            box_.y1 - 4,
+            [0, 0, 0, 255],
+        );
+        (Arc::new(img), box_)
+    }
+
+    /// The display of xcalc holds the number on the top line and its mode
+    /// labels (DEG DEC) at the bottom of the same box: the number is read,
+    /// the labels are not mistaken for it
+    /// (Go: TestXcalcDisplayReadsNumberAboveModeLabels).
+    #[test]
+    fn xcalc_display_reads_number_above_mode_labels() {
+        let (img, box_) = draw_xcalc_screen("25");
+        let s = new_test_space();
+        let obs = s.new_observation(Some(img), "", Point::default(), false, Duration::ZERO);
+        // The display box as the calculator-parts prober hands it over: the
+        // white box, a little of the frame below it included.
+        let evidence_box = Rect::new(box_.x0 + 2, box_.y0 + 6, box_.x1 + 1, box_.y1 + 9);
+        for r in [box_, evidence_box] {
+            let got = read_digits_in(&obs, r);
+            assert_eq!(
+                got, "25",
+                "ReadDigitsIn({r:?}) = {got:?}, want the number 25 (the mode labels DEG DEC are not the number)"
+            );
+        }
+        // The digits and the labels are two ink lines in one box: both are
+        // bands, and only the number's band reads as a number.
+        let mut px = Pixels::new(obs.clone(), "test");
+        px.set_digits(true);
+        px.digits_only = true;
+        let bg = line_background(&px, box_);
+        let bands = digit_row_bands(&px, box_, bg);
+        assert!(
+            bands.len() >= 2,
+            "bands of the xcalc display = {bands:?}, want the number line and the mode-label line"
+        );
+    }
+
+    /// A display box with only its mode labels has no number in it: the
+    /// reading is not a number (Go: TestXcalcDisplayModeLabelsAloneAreNotANumber).
+    #[test]
+    fn xcalc_display_mode_labels_alone_are_not_a_number() {
+        let (img, box_) = draw_xcalc_screen("");
+        let s = new_test_space();
+        let obs = s.new_observation(Some(img), "", Point::default(), false, Duration::ZERO);
+        let got = read_digits_in(&obs, box_);
+        assert!(
+            got.is_empty() || !is_numeric_reading(&got),
+            "ReadDigitsIn on a display with only mode labels = {got:?}, taken as a number"
+        );
+    }
+
+    /// A calculation whose display cannot be read as a number fails honestly
+    /// instead of completing with the garbage that was read
+    /// (Go: TestCalculateFailsHonestlyWhenDisplayIsUnreadable).
+    #[test]
+    fn calculate_fails_honestly_when_display_is_unreadable() {
+        let (img, _) = draw_xcalc_screen("");
+        let s = new_test_space();
+        let win = Rect::new(700, 300, 926, 722);
+        let wins = format!(
+            r#"{{"windows":[{{"id":42,"title":"Calculator","class":"XCalc","instance":"xcalc","type":"normal","state":[],"x":{},"y":{},"width":{},"height":{}}}]}}"#,
+            win.x0,
+            win.y0,
+            win.w(),
+            win.h()
+        );
+        let act = CalcActuator::new(CalcDesktop::new(Vec::new()));
+        let sess = CalcTestSession {
+            img: Arc::new(move || img.clone()),
+            wins: Arc::new(move || wins.clone()),
+            act: Some(act.clone()),
+        };
+        let rep = FakeReporter::new();
+        let mut r = calc_runner(
+            &s,
+            "calc-unreadable",
+            "calculate 5*5 ",
+            Some(rep.clone()),
+            Some(Arc::new(sess)),
+        );
+        match r.calculate(&Ctx::background(), "5*5") {
+            Ok(res) => panic!(
+                "calculate completed although the display shows no number (read {:?})",
+                res.display
+            ),
+            Err(err) => assert!(
+                err.to_string().contains("could not be read"),
+                "error = {err}, want it to say the display could not be read"
+            ),
+        }
     }
 }

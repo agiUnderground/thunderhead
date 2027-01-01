@@ -594,7 +594,7 @@ impl Space {
         let mut rn = Runner::new(RunnerDeps {
             space: Some(space),
             capture: Some(Arc::new(host_capture)),
-            cursor: Some(Box::new(host_cursor)),
+            cursor: Some(Arc::new(host_cursor)),
             windows: Some(Arc::new(host_windows)),
             no_sentinel: true,
             ..Default::default()

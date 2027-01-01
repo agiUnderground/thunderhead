@@ -822,7 +822,7 @@ impl Space {
                         // A label of the web page a browser shows is read by
                         // the page text prober (see pageContentCovering): the
                         // letter reader leaves the page's paragraphs to it.
-                        let areas = page_areas(obs, g);
+                        let areas = page_areas(obs, Some(g.as_ref()));
                         cands.retain(|e| e.conf >= 0.15 && !rect_in_areas(e.rect, &areas));
                     }
                     let mut anchors = top_evidence(&cands, fanout, 0.15);
@@ -919,7 +919,7 @@ impl Space {
             None => return Ok(()),
         };
         self.ensure_evidence(ctx, obs, of, 0)?;
-        let areas = if prober_id == "pixel.letters" { page_areas(obs, self.graph()) } else { Vec::new() };
+        let areas = if prober_id == "pixel.letters" { page_areas(obs, Some(self.graph().as_ref())) } else { Vec::new() };
         for anchor in obs.evidence(of) {
             if rect_in_areas(anchor.rect, &areas) {
                 continue; // the page text prober reads a browser page's text

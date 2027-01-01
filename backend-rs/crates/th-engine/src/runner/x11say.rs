@@ -632,3 +632,32 @@ mod tests {
         assert!(SAY.lock().unwrap_or_else(|e| e.into_inner()).is_none());
     }
 }
+
+#[cfg(test)]
+mod workday_say_tests {
+    use super::*;
+
+    /// The answer box on the desktop does not outstay its welcome.
+    ///
+    /// Go: `TestAnswerBoxDurationIsBounded` (workday_fixes_test.go).
+    #[test]
+    fn test_answer_box_duration_is_bounded() {
+        let got = say_duration(1);
+        assert_eq!(got, SAY_MIN_SEC, "sayDuration(1) = {got}, want the minimum {SAY_MIN_SEC}");
+        let got = say_duration(200);
+        assert_eq!(
+            got, SAY_MAX_SEC,
+            "sayDuration(200) = {got}, want the cap {SAY_MAX_SEC} (a long report must not cover the next step for half a minute)"
+        );
+        for n in [3, 10, 40] {
+            let got = say_duration(n);
+            assert!(
+                (SAY_MIN_SEC..=SAY_MAX_SEC).contains(&got),
+                "sayDuration({n}) = {got}, outside [{SAY_MIN_SEC},{SAY_MAX_SEC}]"
+            );
+        }
+        // Taking down a box that is not up is harmless.
+        dismiss_message();
+        dismiss_message();
+    }
+}

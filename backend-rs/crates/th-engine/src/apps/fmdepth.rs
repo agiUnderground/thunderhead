@@ -1101,3 +1101,76 @@ mod tests {
         assert_eq!(r.last_named_entry(), "notes.md");
     }
 }
+
+#[cfg(test)]
+mod r3an_fmdepth_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// The file manager's deeper requests are recognised before the general
+    /// resolution (a "show hidden files" request once navigated the file
+    /// manager to /root, and "hide hidden files" resolved to closing the
+    /// file manager).
+    ///
+    /// Go: `TestR3anFmDepthRequestRecognition` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_fm_depth_request_recognition() {
+        for req in ["show hidden files", "hide hidden files", "show dotfiles", "toggle hidden files"] {
+            assert!(RE_HIDDEN_FILES_REQ.is_match(req), "RE_HIDDEN_FILES_REQ does not match {req:?}");
+        }
+        for req in ["open a terminal in this folder", "open terminal here", "open a terminal in the current folder"] {
+            assert!(RE_TERMINAL_HERE_REQ.is_match(req), "RE_TERMINAL_HERE_REQ does not match {req:?}");
+        }
+        assert!(!RE_TERMINAL_HERE_REQ.is_match("open a terminal"), "RE_TERMINAL_HERE_REQ matches a plain open terminal");
+        assert!(!RE_TERMINAL_HERE_REQ.is_match("list files in terminal"), "RE_TERMINAL_HERE_REQ matches a terminal listing");
+        for req in ["change the permissions of script.sh to executable", "make script.sh executable", "chmod +x script.sh"] {
+            assert!(RE_PERMISSIONS_REQ.is_match(req), "RE_PERMISSIONS_REQ does not match {req:?}");
+        }
+        for req in ["empty the trash", "empty trash"] {
+            assert!(RE_EMPTY_TRASH_REQ.is_match(req), "RE_EMPTY_TRASH_REQ does not match {req:?}");
+        }
+        assert!(RE_EMPTY_TRASH_REQ.is_match("empty the trash") && !RE_EMPTY_TRASH_REQ.is_match("empty the folder"),
+            "RE_EMPTY_TRASH_REQ matches the wrong requests");
+    }
+
+    /// hiddenDirEntries lists only the dot-entries of a folder.
+    ///
+    /// Go: `TestR3anHiddenDirEntries` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_hidden_dir_entries() {
+        let dir = TempDir::new("r3an-hidden");
+        for n in ["report.txt", ".hidden_note.txt", ".config", "notes.md"] {
+            std::fs::write(dir.join(n), b"x").expect("write file");
+        }
+        let got = hidden_dir_entries(&dir.str());
+        assert_eq!(got, vec![".config".to_string(), ".hidden_note.txt".to_string()],
+            "hiddenDirEntries = {got:?}, want [.config .hidden_note.txt]");
+    }
+
+    /// procHasCwd finds the working directory of a process on this computer:
+    /// the test's own folder is found.
+    ///
+    /// Go: `TestR3anProcHasCwd` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_proc_has_cwd() {
+        let cwd = std::env::current_dir().expect("getwd");
+        let cwd = cwd.to_string_lossy().to_string();
+        assert!(proc_has_cwd(&cwd), "procHasCwd({cwd:?}) = false, want true (this test process runs there)");
+        assert!(!proc_has_cwd("/nonexistent-folder-for-r3an"), "procHasCwd(nonexistent) = true");
+    }
+
+    /// trashHasEntry reads the freedesktop trash folder of the user.
+    ///
+    /// Go: `TestR3anTrashHasEntry` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_trash_has_entry() {
+        let dir = trash_files_dir();
+        assert!(!dir.is_empty() && dir.starts_with('/'), "trashFilesDir = {dir:?}");
+        let want_suffix = std::path::Path::new(".local").join("share").join("Trash").join("files");
+        assert!(
+            dir.ends_with(&want_suffix.to_string_lossy().to_string()),
+            "trashFilesDir = {dir:?}, want the freedesktop trash folder"
+        );
+        assert!(!trash_has_entry("no-such-file-r3an-xyz"), "trashHasEntry found a file that is not in the trash");
+    }
+}

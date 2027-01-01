@@ -61,14 +61,84 @@ fn re_file_token() -> &'static Regex {
 fn known_file_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "txt" | "md" | "markdown" | "sh" | "bash" | "py" | "js" | "ts" | "json" | "xml"
-            | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "css" | "html" | "htm" | "go"
-            | "c" | "h" | "cpp" | "hpp" | "rs" | "java" | "rb" | "php" | "pl" | "lua" | "sql"
-            | "csv" | "tsv" | "log" | "rst" | "tex" | "bat" | "ps1" | "desktop" | "pdf" | "png"
-            | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "zip" | "tar" | "gz" | "tgz"
-            | "bz2" | "xz" | "7z" | "rar" | "doc" | "docx" | "odt" | "xls" | "xlsx" | "ods"
-            | "ppt" | "pptx" | "mp3" | "mp4" | "wav" | "ogg" | "mkv" | "avi" | "mov" | "flac"
-            | "deb" | "rpm" | "iso" | "img" | "diff" | "patch" | "lock"
+        "txt"
+            | "md"
+            | "markdown"
+            | "sh"
+            | "bash"
+            | "py"
+            | "js"
+            | "ts"
+            | "json"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "css"
+            | "html"
+            | "htm"
+            | "go"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "rs"
+            | "java"
+            | "rb"
+            | "php"
+            | "pl"
+            | "lua"
+            | "sql"
+            | "csv"
+            | "tsv"
+            | "log"
+            | "rst"
+            | "tex"
+            | "bat"
+            | "ps1"
+            | "desktop"
+            | "pdf"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "svg"
+            | "webp"
+            | "bmp"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "7z"
+            | "rar"
+            | "doc"
+            | "docx"
+            | "odt"
+            | "xls"
+            | "xlsx"
+            | "ods"
+            | "ppt"
+            | "pptx"
+            | "mp3"
+            | "mp4"
+            | "wav"
+            | "ogg"
+            | "mkv"
+            | "avi"
+            | "mov"
+            | "flac"
+            | "deb"
+            | "rpm"
+            | "iso"
+            | "img"
+            | "diff"
+            | "patch"
+            | "lock"
     )
 }
 
@@ -115,7 +185,11 @@ pub(crate) fn split_typed_colon(text: &str) -> Option<TypedColon> {
     if !re_typed_verb_prefix().is_match(&before) {
         return None;
     }
-    let lit = after.strip_prefix(' ').unwrap_or(after).trim_end_matches(['\r', '\n']).to_string();
+    let lit = after
+        .strip_prefix(' ')
+        .unwrap_or(after)
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
     let low = before.to_lowercase();
     let add = low.contains("add") || low.contains("append") || low.contains("insert");
     let newline = low.contains("new line")
@@ -131,7 +205,12 @@ pub(crate) fn split_typed_colon(text: &str) -> Option<TypedColon> {
         verb = verb.strip_prefix(p).unwrap_or(&verb).to_string();
     }
     let replace = verb.starts_with("write") && !newline;
-    Some(TypedColon { cmd: before, lit, newline, replace })
+    Some(TypedColon {
+        cmd: before,
+        lit,
+        newline,
+        replace,
+    })
 }
 
 /// Reads a request that types literal text ("type: …", "write this text: …",
@@ -547,16 +626,20 @@ fn re_find_replace() -> &'static Regex {
 /// with final").
 pub fn find_replace_request(text: &str) -> Option<(String, String)> {
     let m = re_find_replace().captures(text)?;
-    let pick = |a: Option<regex::Match>, b: Option<regex::Match>, c: Option<regex::Match>| -> String {
-        for v in [a, b, c] {
-            if let Some(v) = v {
-                if !v.as_str().is_empty() {
-                    return v.as_str().trim_matches(['.', ',', ';', ':', '!', '?']).to_string();
+    let pick =
+        |a: Option<regex::Match>, b: Option<regex::Match>, c: Option<regex::Match>| -> String {
+            for v in [a, b, c] {
+                if let Some(v) = v {
+                    if !v.as_str().is_empty() {
+                        return v
+                            .as_str()
+                            .trim_matches(['.', ',', ';', ':', '!', '?'])
+                            .to_string();
+                    }
                 }
             }
-        }
-        String::new()
-    };
+            String::new()
+        };
     let find = pick(m.get(1), m.get(2), m.get(3));
     let repl = pick(m.get(4), m.get(5), m.get(6));
     if find.is_empty() || repl.is_empty() {
@@ -598,7 +681,11 @@ pub fn find_label_exact(labels: &[FmLabel], want: &str) -> Option<FmLabel> {
 /// must be just those words (a field's caption "Replace with:" is not the
 /// "Replace" button), allowing the letter reader one wrong letter per word.
 pub fn find_button_label(labels: &[FmLabel], want: &str) -> Option<FmLabel> {
-    let w: Vec<String> = want.to_lowercase().split_whitespace().map(|x| x.to_string()).collect();
+    let w: Vec<String> = want
+        .to_lowercase()
+        .split_whitespace()
+        .map(|x| x.to_string())
+        .collect();
     if w.is_empty() {
         return None;
     }
@@ -769,11 +856,7 @@ impl Runner {
                 (true, self.editor_save(ctx, res))
             }
             "act.key" => {
-                let key = res
-                    .params
-                    .get("key")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let key = res.params.get("key").and_then(|v| v.as_str()).unwrap_or("");
                 if key == "ctrl+end" && editorish(&g, &res.concept_id) {
                     return (true, self.editor_caret_end(ctx, res));
                 }
@@ -948,7 +1031,9 @@ impl Runner {
             return None;
         }
         let obs = self.observe(ctx, false)?;
-        self.editor_windows_in(&obs).into_iter().find(|w| w.id == id)
+        self.editor_windows_in(&obs)
+            .into_iter()
+            .find(|w| w.id == id)
     }
 
     /// Brings the editor's window to the front and gives it the keyboard
@@ -993,7 +1078,10 @@ impl Runner {
             action_id: "act.open".to_string(),
             ..Resolution::default()
         };
-        let plan = Plan { command: true, ..Plan::default() };
+        let plan = Plan {
+            command: true,
+            ..Plan::default()
+        };
         for c in self.commands_for(&res, &plan) {
             if c.contains('{') {
                 continue;
@@ -1083,12 +1171,7 @@ impl Runner {
     /// started with the file's path (an editor that is already open shows the
     /// file in another tab), and the window's title is waited for to name the
     /// file — the proof the file is the one shown.
-    fn editor_open_file(
-        &mut self,
-        ctx: &Ctx,
-        _res: &Resolution,
-        path: &str,
-    ) -> anyhow::Result<()> {
+    fn editor_open_file(&mut self, ctx: &Ctx, _res: &Resolution, path: &str) -> anyhow::Result<()> {
         let abs = clean_go_path(&expand_path(path));
         match std::fs::metadata(&abs) {
             Ok(st) if !st.is_dir() => {}
@@ -1194,7 +1277,11 @@ impl Runner {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let newline = res.params.get("newline").and_then(|v| v.as_bool()).unwrap_or(false);
+        let newline = res
+            .params
+            .get("newline")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         self.subtask(
             3,
             &format!("type {} line(s) in the text editor", lines.len()),
@@ -1202,7 +1289,10 @@ impl Runner {
             None,
         );
         if !self.focus_editor(ctx, w) {
-            return Err(self.fail(ctx, "the text editor window could not be given the keyboard focus"));
+            return Err(self.fail(
+                ctx,
+                "the text editor window could not be given the keyboard focus",
+            ));
         }
         // The frame the typing is compared against is taken once the editor
         // is in front: its being raised is not the text appearing.
@@ -1212,7 +1302,11 @@ impl Runner {
         // is the document's text (what was there is replaced), "add a new
         // line" is at the end, anything else is typed at the caret at the
         // start.
-        let replace = res.params.get("replace").and_then(|v| v.as_bool()).unwrap_or(false);
+        let replace = res
+            .params
+            .get("replace")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let ctrl = vec!["ctrl".to_string()];
         if let Some(act) = self.deps.actuator.clone() {
             if replace {
@@ -1303,10 +1397,7 @@ impl Runner {
                 Duration::from_secs(30 * 60),
             );
         }
-        let msg = format!(
-            "typed {} line(s) into the text editor: {note}",
-            lines.len()
-        );
+        let msg = format!("typed {} line(s) into the text editor: {note}", lines.len());
         self.finish(STATUS_COMPLETED, &msg)
     }
 
@@ -1332,11 +1423,17 @@ impl Runner {
     /// the window gets the focus and Ctrl+End goes there.
     fn editor_caret_end(&mut self, ctx: &Ctx, _res: &Resolution) -> anyhow::Result<()> {
         let Some(w) = self.editor_window(ctx) else {
-            return Err(self.fail(ctx, "no text editor window is on screen to go to the end of"));
+            return Err(self.fail(
+                ctx,
+                "no text editor window is on screen to go to the end of",
+            ));
         };
         self.subtask(3, "go to the end of the text in the editor", true, None);
         if !self.focus_editor(ctx, &w) {
-            return Err(self.fail(ctx, "the text editor window could not be given the keyboard focus"));
+            return Err(self.fail(
+                ctx,
+                "the text editor window could not be given the keyboard focus",
+            ));
         }
         let ctrl = vec!["ctrl".to_string()];
         let tap = match self.deps.actuator.clone() {
@@ -1368,8 +1465,16 @@ impl Runner {
     /// /root/hello.txt"): the file is written and read back to confirm it
     /// holds the text.
     fn editor_write_text_file(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
-        let path = res.params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        let body = res.params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let path = res
+            .params
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let body = res
+            .params
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let abs = clean_go_path(&expand_path(path));
         if let Ok(st) = std::fs::metadata(&abs) {
             if st.is_dir() {
@@ -1427,7 +1532,11 @@ impl Runner {
         let shown = editor_title_path(&w.title);
         let mut want = String::new();
         let to = res.params.get("to").and_then(|v| v.as_str()).unwrap_or("");
-        let p = res.params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let p = res
+            .params
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if !to.is_empty() {
             want = clean_go_path(&expand_path(to));
         } else if !p.is_empty() {
@@ -1458,7 +1567,10 @@ impl Runner {
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         let save_as = shown != want;
         if !self.focus_editor(ctx, &w) {
-            return Err(self.fail(ctx, "the text editor window could not be given the keyboard focus"));
+            return Err(self.fail(
+                ctx,
+                "the text editor window could not be given the keyboard focus",
+            ));
         }
         self.subtask(3, &format!("save the file as {want}"), true, None);
         let dlg: Option<X11Window> = if save_as {
@@ -1507,7 +1619,10 @@ impl Runner {
                 "met",
                 "editor.save-dialog",
                 "x11.windows",
-                &format!("the Save As dialog is open: {:?} ({})", dlg.title, dlg.class),
+                &format!(
+                    "the Save As dialog is open: {:?} ({})",
+                    dlg.title, dlg.class
+                ),
                 &[0, 2500, 0],
             );
             self.wait_dialog_labels(ctx, &dlg, Duration::from_secs(4));
@@ -1563,15 +1678,11 @@ impl Runner {
                 let mut entered = Utc::now();
                 while Utc::now() < deadline && !ctx.is_done() {
                     closed = !self.editor_dialog_open(ctx, dlg.id);
-                    if closed
-                        && editor_file_saved(&want, &before_bytes, had_before, before_mod)
-                    {
+                    if closed && editor_file_saved(&want, &before_bytes, had_before, before_mod) {
                         ok = true;
                         break;
                     }
-                    if !closed
-                        && (Utc::now() - entered).num_milliseconds() > 2000
-                    {
+                    if !closed && (Utc::now() - entered).num_milliseconds() > 2000 {
                         entered = Utc::now();
                         if let Some(act) = self.deps.actuator.clone() {
                             let _ = act.tap_key(ctx, "enter", None); // the dialog was still waiting
@@ -1669,7 +1780,10 @@ impl Runner {
     ) -> anyhow::Result<()> {
         let w = self.raise_editor(ctx, w);
         if !self.focus_editor(ctx, &w) {
-            return Err(self.fail(ctx, "the text editor window could not be given the keyboard focus"));
+            return Err(self.fail(
+                ctx,
+                "the text editor window could not be given the keyboard focus",
+            ));
         }
         let path = editor_title_path(&w.title);
         let mut occurrences = 0usize;
@@ -1708,7 +1822,10 @@ impl Runner {
             dlg = self.editor_wait_dialog(ctx, &before, Duration::from_millis(1500));
         }
         let Some(dlg) = dlg else {
-            return Err(self.fail(ctx, "the Find and Replace dialog did not open in the text editor"));
+            return Err(self.fail(
+                ctx,
+                "the Find and Replace dialog did not open in the text editor",
+            ));
         };
         self.event_nums(
             "met",
@@ -2046,8 +2163,14 @@ mod tests {
 
     #[test]
     fn editor_title_path_and_modified() {
-        assert_eq!(editor_title_path("/root/todo.txt - Mousepad"), "/root/todo.txt");
-        assert_eq!(editor_title_path("*/root/todo.md - Mousepad"), "/root/todo.md");
+        assert_eq!(
+            editor_title_path("/root/todo.txt - Mousepad"),
+            "/root/todo.txt"
+        );
+        assert_eq!(
+            editor_title_path("*/root/todo.md - Mousepad"),
+            "/root/todo.md"
+        );
         assert_eq!(editor_title_path("Untitled 1 - Mousepad"), "");
         assert_eq!(editor_title_path("Mousepad"), "");
         let home = std::env::var("HOME").unwrap_or_default();
@@ -2061,7 +2184,10 @@ mod tests {
             editor_title_path("/root/a.txt (modified) - Kate"),
             "/root/a.txt"
         );
-        assert_eq!(editor_title_path("/root/a.txt [modified] - Kate"), "/root/a.txt");
+        assert_eq!(
+            editor_title_path("/root/a.txt [modified] - Kate"),
+            "/root/a.txt"
+        );
         assert!(editor_title_modified("*/root/todo.md - Mousepad"));
         assert!(!editor_title_modified("/root/todo.md - Mousepad"));
         assert!(editor_title_modified("/root/todo.md (modified) - Mousepad"));
@@ -2082,8 +2208,16 @@ mod tests {
         assert!(editor_is_dialog(&win("Anything", "dialog", 0)));
         assert!(editor_is_dialog(&win("Anything", "normal", 7)));
         assert!(editor_is_dialog(&win("Mousepad", "normal", 0)));
-        assert!(!editor_is_dialog(&win("Untitled 1 - Mousepad", "normal", 0)));
-        assert!(!editor_is_dialog(&win("/root/todo.txt - Mousepad", "normal", 0)));
+        assert!(!editor_is_dialog(&win(
+            "Untitled 1 - Mousepad",
+            "normal",
+            0
+        )));
+        assert!(!editor_is_dialog(&win(
+            "/root/todo.txt - Mousepad",
+            "normal",
+            0
+        )));
         assert!(!editor_is_dialog(&win("notes.txt - Kate", "normal", 0)));
     }
 
@@ -2093,8 +2227,16 @@ mod tests {
             ("find and replace draft with final", "draft", "final"),
             ("find & replace draft with final", "draft", "final"),
             ("replace draft with final", "draft", "final"),
-            ("replace all occurrences of draft with final", "draft", "final"),
-            ("find and replace \"old text\" with \"new text\"", "old text", "new text"),
+            (
+                "replace all occurrences of draft with final",
+                "draft",
+                "final",
+            ),
+            (
+                "find and replace \"old text\" with \"new text\"",
+                "old text",
+                "new text",
+            ),
             ("replace todo with done in the file", "todo", "done"),
         ] {
             assert_eq!(
@@ -2103,19 +2245,43 @@ mod tests {
                 "find_replace_request({text:?})"
             );
         }
-        for text in ["find the word draft", "replace the file /root/a.txt", "type draft", "go to the end"] {
-            assert_eq!(find_replace_request(text), None, "find_replace_request({text:?})");
+        for text in [
+            "find the word draft",
+            "replace the file /root/a.txt",
+            "type draft",
+            "go to the end",
+        ] {
+            assert_eq!(
+                find_replace_request(text),
+                None,
+                "find_replace_request({text:?})"
+            );
         }
     }
 
     #[test]
     fn find_button_label_picks_the_button_not_the_field_caption() {
         let labels = vec![
-            FmLabel { text: "Search for".into(), rect: Rect::new(730, 475, 790, 489) },
-            FmLabel { text: "Replace With".into(), rect: Rect::new(730, 515, 800, 529) },
-            FmLabel { text: "Cl Find".into(), rect: Rect::new(900, 700, 960, 714) },
-            FmLabel { text: "(2 Repl".into(), rect: Rect::new(990, 700, 1050, 714) },
-            FmLabel { text: "x Close".into(), rect: Rect::new(1100, 700, 1150, 714) },
+            FmLabel {
+                text: "Search for".into(),
+                rect: Rect::new(730, 475, 790, 489),
+            },
+            FmLabel {
+                text: "Replace With".into(),
+                rect: Rect::new(730, 515, 800, 529),
+            },
+            FmLabel {
+                text: "Cl Find".into(),
+                rect: Rect::new(900, 700, 960, 714),
+            },
+            FmLabel {
+                text: "(2 Repl".into(),
+                rect: Rect::new(990, 700, 1050, 714),
+            },
+            FmLabel {
+                text: "x Close".into(),
+                rect: Rect::new(1100, 700, 1150, 714),
+            },
         ];
         match find_button_label(&labels, "replace") {
             Some(b) => assert_eq!(b.text, "(2 Repl"),
@@ -2131,8 +2297,14 @@ mod tests {
     #[test]
     fn find_label_exact_prefers_the_exact_reading() {
         let labels = vec![
-            FmLabel { text: "Replace all in:".into(), rect: Rect::new(0, 0, 10, 10) },
-            FmLabel { text: "Replace".into(), rect: Rect::new(20, 0, 30, 10) },
+            FmLabel {
+                text: "Replace all in:".into(),
+                rect: Rect::new(0, 0, 10, 10),
+            },
+            FmLabel {
+                text: "Replace".into(),
+                rect: Rect::new(20, 0, 30, 10),
+            },
         ];
         let got = find_label_exact(&labels, "replace").expect("a label");
         assert_eq!(got.text, "Replace");
@@ -2158,7 +2330,10 @@ mod tests {
                 }
             }
         });
-        assert_eq!(editor_ink_changed(Some(&a), Some(&b), band, Point::new(152, 162), true), 0);
+        assert_eq!(
+            editor_ink_changed(Some(&a), Some(&b), band, Point::new(152, 162), true),
+            0
+        );
         // A line of text in the document does count.
         let c = mk(&|img| {
             for y in 80..95 {
@@ -2176,16 +2351,31 @@ mod tests {
         let g = Graph::default();
         assert_eq!(mask_file_names(&g, "open notes.txt now"), "open now");
         // An extension that is not a known file type is left alone.
-        assert_eq!(mask_file_names(&g, "open notes.xyz now"), "open notes.xyz now");
+        assert_eq!(
+            mask_file_names(&g, "open notes.xyz now"),
+            "open notes.xyz now"
+        );
         // Text without a file name is unchanged.
         assert_eq!(mask_file_names(&g, "open the notes"), "open the notes");
     }
 
     #[test]
     fn body_band_is_below_the_title_bar() {
-        let w = X11Window { x: 100, y: 50, width: 800, height: 600, ..X11Window::default() };
+        let w = X11Window {
+            x: 100,
+            y: 50,
+            width: 800,
+            height: 600,
+            ..X11Window::default()
+        };
         assert_eq!(editor_body_band(&w), Rect::new(104, 94, 872, 640));
-        let small = X11Window { x: 0, y: 0, width: 300, height: 100, ..X11Window::default() };
+        let small = X11Window {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 100,
+            ..X11Window::default()
+        };
         assert_eq!(editor_body_band(&small), Rect::new(4, 10, 272, 90));
     }
 
@@ -2208,5 +2398,1078 @@ mod tests {
         let got = script_run_command(env_script.to_str().unwrap());
         assert!(got.starts_with("bash "), "got {got:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The editor's resolution and desktop tests (Go: editor_test.go).
+#[cfg(test)]
+mod editor_resolution_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness as th;
+
+    fn json_str(res: &Resolution, key: &str) -> String {
+        res.params
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// Literal text after a colon is kept exactly, newlines included; its
+    /// words never name concepts (Go: TestEditorTextResolution).
+    #[test]
+    fn editor_text_resolution() {
+        let g = seed_graph();
+        for (text, literal, newline) in [
+            ("type: buy milk and eggs", "buy milk and eggs", false),
+            ("type: line one\nline two", "line one\nline two", false),
+            ("type: what's up", "what's up", false),
+            (
+                "write this text: buy milk\ncall mom\nfinish report",
+                "buy milk\ncall mom\nfinish report",
+                false,
+            ),
+            (
+                "write this text: #!/bin/sh\necho hello from the script",
+                "#!/bin/sh\necho hello from the script",
+                false,
+            ),
+            ("add a new line: three", "three", true),
+            ("go to the end and add a new line: three", "three", true),
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} -> None");
+            };
+            assert_eq!(res.action_id, "act.type", "{text:?} action");
+            assert_eq!(json_str(&res, "text"), literal, "{text:?} text");
+            assert_eq!(
+                res.params
+                    .get("newline")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                newline,
+                "{text:?} newline"
+            );
+            assert!(
+                res.concept_id == "display" || res.concept_id == "desktop.text-editor",
+                "{text:?} -> concept {}, want the display (the focused window) or the text editor",
+                res.concept_id
+            );
+        }
+        // "go to the end" and "add a new line" target the text editor.
+        let res = resolve_local(&g, "go to the end").expect("go to the end");
+        assert_eq!(
+            (
+                res.action_id.as_str(),
+                json_str(&res, "key").as_str(),
+                res.concept_id.as_str()
+            ),
+            ("act.key", "ctrl+end", "desktop.text-editor"),
+            "go to the end -> {res:?}"
+        );
+        // "type: …" after "open the text editor": the subject is the editor
+        // and the text stays literal.
+        for (open, follow) in [
+            ("open the text editor", "type: buy milk and eggs"),
+            (
+                "open the text editor",
+                "write this text: buy milk\ncall mom",
+            ),
+            ("open the text editor", "type: line one\nline two"),
+            ("open the text editor", "add a new line: four"),
+        ] {
+            let Some(eff) = complete_followup(&g, follow, open) else {
+                panic!("followup {follow:?} after {open:?} was not completed");
+            };
+            let Some(res) = resolve_local(&g, &eff) else {
+                panic!("followup {follow:?} -> {eff:?} -> None");
+            };
+            assert_eq!(
+                (res.concept_id.as_str(), res.action_id.as_str()),
+                ("desktop.text-editor", "act.type"),
+                "followup {follow:?} -> {eff:?}"
+            );
+        }
+        let eff = complete_followup(&g, "type: buy milk and eggs", "open the text editor")
+            .expect("completed");
+        assert_eq!(
+            json_str(&resolve_local(&g, &eff).expect("resolve"), "text"),
+            "buy milk and eggs",
+            "completed {eff:?}"
+        );
+    }
+
+    /// Saving the file: in place, as a path, as a copy (Go: TestEditorSaveResolution).
+    #[test]
+    fn editor_save_resolution() {
+        let g = seed_graph();
+        for (text, action, act_on, path) in [
+            (
+                "save the file as /root/todo.md",
+                "act.save",
+                "desktop.text-editor",
+                "/root/todo.md",
+            ),
+            (
+                "save the file as /root/hello.sh",
+                "act.save",
+                "desktop.text-editor",
+                "/root/hello.sh",
+            ),
+            ("save the file", "act.save", "desktop.text-editor", ""),
+            (
+                "save as /root/copy.txt",
+                "act.save-as",
+                "desktop.text-editor",
+                "/root/copy.txt",
+            ),
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} -> None");
+            };
+            assert_eq!(
+                (res.action_id.as_str(), res.act_on.as_str()),
+                (action, act_on),
+                "{text:?}"
+            );
+            assert_eq!(json_str(&res, "path"), path, "{text:?} path");
+        }
+    }
+
+    /// Files on the desktop: a file in ~/Desktop (Go: TestDesktopFileResolution).
+    #[test]
+    fn desktop_file_resolution() {
+        let g = seed_graph();
+        // "create a file … on the desktop": a file, in ~/Desktop.
+        let res = resolve_local(&g, "create a file called notes.txt on the desktop")
+            .expect("create file");
+        assert_eq!(res.action_id, "act.create");
+        assert_eq!(json_str(&res, "name"), "notes.txt", "create file name");
+        assert_eq!(json_str(&res, "path"), "~/Desktop", "create file path");
+        let r = Runner::new(RunnerDeps {
+            space: Some(Space::new_space(None, "", default_config()).expect("space")),
+            request: "create a file called notes.txt on the desktop".into(),
+            ..Default::default()
+        });
+        assert!(
+            r.request_creates_file(Some(&res)),
+            "create a file on the desktop was read as a folder"
+        );
+        let r = Runner::new(RunnerDeps {
+            space: Some(Space::new_space(None, "", default_config()).expect("space")),
+            request: "create a folder called Projects on the desktop".into(),
+            ..Default::default()
+        });
+        assert!(
+            !r.request_creates_file(Some(&res)),
+            "create a folder on the desktop was read as a file"
+        );
+        // "delete the file notes.txt from the desktop": the file in ~/Desktop.
+        let res =
+            resolve_local(&g, "delete the file notes.txt from the desktop").expect("delete file");
+        assert_eq!(res.action_id, "act.delete");
+        assert_eq!(json_str(&res, "path"), "~/Desktop", "delete path");
+        assert_eq!(json_str(&res, "name"), "notes.txt", "delete name");
+        assert_ne!(
+            res.concept_id, "app.notes",
+            "delete notes.txt: the file name was read as the Notes app"
+        );
+    }
+
+    /// Running a script resolves to the terminal with the script as the parameter
+    /// (Go: TestScriptRunResolution).
+    #[test]
+    fn script_run_resolution() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "run /root/hello.sh").expect("run script");
+        assert_eq!(
+            (res.action_id.as_str(), res.concept_id.as_str()),
+            ("act.run", "desktop.terminal")
+        );
+        assert_eq!(json_str(&res, "script"), "/root/hello.sh");
+    }
+
+    /// "write the text … into /root/hello.txt" writes a file; text after a
+    /// colon is still typed (Go: TestWriteTextToFile, the resolution part).
+    #[test]
+    fn write_text_to_file_resolves() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "write the text hello world into /root/hello.txt")
+            .expect("write the text … into …");
+        assert_eq!(res.action_id, "act.save");
+        assert_eq!(json_str(&res, "text"), "hello world", "text");
+        assert_eq!(json_str(&res, "path"), "/root/hello.txt", "path");
+        assert_eq!(
+            res.params.get("writeText").and_then(|v| v.as_bool()),
+            Some(true),
+            "writeText param missing"
+        );
+        // Text after a colon is still typed, not written into a file.
+        let r = resolve_local(&g, "write this text: a\nb").expect("write this text: -> none");
+        assert_eq!(r.action_id, "act.type", "write this text:");
+        let r =
+            resolve_local(&g, "save the file as /root/x.txt").expect("save the file as -> none");
+        assert_eq!(r.action_id, "act.save");
+        assert!(
+            r.params.get("writeText").is_none(),
+            "save the file as -> writeText set"
+        );
+    }
+
+    /// "type hello world in the text editor": "world" is not folded to "word"
+    /// and no concept is taken as the target
+    /// (Go: TestTypeWordsResolutionPreservesText).
+    #[test]
+    fn type_words_resolution_preserves_text() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "type hello world in the text editor").expect("resolves");
+        assert_eq!(json_str(&res, "text"), "hello world");
+        assert_eq!(res.concept_id, "desktop.text-editor");
+        // After "open the text editor" the bare request gets the editor and
+        // keeps the text.
+        let eff = complete_followup(&g, "type hello world", "open the text editor")
+            .expect("followup not completed");
+        let res = resolve_local(&g, &eff).expect("followup resolves");
+        assert_eq!(res.concept_id, "desktop.text-editor", "followup {eff:?}");
+        assert_eq!(json_str(&res, "text"), "hello world", "followup {eff:?}");
+    }
+
+    /// "type: …" names no editor and the editor has no focus: the generic
+    /// typing path handles it, not the editor step
+    /// (Go: TestEditorTypeNotIntoUnfocusedEditor).
+    #[test]
+    fn editor_type_not_into_unfocused_editor() {
+        let s = th::new_test_space();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "type: hello".into(),
+            ..Default::default()
+        });
+        let res = resolve_local(s.graph(), "type: hello").expect("resolution");
+        assert_eq!(res.concept_id, "display", "resolution = {res:?}");
+        let mut r = r;
+        let (did, _) = r.editor_step(&Ctx::background(), &res);
+        assert!(
+            !did,
+            "editorStep took a subject-less type request with an unfocused editor"
+        );
+    }
+
+    /// No file manager, no terminal: the file is made on disk in ~/Desktop
+    /// (Go: TestDesktopCreateFileOnDesktopStep).
+    #[test]
+    fn desktop_create_file_on_desktop_step() {
+        let home = th::TempDir::short();
+        let _guard = th::set_home(&home.s());
+        let desk = home.join("Desktop");
+        std::fs::create_dir_all(&desk).expect("desktop dir");
+        let s = th::new_test_space();
+        let Some(draw) = th::TextDrawer::new() else {
+            return;
+        };
+        let d = th::FakeFsDesktop::new(&home.s(), draw);
+        let (mut r, _rep) = th::runner(
+            &d,
+            &s,
+            "create a file called notes.txt on the desktop",
+            false,
+        );
+        let mut res = resolve_local(s.graph(), "create a file called notes.txt on the desktop")
+            .expect("resolve");
+        res.params.insert("path".into(), serde_json::json!(desk)); // the test's home, not /root
+        let (did, err) = r.editor_step(&Ctx::background(), &res);
+        if did && err.is_err() {
+            panic!("editorStep handled a create: {:?}", err.err());
+        }
+        let (did, err) = r.filesystem_step(&Ctx::background(), Some(&res));
+        assert!(did, "filesystemStep did not take the create-file request");
+        if let Err(e) = err {
+            panic!("create file: {e}");
+        }
+        let path = std::path::Path::new(&desk).join("notes.txt");
+        let meta = std::fs::metadata(&path).expect("notes.txt was not made as a file");
+        assert!(!meta.is_dir(), "notes.txt was not made as a file");
+        // Deleting it again names ~/Desktop/notes.txt.
+        let mut res = resolve_local(s.graph(), "delete the file notes.txt from the desktop")
+            .expect("delete resolve");
+        res.params.insert("path".into(), serde_json::json!(desk));
+        let (mut r2, _rep2) =
+            th::runner(&d, &s, "delete the file notes.txt from the desktop", false);
+        let (did, err) = r2.filesystem_step(&Ctx::background(), Some(&res));
+        assert!(did, "filesystemStep did not take the delete request");
+        if let Err(e) = err {
+            panic!("delete: {e}");
+        }
+        assert!(!path.exists(), "notes.txt still there after delete");
+    }
+}
+
+/// The editor's end-to-end tests on a simulated Mousepad desktop
+/// (Go: editor_test.go's fakeEditorDesktop).
+#[cfg(test)]
+mod editor_e2e_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness as th;
+    use crate::test_support::*;
+
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Clone, Default)]
+    struct FakeEDialog {
+        #[allow(dead_code)]
+        id: u32,
+        title: String,
+        entry: String,
+    }
+
+    struct FakeEditorDesktop {
+        home: String,
+        rect: Rect,
+        title: String,
+        lines: Vec<String>,
+        focus: bool,
+        dialogs: Vec<FakeEDialog>,
+        next_id: u32,
+        typed: Vec<String>,
+        keys: Vec<String>,
+        line: i32,
+        col: i32,
+        selected_all: bool,
+        cmds: Vec<String>,
+        synced: Vec<String>,
+        dialog_from_ctrl_s: bool,
+        on_sync: Option<Box<dyn Fn(&str) -> anyhow::Result<()> + Send>>,
+    }
+
+    impl FakeEditorDesktop {
+        fn new(home: &str) -> Arc<Mutex<FakeEditorDesktop>> {
+            Arc::new(Mutex::new(FakeEditorDesktop {
+                home: home.to_string(),
+                rect: Rect::new(0, 27, 1920, 1080),
+                title: "Untitled 1 - Mousepad".into(),
+                lines: vec![String::new()],
+                focus: true,
+                dialogs: Vec::new(),
+                next_id: 60,
+                typed: Vec::new(),
+                keys: Vec::new(),
+                line: 0,
+                col: 0,
+                selected_all: false,
+                cmds: Vec::new(),
+                synced: Vec::new(),
+                dialog_from_ctrl_s: false,
+                on_sync: None,
+            }))
+        }
+
+        fn buffer(&self) -> String {
+            self.lines.join("\n")
+        }
+
+        fn open_with(&mut self, path: &str) {
+            match std::fs::read(path) {
+                Ok(data) => {
+                    self.lines = String::from_utf8_lossy(&data)
+                        .to_string()
+                        .split('\n')
+                        .map(|s| s.to_string())
+                        .collect();
+                }
+                Err(_) => self.lines = vec![String::new(), String::new()],
+            }
+            self.title = format!("{path} - Mousepad");
+            self.line = 0;
+            self.col = 0;
+        }
+
+        fn open_dialog(&mut self, title: &str) {
+            self.next_id += 1;
+            self.dialogs.push(FakeEDialog {
+                id: self.next_id,
+                title: title.to_string(),
+                entry: String::new(),
+            });
+        }
+
+        /// Renders the desktop: the editor window, its document text and any
+        /// dialog over it.
+        fn screen(&self) -> Arc<Frame> {
+            let white = [0xff, 0xff, 0xff, 0xff];
+            let black = [0, 0, 0, 255];
+            let gray = [0xef, 0xef, 0xef, 0xff];
+            let mut img = Frame::filled(1920, 1080, white);
+            let wr = self.rect;
+            fill(&mut img, wr, gray);
+            // white body below the title bar and menubar
+            let body_top = wr.y0 + 44;
+            fill(
+                &mut img,
+                Rect::new(wr.x0 + 4, body_top, wr.x1 - 28, wr.y1 - 10),
+                white,
+            );
+            draw_text_at(&mut img, &self.title, 14.0, wr.x0 + 20, wr.y0 + 16, black);
+            for (i, line) in self.lines.iter().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                draw_text_at(
+                    &mut img,
+                    line,
+                    14.0,
+                    wr.x0 + 10,
+                    body_top + 18 + i as i32 * 18,
+                    black,
+                );
+            }
+            for dl in &self.dialogs {
+                let dr = Rect::new(500, 250, 1500, 700);
+                fill(&mut img, dr, [0xfa, 0xfa, 0xfa, 0xff]);
+                draw_text_at(&mut img, &dl.title, 14.0, dr.x0 + 16, dr.y0 + 24, black);
+                draw_text_at(&mut img, &dl.entry, 14.0, dr.x0 + 16, dr.y0 + 60, black);
+            }
+            Arc::new(img)
+        }
+
+        fn windows_json(&self) -> String {
+            let mut ws = vec![serde_json::json!({
+                "id": 50,
+                "title": self.title,
+                "class": "Org.xfce.mousepad",
+                "instance": "org.xfce.mousepad",
+                "type": "normal",
+                "x": self.rect.x0,
+                "y": self.rect.y0,
+                "width": self.rect.w(),
+                "height": self.rect.h(),
+                "active": self.focus && self.dialogs.is_empty(),
+                "desktop": 0,
+                "stackRank": 2,
+                "state": [],
+            })];
+            for dl in &self.dialogs {
+                ws.push(serde_json::json!({
+                    "id": dl.id,
+                    "title": dl.title,
+                    "class": "Org.xfce.mousepad",
+                    "instance": "org.xfce.mousepad",
+                    "type": "dialog",
+                    "x": 500,
+                    "y": 250,
+                    "width": 1000,
+                    "height": 450,
+                    "active": true,
+                    "desktop": 0,
+                    "stackRank": 3,
+                    "transientFor": 50,
+                    "state": [],
+                }));
+            }
+            serde_json::json!({"desktop": 0, "desktops": 4, "windows": ws}).to_string()
+        }
+    }
+
+    fn insert_at_caret(d: &mut FakeEditorDesktop, text: &str) {
+        if d.line < 0 || d.line as usize >= d.lines.len() {
+            let last = d.lines.len().saturating_sub(1);
+            d.line = last as i32;
+            d.col = d.lines.get(last).map(|l| l.len()).unwrap_or(0) as i32;
+        }
+        if d.line < 0 {
+            d.lines = vec![String::new()];
+            d.line = 0;
+        }
+        let idx = d.line as usize;
+        let ln = d.lines[idx].clone();
+        let mut col = d.col.max(0) as usize;
+        if col > ln.len() {
+            col = ln.len();
+        }
+        let head = ln[..col].to_string();
+        let tail = ln[col..].to_string();
+        let parts: Vec<&str> = text.split('\n').collect();
+        d.lines[idx] = format!("{head}{}", parts[0]);
+        let mut at = idx + 1;
+        for p in &parts[1..] {
+            d.lines.insert(at, p.to_string());
+            at += 1;
+            d.line += 1;
+        }
+        let tail_line = d.line as usize;
+        d.lines[tail_line].push_str(&tail);
+        d.col = (head.len() + parts[parts.len() - 1].len()) as i32;
+        if !d.title.starts_with('*') {
+            d.title = format!("*{}", d.title);
+        }
+    }
+
+    struct FakeEditorActuator {
+        d: Arc<Mutex<FakeEditorDesktop>>,
+    }
+
+    impl Actuator for FakeEditorActuator {
+        fn click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            self.d.lock().unwrap().focus = true;
+            Ok(())
+        }
+        fn double_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn right_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn type_text(&self, _ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+            let mut g = self.d.lock().unwrap();
+            let d = &mut *g;
+            if let Some(dl) = d.dialogs.last_mut() {
+                dl.entry.push_str(text);
+                return Ok(());
+            }
+            d.typed.push(text.to_string());
+            if d.selected_all {
+                d.lines = vec![String::new()];
+                d.line = 0;
+                d.col = 0;
+                d.selected_all = false;
+            }
+            insert_at_caret(d, text);
+            Ok(())
+        }
+        fn tap_key(&self, _ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+            let mut g = self.d.lock().unwrap();
+            let d = &mut *g;
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(m) = mods {
+                parts.extend(m.iter().cloned());
+            }
+            parts.push(key.to_string());
+            let k = parts.join("+");
+            d.keys.push(k.clone());
+            match k.as_str() {
+                "ctrl+home" => {
+                    d.line = 0;
+                    d.col = 0;
+                    d.selected_all = false;
+                }
+                "ctrl+end" => {
+                    d.line = d.lines.len() as i32 - 1;
+                    d.col = d.lines[d.line as usize].len() as i32;
+                    d.selected_all = false;
+                }
+                "ctrl+a" => {
+                    if let Some(dl) = d.dialogs.last_mut() {
+                        dl.entry.clear();
+                    } else {
+                        d.selected_all = true;
+                    }
+                }
+                "ctrl+shift+s" => {
+                    if d.dialogs.is_empty() {
+                        d.open_dialog("Save As");
+                    }
+                }
+                "ctrl+s" => {
+                    let untitled_save_as = d.dialogs.is_empty()
+                        && d.dialogs.is_empty()
+                        && (d.dialog_from_ctrl_s || !d.title.contains('/'));
+                    if untitled_save_as {
+                        if d.dialogs.is_empty() {
+                            d.open_dialog("Save As");
+                        }
+                    } else if d.dialogs.is_empty() {
+                        let p = editor_title_path(&d.title);
+                        if !p.is_empty() {
+                            let _ = std::fs::write(&p, d.buffer().as_bytes());
+                            let t = d.title.trim_start_matches('*').to_string();
+                            let _ = t;
+                            d.title = format!("{p} - Mousepad");
+                        } else {
+                            d.open_dialog("Save As");
+                        }
+                    }
+                }
+                "enter" => {
+                    if let Some(dl) = d.dialogs.last().cloned() {
+                        let path = dl.entry.trim().to_string();
+                        if !path.is_empty() {
+                            let _ = std::fs::write(&path, d.buffer().as_bytes());
+                            d.title = format!("{path} - Mousepad");
+                            let n = d.dialogs.len();
+                            d.dialogs.truncate(n - 1);
+                        }
+                    } else {
+                        d.selected_all = false;
+                        insert_at_caret(d, "\n");
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drag_to(
+            &self,
+            _ctx: &Ctx,
+            _x0: i32,
+            _y0: i32,
+            _x1: i32,
+            _y1: i32,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn run(&self, _ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            let mut g = self.d.lock().unwrap();
+            let d = &mut *g;
+            d.cmds.push(command.to_string());
+            // "mousepad '/path'": the editor opens the file (in a new tab of
+            // the same window).
+            let fields: Vec<&str> = command.split_whitespace().collect();
+            if fields.len() >= 2 && fields[0].contains("mousepad") {
+                let path = th::shell_unquote(fields[fields.len() - 1]);
+                if let Ok(data) = std::fs::read(&path) {
+                    d.lines = String::from_utf8_lossy(&data)
+                        .to_string()
+                        .split('\n')
+                        .map(|s| s.to_string())
+                        .collect();
+                    d.title = format!("{path} - Mousepad");
+                    d.line = 0;
+                    d.col = 0;
+                }
+            }
+            Ok(())
+        }
+        fn run_sync(&self, _ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            let mut g = self.d.lock().unwrap();
+            let d = &mut *g;
+            d.synced.push(command.to_string());
+            if let Some(f) = d.on_sync.as_ref() {
+                return f(command);
+            }
+            if command.contains("wmctrl") {
+                d.focus = true;
+            }
+            Ok(())
+        }
+    }
+
+    fn editor_runner(
+        d: &Arc<Mutex<FakeEditorDesktop>>,
+        s: &Arc<Space>,
+        request: &str,
+    ) -> (Runner, Arc<FakeReporter>) {
+        let rep = FakeReporter::new();
+        let d_act = d.clone();
+        let d_cap = d.clone();
+        let d_win = d.clone();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t-1".into(),
+            request: request.to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(Arc::new(FakeEditorActuator { d: d_act })),
+            capture: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(d_cap.lock().unwrap().screen())
+            })),
+            windows: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(d_win.lock().unwrap().windows_json())
+            })),
+            cursor: Some(Arc::new(|| Some(Point::new(1850, 1000)))),
+            no_sentinel: true,
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(6),
+            ..Default::default()
+        });
+        (r, rep)
+    }
+
+    fn desktop_with(
+        tag: &str,
+    ) -> (
+        th::TempDir,
+        th::HomeGuard,
+        Arc<Space>,
+        Arc<Mutex<FakeEditorDesktop>>,
+    ) {
+        let home = th::TempDir::short();
+        let guard = th::set_home(&home.s());
+        let s = th::new_test_space();
+        let d = FakeEditorDesktop::new(&home.s());
+        let _ = tag;
+        (home, guard, s, d)
+    }
+
+    /// An editor window is open and focused: the text (with its newlines)
+    /// goes into it (Go: TestEditorTypeMultiLine).
+    #[test]
+    fn editor_type_multi_line() {
+        let (_home, _guard, s, d) = desktop_with("type-multi");
+        let (mut r, _rep) = editor_runner(&d, &s, "type: line one\nline two");
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        let g = d.lock().unwrap();
+        assert_eq!(g.buffer(), "line one\nline two", "document");
+        assert_eq!(
+            g.keys.first().map(|k| k.as_str()),
+            Some("ctrl+home"),
+            "first key, want ctrl+home"
+        );
+        assert_eq!(
+            g.typed,
+            vec!["line one".to_string(), "line two".to_string()],
+            "typed"
+        );
+    }
+
+    /// "type text editor: …" with the editor named as the subject
+    /// (Go: TestEditorTypeAfterOpenWithSubject).
+    #[test]
+    fn editor_type_after_open_with_subject() {
+        let (_home, _guard, s, d) = desktop_with("type-subject");
+        let (mut r, _rep) = editor_runner(
+            &d,
+            &s,
+            "type text editor: buy milk\ncall mom\nfinish report",
+        );
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        assert_eq!(
+            d.lock().unwrap().buffer(),
+            "buy milk\ncall mom\nfinish report",
+            "document"
+        );
+    }
+
+    /// Opening a file by its path starts the editor with it, and a second
+    /// request for the same file finds it already open
+    /// (Go: TestEditorOpenFileByPath).
+    #[test]
+    fn editor_open_file_by_path() {
+        let (home, _guard, s, d) = desktop_with("open-path");
+        let file = home.join("shopping.txt");
+        std::fs::write(&file, "shopping list\napples\nbananas\n").expect("write");
+        let (mut r, _rep) = editor_runner(&d, &s, &format!("open {file} in a text editor"));
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        let before = {
+            let g = d.lock().unwrap();
+            assert!(
+                !g.cmds.is_empty() && g.cmds.join(" ").contains(&file),
+                "editor command = {:?}, want it to name {file}",
+                g.cmds
+            );
+            assert!(
+                g.title.contains("shopping.txt"),
+                "window title = {:?}",
+                g.title
+            );
+            g.cmds.len()
+        };
+        // A second request for the same file finds it already open: no second
+        // editor command.
+        let (mut r2, _rep2) = editor_runner(&d, &s, &format!("open {file} in a text editor"));
+        if let Err(e) = r2.run(&Ctx::background()) {
+            panic!("run 2: {e}");
+        }
+        assert_eq!(
+            r2.episode().outcome,
+            "completed",
+            "second open summary = {}",
+            r2.episode().summary
+        );
+        assert_eq!(
+            d.lock().unwrap().cmds.len(),
+            before,
+            "the editor was started again for an already open file"
+        );
+    }
+
+    /// Saving as: Ctrl+Shift+S opens the Save As dialog, the Name field is
+    /// cleared key by key, the path is typed and Enter saves
+    /// (Go: TestEditorSaveAsThroughDialog).
+    #[test]
+    fn editor_save_as_through_dialog() {
+        let (home, _guard, s, d) = desktop_with("save-as");
+        let target = home.join("todo.md");
+        {
+            let mut g = d.lock().unwrap();
+            g.lines = vec!["buy milk".into(), "call mom".into(), "finish report".into()];
+            g.title = "*Untitled 1 - Mousepad".into();
+        }
+        let (mut r, _rep) = editor_runner(&d, &s, &format!("save the file as {target}"));
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        {
+            let g = d.lock().unwrap();
+            let joined = g.keys.join(" ");
+            for want in ["ctrl+shift+s", "backspace", "enter"] {
+                assert!(joined.contains(want), "keys = {:?}, want {want}", g.keys);
+            }
+            assert!(
+                g.dialogs.is_empty(),
+                "save dialog still open: {:?}",
+                g.dialogs.len()
+            );
+        }
+        let data =
+            std::fs::read_to_string(&target).unwrap_or_else(|e| panic!("file not saved: {e}"));
+        assert_eq!(data, "buy milk\ncall mom\nfinish report", "saved file");
+    }
+
+    /// Saving in place: Ctrl+S on a file with a path saves it, no dialog
+    /// (Go: TestEditorSaveInPlace).
+    #[test]
+    fn editor_save_in_place() {
+        let (home, _guard, s, d) = desktop_with("save-in-place");
+        let target = home.join("todo.txt");
+        std::fs::write(&target, "one\ntwo\n").expect("write");
+        {
+            let mut g = d.lock().unwrap();
+            g.open_with(&target);
+            g.lines = vec!["one".into(), "two".into(), "three".into()];
+            g.title = format!("*{target} - Mousepad");
+        }
+        let (mut r, _rep) = editor_runner(&d, &s, "save the file");
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        {
+            let g = d.lock().unwrap();
+            assert!(
+                g.keys.join(" ").contains("ctrl+s"),
+                "keys = {:?}, want ctrl+s",
+                g.keys
+            );
+            assert!(
+                g.dialogs.is_empty(),
+                "Ctrl+S on a file with a path must not open a dialog"
+            );
+        }
+        let data = std::fs::read_to_string(&target).expect("read");
+        assert_eq!(data, "one\ntwo\nthree", "file after save");
+    }
+
+    /// "go to the end and add a new line: three" on a file already ending in a
+    /// newline types the text without another Enter
+    /// (Go: TestEditorGoToEndAndAddLine).
+    #[test]
+    fn editor_go_to_end_and_add_line() {
+        let (home, _guard, s, d) = desktop_with("end-add-line");
+        let target = home.join("todo.txt");
+        std::fs::write(&target, "one\ntwo\n").expect("write");
+        {
+            let mut g = d.lock().unwrap();
+            g.open_with(&target);
+        }
+        let (mut r, _rep) = editor_runner(&d, &s, "go to the end and add a new line: three");
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        let g = d.lock().unwrap();
+        let joined = g.keys.join(" ");
+        assert!(
+            joined.contains("ctrl+end"),
+            "keys = {:?}, want ctrl+end",
+            g.keys
+        );
+        assert!(
+            !joined.contains("enter"),
+            "keys = {:?}: an empty line was added to a file already ending in a newline",
+            g.keys
+        );
+        assert_eq!(g.buffer(), "one\ntwo\nthree", "document");
+    }
+
+    /// "add a new line: three" on a file with no trailing newline presses Enter
+    /// first (Go: TestEditorAddLineWithoutTrailingNewline).
+    #[test]
+    fn editor_add_line_without_trailing_newline() {
+        let (home, _guard, s, d) = desktop_with("add-line");
+        let target = home.join("todo.txt");
+        std::fs::write(&target, "one\ntwo").expect("write");
+        {
+            let mut g = d.lock().unwrap();
+            g.open_with(&target);
+        }
+        let (mut r, _rep) = editor_runner(&d, &s, "add a new line: three");
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        let g = d.lock().unwrap();
+        assert!(
+            g.keys.join(" ").contains("enter"),
+            "keys = {:?}, want Enter (the last line had no newline)",
+            g.keys
+        );
+        assert_eq!(g.buffer(), "one\ntwo\nthree", "document");
+    }
+
+    /// A script that is not executable runs through the interpreter its #!
+    /// line names, on the host when no terminal is on screen
+    /// (Go: TestScriptStepRunsScript).
+    #[test]
+    fn script_step_runs_script() {
+        let (home, _guard, s, d) = desktop_with("script-step");
+        let script = home.join("hello.sh");
+        std::fs::write(&script, "#!/bin/sh\necho hello from the script\n").expect("write");
+        // A script that is not executable runs through the interpreter its #!
+        // line names.
+        assert_eq!(
+            script_run_command(&script),
+            format!("/bin/sh {}", shell_quote(&script)),
+            "scriptRunCommand"
+        );
+        // No terminal on screen: the command runs on the host (RunSync).
+        {
+            let mut g = d.lock().unwrap();
+            let focus = g.focus;
+            let _ = focus;
+            g.on_sync = Some(Box::new(|_cmd: &str| Ok(())));
+        }
+        let rep = FakeReporter::new();
+        let d_act = d.clone();
+        let d_cap = d.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t-1".into(),
+            request: format!("run {script}"),
+            reporter: Some(rep.clone()),
+            actuator: Some(Arc::new(FakeEditorActuator { d: d_act })),
+            capture: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(d_cap.lock().unwrap().screen())
+            })),
+            cursor: Some(Arc::new(|| Some(Point::new(1850, 1000)))),
+            no_sentinel: true,
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(6),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        let g = d.lock().unwrap();
+        let ran = g
+            .synced
+            .iter()
+            .find(|c| !c.contains("wmctrl"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            ran.contains("hello.sh") && ran.contains("sh"),
+            "script command = {ran:?}, want it run with sh"
+        );
+    }
+
+    /// "write this text: …" replaces the document (Ctrl+A before typing)
+    /// (Go: TestEditorWriteTextReplacesDocument).
+    #[test]
+    fn editor_write_text_replaces_document() {
+        let (_home, _guard, s, d) = desktop_with("write-text");
+        {
+            let mut g = d.lock().unwrap();
+            g.lines = vec!["old notes".into(), "more old notes".into()];
+            g.title = "*Untitled 1 - Mousepad".into();
+        }
+        let (mut r, _rep) = editor_runner(&d, &s, "write this text: buy milk\ncall mom");
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        let g = d.lock().unwrap();
+        assert!(
+            g.keys.join(" ").contains("ctrl+a"),
+            "keys = {:?}, want ctrl+a (write this text replaces the document)",
+            g.keys
+        );
+        assert_eq!(g.buffer(), "buy milk\ncall mom", "document");
+    }
+
+    /// "write the text hello world into <path>" writes the file
+    /// (Go: TestWriteTextToFile, the run part).
+    #[test]
+    fn write_text_to_file_runs() {
+        let (home, _guard, s, d) = desktop_with("write-text-file");
+        let target = home.join("hello.txt");
+        let (mut r, _rep) =
+            editor_runner(&d, &s, &format!("write the text hello world into {target}"));
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("run: {e}");
+        }
+        assert_eq!(
+            r.episode().outcome,
+            "completed",
+            "summary = {}",
+            r.episode().summary
+        );
+        let data =
+            std::fs::read_to_string(&target).unwrap_or_else(|e| panic!("file not written: {e}"));
+        assert_eq!(data.trim(), "hello world", "file");
     }
 }

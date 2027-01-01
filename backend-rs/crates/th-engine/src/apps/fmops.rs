@@ -1560,3 +1560,28 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod r3an_fmops_tests {
+    use super::*;
+
+    /// At menu size the geometric letter reader loses letters from long words
+    /// ("Arrange Items" reads as "A=nge Items"); the menu entry is still found.
+    ///
+    /// Go: `TestR3anMenuLabelLongWordTolerance` (r3an_fixes_test.go).
+    #[test]
+    fn test_r3an_menu_label_long_word_tolerance() {
+        for (read, want, ok) in [
+            ("A=nge Items", "arrange items", true),
+            ("Armnge items", "arrange items", true),
+            ("By Sze", "by size", true),
+            ("By Nme", "by name", true),
+            ("Show Hidden Files", "show hidden files", true),
+            ("Compact View", "icon view", false),
+            ("Zoom Out", "zoom in", false),
+        ] {
+            let got = label_names_text(read, want);
+            assert_eq!(got, ok, "labelNamesText({read:?}, {want:?}) = {got}, want {ok}");
+        }
+    }
+}
