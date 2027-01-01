@@ -133,8 +133,8 @@ async fn handle_socket(socket: WebSocket, hub: Arc<WsHub>, client_ip: String) {
 /// only the tiles that changed since the previous frame, as binary WebSocket
 /// messages. Clients can adjust the rate mid-stream by sending
 /// `{"type":"fps","fps":N}` and request a keyframe with `{"type":"keyframe"}`.
-/// `?engine=1` selects the engine view (the concept space's overlay), which
-/// needs the engine's live overlay API.
+/// `?engine=1` selects the engine view (the concept space's live overlay
+/// over a fresh capture); `?pixels=1` adds the pixels the probers read.
 pub async fn ws_video_handler(
     State(_app): State<Arc<AppState>>,
     ws: WebSocketUpgrade,
@@ -156,6 +156,26 @@ pub async fn ws_video_handler(
         .into_response()
 }
 
+/// One frame of the stream: the raw host screen, or with `?engine=1` the
+/// engine view — the concept space's live overlay image over a fresh capture
+/// (Go's `engineViewFrame`: request a background observation when the latest
+/// one is stale, then draw the overlay over what it holds).
+async fn video_frame(display: &str, engine_view: bool, pixels: bool, max_age: std::time::Duration) -> anyhow::Result<th_core::Frame> {
+    if engine_view {
+        let s = th_engine::default()?;
+        s.refresh_observation_async(max_age);
+        let frame = tokio::task::spawn_blocking(move || s.live_overlay_image(pixels)).await??;
+        Ok(frame)
+    } else {
+        let d = display.to_string();
+        match tokio::task::spawn_blocking(move || th_x11::capture_x11_frame(&d)).await {
+            Ok(Ok(f)) => Ok(f),
+            Ok(Err(e)) => Err(anyhow::anyhow!("{e}")),
+            Err(e) => Err(anyhow::anyhow!("{e}")),
+        }
+    }
+}
+
 async fn handle_video_socket(
     socket: WebSocket,
     fps: Option<i32>,
@@ -165,19 +185,10 @@ async fn handle_video_socket(
     use futures_util::{SinkExt, StreamExt};
     let (mut sink, mut stream) = socket.split();
     let mut video = th_video::VideoStream::new(fps, engine_view, pixels);
-    if engine_view {
-        let _ = tokio::time::timeout(
-            WRITE_TIMEOUT,
-            sink.send(Message::Text(
-                r#"{"error":"engine view is not available in this build"}"#.into(),
-            )),
-        )
-        .await;
-        return;
-    }
     let display = th_config::display();
     let mut ticker = tokio::time::interval(video.frame_interval());
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_err_log: Option<std::time::Instant> = None;
     loop {
         tokio::select! {
             msg = stream.next() => {
@@ -193,9 +204,18 @@ async fn handle_video_socket(
                 }
             }
             _ = ticker.tick() => {
-                let d = display.clone();
-                let frame = tokio::task::spawn_blocking(move || th_x11::capture_x11_frame(&d)).await;
-                let Ok(Ok(frame)) = frame else { continue };
+                let frame = match video_frame(&display, engine_view, pixels, video.engine_frame_max_age()).await {
+                    Ok(f) => f,
+                    Err(e) => {
+                        // A broken display would otherwise log at the stream rate.
+                        let now = std::time::Instant::now();
+                        if last_err_log.map(|t| now.duration_since(t) >= std::time::Duration::from_secs(5)).unwrap_or(true) {
+                            eprintln!("video: capture failed: {e}");
+                            last_err_log = Some(now);
+                        }
+                        continue;
+                    }
+                };
                 if let Some(bytes) = video.encode_frame(&frame) {
                     let sent = tokio::time::timeout(
                         th_video::WRITE_TIMEOUT,
