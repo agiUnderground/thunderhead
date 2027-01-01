@@ -4,7 +4,7 @@
       "id": "r5i-open-firefox-ws2-minimized-on-ws1",
       "title": "the user complaint: 'open firefox' called from workspace 2 while Firefox is minimized on workspace 1 — the engine finds the minimized window on workspace 1, restores it through the window manager (wmctrl -i -a / xdotool windowactivate, switching back to its workspace) and reports that the firefox window is shown again; it never starts a second Firefox (live-verified on th-r5i with real Firefox 162.0.2)",
       "setup": [
-        "pkill -x firefox; pkill -f /opt/firefox/firefox; pkill -x firefox-bin; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; true"
+        "pkill -x firefox-bin; pkill -x firefox; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; sleep 0.5; true"
       ],
       "steps": [
         "open firefox",
@@ -94,7 +94,7 @@
       "id": "r5i-open-firefox-ws1-already-open",
       "title": "'open firefox' on workspace 1 with the Firefox window already there: nothing to do — already so, never a second window",
       "setup": [
-        "pkill -x firefox; pkill -f /opt/firefox/firefox; pkill -x firefox-bin; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; true"
+        "pkill -x firefox-bin; pkill -x firefox; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; sleep 0.5; true"
       ],
       "steps": [
         "open firefox",
@@ -129,7 +129,7 @@
       "id": "r5i-close-firefox-from-ws2",
       "title": "close the firefox window (on workspace 1) from workspace 2: the window is closed through the window manager by its id and the desktop stays on workspace 2",
       "setup": [
-        "pkill -x firefox; pkill -f /opt/firefox/firefox; pkill -x firefox-bin; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; true"
+        "pkill -x firefox-bin; pkill -x firefox; sleep 1; rm -rf /root/.config/mozilla; DISPLAY=:2 xdotool set_desktop 0; sleep 0.5; true"
       ],
       "steps": [
         "open firefox",
