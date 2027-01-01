@@ -1,7 +1,10 @@
 services:
   backend:
-    # Built with ./build.sh (plain docker build — compose's bake/provenance
-    # step stalls on this host). Rebuild by running ./build.sh.
+    # Built from ./backend (Rust backend + the X11/Xfce runtime); `./build.sh`
+    # builds both images and starts the stack (plain docker build — compose's
+    # bake/provenance step stalls on this host), or `docker compose build`.
+    build:
+      context: ./backend
     image: thunderhead-backend:latest
     # No CPU or memory limit is set on purpose: the backend (and the desktop
     # it runs) gets every core and all the RAM of the host. /dev/shm is
@@ -31,8 +34,15 @@ services:
       - CONTROLLER_URL=http://docker-controller:8090
       - CONTROLLER_TOKEN=${CONTROLLER_TOKEN:-}
       - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/thunderhead-controller/token}
+      # Disposable copies share the live-reloaded binary with this container.
+      - SHARED_MOUNTS=/app/bin
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix
+      # The live binary published by ./backend/live-build.sh (start.sh prefers
+      # /app/bin/main over the baked /app/main and restarts only the app when
+      # its mtime changes). Missing until the first live build: the baked
+      # binary serves.
+      - ./backend/target/live-bin:/app/bin:ro
       # Host XDG base directories: config, data (databases, artifacts, models),
       # state (logs) and cache — see DOCKER_README.md.
       - ${XDG_CONFIG_HOME:-${HOME}/.config}/thunderhead:/root/.config/thunderhead

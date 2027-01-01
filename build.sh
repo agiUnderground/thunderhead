@@ -6,11 +6,15 @@ cd "$(dirname "$0")"
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 export COMPOSE_BAKE=false
 
+# Where ./backend/live-build.sh publishes the live binary. Created here (owned
+# by the user) so docker's read-only bind mount never creates it as root.
+mkdir -p backend/target/live-bin
+
 # docker-controller: tiny Go image.
 docker build -t thunderhead-docker-controller:latest ./docker-controller
 
-# backend: the dev stage builds and runs from the mounted source.
-docker build --target dev -t thunderhead-backend:latest ./backend
+# backend: the Rust server (thunderhead) + the X11/Xfce runtime.
+docker build -t thunderhead-backend:latest ./backend
 
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build backend frontend docker-controller
-echo "done — backend on :8080, frontend on :3001"
+echo "done — backend on :8080, frontend on :3001  (live rebuild: ./backend/live-build.sh --watch)"

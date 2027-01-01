@@ -1,28 +1,31 @@
 # syntax=docker/dockerfile:1
 
-# Build stage
-FROM ubuntu:26.04 AS builder
+# Thunderhead backend image: the Rust server (`crates/thunderhead` → the
+# `thunderhead` binary) on an Ubuntu 26.04 X11/Xfce desktop.
+#
+#   docker build -t thunderhead-backend:latest ./backend     (or ./build.sh)
+#
+# Stages:
+#   whisper  — whisper.cpp's CPU-only HTTP server (local voice input),
+#   builder  — rustup 1.100.0 + `cargo build --release -p thunderhead`,
+#   runtime  — the desktop (Xvfb + Xfce), start.sh, the binary at /app/main.
+#
+# The live binary from `./backend/live-build.sh` is bind-mounted over
+# /app/bin (start.sh prefers /app/bin/main over /app/main and restarts only
+# the app when its mtime changes).
 
+# whisper.cpp's CPU-only HTTP server (used for local voice input).
+FROM ubuntu:26.04 AS whisper
 ENV DEBIAN_FRONTEND=noninteractive
-
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
     && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
-
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && rm -f /var/cache/apt/archives/*.deb && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     build-essential \
-    cmake \
-    git \
-    libx11-dev \
-    libxrandr-dev \
-    libxtst-dev \
-    libxi-dev
-
-# Build whisper.cpp's CPU-only HTTP server (used for local voice input).
-# Pinned tag; the runtime and dev stages copy the static binary below.
+    cmake
 ARG WHISPER_CPP_TAG=v1.9.6
 RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout 8 \
       "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_CPP_TAG}.tar.gz" \
@@ -35,30 +38,44 @@ RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout
     && cmake --build /tmp/whisper.cpp/build --target whisper-server -j"$(nproc)" \
     && install -m 0755 /tmp/whisper.cpp/build/bin/whisper-server /usr/local/bin/whisper-server
 
-# Install Go 1.27.4 (matching go.mod requirement)
-RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout 8 https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
+# The Rust backend binary.
+FROM ubuntu:26.04 AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN rm -f /etc/apt/apt.conf.d/docker-clean \
+    && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && rm -f /var/cache/apt/archives/*.deb && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    build-essential \
+    cmake
 
-ENV GOPATH=/go
-ENV PATH=/usr/local/go/bin:$GOPATH/bin:$PATH
+# Rust toolchain: pinned to the rustc the backend is built and tested with.
+# (1.101.0 segfaults in rustc_privacy::NamePrivacyVisitor::visit_expr while
+# compiling the `syn` proc-macro crate — a rustc recursion crash, not ours.)
+RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout 8 \
+      https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.100.0 \
+    && rm /tmp/rustup-init.sh
+ENV PATH=/root/.cargo/bin:$PATH
 
-WORKDIR /app
-
-# Copy Go module manifests first to cache dependency downloads
-COPY go.mod go.sum ./
-COPY internal/x11/go.mod ./internal/x11/
-COPY internal/vision/go.mod ./internal/vision/
-
-RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
-
-# Copy source code and build with persistent Go/CGO build cache
+WORKDIR /src
 COPY . .
 
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags="-s -w -X 'thunderhead/internal/buildinfo.BuildTime=$(date -u +%Y%m%dT%H%M%S)'" -o /app/main ./cmd/server
+# The release build of the whole dependency graph (the engine is one large
+# crate). `cargo target` lives in a cache mount so rebuilds are incremental;
+# the binary is copied out inside the same step to keep it in the layer.
+# The version stamp is the build time (pass --build-arg BUILD_TIME=… to
+# override; the binary stores it via build.rs — THUNDERHEAD_BUILD_TIME).
+ARG BUILD_TIME=
+RUN --mount=type=cache,target=/root/.cargo/registry \
+    --mount=type=cache,target=/src/target \
+    THUNDERHEAD_BUILD_TIME="${BUILD_TIME:-$(date -u +%Y%m%dT%H%M%S)}" \
+      cargo build --release -p thunderhead --bin thunderhead \
+    && cp target/release/thunderhead /out-thunderhead
 
-# Runtime stage
+# Runtime: the desktop (Xvfb + Xfce), the app binary and its start script.
 FROM ubuntu:26.04 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -104,25 +121,12 @@ ENV XDG_CACHE_HOME=/root/.cache
 COPY start.sh /app/start.sh
 RUN chmod +x /app/start.sh
 
-# Copy compiled binary from builder stage
-COPY --from=builder /app/main /app/main
+# The compiled Rust backend binary.
+COPY --from=builder /out-thunderhead /app/main
 
 # whisper.cpp server for local CPU-only English speech-to-text (voice input)
-COPY --from=builder /usr/local/bin/whisper-server /usr/local/bin/whisper-server
+COPY --from=whisper /usr/local/bin/whisper-server /usr/local/bin/whisper-server
 
 EXPOSE 8080
 
 ENTRYPOINT ["/app/start.sh"]
-
-# Development stage: the runtime image plus the Go toolchain, so the source
-# tree mounted at /src is rebuilt into the shared /app/bin volume on every
-# change and the app restarted (see docker-compose.dev.yml). Disposable
-# containers share that volume and follow along.
-FROM runtime AS dev
-
-ENV DEBIAN_FRONTEND=noninteractive GOPATH=/go
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked     --mount=type=cache,target=/var/lib/apt,sharing=locked     apt-get update && apt-get install -y --no-install-recommends     ca-certificates curl build-essential git     libx11-dev libxrandr-dev libxtst-dev libxi-dev
-RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout 8 https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xz
-ENV PATH=/usr/local/go/bin:$GOPATH/bin:$PATH
-COPY dev-build.sh dev-entry.sh /app/
-ENTRYPOINT ["/app/dev-entry.sh"]

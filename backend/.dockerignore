@@ -1,4 +1,1 @@
-# Never bake runtime data or real credentials into the backend image
-config.json
-*.local.json
-*.log
+target/
