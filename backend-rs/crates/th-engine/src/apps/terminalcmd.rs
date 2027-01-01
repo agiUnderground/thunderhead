@@ -1775,3 +1775,52 @@ mod tests_shell_ops {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The wd2_fixes_test.go cases of the terminal command helpers.
+#[cfg(test)]
+mod wd2_terminalcmd_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("th-wd2-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("temp dir");
+        d
+    }
+
+    /// The search term is kept as written: grep is case-sensitive.
+    ///
+    /// Go: `TestSearchTermKeepsCase` (wd2_fixes_test.go).
+    #[test]
+    fn search_term_keeps_case() {
+        let rest = "ERROR in /root/office/logs/app.log";
+        let low = rest.to_lowercase();
+        assert_eq!(search_term(rest, &low, "/root/office/logs/app.log"), "ERROR");
+        assert_eq!(
+            search_term("for banana in /root/fruits.txt", "for banana in /root/fruits.txt", "/root/fruits.txt"),
+            "banana"
+        );
+    }
+
+    /// A grep that matches nothing (exit 1) is an honest answer, not a failed
+    /// command, and the term keeps its case.
+    ///
+    /// Go: `TestGrepNoMatchIsNotAFailedCommand` (wd2_fixes_test.go).
+    #[test]
+    fn grep_no_match_is_not_a_failed_command() {
+        let dir = temp_dir("grep");
+        let f = dir.join("app.log");
+        std::fs::write(&f, "INFO start\n").expect("write");
+        let fs = f.to_string_lossy().into_owned();
+        let (op, why) = find_op(&format!("grep ERROR in {fs}"), &[fs.clone()]);
+        assert!(why.is_empty(), "findOp why = {why:?}");
+        let op = op.expect("findOp");
+        assert!(
+            op.cmd.contains("|| [ $? -eq 1 ]"),
+            "grep command {:?} does not turn exit 1 (no match) into an honest answer",
+            op.cmd
+        );
+        assert!(op.cmd.contains("'ERROR'"), "grep command {:?} does not keep the search term's case", op.cmd);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

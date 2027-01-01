@@ -1240,7 +1240,7 @@ impl Runner {
     /// opens it), "" when none is known.
     ///
     /// Go: `launchCommandFor`.
-    pub fn launch_command_for(&self, pid: &str) -> String {
+    pub fn launch_command_for(&mut self, pid: &str) -> String {
         let mut name = pid.to_string();
         if let Some(c) = self.s.graph().get(pid) {
             if !c.name.is_empty() {

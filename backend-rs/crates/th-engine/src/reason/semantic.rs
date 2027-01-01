@@ -2564,3 +2564,39 @@ mod tests {
         }
     }
 }
+
+/// The r4d fix tests that exercise the clause splitter (semantic.rs).
+#[cfg(test)]
+mod fix_tests {
+    use super::*;
+
+    /// A navigation arrow ("menu->settings", "menu → settings", "menu > settings",
+    /// "menu then settings") splits a request into two clauses; a shell
+    /// redirection is not navigation.
+    ///
+    /// Go: `TestR4dMenuArrowParsing` (r4d_fixes_test.go).
+    #[test]
+    fn r4d_menu_arrow_parsing() {
+        for text in [
+            "open applications menu->settings",
+            "open applications menu -> settings",
+            "open applications menu → settings",
+            "open applications menu > settings",
+            "open applications menu then settings",
+        ] {
+            let cl = clauses(text);
+            assert!(
+                cl.len() == 2 && cl[0] == "open applications menu" && cl[1] == "settings",
+                "Clauses({text:?}) = {cl:?}, want [open applications menu, settings]"
+            );
+        }
+        // A shell redirection is not navigation.
+        let cl = clauses("run echo hi > /root/x");
+        assert_eq!(cl.len(), 1, "Clauses(run echo hi > /root/x) = {cl:?}, want one clause");
+        assert_eq!(
+            split_navigation_arrows("echo hi > /root/x"),
+            "echo hi > /root/x",
+            "splitNavigationArrows redirected command"
+        );
+    }
+}

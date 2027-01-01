@@ -271,7 +271,7 @@ pub fn draw_menu(img: &mut Frame, r: Rect) {
 /// src)`; the Go tests use DejaVu, this crate embeds JetBrains Mono).
 /// A negative `x` is taken as an offset from the right edge (`-x - width`).
 pub fn draw_text_at(img: &mut Frame, text: &str, size: f32, x: i32, baseline: i32, color: [u8; 4]) {
-    let Ok(font) = FontArc::try_from_slice(TEST_FONT) else {
+    let Ok(font) = FontArc::try_from_vec(TEST_FONT.to_vec()) else {
         return;
     };
     // The em is `size` pixels (Go: opentype FaceOptions{Size: size, DPI: 72}):
@@ -333,7 +333,7 @@ pub fn font_file(path: &str) -> Option<Vec<u8>> {
 /// returns the observation and a box around the drawn line (Go's
 /// `renderReadText(t, raw, px, text)`).
 pub fn render_read_text(raw: &[u8], px: i32, text: &str) -> Option<(Arc<Observation>, Rect)> {
-    let font = FontArc::try_from_slice(raw).ok()?;
+    let font = FontArc::try_from_vec(raw.to_vec()).ok()?;
     let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
     let height = {
         let h = font.height_unscaled();
@@ -377,3 +377,1944 @@ pub fn render_read_text(raw: &[u8], px: i32, text: &str) -> Option<(Arc<Observat
     let box_ = Rect::new(12, 15, (20 + width + 12).min(1400), 75);
     Some((Observation::new_shared(1, Some(Arc::new(img)), None), box_))
 }
+
+// ---------------------------------------------------------------------------
+// Test spaces and probers (Go: conceptspace_test.go harness)
+// ---------------------------------------------------------------------------
+
+/// Opens an in-memory space without writing the seeded catalog to the
+/// throwaway database (tests never read it back: the graph is in memory).
+/// Go: `openTestSpace(env)`.
+pub fn open_test_space(env: &str) -> anyhow::Result<Arc<Space>> {
+    let store = open_sqlite_store_shared(":memory:")?;
+    match Space::new_space_with(Some(store.clone()), env, default_config(), false) {
+        Ok(s) => Ok(s),
+        Err(err) => {
+            let _ = store.close();
+            Err(err)
+        }
+    }
+}
+
+/// Builds an in-memory space (Go's `newTestSpace(t)`; the in-memory store is
+/// dropped with the space).
+pub fn new_test_space() -> Arc<Space> {
+    init_test_scale();
+    match open_test_space("1920x1080") {
+        Ok(s) => s,
+        Err(err) => panic!("open space: {err}"),
+    }
+}
+
+/// Runs a prober with an instrumented pixel reader (Go's `probe`).
+pub fn probe(p: &dyn Prober, obs: &Arc<Observation>, scope: Scope) -> Vec<Evidence> {
+    let px = Pixels::new(obs.clone(), p.id());
+    match p.probe(&Ctx::background(), obs, &px, &scope) {
+        Ok(evs) => evs,
+        Err(err) => panic!("{}: {err}", p.id()),
+    }
+}
+
+/// The edge `from -rel-> to` of the graph (Go's `mustEdge`).
+pub fn must_edge(s: &Space, from: &str, rel: &str, to: &str) -> Arc<Edge> {
+    for e in s.graph().out(from, rel) {
+        if e.to == to {
+            return e;
+        }
+    }
+    panic!("edge {from}-{rel}->{to} not found");
+}
+
+/// Whether `list` holds `want` (Go's `containsString`).
+pub fn contains_string(list: &[String], want: &str) -> bool {
+    list.iter().any(|s| s == want)
+}
+
+/// Sets the `maxMs` of every expectation edge of `from` (the Go tests shorten
+/// the expectation window so a missed menu is waited out quickly).
+pub fn set_expect_max_ms(s: &Space, from: &str, max_ms: f64) {
+    for e in s.graph().out(from, REL_EXPECT) {
+        s.graph().update_edge(&e.id, |e| {
+            e.meta.insert("maxMs".to_string(), json!(max_ms));
+        });
+    }
+}
+
+/// A capture function over a [`FrameSource`] (Go: `Capture: src.capture`).
+pub type CaptureFn = Arc<dyn Fn(&Ctx) -> anyhow::Result<Arc<Frame>> + Send + Sync>;
+
+/// The capture function of `src`.
+pub fn frame_capture(src: &Arc<FrameSource>) -> CaptureFn {
+    let s = src.clone();
+    Arc::new(move |ctx| s.capture(ctx))
+}
+
+/// A capture function that always serves `img`.
+pub fn still_capture(img: Arc<Frame>) -> CaptureFn {
+    Arc::new(move |_ctx| Ok(img.clone()))
+}
+
+// ---------------------------------------------------------------------------
+// The fake reporter (Go: `fakeReporter`)
+// ---------------------------------------------------------------------------
+
+/// Captures the host reporting contract (Go's `fakeReporter`).
+#[derive(Default)]
+pub struct FakeReporter {
+    status: Mutex<String>,
+    message: Mutex<String>,
+    detail: Mutex<String>,
+    subtasks: Mutex<HashMap<i32, String>>,
+    snaps: Mutex<Vec<Snapshot>>,
+}
+
+impl FakeReporter {
+    /// A new, empty reporter.
+    pub fn new() -> Arc<FakeReporter> {
+        Arc::new(FakeReporter::default())
+    }
+    /// The last task status reported.
+    pub fn status(&self) -> String {
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The last task message reported.
+    pub fn message(&self) -> String {
+        self.message.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The terminal detail (the message of the terminal status).
+    pub fn detail(&self) -> String {
+        self.detail.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The subtasks by id.
+    pub fn subtasks(&self) -> HashMap<i32, String> {
+        self.subtasks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The concept-space snapshots emitted.
+    pub fn snaps(&self) -> Vec<Snapshot> {
+        self.snaps.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Reporter for FakeReporter {
+    /// Mirrors the host: a terminal message is the reason/detail.
+    fn update_task_status(&self, _task_id: &str, status: &str, message: &str) {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.to_string();
+        *self.message.lock().unwrap_or_else(|e| e.into_inner()) = message.to_string();
+        if status == STATUS_COMPLETED || status == STATUS_BROKEN || status == STATUS_CANCELED {
+            *self.detail.lock().unwrap_or_else(|e| e.into_inner()) = message.to_string();
+        }
+    }
+    fn update_subtask(
+        &self,
+        _task_id: &str,
+        subtask_id: i32,
+        description: &str,
+        _is_active: bool,
+        _actions: Option<Vec<Map<String, Value>>>,
+    ) {
+        self.subtasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(subtask_id, description.to_string());
+    }
+    fn update_action(
+        &self,
+        _task_id: &str,
+        _subtask_id: i32,
+        _action_index: i32,
+        _action: Map<String, Value>,
+    ) {
+    }
+    fn emit(&self, update_type: &str, data: Value) {
+        if update_type == "conceptSpace" {
+            if let Ok(snap) = serde_json::from_value::<Snapshot>(data) {
+                self.snaps.lock().unwrap_or_else(|e| e.into_inner()).push(snap);
+            }
+        }
+    }
+    fn add_tokens(&self, _tokens: i64) {}
+    fn get_user_assist(&self, _task_id: &str) -> Option<String> {
+        None
+    }
+    fn cleanup_user_assist(&self, _task_id: &str) {}
+}
+
+// ---------------------------------------------------------------------------
+// The fake actuator (Go: `fakeActuator`)
+// ---------------------------------------------------------------------------
+
+/// Records the actions sent to the desktop (Go's `fakeActuator`).
+#[derive(Default)]
+pub struct FakeActuator {
+    advance: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    clicks: Mutex<Vec<(i32, i32)>>,
+    right_clicks: Mutex<Vec<(i32, i32)>>,
+    double_clicks: Mutex<Vec<(i32, i32)>>,
+    keys: Mutex<Vec<String>>,
+    moves: Mutex<Vec<(i32, i32)>>,
+    typed: Mutex<Vec<String>>,
+    drags: Mutex<Vec<[i32; 4]>>,
+    commands: Mutex<Vec<String>>,
+    err: Mutex<Option<String>>,
+}
+
+impl FakeActuator {
+    /// A new actuator recording everything.
+    pub fn new() -> Arc<FakeActuator> {
+        Arc::new(FakeActuator::default())
+    }
+    /// Sets the function called on every action (advances the fake screen).
+    pub fn set_advance(&self, f: impl Fn() + Send + Sync + 'static) {
+        *self.advance.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    }
+    /// Makes every action fail with `msg` (Go's `err` field).
+    pub fn set_err(&self, msg: &str) {
+        *self.err.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.to_string());
+    }
+    fn adv(&self) {
+        let f = self.advance.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(f) = f {
+            f();
+        }
+    }
+    fn fail(&self) -> anyhow::Result<()> {
+        match self.err.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(msg) => Err(anyhow::anyhow!("{msg}")),
+            None => Ok(()),
+        }
+    }
+    /// The left clicks recorded.
+    pub fn clicks(&self) -> Vec<(i32, i32)> {
+        self.clicks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The right clicks recorded.
+    pub fn right_clicks(&self) -> Vec<(i32, i32)> {
+        self.right_clicks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The double clicks recorded.
+    pub fn double_clicks(&self) -> Vec<(i32, i32)> {
+        self.double_clicks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The keys recorded ("mod+mod+key").
+    pub fn keys(&self) -> Vec<String> {
+        self.keys.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The cursor moves recorded.
+    pub fn moves(&self) -> Vec<(i32, i32)> {
+        self.moves.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The typed texts recorded.
+    pub fn typed(&self) -> Vec<String> {
+        self.typed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The drags recorded.
+    pub fn drags(&self) -> Vec<[i32; 4]> {
+        self.drags.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// The commands recorded.
+    pub fn commands(&self) -> Vec<String> {
+        self.commands.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Actuator for FakeActuator {
+    fn click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.clicks.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.adv();
+        self.fail()
+    }
+    fn double_click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.double_clicks.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.adv();
+        self.fail()
+    }
+    fn right_click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.right_clicks.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.adv();
+        self.fail()
+    }
+    fn move_to(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+        self.moves.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.adv();
+        self.fail()
+    }
+    fn type_text(&self, _ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+        self.typed.lock().unwrap_or_else(|e| e.into_inner()).push(text.to_string());
+        self.fail()
+    }
+    fn tap_key(&self, _ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(m) = mods {
+            for x in m {
+                parts.push(x.as_str());
+            }
+        }
+        parts.push(key);
+        self.keys.lock().unwrap_or_else(|e| e.into_inner()).push(parts.join("+"));
+        self.adv();
+        self.fail()
+    }
+    fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
+        self.fail()
+    }
+    fn drag_to(&self, _ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
+        self.drags.lock().unwrap_or_else(|e| e.into_inner()).push([x, y, to_x, to_y]);
+        self.adv();
+        self.fail()
+    }
+    fn run(&self, _ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        self.commands.lock().unwrap_or_else(|e| e.into_inner()).push(command.to_string());
+        self.adv();
+        self.fail()
+    }
+    fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+        self.run(ctx, command)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The advanceable frame source (Go: `frameSource`)
+// ---------------------------------------------------------------------------
+
+/// Serves the current frame until the engine acts; acting advances to the
+/// next frame (the screen changes only when something is done to it).
+pub struct FrameSource {
+    pub frames: Vec<Arc<Frame>>,
+    acted: AtomicUsize,
+}
+
+impl FrameSource {
+    /// A frame source over the given frames, starting at the first.
+    pub fn new(frames: Vec<Arc<Frame>>) -> Arc<FrameSource> {
+        Arc::new(FrameSource { frames, acted: AtomicUsize::new(0) })
+    }
+    /// The current frame (Go: `capture`).
+    pub fn capture(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
+        if self.frames.is_empty() {
+            anyhow::bail!("no frames");
+        }
+        let i = self.acted.load(Ordering::SeqCst).min(self.frames.len() - 1);
+        Ok(self.frames[i].clone())
+    }
+    /// Moves to the next frame (called by the fake actuator; Go: `advance`).
+    pub fn advance(&self) {
+        let a = self.acted.load(Ordering::SeqCst);
+        if a + 1 < self.frames.len() {
+            self.acted.store(a + 1, Ordering::SeqCst);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers for the tests
+// ---------------------------------------------------------------------------
+
+/// A scope over `rect` with no anchor.
+pub fn scope_rect(rect: Rect) -> Scope {
+    Scope { rect, ..Scope::default() }
+}
+
+/// A scope over `rect` anchored on `anchor` (Go: `Scope{Rect: r, Anchor: e}`).
+pub fn scope_anchor(rect: Rect, anchor: &Evidence) -> Scope {
+    Scope { rect, anchor: Some(Arc::new(anchor.clone())), ..Scope::default() }
+}
+
+/// The string value of a param ("" when absent or not a string).
+pub fn param_str(res: &Resolution, key: &str) -> String {
+    res.params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+/// The `mods` param of a resolution, as strings.
+pub fn param_mods(res: &Resolution) -> Vec<String> {
+    res.params
+        .get("mods")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default()
+}
+
+/// The number of prototypes learned for `concept_id` (Go's
+/// `s.prototypes[id]` length).
+pub fn prototype_count(s: &Space, concept_id: &str) -> usize {
+    s.lock_state().prototypes.get(concept_id).map(|v| v.len()).unwrap_or(0)
+}
+
+/// The runtime score recorded for `prober`/`concept` as (tp, fp).
+pub fn runtime_score(s: &Space, prober: &str, concept: &str) -> (i32, i32) {
+    let st = s.lock_state();
+    match st.runtime.get(&score_key(prober, concept, "runtime")) {
+        Some(sc) => (sc.tp, sc.fp),
+        None => (0, 0),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// conceptspace_test.go
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_rect_geometry() {
+    let a = Rect::new(0, 0, 10, 10);
+    let b = Rect::new(5, 5, 15, 15);
+    let got = a.iou(&b);
+    assert!(got >= 0.14 && got <= 0.15, "IoU = {got}, want ~0.143");
+    assert!(a.contains_rect(&Rect::new(1, 1, 9, 9)) && !a.contains_rect(&b), "ContainsRect wrong");
+    let (cx, _) = a.center();
+    assert_eq!(cx, 5, "center x = {cx}");
+}
+
+#[test]
+fn test_seed_graph() {
+    let g = seed_graph();
+    for id in [
+        C_EXIST,
+        "not-exist",
+        "physical",
+        "not-physical",
+        "object",
+        "something",
+        "anything",
+        "geo.dot",
+        "geo.line",
+        "geo.square",
+        "geo.ring",
+        "geo.triangle",
+        "geo.rectangle",
+        "action",
+        "change",
+        "time",
+        "state",
+        "information",
+        "color",
+        "probability",
+        "number",
+        "digit",
+        C_PANEL,
+        C_PANEL_BUTTON,
+        C_APPLICATIONS_BUTTON,
+        C_WINDOW,
+        "desktop.window-header",
+        "desktop.window-button.close",
+        C_MENU,
+        C_LABEL,
+        C_ICON,
+    ] {
+        assert!(g.get(id).is_some(), "concept {id:?} missing");
+    }
+    // The window is defined the way the user described it.
+    for (from, rel, to) in [
+        (C_WINDOW, REL_REQUIRES, "desktop-environment"),
+        (C_WINDOW, REL_REQUIRES, "linux"),
+        (C_WINDOW, REL_REQUIRES, "computer"),
+        (C_WINDOW, REL_HAS_SHAPE, "geo.rectangle"),
+        (C_WINDOW, REL_HAS_SHAPE, "geo.square"),
+        (C_WINDOW, REL_HAS_PART, "desktop.window-header"),
+        ("desktop.window-header", REL_LOCATED, "rel.top"),
+        ("desktop.window-header", REL_HAS_PART, "desktop.window-button"),
+        ("desktop.window-button.close", REL_LOCATED, "rel.right-end"),
+    ] {
+        let found = g.out(from, rel).iter().any(|e| e.to == to);
+        assert!(found, "missing edge {from} -{rel}-> {to}");
+    }
+    assert!(
+        g.is_a(C_APPLICATIONS_BUTTON, "desktop.button") && g.is_a(C_APPLICATIONS_BUTTON, "not-physical"),
+        "applications button must be a button and not physical"
+    );
+    let reqs = g.requirements(C_APPLICATIONS_BUTTON);
+    assert!(reqs.len() >= 6, "requirement chain too short: {}", reqs.len());
+    for i in 1..reqs.len() {
+        assert!(
+            reqs[i].p <= reqs[i - 1].p,
+            "requirements must be ordered by probability: {} before {}",
+            reqs[i - 1].p,
+            reqs[i].p
+        );
+    }
+    let anchors = g.anchor_concepts(C_APPLICATIONS_BUTTON);
+    assert!(
+        anchors.len() == 2 && anchors[0] == C_APPLICATIONS_BUTTON && anchors[1] == C_PANEL_BUTTON,
+        "anchors = {anchors:?}"
+    );
+    let anchors = g.anchor_concepts("desktop.button");
+    assert!(
+        contains_string(&anchors, C_PANEL_BUTTON) && contains_string(&anchors, "desktop.window-button"),
+        "general concept must borrow subclass probers: {anchors:?}"
+    );
+    for id in [
+        "program",
+        "process",
+        "desktop.file-manager",
+        "desktop.terminal",
+        "desktop.web-browser",
+        "desktop.launcher",
+        "desktop.context-menu",
+        "desktop.dropdown",
+        "desktop.window-content",
+        "desktop.window-title",
+        "desktop.window-border",
+        "desktop.dialog",
+        "mouse",
+        "mouse.button.left",
+        "mouse.wheel",
+        "coordinate",
+        "background",
+        "desktop.wallpaper",
+        "state.running",
+        "state.open",
+        "state.closed",
+        "act.open",
+        "act.close",
+        "act.minimize",
+        "act.maximize",
+        "act.right-click",
+        "act.double-click",
+        "act.drag",
+        "act.scroll",
+        "color.black",
+        "color.white",
+        "color.grey",
+        "color.red",
+        "color.blue",
+    ] {
+        assert!(g.get(id).is_some(), "concept {id:?} missing");
+    }
+    // A file manager is a program, a program needs an operating system and is
+    // started by opening it; a running program is a process.
+    assert!(
+        g.is_a("desktop.file-manager", "program")
+            && g.is_a("desktop.file-manager", "not-physical")
+            && g.is_a("process", "not-physical"),
+        "programs and processes must be linked into the concept space"
+    );
+    for (from, rel, to) in [
+        ("program", REL_REQUIRES, "operating-system"),
+        ("program", REL_AFFORDS, "act.open"),
+        ("process", REL_REQUIRES, "program"),
+        ("act.open", REL_MEANS, "act.click"),
+        ("act.close", REL_MEANS, "act.key"),
+        ("act.close", REL_MEANS, "act.click"),
+        ("act.open", REL_CAUSES, "state.open"),
+        ("act.close", REL_CAUSES, "state.closed"),
+        ("act.click", REL_USES, "mouse.button.left"),
+        ("act.right-click", REL_USES, "mouse.button.right"),
+        ("act.scroll", REL_USES, "mouse.wheel"),
+        ("mouse", REL_CAUSES, "desktop.cursor"),
+        ("desktop.cursor", REL_HAS_COORDINATE, "coordinate"),
+        ("desktop.context-menu", REL_IS_A, "desktop.menu"),
+        ("desktop.window", REL_HAS_PART, "desktop.window-content"),
+        ("desktop.window-header", REL_HAS_PART, "desktop.window-title"),
+        ("desktop", REL_IS_A, "background"),
+        ("desktop.panel", REL_HAS_COLOR, "color.grey"),
+        ("color.white", REL_IS_A, "color"),
+    ] {
+        let found = g.out(from, rel).iter().any(|e| e.to == to);
+        assert!(found, "missing edge {from} -{rel}-> {to}");
+    }
+    if let Some(c) = g.get("color.red") {
+        let rgb = c.attributes.get("rgb").and_then(|v| v.as_str()).unwrap_or("");
+        assert_eq!(rgb, "#e02020", "color.red attributes = {:?}", c.attributes);
+    } else {
+        panic!("color.red missing");
+    }
+}
+
+#[test]
+fn test_panel_and_items_probers() {
+    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
+    let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+
+    let panels = probe(&PanelProber, &obs, Scope::default());
+    assert_eq!(panels.len(), 1, "panels = {panels:?}");
+    assert!(
+        panels[0].rect == Rect::new(0, 0, 1920, 27) && panels[0].conf >= 0.9,
+        "panel = {:?}",
+        panels[0]
+    );
+
+    let items = probe(&PanelItemsProber, &obs, scope_anchor(panels[0].rect, &panels[0]));
+    assert!(items.len() >= 3, "items = {items:?}");
+    assert_eq!(items[0].rect, Rect::new(0, 0, 111, 27), "first item = {:?}", items[0].rect);
+
+    let icons = probe(&IconProber, &obs, scope_anchor(items[0].rect, &items[0]));
+    assert!(icons.len() == 1 && icons[0].conf >= 0.8, "icons = {icons:?}");
+    // A grey block is not a confident icon.
+    for it in &items[1..] {
+        if it.rect.x0 > 1500 {
+            for e in probe(&IconProber, &obs, scope_anchor(it.rect, it)) {
+                assert!(e.conf <= 0.6, "grey block should not be a confident icon: {e:?}");
+            }
+        }
+    }
+    // Text is a run of glyph-like clusters, read from pixels only.
+    let texts = probe(&TextProber, &obs, scope_anchor(items[0].rect, &items[0]));
+    assert!(
+        texts.len() == 1 && texts[0].detail_float("glyphs") >= 5.0 && texts[0].conf >= 0.7,
+        "texts = {texts:?}"
+    );
+    match rect_from_details(&texts[0].details) {
+        Some(cr) if cr.x0 >= 15 && cr.x1 <= 105 => {}
+        got => panic!("text rect = {got:?} ({:?})", texts[0].details),
+    }
+}
+
+#[test]
+fn test_regions_prober_finds_window_and_probes_few_pixels() {
+    let mut img = new_synth_screen(1920, 1080).img;
+    // a window: uniform grey rectangle in the middle of the black desktop
+    fill(&mut img, Rect::new(400, 200, 1200, 800), [0xe8, 0xe8, 0xe8, 255]);
+    let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+    let evs = probe(&RegionsProber, &obs, Scope::default());
+    let want = Rect::new(400, 200, 1200, 800);
+    let found = evs
+        .iter()
+        .any(|e| e.concept_id == "desktop.window" && e.rect.iou(&want) > 0.85);
+    assert!(found, "window not found: {evs:?}");
+    // Sparse probing: far fewer pixels than the frame holds.
+    let reads = obs.pixels_probed();
+    assert!(
+        reads <= 1920 * 1080 / 50,
+        "regions prober read {reads} pixels, want < 2% of the frame"
+    );
+}
+
+#[test]
+fn test_menu_prober_sequential_confirmation() {
+    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_menu().img;
+    let prev = Observation::new_shared(1, Some(Arc::new(before.clone())), None);
+    let obs = Observation::new_shared(2, Some(Arc::new(after)), Some(prev.clone()));
+    obs.set_hint(Rect::new(0, 23, 720, 730));
+    let evs = probe(&MenuProber, &obs, Scope::default());
+    let menu = evs.iter().find(|e| e.concept_id == "desktop.menu");
+    let Some(menu) = menu else { panic!("menu not found: {evs:?}") };
+    assert!(menu.conf >= 0.8, "menu = {menu:?}");
+    let tv: Option<TestView> = menu
+        .details
+        .get("test")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok());
+    match tv {
+        Some(tv) if tv.status == "confirmed" && tv.n != 0 => {}
+        other => panic!("sequential test = {other:?} ({:?})", menu.details),
+    }
+    let r = menu.rect;
+    assert!(
+        r.x0 <= 10 && r.y0 <= 40 && r.x1 >= 480 && r.y1 >= 500,
+        "menu rect = {r:?}"
+    );
+    // The lines of the menu are recognized as text from pixels.
+    let labels = evs.iter().filter(|e| e.concept_id == "desktop.label").count();
+    assert!(labels >= 6, "menu lines = {labels}");
+    let reads = obs.pixels_probed();
+    assert!(reads <= 6000, "menu prober read {reads} pixels");
+    // Nothing appeared: the test must refute, not guess.
+    let same = Observation::new_shared(3, Some(Arc::new(before)), Some(prev));
+    same.set_hint(Rect::new(0, 23, 720, 730));
+    let evs = probe(&MenuProber, &same, Scope::default());
+    assert!(evs.is_empty(), "menu reported without change: {evs:?}");
+}
+
+#[test]
+fn test_evaluator_applications_button() {
+    let s = new_test_space();
+    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
+    let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
+    let ctx = Ctx::background();
+    let insts = s.new_evaluator(&obs).evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
+    assert!(!insts.is_empty(), "no instances");
+    let best = &insts[0];
+    assert!(
+        best.identified && best.rect == Rect::new(0, 0, 111, 27) && best.posterior >= 0.9,
+        "best = {best:?}"
+    );
+    for it in &insts[1..] {
+        assert!(!it.identified, "systray item must not be identified as applications button: {:?}", it.rect);
+    }
+    // The chain shows the probability-ordered requirements and their statuses.
+    let mut label_item: Option<&Arc<ChainItem>> = None;
+    let mut icon_item: Option<&Arc<ChainItem>> = None;
+    for it in &best.chain {
+        if it.concept_id == C_LABEL {
+            label_item = Some(it);
+        }
+        if it.concept_id == C_ICON {
+            icon_item = Some(it);
+        }
+    }
+    let Some(li) = label_item else { panic!("label item missing: {:?}", best.chain) };
+    assert!(
+        li.status == STATUS_SATISFIED && li.evidence.first().map(|e| e.detail_float("glyphs")).unwrap_or(0.0) >= 5.0,
+        "label item = {li:?}"
+    );
+    // The button is a named concept: looking for it reads the labels on
+    // screen as letters, which costs more than shapes but stays a fraction.
+    let reads = obs.pixels_probed();
+    assert!(reads <= 1920 * 1080 / 5, "recognition probed {reads} pixels, want < 20% of the frame");
+    let Some(ii) = icon_item else { panic!("icon item missing: {:?}", best.chain) };
+    assert!(ii.status == STATUS_SATISFIED, "icon item = {ii:?}");
+}
+
+#[test]
+fn test_runner_clicks_applications_button() {
+    init_test_scale();
+    let s = new_test_space();
+    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
+    let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().with_menu().img;
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "task-1".to_string(),
+        request: "open applications menu".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    let clicks = act.clicks();
+    assert!(clicks.len() == 1 && clicks[0] == (55, 13), "clicks = {clicks:?}");
+    let ep = r.episode();
+    let Some(target) = ep.target.as_ref() else { panic!("target missing") };
+    assert!(
+        target.concept_id == "desktop.applications-menu"
+            && target.act_on == C_APPLICATIONS_BUTTON
+            && target.action_id == "act.open"
+            && target.by == "local",
+        "target = {target:?}"
+    );
+    // The goal "open" was reached through the graph's way for it: a click.
+    assert!(
+        ep.plans.len() == 1
+            && ep.plans[0].primitive == C_ABSTRACT_ACT_CLICK
+            && ep.attempts.first().map(|a| a.action_id.as_str()) == Some(C_ABSTRACT_ACT_CLICK),
+        "plans = {:?} attempts = {:?}",
+        ep.plans,
+        ep.attempts
+    );
+    // The menu is expected near the button — one expectation per place it can
+    // open (below a top panel, above a bottom one); any of them met is enough.
+    assert!(!ep.expectations.is_empty(), "expectations = {:?}", ep.expectations);
+    for e in &ep.expectations {
+        // The applications button may open the menu or the Application Finder
+        // (whichever the desktop has): both are what "open applications menu"
+        // means, and any one of them met confirms the action.
+        assert!(
+            e.status == "met"
+                && (e.concept_id == "desktop.applications-menu" || e.concept_id == "de.appfinder"),
+            "expectations = {:?}",
+            ep.expectations
+        );
+    }
+    let e0 = &ep.expectations[0];
+    match &e0.test {
+        Some(tv) if tv.status == "confirmed" && e0.actual_ms > 0 => {}
+        other => panic!("expectation test = {other:?} actualMs = {}", e0.actual_ms),
+    }
+    // The confirmed pixel pattern becomes a prototype of the concept.
+    let protos = prototype_count(&s, C_APPLICATIONS_BUTTON);
+    assert!(protos >= 1, "prototypes = {protos}");
+    assert!(!ep.timeline.is_empty(), "timeline empty");
+    // Success reinforces the way that worked (not the recognition, which is
+    // the probers' business).
+    let p = s.edge_prob(&must_edge(&s, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK));
+    assert!(p > 0.85, "the successful way should become more probable: {p}");
+    // The success is charged to the prober that proposed the button: its
+    // items (panel-items) or, when it was found by its place, panel-end.
+    let (sc_tp, _) = runtime_score(&s, "pixel.panel-items", C_PANEL_BUTTON);
+    let (se_tp, _) = runtime_score(&s, "pixel.panel-end", C_APPLICATIONS_BUTTON);
+    assert!(sc_tp > 0 || se_tp > 0, "runtime score not recorded: {sc_tp} / {se_tp}");
+    let eps = s.episodes();
+    assert!(
+        eps.len() == 1 && eps[0].status == STATUS_COMPLETED,
+        "episodes = {eps:?}"
+    );
+    let snaps = rep.snaps();
+    let final_ok = snaps
+        .last()
+        .and_then(|sn| sn.task.as_ref())
+        .map(|t| t.outcome == STATUS_COMPLETED)
+        .unwrap_or(false);
+    assert!(final_ok, "final snapshot missing ({})", snaps.len());
+    assert_eq!(s.env(), "1920x1080", "env = {}", s.env());
+    let panel_top = s.lock_state().env_stats.get("panel.top").copied().unwrap_or(0.0);
+    assert!(panel_top >= 0.9, "panel.top stat = {panel_top}");
+}
+
+#[test]
+fn test_runner_menu_never_appears() {
+    let _scale = WaitScaleGuard::new(0.1); // the menu never appears: only the missed windows are waited out
+    let s = new_test_space();
+    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(before)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "task-2".to_string(),
+        request: "open the applications menu".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        max_attempts: 1,
+        ..Default::default()
+    });
+    // Shorten the expectation window so the test is quick.
+    set_expect_max_ms(&s, C_APPLICATIONS_BUTTON, 30.0);
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_BROKEN, "status = {} ({})", rep.status(), rep.message());
+    let ep = r.episode();
+    // Rounds of trying each leave their attempt; every one of them missed.
+    assert!(!ep.attempts.is_empty(), "attempts = {:?}", ep.attempts);
+    for a in &ep.attempts {
+        assert!(a.outcome == "missed" && !a.note.is_empty(), "attempts = {:?}", ep.attempts);
+    }
+    // Failures weaken the evidence.
+    // Recognition is not trained by a failed task (the button was there);
+    // the way that failed is what learns.
+    let p = s.edge_prob(&must_edge(&s, C_APPLICATIONS_BUTTON, REL_REQUIRES, C_LABEL));
+    assert_eq!(p, 0.7, "recognition must not be trained by outcomes: label p = {p}");
+    let p = s.edge_prob(&must_edge(&s, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK));
+    assert!(p < 0.85, "the failed way should become less probable: {p}");
+    // The failure is charged to the prober that proposed the button: its
+    // items (panel-items) or, when it was found by its place, panel-end.
+    let (_, sc_fp) = runtime_score(&s, "pixel.panel-items", C_PANEL_BUTTON);
+    let (_, se_fp) = runtime_score(&s, "pixel.panel-end", C_APPLICATIONS_BUTTON);
+    assert!(sc_fp > 0 || se_fp > 0, "runtime score not recorded: {sc_fp} / {se_fp}");
+}
+
+#[test]
+fn test_runner_canceled() {
+    init_test_scale();
+    let s = new_test_space();
+    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let ctx = Ctx::background().with_cancel();
+    let src = FrameSource::new(vec![Arc::new(before)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "task-3".to_string(),
+        request: "open applications menu".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        ..Default::default()
+    });
+    set_expect_max_ms(&s, C_APPLICATIONS_BUTTON, 5000.0);
+    {
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            c.cancel();
+        });
+    }
+    let _ = r.run(&ctx);
+    assert_eq!(rep.status(), STATUS_CANCELED, "status = {}", rep.status());
+}
+
+#[test]
+fn test_runner_unresolvable() {
+    init_test_scale();
+    let s = new_test_space();
+    let rep = FakeReporter::new();
+    let act = FakeActuator::new();
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "task-4".to_string(),
+        request: "write a poem about the sea".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(Arc::new(|_ctx: &Ctx| -> anyhow::Result<Arc<Frame>> {
+            anyhow::bail!("no capture")
+        })),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert!(
+        rep.status() == STATUS_BROKEN && r.episode().target.is_none(),
+        "status = {} target = {:?}",
+        rep.status(),
+        r.episode().target
+    );
+}
+
+#[test]
+fn test_resolve_local() {
+    let g = seed_graph();
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
+        ("open applications menu", "desktop.applications-menu", "act.open", "", ""),
+        ("close app menu", "desktop.applications-menu", "act.close", "", ""),
+        ("open settings", "desktop.settings", "act.open", "", ""),
+        ("click the applications button", C_APPLICATIONS_BUTTON, C_ABSTRACT_ACT_CLICK, "", ""),
+        ("press the start menu please", C_APPLICATIONS_BUTTON, C_ABSTRACT_ACT_CLICK, "", ""),
+        ("Click on Linux", "linux", C_ABSTRACT_ACT_CLICK, "", ""),
+        ("close a menu", C_MENU, "act.close", "", ""),
+        ("close the window", C_WINDOW, "act.close", "", ""),
+        ("minimize the window", C_WINDOW, "act.minimize", "", ""),
+        ("maximize the window", C_WINDOW, "act.maximize", "", ""),
+        ("right click the icon", C_ICON, "act.right-click", "", ""),
+        ("double click the home icon", C_ICON, "act.double-click", "", ""),
+        ("show the file manager", "desktop.file-manager", "act.open", "", ""),
+        ("launch the terminal", "desktop.terminal", "act.open", "", ""),
+        ("type hello in the terminal", "desktop.terminal", "act.type", "", "hello"),
+        ("type 'hello world' in the search box", "desktop.text-field", "act.type", "", "hello world"),
+        ("press escape", "display", "act.key", "esc", ""),
+        ("press ctrl+c", "display", "act.key", "c", ""),
+        ("hit alt+f4", "display", "act.key", "f4", ""),
+        ("press enter", "display", "act.key", "enter", ""),
+        ("scroll down", "display", "act.scroll", "", ""),
+        ("move the mouse to the menu", C_MENU, "act.move", "", ""),
+        ("dismiss the context menu", "desktop.context-menu", "act.close", "", ""),
+    ];
+    for (text, concept, action, key, text_param) in cases {
+        let Some(res) = resolve_local(&g, text) else {
+            panic!("{text:?} did not resolve, want {concept}/{action}");
+        };
+        assert!(
+            res.concept_id == *concept && res.action_id == *action,
+            "{text:?} → {res:?}, want {concept}/{action}"
+        );
+        let k = param_str(&res, "key");
+        assert_eq!(k, *key, "{text:?} key = {k:?}, want {key:?}");
+        let tp = param_str(&res, "text");
+        assert_eq!(tp, *text_param, "{text:?} text = {tp:?}, want {text_param:?}");
+    }
+    if let Some(res) = resolve_local(&g, "press ctrl+c") {
+        let mods = param_mods(&res);
+        assert!(mods.len() == 1 && mods[0] == "ctrl", "mods = {mods:?}");
+    }
+    assert!(resolve_local(&g, "write a poem about the sea").is_none(), "unrelated request resolved");
+    // Typing into nothing in particular is only accepted with a quoted text.
+    assert!(resolve_local(&g, "type hello").is_none(), "unfocused typing without quotes resolved");
+    match resolve_local(&g, "type \"hello\"") {
+        Some(res) if res.action_id == "act.type" && param_str(&res, "text") == "hello" => {}
+        other => panic!("quoted typing must resolve: {other:?}"),
+    }
+    assert!(resolve_local(&g, "").is_none(), "empty request resolved");
+}
+
+/// A plan's string param ("" when absent or not a string).
+pub fn plan_param(p: &Plan, key: &str) -> String {
+    p.params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+/// The first candidate with the highest posterior (Go's
+/// `for _, it := range insts { if best == nil || it.Posterior > best.Posterior { best = it } }`).
+pub fn best_instance(insts: &[Arc<Instance>]) -> Option<Arc<Instance>> {
+    let mut best: Option<Arc<Instance>> = None;
+    for it in insts {
+        if best.as_ref().is_none_or(|b| it.posterior > b.posterior) {
+            best = Some(it.clone());
+        }
+    }
+    best
+}
+
+#[test]
+fn test_plans() {
+    let s = new_test_space();
+    let menu = s.plans("act.close", C_MENU);
+    assert!(
+        menu.len() == 2
+            && menu[0].primitive == "act.key"
+            && plan_param(&menu[0], "key") == "esc"
+            && plan_param(&menu[1], "where") == "outside",
+        "closing a menu: {menu:?}"
+    );
+    let win = s.plans("act.close", C_WINDOW);
+    assert!(
+        win.len() == 2
+            && win[0].primitive == "act.click"
+            && plan_param(&win[0], "target") == "desktop.window-button.close"
+            && plan_param(&win[1], "key") == "alt+f4",
+        "closing a window: {win:?}"
+    );
+    // Opening the applications button: only the generic way (click); the
+    // double-click way is written for icons only.
+    let p = s.plans("act.open", C_APPLICATIONS_BUTTON);
+    assert!(p.len() == 1 && p[0].primitive == "act.click", "opening the applications button: {p:?}");
+    // Opening an icon: the way written for icons comes before the generic one.
+    let p = s.plans("act.open", C_ICON);
+    assert!(
+        p.len() == 2 && p[0].primitive == "act.double-click" && p[1].primitive == "act.click",
+        "opening an icon: {p:?}"
+    );
+    let p = s.plans(C_ABSTRACT_ACT_CLICK, C_WINDOW);
+    assert!(
+        p.len() == 1 && p[0].primitive == C_ABSTRACT_ACT_CLICK && p[0].p == 1.0,
+        "a primitive is its own plan: {p:?}"
+    );
+    let p = s.plans("act.minimize", C_WINDOW);
+    assert!(
+        p.len() == 1 && plan_param(&p[0], "target") == "desktop.window-button.minimize",
+        "minimizing a window: {p:?}"
+    );
+    // Ways that need a concept that is not on screen are skipped at run time.
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "t".to_string(),
+        request: "open the file manager".to_string(),
+        no_sentinel: true,
+        ..Default::default()
+    });
+    let res = Resolution {
+        concept_id: "desktop.file-manager".to_string(),
+        action_id: "act.open".to_string(),
+        ..Default::default()
+    };
+    let usable = r.usable_plans(&s.plans("act.open", "desktop.file-manager"), &res, "desktop.file-manager");
+    for p in &usable {
+        assert!(p.requires.is_empty(), "way needing {} must be skipped while it is absent: {usable:?}", p.requires);
+    }
+    assert!(!usable.is_empty(), "the generic way must remain: {:?}", s.plans("act.open", "desktop.file-manager"));
+}
+
+#[test]
+fn test_benchmark_probers() {
+    let s = new_test_space();
+    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let mut labels: HashMap<String, Vec<Rect>> = HashMap::new();
+    labels.insert("desktop.panel".to_string(), vec![Rect::new(0, 0, 1920, 27)]);
+    labels.insert("desktop.panel-button".to_string(), vec![Rect::new(0, 0, 111, 27)]);
+    let set = SampleSet {
+        samples: vec![LabeledSample { name: "synth".to_string(), image: img, labels }],
+    };
+    let scores = s.benchmark_probers(&Ctx::background(), &set).expect("benchmark probers");
+    let by_key: HashMap<String, &ProberScore> =
+        scores.iter().map(|sc| (format!("{}|{}", sc.prober_id, sc.concept_id), sc)).collect();
+    let sc = by_key
+        .get("pixel.panel|desktop.panel")
+        .unwrap_or_else(|| panic!("panel score missing: {scores:?}"));
+    assert!(sc.f1() >= 0.9, "panel score = {sc:?}");
+    let sc = by_key
+        .get("pixel.panel-items|desktop.panel-button")
+        .unwrap_or_else(|| panic!("panel-items score missing: {scores:?}"));
+    assert!(sc.f1() >= 0.9 && sc.runs > 0, "panel-items score = {sc:?}");
+    assert!(!format_score_table(&scores).is_empty(), "empty table");
+}
+
+#[test]
+fn test_store_round_trip() {
+    let s = new_test_space();
+    // ways and commands are what learns
+    let e = must_edge(&s, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK);
+    s.learn(&e, "ocr.text", true);
+    {
+        let mut st = s.lock_state();
+        st.env_stats.insert("panel.top".to_string(), 0.77);
+        st.stat_dirty.insert("panel.top".to_string());
+    }
+    s.record_outcome("pixel.panel", C_PANEL, true);
+    s.flush().expect("flush");
+    let store = s.store().expect("store");
+    let learned = store.load_learned("1920x1080").expect("load learned");
+    let l = learned.get(&e.id);
+    assert!(l.map(|l| l.successes == 1.0).unwrap_or(false), "learned = {l:?}");
+    let stats = store.load_env_stats("1920x1080").expect("load env stats");
+    let top = stats.get("panel.top").copied().unwrap_or(0.0);
+    assert!((top - 0.77).abs() < 1e-9, "stats = {stats:?}");
+    let scores = store.load_scores().expect("load scores");
+    assert!(scores.len() == 1 && scores[0].tp == 1, "scores = {scores:?}");
+}
+
+#[test]
+fn test_prototype_recognizes_learned_pattern() {
+    let s = new_test_space();
+    let ctx = Ctx::background();
+    // A screen with two icon+text items: one at the left (applications) and
+    // an identical-looking decoy at the right end. Structure alone cannot
+    // tell them apart (both are icon + text); the learned pixel pattern can.
+    let mut img = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    // icon+text at x=2..108 on the panel color
+    let decoy = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    for y in 0..26 {
+        for x in 2..110 {
+            img.set(x + 1700, y, decoy.at(x, y));
+        }
+    }
+    let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
+    let insts = s.new_evaluator(&obs).evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
+    assert!(
+        insts.first().map(|i| i.identified && i.rect.x0 <= 20).unwrap_or(false),
+        "structural recognition should prefer the left-end item: {insts:?}"
+    );
+    // Learn the prototype from the confirmed instance's content (the same
+    // content rect the panel-item prober reports and later matches against).
+    let px = Pixels::new(obs.clone(), "pixel.prototype");
+    let Some(anchor) = insts[0].anchor.clone() else { panic!("anchor missing: {:?}", insts[0]) };
+    let Some(content) = rect_from_details(&anchor.details) else {
+        panic!("anchor has no content rect: {:?}", anchor.details)
+    };
+    s.capture_prototype(C_APPLICATIONS_BUTTON, &px, content).expect("capture prototype");
+    // Now the same pattern sits at the right end only: structure (left-end)
+    // fails, but the prototype anchors the concept with high confidence.
+    let mut img2 = new_synth_screen(1920, 1080).with_panel().img;
+    for y in 0..26 {
+        for x in 2..110 {
+            img2.set(x + 1700, y, decoy.at(x, y));
+        }
+    }
+    let obs2 = s.new_observation(Some(Arc::new(img2)), "", Point::new(960, 540), true, Duration::ZERO);
+    let insts2 = s.new_evaluator(&obs2).evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
+    let Some(best) = best_instance(&insts2) else {
+        panic!("prototype should recognize the moved pattern: no candidates")
+    };
+    assert!(best.identified, "prototype should recognize the moved pattern: {best:?}");
+    let anchor = best.anchor.clone().expect("anchor");
+    assert!(
+        anchor.prober_id == "pixel.prototype" && best.rect.x0 >= 1600,
+        "prototype should recognize the moved pattern: {best:?}"
+    );
+    let ncc = anchor.detail_float("ncc");
+    assert!(ncc >= 0.9, "ncc = {ncc}");
+    // Prototypes survive a reload of the environment.
+    s.flush().expect("flush");
+    let loaded = s.store().expect("store").load_prototypes("1920x1080").expect("load prototypes");
+    assert_eq!(loaded.len(), 1, "loaded prototypes = {loaded:?}");
+}
+
+#[test]
+fn test_persistence_without_entropy_spike() {
+    init_test_scale();
+    let s = new_test_space();
+    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
+    let mut rn = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "t".to_string(),
+        request: "open applications menu".to_string(),
+        no_sentinel: true,
+        capture: Some(still_capture(Arc::new(img))),
+        ..Default::default()
+    });
+    let ctx = Ctx::background();
+    let _ = rn.observe(&ctx, true);
+    let first = rn.episode().on_screen.clone();
+    assert!(!first.is_empty(), "nothing recognized on the first observation");
+    let frame1 = rn.s.latest_frame().expect("first frame");
+    let _ = rn.observe(&ctx, true);
+    let second = rn.episode().on_screen.clone();
+    let frame2 = rn.s.latest_frame().expect("second frame");
+    assert_eq!(
+        second.len(),
+        first.len(),
+        "active concepts should persist: {} → {}",
+        first.len(),
+        second.len()
+    );
+    let f = &second[0];
+    assert!(
+        f.confirmations >= 2 && !is_zero_time(&f.first_seen) && f.last_seen >= f.first_seen,
+        "persistence metadata = first {:?} last {:?} confirmations {}",
+        f.first_seen,
+        f.last_seen,
+        f.confirmations
+    );
+    // The unchanged frame was not re-probed: far fewer pixel reads than the first.
+    let (r1, r2) = (frame1.pixels_probed(), frame2.pixels_probed());
+    assert!(r2 < r1 / 2, "stable frame re-probed: {r2} vs {r1} pixels");
+    assert!(
+        rn.episode().timeline.iter().any(|e| e.kind == "persist"),
+        "no persistence event"
+    );
+}
+
+#[test]
+fn test_static_menu_recognition() {
+    let s = new_test_space();
+    let ctx = Ctx::background();
+    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_open_menu().img;
+    let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
+    let insts = s.new_evaluator(&obs).evaluate(&ctx, C_MENU, 8);
+    let Some(best) = best_instance(&insts) else {
+        panic!("an open menu must be recognized from pixels alone (no frame difference)")
+    };
+    assert!(
+        best.identified,
+        "an open menu must be recognized from pixels alone (no frame difference): {best:?}"
+    );
+    assert!(
+        best.rect.x0 <= 10 && best.rect.x1 >= 150 && best.rect.y0 <= 40 && best.rect.y1 >= 280,
+        "menu rect = {:?}",
+        best.rect
+    );
+    let anchor = best.anchor.as_ref().expect("anchor");
+    assert!(
+        anchor.detail_string("static") == "true" || anchor.prober_id == "pixel.popup",
+        "menu must come from the static prober: {anchor:?}"
+    );
+    // A full observation probes a small share of the screen only.
+    // Reading every label as letters costs more than recognizing shapes,
+    // but the whole menu is still a fraction of the screen.
+    let share = obs.pixels_probed() as f64 / (obs.w as f64 * obs.h as f64);
+    assert!(share <= 0.10, "probed {:.1}% of the screen", share * 100.0);
+}
+
+#[test]
+fn test_runner_closes_menu() {
+    init_test_scale();
+    let s = new_test_space();
+    let open = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_open_menu().img;
+    let closed = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(open), Arc::new(closed)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "task-close".to_string(),
+        request: "close a menu".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    // The way came from the graph: closing a menu is done with the Escape key.
+    let keys = act.keys();
+    let clicks = act.clicks();
+    assert!(keys.len() == 1 && keys[0] == "esc" && clicks.is_empty(), "keys = {keys:?} clicks = {clicks:?}");
+    let ep = r.episode();
+    let Some(t) = ep.target.as_ref() else { panic!("target missing") };
+    assert!(t.concept_id == C_MENU && t.action_id == "act.close", "target = {t:?}");
+    assert!(
+        ep.expectations.len() == 1 && ep.expectations[0].gone && ep.expectations[0].status == "met",
+        "expectations = {:?}",
+        ep.expectations
+    );
+    assert_eq!(ep.plans.len(), 2, "plans = {:?}", ep.plans);
+}
+
+/// A fresh scratch directory under the system temp dir, removed on drop
+/// (Go's `t.TempDir()`).
+pub struct TempDir {
+    pub path: std::path::PathBuf,
+}
+
+impl TempDir {
+    /// Creates a new uniquely named directory for `tag`.
+    pub fn new(tag: &str) -> TempDir {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("th-test-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        TempDir { path }
+    }
+    /// The directory's path as a string.
+    pub fn str(&self) -> String {
+        self.path.to_string_lossy().to_string()
+    }
+    /// A path inside the directory.
+    pub fn join(&self, name: &str) -> String {
+        self.path.join(name).to_string_lossy().to_string()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Empties the desktop-environment variables for one test and restores them
+/// on drop (Go's `t.Setenv("XDG_CURRENT_DESKTOP", "")` etc.: the desktop
+/// environment is the test's own, so the request is set in the
+/// environment-independent way).
+pub struct DesktopEnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl DesktopEnvGuard {
+    /// Clears `XDG_CURRENT_DESKTOP`, `DESKTOP_SESSION` and
+    /// `XDG_SESSION_DESKTOP`.
+    pub fn empty() -> DesktopEnvGuard {
+        let mut saved = Vec::new();
+        for n in ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP"] {
+            saved.push((n, std::env::var_os(n)));
+            // SAFETY: only the ported tests run in this process, and the
+            // environment is restored when the guard is dropped.
+            unsafe { std::env::set_var(n, "") };
+        }
+        DesktopEnvGuard { saved }
+    }
+}
+
+impl Drop for DesktopEnvGuard {
+    fn drop(&mut self) {
+        for (n, v) in &self.saved {
+            match v {
+                Some(v) => unsafe { std::env::set_var(n, v) },
+                None => unsafe { std::env::remove_var(n) },
+            }
+        }
+    }
+}
+
+/// Whether an executable named `bin` is on the PATH (Go's `exec.LookPath`).
+pub fn look_path(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false)
+}
+
+#[test]
+fn test_runner_closes_window_through_its_button() {
+    init_test_scale();
+    let s = new_test_space();
+    let ctx = Ctx::background();
+    let win = Rect::new(400, 200, 1200, 800);
+    let before = new_synth_screen(1920, 1080).with_window(win).img;
+    let after = new_synth_screen(1920, 1080).img;
+    let obs = s.new_observation(Some(Arc::new(before.clone())), "", Point::new(960, 540), true, Duration::ZERO);
+    let window = s.new_evaluator(&obs).evaluate(&ctx, C_WINDOW, 8);
+    let Some(w) = best_instance(&window) else { panic!("window not recognized: none") };
+    assert!(w.identified && w.rect.iou(&win) >= 0.8, "window not recognized: {w:?}");
+    let headers = s.new_evaluator(&obs).evaluate(&ctx, "desktop.window-header", 8);
+    assert!(
+        !headers.is_empty() && headers[0].identified && headers[0].rect.y1 == win.y0 + 28,
+        "header = {headers:?}"
+    );
+    let closes = s.new_evaluator(&obs).evaluate(&ctx, "desktop.window-button.close", 8);
+    let Some(close) = best_instance(&closes) else { panic!("close button not recognized: none") };
+    assert!(
+        close.identified && close.rect.x1 >= win.x1 - 40 && close.rect.y0 == win.y0,
+        "close button not recognized: {close:?}"
+    );
+    // "close the window": the graph says the way is clicking the close button.
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "task-win".to_string(),
+        request: "close the window".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&ctx).expect("run");
+    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    let clicks = act.clicks();
+    let keys = act.keys();
+    let click_ok = clicks.len() == 1 && close.rect.contains_point(clicks[0].0, clicks[0].1);
+    assert!(click_ok && keys.is_empty(), "clicks = {clicks:?} keys = {keys:?} (close button at {:?})", close.rect);
+    // The summary goes into the task's detail; the card keeps the prompt.
+    let detail = rep.detail();
+    assert!(
+        detail.contains("close by click on close button") && detail != "close the window",
+        "task detail = {detail:?}"
+    );
+}
+
+#[test]
+fn test_runner_right_click_opens_context_menu() {
+    init_test_scale();
+    let s = new_test_space();
+    let icon = Rect::new(100, 100, 148, 148);
+    let before = new_synth_screen(1920, 1080).with_desktop_icon(icon).img;
+    let mut after = new_synth_screen(1920, 1080).with_desktop_icon(icon).img;
+    draw_menu(&mut after, Rect::new(150, 150, 330, 400));
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "task-ctx".to_string(),
+        request: "right click the icon".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    let rc = act.right_clicks();
+    assert!(
+        rc.len() == 1 && icon.contains_point(rc[0].0, rc[0].1),
+        "right clicks = {rc:?}"
+    );
+    let ep = r.episode();
+    let Some(t) = ep.target.as_ref() else { panic!("target missing") };
+    assert!(t.concept_id == C_ICON && t.action_id == "act.right-click", "target = {t:?}");
+    assert!(
+        ep.expectations.len() == 1
+            && ep.expectations[0].concept_id == "desktop.context-menu"
+            && ep.expectations[0].status == "met",
+        "expectations = {:?}",
+        ep.expectations
+    );
+}
+
+#[test]
+fn test_persistence_across_restart() {
+    init_test_scale();
+    let dir = TempDir::new("restart");
+    let db = dir.join("concept-space.db");
+    let s1 = open(&db, "1920x1080").expect("open space");
+    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_menu().img;
+    let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+    let act = FakeActuator::new();
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let rep = FakeReporter::new();
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s1.clone()),
+        task_id: "task-p".to_string(),
+        request: "open applications menu".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    s1.close().expect("close s1");
+    // A new process (after "docker compose down" and "up") opens the same file.
+    let s2 = open(&db, "1920x1080").expect("open space again");
+    let protos = prototype_count(&s2, C_APPLICATIONS_BUTTON);
+    assert!(protos >= 1, "prototypes lost: {protos}");
+    let p = s2.edge_prob(&must_edge(&s2, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK));
+    assert!(p > 0.85, "learned probability of the way lost: {p}");
+    let eps = s2.episodes();
+    assert!(eps.len() == 1 && eps[0].status == STATUS_COMPLETED, "episodes lost: {eps:?}");
+    let panel_top = s2.lock_state().env_stats.get("panel.top").copied().unwrap_or(0.0);
+    assert!(panel_top >= 0.9, "environment statistics lost: {panel_top}");
+    let _ = s2.close();
+}
+
+#[test]
+fn test_lemmatization_and_association() {
+    let g = seed_graph();
+    let cases: &[(&str, &str, &str)] = &[
+        // files → file; the file manager shows files
+        ("open the files", "desktop.file-manager", "act.open"),
+        // folder is shown by the file manager
+        ("open my home folder", "desktop.file-manager", "act.open"),
+        // opening → open
+        ("opening the file manager", "desktop.file-manager", "act.open"),
+        // a web page is shown by the browser
+        ("show me a website", "desktop.web-browser", "act.open"),
+        // minimizing → minimize, windows → window
+        ("minimizing the windows", C_WINDOW, "act.minimize"),
+        // menus → menu
+        ("close all the menus", C_MENU, "act.close"),
+        // directory is a folder
+        ("double-clicking the directory", "desktop.file-manager", "act.double-click"),
+        ("scrolling", "display", "act.scroll"),
+    ];
+    let mut errors: Vec<String> = Vec::new();
+    for (text, concept, action) in cases {
+        match resolve_local(&g, text) {
+            Some(res) if res.concept_id == *concept && res.action_id == *action => {}
+            other => errors.push(format!("{text:?} → {other:?}, want {concept}/{action}")),
+        }
+    }
+    // Unknown words are never mangled into known ones.
+    match resolve_local(&g, "open the blah") {
+        Some(res) if res.action_id == "act.open" && res.concept_id == "display" => {}
+        other => errors.push(format!("unknown object: {other:?}")),
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn test_result_as_object_inversion() {
+    let g = seed_graph();
+    let Some(res) = resolve_local(&g, "right click context menu") else {
+        panic!("right click context menu did not resolve")
+    };
+    assert!(
+        res.concept_id == "desktop.context-menu" && res.action_id == "act.right-click",
+        "resolution = {res:?}"
+    );
+    assert_eq!(
+        res.act_on, "desktop",
+        "the context menu is what a right click on the desktop produces; actOn = {:?} ({})",
+        res.act_on, res.reason
+    );
+    // When the object is named too, that object is acted on.
+    let Some(res) = resolve_local(&g, "right click the icon for a context menu") else {
+        panic!("right click the icon for a context menu did not resolve")
+    };
+    assert_eq!(res.act_on, C_ICON, "named object must be acted on: {res:?}");
+}
+
+#[test]
+fn test_unknown_representative_is_not_guessed() {
+    init_test_scale();
+    let s = new_test_space();
+    let img = new_synth_screen(1920, 1080)
+        .with_desktop_icon(Rect::new(100, 100, 148, 148))
+        .with_desktop_icon(Rect::new(300, 100, 348, 148))
+        .img;
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "t-fm".to_string(),
+        request: "open file manager".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        max_time: Duration::from_secs(3),
+        capture: Some(still_capture(Arc::new(img))),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_BROKEN, "status = {} ({})", rep.status(), rep.detail());
+    // No icon may be clicked when none is known to be the file manager: a
+    // guess would open the wrong thing. Reaching for it in generic ways (the
+    // desktop's run key, a command) is allowed; none works on this screen.
+    let acted = act.clicks().len() + act.double_clicks().len() + act.right_clicks().len();
+    assert_eq!(acted, 0, "clicked an icon without knowing it to be the file manager");
+    assert!(
+        !act.keys().is_empty() || !act.commands().is_empty(),
+        "the generic ways to reach a program were not tried"
+    );
+    assert!(rep.detail().contains("file manager"), "reason must say what could not be reached: {:?}", rep.detail());
+}
+
+#[test]
+fn test_taught_representative_opens_program() {
+    init_test_scale();
+    // A file manager command installed on this machine leads over the taught
+    // icon by design (the command works the same on any desktop); this test
+    // is about the taught representative being used, so it needs a machine
+    // with no file manager command to start.
+    for bin in ["thunar", "nautilus", "dolphin", "caja", "pcmanfm", "nemo"] {
+        if look_path(bin) {
+            eprintln!("skipping: {bin} is installed on this machine: the command way leads over the taught icon");
+            return;
+        }
+    }
+    let s = new_test_space();
+    let before = new_synth_screen(1920, 1080)
+        .with_desktop_icon(Rect::new(100, 100, 148, 148))
+        .with_desktop_icon(Rect::new(300, 100, 348, 148))
+        .img;
+    // Teaching: "this icon is the file manager" (a labeled example).
+    s.teach("desktop.file-manager", Some(Arc::new(before.clone())), Rect::new(96, 96, 144, 160))
+        .expect("teach");
+    let after = new_synth_screen(1920, 1080)
+        .with_desktop_icon(Rect::new(100, 100, 148, 148))
+        .with_desktop_icon(Rect::new(300, 100, 348, 148))
+        .with_window(Rect::new(400, 200, 1200, 800))
+        .img;
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "t-fm2".to_string(),
+        request: "open file manager".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+    // Icons are opened with a double click, on the taught icon only.
+    let taught = Rect::new(96, 96, 144, 160);
+    let dc = act.double_clicks();
+    assert!(
+        dc.len() == 1 && taught.pad(4).contains_point(dc[0].0, dc[0].1),
+        "double clicks = {dc:?} clicks = {:?}",
+        act.clicks()
+    );
+    let ep = r.episode();
+    let Some(t) = ep.target.as_ref() else { panic!("target missing") };
+    assert!(
+        t.concept_id == "desktop.file-manager"
+            && !ep.expectations.is_empty()
+            && ep.expectations[0].concept_id == C_WINDOW
+            && ep.expectations[0].status == "met",
+        "target = {t:?} expectations = {:?}",
+        ep.expectations
+    );
+    // Success also taught what the resulting window looks like, so the open
+    // program can be found again later (to close it).
+    let n = s.count_prototypes("desktop.file-manager");
+    assert!(n >= 2, "prototypes after success = {n}");
+}
+
+#[test]
+fn test_import_samples_teaches() {
+    init_test_scale();
+    let s = new_test_space();
+    let dir = TempDir::new("samples");
+    let img = new_synth_screen(1920, 1080).with_desktop_icon(Rect::new(100, 100, 148, 148)).img;
+    save_sample_png(&dir.join("a.png"), &img).expect("save sample png");
+    let labels = r#"{"samples":[{"image":"a.png","labels":{"desktop.file-manager":[{"x0":96,"y0":96,"x1":144,"y1":160}],"no-such-concept":[{"x0":0,"y0":0,"x1":10,"y1":10}]}}]}"#;
+    std::fs::write(dir.join("labels.json"), labels).expect("write labels");
+    let n = s.import_samples(&dir.str()).expect("import samples");
+    assert_eq!(n, 1, "imported {n}, want 1");
+    assert_eq!(s.count_prototypes("desktop.file-manager"), 1, "pattern not learned");
+    // Importing again does not duplicate a near-identical pattern.
+    let n = s.import_samples(&dir.str()).expect("import samples again");
+    assert_eq!(n, 0, "second import learned {n} duplicates");
+}
+
+#[test]
+fn test_dock_is_a_panel_with_launchers() {
+    let mut img = new_synth_screen(1920, 1080).img;
+    fill(&mut img, Rect::new(807, 1031, 1113, 1080), PANEL_COLOR);
+    for (i, x) in [812, 869, 922, 966, 1014, 1070].into_iter().enumerate() {
+        let col = [ICON_BLUE, ICON_DARK, ICON_BLUE, GREEN, ORANGE, RED][i];
+        fill(&mut img, Rect::new(x, 1038, x + 36, 1074), col);
+    }
+    let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+    let mut dock: Option<Evidence> = None;
+    for e in probe(&PanelProber, &obs, Scope::default()) {
+        if e.rect.y0 > 1000 {
+            dock = Some(e);
+        }
+    }
+    let Some(dock) = dock else { panic!("dock not found as a panel") };
+    assert!(
+        dock.rect.x0 <= 812 && dock.rect.x1 >= 1108 && dock.rect.y0 <= 1034,
+        "dock not found as a panel: {:?}",
+        dock.rect
+    );
+    let items = probe(&PanelItemsProber, &obs, scope_anchor(dock.rect, &dock));
+    assert_eq!(items.len(), 6, "dock launchers = {}: {items:?}", items.len());
+}
+
+#[test]
+fn test_close_program_through_its_window_not_its_icon() {
+    init_test_scale();
+    let s = new_test_space();
+    let icon = Rect::new(100, 100, 148, 148);
+    let win = Rect::new(400, 200, 1200, 800);
+    let with_window = new_synth_screen(1920, 1080).with_desktop_icon(icon).with_window(win).img;
+    let without_window = new_synth_screen(1920, 1080).with_desktop_icon(icon).img;
+    // Taught: this icon is the file manager, and this window is the file manager's.
+    let _ = s.teach("desktop.file-manager", Some(Arc::new(without_window.clone())), Rect::new(96, 96, 144, 160));
+    let _ = s.teach("desktop.file-manager", Some(Arc::new(with_window.clone())), win);
+
+    // The program is running: it is closed through its window's close button.
+    let act = FakeActuator::new();
+    let rep = FakeReporter::new();
+    let src = FrameSource::new(vec![Arc::new(with_window), Arc::new(without_window.clone())]);
+    act.set_advance({
+        let src = src.clone();
+        move || src.advance()
+    });
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "t-close-fm".to_string(),
+        request: "close the file manager".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r.run(&Ctx::background()).expect("run");
+    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+    let clicks = act.clicks();
+    let keys = act.keys();
+    assert!(
+        clicks.len() == 1 && win.contains_point(clicks[0].0, clicks[0].1) && keys.is_empty(),
+        "clicks = {clicks:?} keys = {keys:?} (the window's close button must be clicked, nothing else)"
+    );
+    assert!(
+        rep.detail().contains("close by click on close button"),
+        "detail = {:?}",
+        rep.detail()
+    );
+
+    // The program is not running: nothing may be sent to the desktop (Alt+F4
+    // with no window focused would log the session out), and there is nothing
+    // to close — said plainly, not reported as a failure.
+    let act2 = FakeActuator::new();
+    let rep2 = FakeReporter::new();
+    let src2 = FrameSource::new(vec![Arc::new(without_window)]);
+    act2.set_advance({
+        let src = src2.clone();
+        move || src.advance()
+    });
+    let mut r2 = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "t-close-fm2".to_string(),
+        request: "close the file manager".to_string(),
+        reporter: Some(rep2.clone()),
+        actuator: Some(act2.clone()),
+        no_sentinel: true,
+        capture: Some(frame_capture(&src2)),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        ..Default::default()
+    });
+    r2.run(&Ctx::background()).expect("run");
+    assert_eq!(rep2.status(), STATUS_COMPLETED, "status = {} ({})", rep2.status(), rep2.detail());
+    let acted = act2.clicks().len()
+        + act2.keys().len()
+        + act2.double_clicks().len()
+        + act2.right_clicks().len();
+    assert_eq!(acted, 0, "acted without a window");
+    let d = rep2.detail();
+    assert!(
+        d.contains("nothing to close") && d.contains("no file manager is on screen"),
+        "detail = {d:?}, want it to say plainly there is nothing to close"
+    );
+}
+
+#[test]
+fn test_property_requests() {
+    init_test_scale();
+    // The desktop environment is the test's own: which commands are tried
+    // depends on it, and the request is set in the environment-independent way.
+    let _env = DesktopEnvGuard::empty();
+    let g = seed_graph();
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
+        ("change background to orange", "background", "act.set", "color", "color.orange"),
+        ("set the wallpaper to blue", "desktop.wallpaper", "act.set", "color", "color.blue"),
+        ("make the background black", "background", "act.set", "color", "color.black"),
+        ("change the desktop background to red", "desktop.wallpaper", "act.set", "color", "color.red"),
+    ];
+    let mut errors: Vec<String> = Vec::new();
+    for (text, concept, action, property, value) in cases {
+        match resolve_local(&g, text) {
+            Some(res)
+                if res.concept_id == *concept
+                    && res.action_id == *action
+                    && param_str(&res, "property") == *property
+                    && param_str(&res, "value") == *value => {}
+            other => errors.push(format!(
+                "{text:?} → {other:?}, want {concept}/{action} {property}={value}"
+            )),
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    // A property request is done by the commands the graph knows for it,
+    // in order of likelihood, skipping those for other desktops, and is
+    // verified by observing the value on the thing that was set.
+    let s = new_test_space();
+    let rep = FakeReporter::new();
+    let act = FakeActuator::new();
+    let img = new_synth_screen(1920, 1080).img;
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "t-bg".to_string(),
+        request: "change background to orange".to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        max_time: Duration::from_secs(3),
+        capture: Some(still_capture(Arc::new(img))),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        ..Default::default()
+    });
+    let _ = r.run(&Ctx::background());
+    assert!(
+        rep.status() == STATUS_BROKEN && rep.detail().contains("orange"),
+        "status = {} ({})",
+        rep.status(),
+        rep.detail()
+    );
+    let cmds = act.commands();
+    assert!(
+        !cmds.is_empty() && cmds[0].contains("#f08020"),
+        "commands = {cmds:?}, want the environment-independent one with the color filled in"
+    );
+    for c in &cmds {
+        assert!(
+            !c.contains("xfconf") && !c.contains("gsettings"),
+            "a command for another desktop was run: {c}"
+        );
+    }
+    let ep = r.episode();
+    assert!(
+        !ep.expectations.is_empty()
+            && ep.expectations[0].concept_id == "color.orange"
+            && ep.expectations[0].status == "missed",
+        "expectations = {:?}, want orange observed on the background",
+        ep.expectations
+    );
+}
+
+// >>> sentinel (blocked: reason/sentinel.rs is still a placeholder) >>>
+
+/// Port of Go's `TestSentinelEntropyReportAndTuning`.
+///
+/// BLOCKED: `reason/sentinel.rs` is a 3-line placeholder, so the sentinel
+/// types and methods do not exist in the crate yet. This test is written
+/// against the Go API's Rust names (`SentinelConfig { interval,
+/// min_interval, max_interval, cols, rows, spike }`, `EntropyReport { focus,
+/// spikes, mean, max, interval, next, cells, .. }`, `EntropyCell { rect,
+/// spike, .. }`, `Space::{start_sentinel(capture, cfg), stop_sentinel(),
+/// subscribe_entropy(f) -> unsub}`, `Sentinel::{add_focus(name, rect,
+/// interval), foci()}`); adjust the names if the landed portal differs.
+#[test]
+fn test_sentinel_entropy_report_and_tuning() {
+    use std::sync::mpsc;
+    let s = new_test_space();
+    let frames = vec![
+        Arc::new(new_synth_screen(1920, 1080).with_panel().with_applications_button().img),
+        Arc::new(new_synth_screen(1920, 1080).with_panel().with_applications_button().img),
+        Arc::new(new_synth_screen(1920, 1080).with_panel().with_applications_button().with_menu().img),
+    ];
+    let idx = Arc::new(AtomicUsize::new(0));
+    let capture: CaptureFn = {
+        let frames = frames.clone();
+        let idx = idx.clone();
+        Arc::new(move |_ctx: &Ctx| {
+            let i = idx.fetch_add(1, Ordering::SeqCst).min(frames.len() - 1);
+            Ok(frames[i].clone())
+        })
+    };
+    s.start_sentinel(
+        capture.clone(),
+        SentinelConfig {
+            interval: Duration::from_millis(5),
+            min_interval: Duration::from_millis(2),
+            max_interval: Duration::from_millis(40),
+            cols: 12,
+            rows: 8,
+            spike: 0.08,
+        },
+    );
+    let (tx, rx) = mpsc::channel::<EntropyReport>();
+    let tx = Arc::new(Mutex::new(tx));
+    let unsub = s.subscribe_entropy({
+        let tx = tx.clone();
+        move |r: EntropyReport| {
+            let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(r);
+        }
+    });
+    let mut spiked: Option<EntropyReport> = None;
+    let mut stable: Option<EntropyReport> = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while spiked.is_none() || stable.is_none() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            s.stop_sentinel();
+            unsub();
+            panic!(
+                "sentinel reports missing: spiked={} stable={}",
+                spiked.is_some(),
+                stable.is_some()
+            );
+        }
+        match rx.recv_timeout(left) {
+            Ok(r) => {
+                if !r.focus.is_empty() {
+                    continue;
+                }
+                if r.spikes > 0 && r.mean > 0.05 {
+                    spiked = Some(r);
+                } else if r.spikes == 0 && r.max == 0.0 {
+                    stable = Some(r);
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    let (spiked, stable) = (spiked.expect("spiked report"), stable.expect("stable report"));
+    unsub();
+    s.stop_sentinel();
+    assert_eq!(spiked.cells.len(), 96, "cells = {}, want 96", spiked.cells.len());
+    // The menu appeared at the top-left: the spike must be localized there.
+    let hot = spiked
+        .cells
+        .iter()
+        .filter(|c| c.spike && c.rect.x0 < 600 && c.rect.y0 < 600)
+        .count();
+    assert!(
+        hot > 0,
+        "spike not localized at the menu: {:?}",
+        &spiked.cells[..spiked.cells.len().min(12)]
+    );
+    assert!(
+        stable.next > stable.interval,
+        "a stable screen should slow probing down: {:?} → {:?}",
+        stable.interval,
+        stable.next
+    );
+    assert!(
+        spiked.next < spiked.interval,
+        "a spike should speed probing up: {:?} → {:?}",
+        spiked.interval,
+        spiked.next
+    );
+    // Focus watcher on a region.
+    let sent = s.sentinel().expect("sentinel");
+    sent.add_focus("menu-area", Rect::new(0, 27, 520, 540), Duration::from_millis(1));
+    let foci = sent.foci();
+    assert_eq!(foci.len(), 1, "foci = {foci:?}");
+}
+
+// <<< sentinel <<<

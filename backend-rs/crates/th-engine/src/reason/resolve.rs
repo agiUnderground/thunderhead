@@ -5331,3 +5331,241 @@ mod tests {
         assert_eq!(res.act_on, "desktop.button-digit-4", "click the 4 button");
     }
 }
+
+/// The r4d / browserchrome / search_results fix tests of the resolver.
+#[cfg(test)]
+mod fix_tests {
+    use super::*;
+
+    fn on_screen_of(ids: &'static [&'static str]) -> Option<Arc<dyn Fn(&str) -> bool + Send + Sync>> {
+        Some(Arc::new(move |id: &str| ids.contains(&id)))
+    }
+
+    /// A browser showing a page on screen: the context of a request about the
+    /// page's own content.
+    ///
+    /// Go: `browserPageCtx` (search_results_test.go).
+    fn browser_page_ctx() -> ResolveContext {
+        ResolveContext {
+            site: "duckduckgo.com".into(),
+            on_screen: on_screen_of(&[
+                "desktop.web-browser",
+                "browser.tab",
+                "browser.tab-bar",
+                "browser.chrome",
+                "web.page",
+                "web.site",
+                "browser.viewport",
+            ]),
+            ..Default::default()
+        }
+    }
+
+    /// "install docker" is the Docker program, not the container kind; "list
+    /// docker containers" is still the container.
+    ///
+    /// Go: `TestR4dInstallDockerResolvesToProgram` (r4d_fixes_test.go).
+    #[test]
+    fn r4d_install_docker_resolves_to_program() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "install docker").expect("install docker resolves");
+        assert_eq!(res.action_id, "act.install");
+        assert_eq!(res.act_on, "app.docker", "install docker -> actOn {} (not the container kind)", res.act_on);
+        let c = g.get("app.docker").expect("app.docker concept");
+        assert_eq!(c.name, "Docker");
+        let r2 = resolve_local(&g, "list docker containers").expect("list docker containers resolves");
+        assert_eq!(r2.act_on, "docker.container");
+    }
+
+    /// Misspelled concept words are read through the fuzzy expansion; short
+    /// words and file names are not touched.
+    ///
+    /// Go: `TestR4dFuzzyConceptWords` (r4d_fixes_test.go).
+    #[test]
+    fn r4d_fuzzy_concept_words() {
+        let g = seed_graph();
+        let res = resolve_local(&g, "select worksp 1").expect("select worksp 1 resolves");
+        assert_eq!(res.action_id, "act.switch-workspace");
+        let res = resolve_local(&g, "open term").expect("open term resolves");
+        assert!(
+            res.concept_id == "desktop.terminal" && res.action_id == "act.open",
+            "open term -> {res:?}, want desktop.terminal act.open"
+        );
+        let res = resolve_local(&g, "change backgrnd to blue").expect("change backgrnd to blue resolves");
+        assert!(
+            res.params.get("value").and_then(|v| v.as_str()) == Some("color.blue") && res.action_id == "act.set",
+            "change backgrnd to blue -> {res:?}"
+        );
+        let got = fuzzy_expand_request(&g, "create dir foo on the desktop");
+        assert!(!got.contains("foot") && got.contains("foo"), "fuzzyExpandRequest changed a short name: {got:?}");
+    }
+
+    /// Browser tab and history actions resolve against the browser's own
+    /// concepts when a browser is on screen; with none, "open a new tab" opens
+    /// the browser and a request naming a site is still opening the site.
+    ///
+    /// Go: `TestBrowserTabAndHistoryActionsResolve` (browserchrome_test.go).
+    #[test]
+    fn browser_tab_and_history_actions_resolve() {
+        let g = seed_graph();
+        let browser = ResolveContext {
+            on_screen: on_screen_of(&["browser.tab-bar", "browser.viewport"]),
+            ..Default::default()
+        };
+        for (text, action, act_on) in [
+            ("open a new tab", "act.new-tab", "desktop.web-browser"),
+            ("new tab", "act.new-tab", "desktop.web-browser"),
+            ("go back", "act.back", "desktop.web-browser"),
+            ("go back a page", "act.back", "desktop.web-browser"),
+            ("go forward", "act.forward", "desktop.web-browser"),
+            ("reload the page", "act.refresh", "desktop.web-browser"),
+        ] {
+            let res = resolve_local_ctx(&g, text, &browser).unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
+            assert!(
+                res.action_id == action && res.act_on == act_on,
+                "{text:?} -> action {} actOn {}, want {action} on {act_on}",
+                res.action_id,
+                res.act_on
+            );
+        }
+        // With no browser on screen "open a new tab" opens the browser.
+        let none = ResolveContext::default();
+        let res = resolve_local_ctx(&g, "open a new tab", &none).expect("open a new tab resolves");
+        assert!(
+            res.action_id == "act.open" && res.act_on == "desktop.web-browser",
+            "open a new tab with no browser {res:?}, want opening the browser"
+        );
+        let res = resolve_local_ctx(&g, "open example.com in a new tab", &browser).expect("resolves");
+        assert!(
+            res.concept_id == "web.site" && res.action_id == "act.open",
+            "open example.com in a new tab -> {res:?}, want opening the site"
+        );
+        assert_eq!(str_param(&res.params, "domain"), "example.com");
+    }
+
+    /// "open the first result" / "click the second result" on a search results
+    /// page: the links of the page, picked by reading order — never the
+    /// terminal's output (whose alias is "result").
+    ///
+    /// Go: `TestResultOrdinalResolvesToThePagesLinks` (search_results_test.go).
+    #[test]
+    fn result_ordinal_resolves_to_the_pages_links() {
+        let g = seed_graph();
+        let rc = browser_page_ctx();
+        for (text, nth) in [
+            ("open the first result", 1),
+            ("click the first result", 1),
+            ("open the second result", 2),
+            ("click the second result", 2),
+            ("open the third result", 3),
+            ("open result 2", 2),
+            ("open the first link", 1),
+            ("open the last result", -1),
+        ] {
+            let res = resolve_local_ctx(&g, text, &rc).unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
+            assert!(
+                res.action_id == "act.click" && res.act_on == "web.page.link",
+                "{text:?} -> {} on {}, want act.click on web.page.link",
+                res.action_id,
+                res.act_on
+            );
+            assert_eq!(int_param(&res.params, "nth"), nth, "{text:?} -> nth");
+        }
+        // A tab is the browser's own strip, not a page row.
+        let res = resolve_local_ctx(&g, "open the first tab", &rc).expect("open the first tab resolves");
+        assert_ne!(res.act_on, "web.page.link", "open the first tab -> {res:?}, want the browser's tab");
+        // Without a browser on screen nothing is a page link.
+        if let Some(res) = resolve_local_ctx(&g, "open the first result", &ResolveContext::default()) {
+            assert_ne!(res.act_on, "web.page.link", "open the first result outside a browser -> {res:?}");
+        }
+    }
+
+    /// "click on vlc media player" while a browser shows a page: the program is
+    /// not on screen, so the words are page content (a result title), not the
+    /// program. With the program's window on screen the program itself is
+    /// meant.
+    ///
+    /// Go: `TestClickOnProgramNameOffScreenTargetsPageText` (search_results_test.go).
+    #[test]
+    fn click_on_program_name_off_screen_targets_page_text() {
+        let g = seed_graph();
+        let rc = browser_page_ctx();
+        let res = resolve_local_ctx(&g, "click on vlc media player", &rc).expect("resolves");
+        assert!(
+            res.action_id == "act.click" && res.act_on == "web.page.link",
+            "click on vlc media player -> {res:?}, want act.click on web.page.link"
+        );
+        let sel = str_param(&res.params, "select");
+        assert!(
+            sel.contains("vlc") && sel.contains("player"),
+            "select = {sel:?}, want the result title's words"
+        );
+        // VLC itself on screen: its own window is what is clicked.
+        let rc2 = ResolveContext {
+            on_screen: on_screen_of(&["app.vlc", "desktop.web-browser", "web.page", "browser.viewport"]),
+            ..rc.clone()
+        };
+        let res2 = resolve_local_ctx(&g, "click on vlc media player", &rc2).expect("resolves");
+        assert_eq!(res2.act_on, "app.vlc", "click on vlc media player with VLC open -> {res2:?}");
+    }
+
+    /// "search for linux kernel and open the official website": the search is a
+    /// web search (the other clause names a website), and the bare "the official
+    /// website" is the website of the search's subject.
+    ///
+    /// Go: `TestSearchForTopicAndOpenOfficialWebsite` (search_results_test.go).
+    #[test]
+    fn search_for_topic_and_open_official_website() {
+        let g = seed_graph();
+        let whole = "search for linux kernel and open the official website";
+        let rc = browser_page_ctx();
+        let search = resolve_local_ctx(
+            &g,
+            "search for linux kernel",
+            &ResolveContext { whole: whole.into(), on_screen: rc.on_screen.clone(), ..Default::default() },
+        )
+        .expect("resolves");
+        assert_eq!(search.params.get("web"), Some(&Value::Bool(true)), "want a web search");
+        assert_eq!(str_param(&search.params, "query"), "linux kernel");
+        let subj = resolution_subject(Some(&g), Some(&search));
+        assert_eq!(subj, "linux kernel");
+        let clause = with_official_site_of("open the official website", &subj);
+        assert_eq!(clause, "open linux kernel's official website");
+        let site = resolve_local_ctx(&g, &clause, &rc).expect("resolves");
+        assert!(
+            site.act_on == "web.site" && site.action_id == "act.open",
+            "{clause:?} -> {site:?}, want opening the official website"
+        );
+        assert_eq!(str_param(&site.params, "name"), "linux kernel");
+        assert!(site.params.get("officialOf").is_some(), "the official website request carries no subject");
+        // "search what is gimp, open the official website" (no "its"): the same.
+        let search2 = resolve_local_ctx(
+            &g,
+            "search what is gimp",
+            &ResolveContext {
+                whole: "search what is gimp, open the official website".into(),
+                on_screen: rc.on_screen.clone(),
+                ..Default::default()
+            },
+        )
+        .expect("resolves");
+        let clause2 = with_official_site_of("open the official website", &resolution_subject(Some(&g), Some(&search2)));
+        let site2 = resolve_local_ctx(&g, &clause2, &rc).expect("resolves");
+        assert_eq!(
+            site2.params.get("officialOf").and_then(|v| v.as_str()),
+            Some("app.gimp"),
+            "{clause2:?} -> {site2:?}, want the official website of GIMP"
+        );
+        // A disk search stays a disk search.
+        if let Some(res) = resolve_local(&g, "search for notes.txt") {
+            assert_ne!(res.params.get("web"), Some(&Value::Bool(true)), "search for notes.txt -> {res:?}");
+        }
+        let res = resolve_local(&g, "find config.json in file system").expect("resolves");
+        assert_ne!(res.params.get("web"), Some(&Value::Bool(true)), "find config.json in file system -> {res:?}");
+        // A topic that is not a program is only an official website request
+        // when "official" is said.
+        if let Some(res) = resolve_local(&g, "go to my website") {
+            assert!(res.params.get("officialOf").is_none(), "go to my website -> {res:?}, want a plain site request");
+        }
+    }
+}

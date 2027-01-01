@@ -262,3 +262,57 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+/// The r4d fix test of the Chromium AI policies (privacy.go / seed_privacy.go).
+#[cfg(test)]
+mod r4d_privacy_tests {
+    use super::*;
+
+    /// Every Chromium-family program has a protect-privacy way whose policy file
+    /// disables the on-device AI features and lands in Chrome's managed policy
+    /// dir; the policy file reads back from disk.
+    ///
+    /// Go: `TestR4dChromiumPoliciesDisableOnDeviceAI` (r4d_fixes_test.go).
+    #[test]
+    fn r4d_chromium_policies_disable_on_device_ai() {
+        let g = seed_graph();
+        for id in ["app.chromium", "app.google-chrome"] {
+            let mut found = false;
+            for e in g.out(id, REL_DONE_BY) {
+                if e.meta_string("action") != "act.protect-privacy" {
+                    continue;
+                }
+                found = true;
+                let content = e.meta_string("content");
+                for key in [
+                    r#""GenAiDefaultSettings":2"#,
+                    r#""GeminiSettings":1"#,
+                    r#""AIModeSettings":1"#,
+                    r#""DevToolsGenAiSettings":2"#,
+                    r#""OptimizationGuideModelDownloading":2"#,
+                    r#""HelpMeWriteSettings":2"#,
+                ] {
+                    assert!(content.contains(key), "{id} policy misses {key}");
+                }
+                let cmd = e.meta_string("cmd");
+                assert!(
+                    cmd.contains("/etc/opt/chrome/policies/managed"),
+                    "{id} policy command {cmd:?} does not write Chrome's managed policy dir"
+                );
+            }
+            assert!(found, "{id} has no protect-privacy way");
+        }
+        // The policy file reads back from disk.
+        let dir = std::env::temp_dir().join(format!("th-r4d-privacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let f = dir.join("thunderhead-privacy.json");
+        std::fs::write(&f, CHROMIUM_PRIVACY_POLICIES).expect("write policy");
+        let fs = f.to_string_lossy().into_owned();
+        let (got, ok) = policy_written(&format!(
+            "install -m 644 {} /etc/opt/chrome/policies/managed/thunderhead-privacy.json",
+            fs
+        ));
+        assert!(ok && got == fs, "policyWritten = {got:?} ({ok}), want {fs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

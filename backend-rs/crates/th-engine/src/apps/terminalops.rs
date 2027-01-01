@@ -442,3 +442,137 @@ mod tests {
         assert!(op.is_none());
     }
 }
+
+/// The wd2_fixes_test.go cases of the archive / disk / uniq shell operations.
+#[cfg(test)]
+mod wd2_terminalops_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("th-wd2-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("temp dir");
+        d
+    }
+
+    /// "how many times does each host appear in F": sort | uniq -c, and the
+    /// answer counts each line; "count the .txt files in DIR" is still the file
+    /// count.
+    ///
+    /// Go: `TestUniqCountOpSortsAndCounts` (wd2_fixes_test.go).
+    #[test]
+    fn uniq_count_op_sorts_and_counts() {
+        let dir = temp_dir("uniq");
+        let f = dir.join("hosts.txt");
+        std::fs::write(&f, "server1\nserver2\nserver1\nserver3\nserver2\nserver1\n").expect("write");
+        let fs = f.to_string_lossy().into_owned();
+        let req = format!("how many times does each host appear in {fs}");
+        let (op, why) = uniq_count_op(&req, &crate::terminalcmd::paths_in(&req));
+        assert!(why.is_empty(), "uniqCountOp why = {why:?}");
+        let op = op.expect("uniqCountOp");
+        assert!(
+            op.cmd.contains("sort --") && op.cmd.contains("| uniq -c"),
+            "uniq count command = {:?}, want sort | uniq -c",
+            op.cmd
+        );
+        let msg = (op.message.expect("message"))("      3 server1\n      2 server2\n      1 server3\n");
+        assert!(msg.contains("server1 (3)") && msg.contains("server2 (2)"), "uniq count message = {msg:?}");
+        // "count the .txt files in DIR" is still the file count, not uniq.
+        let req = format!("count the .txt files in {}", dir.to_string_lossy());
+        let (op, _) = uniq_count_op(&req, &crate::terminalcmd::paths_in(&req));
+        assert!(op.is_none(), "uniqCountOp took the file-count request");
+        // countOp still handles the file count.
+        let (op, _) = crate::terminalcmd::count_op(&req, &crate::terminalcmd::paths_in(&req));
+        let op = op.expect("countOp");
+        assert!(op.cmd.contains("wc -l"), "countOp = {:?}, want a wc -l of files", op.cmd);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Extract and compress commands: the noun "archive" of an extract request
+    /// must not compress anything.
+    ///
+    /// Go: `TestExtractAndCompressOps` (wd2_fixes_test.go).
+    #[test]
+    fn extract_and_compress_ops() {
+        let dir = temp_dir("extract");
+        let archive = dir.join("logs.tar.gz");
+        std::fs::write(&archive, b"x").expect("write");
+        let dst = dir.join("drafts");
+        std::fs::create_dir_all(&dst).expect("dst");
+        let req = format!("extract the archive {} into {}", archive.to_string_lossy(), dst.to_string_lossy());
+        let low = req.to_lowercase();
+        let paths = crate::terminalcmd::paths_in(&req);
+        let (op, why) = extract_op(&req, &low, &paths);
+        assert!(why.is_empty(), "extractOp why = {why:?}");
+        let op = op.expect("extractOp");
+        assert!(
+            op.cmd.contains("tar -xf") && op.cmd.contains("-C "),
+            "extract command = {:?}, want tar -xf … -C …",
+            op.cmd
+        );
+        // The noun "archive" of the extract request must not compress anything.
+        let (cop, _) = crate::terminalcmd::compress_op(&low, &paths);
+        assert!(cop.is_none(), "compressOp took an extract request");
+        // A real compress request still compresses.
+        let src = dir.join("logs");
+        std::fs::create_dir_all(&src).expect("src");
+        let creq = format!(
+            "compress the folder {} into {}",
+            src.to_string_lossy(),
+            dir.join("out.tar.gz").to_string_lossy()
+        );
+        let (cop, _) = crate::terminalcmd::compress_op(&creq.to_lowercase(), &crate::terminalcmd::paths_in(&creq));
+        let cop = cop.expect("compressOp");
+        assert!(cop.cmd.contains("tar -czf"), "compressOp = {:?}, want tar -czf", cop.cmd);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Listing an archive's entries reads them out; a text file is not listed as
+    /// an archive even with the word "archive".
+    ///
+    /// Go: `TestArchiveListOpListsEntries` (wd2_fixes_test.go).
+    #[test]
+    fn archive_list_op_lists_entries() {
+        let dir = temp_dir("archive-list");
+        let archive = dir.join("logs.tar.gz");
+        std::fs::write(&archive, b"x").expect("write");
+        let low = format!("list the contents of the archive {}", archive.to_string_lossy()).to_lowercase();
+        let (op, why) = archive_list_op(&low, &archive.to_string_lossy(), &archive.to_string_lossy());
+        assert!(why.is_empty(), "archiveListOp why = {why:?}");
+        let op = op.expect("archiveListOp");
+        assert!(op.cmd.contains("tar -tzf"), "archive list command = {:?}, want tar -tzf", op.cmd);
+        let msg = (op.message.expect("message"))("app.log\nnotes.txt\n");
+        assert!(msg.contains("app.log") && msg.contains("notes.txt"), "archive list message = {msg:?}");
+        let txt = dir.join("a.txt");
+        let (op, _) = archive_list_op(
+            &format!("read the file {}", txt.to_string_lossy()),
+            "a.txt",
+            &txt.to_string_lossy(),
+        );
+        assert!(op.is_none(), "archiveListOp took a text file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "how much disk space does FOLDER use?" asks du for a folder; the
+    /// free-space question stays df.
+    ///
+    /// Go: `TestDuQuestionOpUsesDuForAFolder` (wd2_fixes_test.go).
+    #[test]
+    fn du_question_op_uses_du_for_a_folder() {
+        let dir = temp_dir("du");
+        let ds = dir.to_string_lossy().into_owned();
+        let req = format!("how much disk space does {ds} use?");
+        let op = du_question_op(&req.to_lowercase(), &crate::terminalcmd::paths_in(&req))
+            .expect("duQuestionOp");
+        assert!(op.cmd.contains("du -sh") && op.cmd.contains(&ds), "du command = {:?}", op.cmd);
+        let msg = (op.message.expect("message"))(&format!("84M\t{ds}\n"));
+        assert!(msg.contains("84M"), "du message = {msg:?}");
+        assert!(
+            du_question_op("how much disk space is free?", &[]).is_none(),
+            "duQuestionOp took the free-space question"
+        );
+        let op = crate::terminalcmd::shell_question_op("how much disk space is free?").expect("shellQuestionOp");
+        assert_eq!(op.cmd, "df -h /");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

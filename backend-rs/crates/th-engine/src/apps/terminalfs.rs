@@ -6581,9 +6581,15 @@ pub(crate) mod test_harness {
         fn click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
             let mut d = self.d.lock().unwrap_or_else(|e| e.into_inner());
             d.clicks.push((x, y));
-            if let Some(fm) = d.fm.as_mut() {
-                if fm.rect.contains_point(x, y) {
-                    fm.selected = d.fm_entry_at(x, y);
+            let on_fm = d
+                .fm
+                .as_ref()
+                .map(|fm| fm.rect.contains_point(x, y))
+                .unwrap_or(false);
+            if on_fm {
+                let selected = d.fm_entry_at(x, y);
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.selected = selected;
                 }
             }
             if let Some(t) = d.term.as_mut() {
@@ -6973,5 +6979,94 @@ pub(crate) mod test_harness {
         ep.timeline
             .iter()
             .any(|ev| ev.kind == typ && ev.concept == concept)
+    }
+}
+
+/// The wd2_fixes_test.go cases of the file-manager caption matching.
+#[cfg(test)]
+mod wd2_fm_label_tests {
+    use super::*;
+
+    fn fm_temp_dir(tag: &str, names: &[&str]) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("th-wd2-fm-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("temp dir");
+        for n in names {
+            std::fs::write(d.join(n), b"x").expect("write");
+        }
+        d
+    }
+
+    fn label(text: &str, r: Rect) -> FmLabel {
+        FmLabel { text: text.to_string(), rect: r }
+    }
+
+    /// In a crowded folder another file's caption can read as a similar name
+    /// ("agendas.txt" shares 6 of the 8 letters of "taxes.txt"): a caption that
+    /// is another file is never taken for the wanted one.
+    ///
+    /// Go: `TestFmPickLabelForDoesNotTakeASimilarName` (wd2_fixes_test.go).
+    #[test]
+    fn fm_pick_label_for_does_not_take_a_similar_name() {
+        let dir = fm_temp_dir(
+            "similar",
+            &["agendas.txt", "budgets.txt", "contracts.txt", "taxes.txt", "summary.txt"],
+        );
+        let ds = dir.to_string_lossy().into_owned();
+        let mut labels = vec![
+            label("agendas.txt", Rect::new(100, 100, 180, 114)),
+            label("budgets.txt", Rect::new(200, 100, 280, 114)),
+            label("contracts.txt", Rect::new(300, 100, 390, 114)),
+        ];
+        let (l, ok) = fm_pick_label_for(&labels, &ds, "taxes.txt");
+        assert!(!ok, "fmPickLabelFor(taxes.txt) took {:?} — a similar name, not the file", l.text);
+        labels.push(label("taxes.txt", Rect::new(100, 200, 170, 214)));
+        let (l, ok) = fm_pick_label_for(&labels, &ds, "taxes.txt");
+        assert!(ok && l.text == "taxes.txt", "fmPickLabelFor(taxes.txt) = {:?}, {ok}; want taxes.txt", l.text);
+        // A caption read with a dropped letter is still read as its entry.
+        let labels = vec![label("taxes.tx", Rect::new(100, 200, 170, 214))];
+        let (l, ok) = fm_pick_label_for(&labels, &ds, "taxes.txt");
+        assert!(ok && l.rect.x0 == 100, "fmPickLabelFor(taxes.txt) on a clipped reading = {:?}, {ok}", l.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The geometric letter reader drops a leading "r" at caption size
+    /// ("report" reads as "mport"): a caption is still matched to the folder's
+    /// own entry by the share of the entry's letters it reads.
+    ///
+    /// Go: `TestFmPickLabelForHandlesMisreadCaptions` (wd2_fixes_test.go).
+    #[test]
+    fn fm_pick_label_for_handles_misread_captions() {
+        let dir = fm_temp_dir(
+            "misread",
+            &[
+                "memos.txt", "minutes.txt", "orders.txt", "payments.txt", "payroll.txt", "receipts.txt", "rent.txt",
+                "report.txt", "suppliers.txt", "taxes.txt", "travel.txt", "utilities.txt", "vendors.txt",
+            ],
+        );
+        let ds = dir.to_string_lossy().into_owned();
+        for (read, want) in [
+            ("mport'txt", "report.txt"),
+            ("mnt'txt", "rent.txt"),
+            ("tmvel'txt", "travel.txt"),
+            ("mceipts'txt", "receipts.txt"),
+            ("paymll'txt", "payroll.txt"),
+            ("suppliers'txt", "suppliers.txt"),
+        ] {
+            let labels = vec![label(read, Rect::new(100, 100, 180, 114))];
+            let (l, ok) = fm_pick_label_for(&labels, &ds, want);
+            assert!(ok, "fmPickLabelFor({want:?}) did not match the misread caption {read:?}");
+            assert_eq!(l.text, read, "fmPickLabelFor({want:?}) took the wrong label");
+        }
+        // A caption that is another file (read exactly) is still not the wanted
+        // one.
+        let labels = vec![label("taxes.txt", Rect::new(100, 100, 180, 114))];
+        let (l, ok) = fm_pick_label_for(&labels, &ds, "report.txt");
+        assert!(!ok, "fmPickLabelFor(report.txt) took {:?}", l.text);
+        // Too short to tell ("ii.."): no entry.
+        let labels = vec![label("ii..", Rect::new(100, 100, 120, 114))];
+        let (l, ok) = fm_pick_label_for(&labels, &ds, "report.txt");
+        assert!(!ok, "fmPickLabelFor(report.txt) took garbage {:?}", l.text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

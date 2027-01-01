@@ -530,3 +530,34 @@ mod tests {
         assert_eq!(path_escape("a/b"), "a%2Fb");
     }
 }
+
+/// The download_program_test.go cases of the Wikipedia/Wikidata answers.
+#[cfg(test)]
+mod download_program_tests {
+    use super::*;
+
+    /// The official website comes from Wikidata's P856 claim (preferred rank
+    /// first), else from the article's external links — a lookalike domain is
+    /// never taken for the official one.
+    ///
+    /// Go: `TestOfficialWebsiteFromWikipediaAnswers` (download_program_test.go).
+    #[test]
+    fn official_website_from_wikipedia_answers() {
+        let props = br#"{"query":{"pages":{"12628":{"pageid":12628,"title":"GIMP","pageprops":{"wikibase_item":"Q8038"}}}}}"#;
+        assert_eq!(wikibase_item_of(props), "Q8038");
+        let entity = br#"{"entities":{"Q8038":{"claims":{"P856":[{"rank":"normal","mainsnak":{"datavalue":{"type":"string","value":"https://www.gimp.org/"}}},{"rank":"preferred","mainsnak":{"datavalue":{"type":"string","value":"https://gimp.org"}}}],"P1324":[{"rank":"normal","mainsnak":{"datavalue":{"value":"https://gitlab.gnome.org/GNOME/gimp"}}}]}}}}"#;
+        assert_eq!(wikidata_official_website(entity, "Q8038"), "https://gimp.org");
+        let parse = br#"{"parse":{"externallinks":["https://www.gimp.org/news/","https://docs.gimp.org/2.10/","https://gitlab.gnome.org/GNOME/gimp","https://en.wikipedia.org/wiki/GIMP","https://web.archive.org/web/1/https://gimp.org"]}}"#;
+        let links = parse_externallinks(parse);
+        assert_eq!(links.len(), 5, "externallinks = {links:?}");
+        assert_eq!(pick_official_from_extlinks("GIMP", &links), "https://gimp.org");
+        // A lookalike domain among the links is not the official one.
+        let lookalike = [
+            "https://gimp-download.com/",
+            "https://www.gimp.org/",
+            "https://www.gimp.org/docs/",
+        ]
+        .map(String::from);
+        assert_eq!(pick_official_from_extlinks("GIMP", &lookalike), "https://gimp.org");
+    }
+}

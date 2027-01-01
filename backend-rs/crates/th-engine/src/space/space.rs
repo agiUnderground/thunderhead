@@ -102,10 +102,10 @@ pub(crate) struct SpaceState {
     pub(crate) stat_dirty: HashSet<String>,
     pub(crate) prototypes: HashMap<String, Vec<Prototype>>,
     pub(crate) vocab: Option<Arc<Vocab>>,
-    frames: Vec<Arc<Observation>>,
+    pub(crate) frames: Vec<Arc<Observation>>,
     frame_seq: i64,
     entropy_areas: Vec<HighEntropyRegion>,
-    taught_rect: HashSet<Rect>,
+    pub(crate) taught_rect: HashSet<Rect>,
     seen_on_screen: Vec<Arc<Instance>>,
     pub(crate) episodes: Vec<EpisodeRecord>,
     llm_backoff_until: DateTime<Utc>,
@@ -1681,9 +1681,15 @@ impl Space {
         self.not_agi.load(Ordering::SeqCst)
     }
 
-    /// Sets the window-list ground-truth flag.
-    pub fn set_not_agi(&self, on: bool) {
+    /// Turns the X11 ground-truth tuning on or off (persisted per env).
+    pub fn set_not_agi(&self, on: bool) -> anyhow::Result<()> {
         self.not_agi.store(on, Ordering::SeqCst);
+        {
+            let mut st = self.lock_state();
+            st.env_stats.insert("cfg:notagi".to_string(), if on { 1.0 } else { 0.0 });
+            st.stat_dirty.insert("cfg:notagi".to_string());
+        }
+        self.flush()
     }
 
     /// Records that a window rectangle was taught (true when it is new).

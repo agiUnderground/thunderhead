@@ -2318,6 +2318,13 @@ impl Prober for LayerProber {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// An in-memory concept space with the seeded catalog (Go `newTestSpace`).
+    fn layer_test_space() -> Arc<Space> {
+        let store = open_sqlite_store_shared(":memory:").expect("in-memory store");
+        Space::new_space_with(Some(store), "1920x1080", default_config(), false).expect("concept space")
+    }
 
     // ---- synthetic screens (a local copy of Go's synth_test.go helpers) ----
 
@@ -2327,6 +2334,24 @@ mod tests {
     const WINDOW_BODY: [u8; 3] = [0xf0, 0xf0, 0xf0];
     const WINDOW_HEADER: [u8; 3] = [0xc4, 0xc4, 0xc4];
     const BUTTON_FACE: [u8; 3] = [0xe4, 0xe4, 0xe4];
+    const MENU_COLOR: [u8; 3] = [0xf7, 0xf7, 0xf7];
+    const ICON_BLUE: [u8; 3] = [0x00, 0xaa, 0xde];
+    const LIGHT_TEXT: [u8; 3] = [0xdc, 0xdc, 0xdc];
+    const ICON_GREEN: [u8; 3] = [0x30, 0xb0, 0x50];
+    const ICON_ORANGE: [u8; 3] = [0xf0, 0x90, 0x20];
+
+    /// Paints a popup: a light panel with a left column of small icons and
+    /// rows of text-like bars, like an application menu (Go `drawMenu`).
+    fn draw_menu(img: &mut Frame, r: Rect) {
+        fill(img, r, MENU_COLOR);
+        let mut i = 0;
+        while r.y0 + 60 + i * 26 < r.y1 - 20 {
+            let y = r.y0 + 60 + i * 26;
+            fill(img, Rect::new(r.x0 + 8, y, r.x0 + 22, y + 14), ICON_BLUE);
+            fill(img, Rect::new(r.x0 + 28, y + 2, r.x0 + 28 + 60 + (i % 3) * 12, y + 12), TEXT_DARK);
+            i += 1;
+        }
+    }
 
     fn fill(img: &mut Frame, r: Rect, c: [u8; 3]) {
         let b = img.bounds();
@@ -2353,6 +2378,17 @@ mod tests {
             let mut img = Frame::new(w as u32, h as u32);
             fill(&mut img, Rect::new(0, 0, w, h), [0, 0, 0]);
             SynthScreen { img }
+        }
+
+        /// A colourful icon with its name below it (Go `withDesktopIcon`).
+        fn with_desktop_icon(mut self, r: Rect) -> SynthScreen {
+            fill(&mut self.img, r, ICON_GREEN);
+            fill(&mut self.img, Rect::new(r.x0 + 8, r.y0 + 8, r.x1 - 8, r.y1 - 8), ICON_ORANGE);
+            for i in 0..4 {
+                let x = r.x0 + i * 12;
+                fill(&mut self.img, Rect::new(x, r.y1 + 4, x + 8, r.y1 + 15), LIGHT_TEXT);
+            }
+            self
         }
 
         fn with_panel(mut self) -> SynthScreen {
@@ -2847,5 +2883,325 @@ mod tests {
         l.class = String::new();
         l.title = "File Manager".to_string();
         assert!(!is_browser_layer(&l));
+    }
+
+    /// Go `TestDeltaWindowSuppressedOnTabSwitch`.
+    #[test]
+    fn delta_window_suppressed_on_tab_switch() {
+        let s = layer_test_space();
+        let win = Rect::new(200, 100, 1400, 900);
+        let make_frame = |body: [u8; 3], bar_x: i32| -> Frame {
+            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win);
+            fill(&mut sc.img, Rect::new(210, 190, 1390, 890), body);
+            for i in 0..8 {
+                let y = 250 + i * 60;
+                fill(&mut sc.img, Rect::new(bar_x, y, bar_x + 500, y + 18), [240, 240, 240]);
+            }
+            sc.img
+        };
+        let ref_img = make_frame([30, 60, 150], 260);
+        let cur_img = make_frame([40, 150, 70], 300);
+        let wj = layer_test_x11(&[win(30, "Mozilla Firefox", "firefox", "normal", 200, 100, 1200, 800, 1)]);
+        let ref_obs = s.new_observation(Some(Arc::new(ref_img)), &wj, Point::new(10, 10), true, Duration::ZERO);
+        let cur = s.new_observation(Some(Arc::new(cur_img)), &wj, Point::new(10, 10), true, Duration::ZERO);
+        if !content_only_change(&cur, &ref_obs, Rect::new(210, 190, 1390, 890)) {
+            panic!("contentOnlyChange did not see the tab switch");
+        }
+        let px = Pixels::new(cur.clone(), DeltaWindowProber.id());
+        let scope = Scope { space: Some(s.clone()), ..Default::default() };
+        let evs = DeltaWindowProber.probe(&Ctx::background(), &cur, &px, &scope).expect("probe");
+        for e in &evs {
+            if e.concept_id == C_WINDOW {
+                panic!("tab switch produced a ghost window: {:?}", e.rect);
+            }
+        }
+        // The same change with no window present in the previous frame IS a new
+        // window and must not be suppressed.
+        let empty = s.new_observation(
+            Some(Arc::new(SynthScreen::new(1920, 1080).with_panel().img)),
+            "",
+            Point::new(10, 10),
+            true,
+            Duration::ZERO,
+        );
+        let fresh = s.new_observation(Some(Arc::new(cur_img)), "", Point::new(10, 10), true, Duration::ZERO);
+        let mut l = Layer { kind: LAYER_WINDOW.to_string(), rect: win, ..Default::default() };
+        ensure_layer_working_area(&fresh, &mut l);
+        if content_only_change(&fresh, &empty, Rect::new(210, 190, 1390, 890)) {
+            panic!("new window change was misclassified as content-only");
+        }
+
+        // Pixel-only fallback: static window evidence exists in both frames.
+        let px_ref = layer_test_obs(ref_img, "", (10, 10));
+        let px_cur = Arc::new(Observation::new(2, Some(Arc::new(cur_img)), Some(px_ref.clone())));
+        px_ref.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, win));
+        px_cur.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, win));
+        if !content_only_change(&px_cur, &px_ref, Rect::new(210, 190, 1390, 890)) {
+            panic!("pixel-only contentOnlyChange failed");
+        }
+    }
+
+    /// Go `TestMenuProberOverWindowIsWindowMenuOverWorkingArea`.
+    #[test]
+    fn menu_prober_over_window_is_window_menu_over_working_area() {
+        let s = layer_test_space();
+        let win = Rect::new(200, 100, 1200, 900);
+        let draw = |with_menu: bool| -> Frame {
+            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win);
+            // Give the body a color clearly different from the menu surface.
+            fill(&mut sc.img, Rect::new(win.x0 + 2, win.y0 + 30, win.x1 - 2, win.y1 - 2), [182, 196, 214]);
+            if with_menu {
+                let m = Rect::new(260, 220, 560, 620);
+                fill(&mut sc.img, m, [248, 248, 248]);
+                for i in 0..8 {
+                    let y = m.y0 + 32 + i * 40;
+                    fill(&mut sc.img, Rect::new(m.x0 + 12, y, m.x0 + 26, y + 14), [40, 110, 190]);
+                    fill(&mut sc.img, Rect::new(m.x0 + 40, y + 3, m.x0 + 180 + (i % 3) * 30, y + 13), [35, 35, 35]);
+                }
+            }
+            sc.img
+        };
+        let wj = layer_test_x11(&[win(20, "File Manager", "thunar", "normal", 200, 100, 1000, 800, 1)]);
+        let _ = s.new_observation(Some(Arc::new(draw(false))), &wj, Point::new(300, 150), true, Duration::ZERO);
+        let cur = s.new_observation(Some(Arc::new(draw(true))), &wj, Point::new(300, 150), true, Duration::ZERO);
+        let px = Pixels::new(cur.clone(), MenuProber.id());
+        let scope = Scope { space: Some(s.clone()), concept_id: C_MENU.to_string(), ..Default::default() };
+        let evs = MenuProber.probe(&Ctx::background(), &cur, &px, &scope).expect("probe");
+        let found = evs
+            .iter()
+            .any(|e| e.concept_id == C_MENU && e.rect.iou(&Rect::new(260, 220, 560, 620)) >= 0.5);
+        if !found {
+            let rs: Vec<Rect> = evs.iter().map(|e| e.rect).collect();
+            panic!("menuProber found no menu at the overlay; got {rs:?}");
+        }
+        for e in evs {
+            cur.add(e);
+        }
+        let m = cur.layers();
+        let menu = m.layer_at(Rect::new(260, 220, 560, 620), 0.5);
+        let Some(menu) = menu else {
+            panic!("layer model has no menu: {:?}", layer_summary(&m));
+        };
+        if menu.kind != LAYER_WINDOW_MENU || menu.role != "window-menu" || !menu.covers_working_area {
+            panic!("menu layer = {menu:?}");
+        }
+        let win_layer = layer_by_window(&m, 20);
+        if menu.parent_id != win_layer.id {
+            panic!("menu parent = {:?}, want {:?}", menu.parent_id, win_layer.id);
+        }
+    }
+
+    /// Go `TestLayerProberPublishesOcclusionEvidence`.
+    #[test]
+    fn layer_prober_publishes_occlusion_evidence() {
+        let s = layer_test_space();
+        let img = SynthScreen::new(1920, 1080).img;
+        let wj = layer_test_x11(&[
+            win(10, "Dialog", "app", "dialog", 300, 200, 600, 400, 1),
+            win(11, "Cover", "app", "normal", 500, 100, 200, 600, 2),
+        ]);
+        let obs = s.new_observation(Some(Arc::new(img)), &wj, Point::new(10, 10), true, Duration::ZERO);
+        let ctx = Ctx::background();
+        s.ensure_evidence(&ctx, &obs, "ui.occluded", 0).expect("ensure ui.occluded");
+        let occluded = obs.evidence("ui.occluded");
+        if occluded.is_empty() {
+            panic!("no ui.occluded evidence published");
+        }
+        let dialog_occ = occluded
+            .iter()
+            .find(|e| e.detail_i64("windowId") == 10)
+            .unwrap_or_else(|| panic!("dialog occlusion evidence missing: {occluded:?}"));
+        if !dialog_occ.detail_bool("split") {
+            panic!("occluded dialog not marked split: {:?}", dialog_occ.details);
+        }
+        if dialog_occ.detail_i64("visibleFragments") != 2 {
+            panic!("visibleFragments = {}, want 2", dialog_occ.detail_i64("visibleFragments"));
+        }
+        let layers = obs.evidence("ui.layer");
+        if layers.len() < 2 {
+            panic!("ui.layer evidence = {}", layers.len());
+        }
+        // The concept graph can evaluate the split fragments: two identified
+        // visible-fragment instances at the two wings of the dialog.
+        let frags = s.new_evaluator(&obs).evaluate(&ctx, "ui.visible-fragment", 8);
+        let identified = frags
+            .iter()
+            .filter(|inst| inst.identified && (inst.rect.x1 <= 500 || inst.rect.x0 >= 700))
+            .count();
+        if identified < 2 {
+            panic!("identified visible fragments = {identified}, want 2 ({frags:?})");
+        }
+    }
+
+    /// Go `TestOccludedNotGoneHelper`.
+    #[test]
+    fn occluded_not_gone_helper() {
+        let img = SynthScreen::new(1920, 1080).img;
+        let before = layer_test_obs(
+            img.clone(),
+            &layer_test_x11(&[
+                win(10, "Dialog", "app", "dialog", 300, 200, 600, 400, 1),
+                win(11, "Cover", "app", "normal", 500, 100, 200, 600, 2),
+            ]),
+            (10, 10),
+        );
+        let after = layer_test_obs(img.clone(), &before.windows(), (10, 10));
+        let mut r = Runner::new(RunnerDeps::default());
+        r.x11_before = x11_windows_of(&before);
+        let inst = Instance {
+            concept_id: "desktop.dialog".to_string(),
+            rect: Rect::new(300, 200, 900, 600),
+            identified: true,
+            ..Default::default()
+        };
+        if !r.occluded_not_gone(&after, &inst, "desktop.dialog") {
+            panic!("dialog still listed in X11 but occludedNotGone=false");
+        }
+        // Once the WM no longer lists the dialog, it really is gone even if the
+        // covering window still lies over its old rect.
+        let gone_win = layer_test_x11(&[win(11, "Cover", "app", "normal", 500, 100, 200, 600, 2)]);
+        let after_gone = layer_test_obs(img, &gone_win, (10, 10));
+        if r.occluded_not_gone(&after_gone, &inst, "desktop.dialog") {
+            panic!("closed dialog was treated as still present");
+        }
+    }
+
+    /// Go `TestVisibleTargetPointRespectsLayers`.
+    #[test]
+    fn visible_target_point_respects_layers() {
+        let img = SynthScreen::new(1920, 1080).img;
+        let wj = layer_test_x11(&[
+            win(10, "Dialog", "app", "dialog", 300, 200, 600, 400, 1),
+            win(11, "Cover", "app", "normal", 500, 100, 200, 600, 2),
+        ]);
+        let obs = layer_test_obs(img.clone(), &wj, (10, 10));
+        let r = Runner::new(RunnerDeps::default());
+        let dialog = Arc::new(Instance {
+            concept_id: "desktop.dialog".to_string(),
+            concept_name: "dialog".to_string(),
+            rect: Rect::new(300, 200, 900, 600),
+            ..Default::default()
+        });
+        let (pt, note, ok) = r.visible_target_point(&obs, &dialog, None, Some(&dialog), dialog.rect, 600, 400);
+        if !ok || !note.is_empty() {
+            panic!("split dialog has no visible target: {note}");
+        }
+        let cover_rect = Rect::new(500, 100, 700, 700);
+        if cover_rect.contains_point(pt.x, pt.y) || !dialog.rect.contains_point(pt.x, pt.y) {
+            panic!("target point {pt:?} is under the cover");
+        }
+        let hidden = Rect::new(520, 300, 680, 500);
+        let (pt, note, ok) = r.visible_target_point(&obs, &dialog, None, Some(&dialog), hidden, 600, 400);
+        if ok || note.is_empty() {
+            panic!("covered control was not refused: ok={ok} note={note:?} pt={pt:?}");
+        }
+
+        // A menu entry belongs to the menu (the menu is not an occluder of its
+        // own entry), while an icon under a context menu has no visible part.
+        let obs2 = layer_test_obs(
+            SynthScreen::new(1920, 1080).img,
+            &layer_test_x11(&[win(20, "App", "app", "normal", 200, 100, 1000, 800, 1)]),
+            (300, 250),
+        );
+        obs2.add(Evidence::new(C_MENU, "pixel.menu", 0.9, Rect::new(260, 220, 560, 620)));
+        let entry = Arc::new(Instance {
+            concept_id: "desktop.menu-entry".to_string(),
+            concept_name: "menu entry".to_string(),
+            rect: Rect::new(290, 300, 520, 340),
+            ..Default::default()
+        });
+        let (pt, note, ok) = r.visible_target_point(&obs2, &entry, None, Some(&entry), entry.rect, 405, 320);
+        if !ok || !note.is_empty() || !entry.rect.contains_point(pt.x, pt.y) {
+            panic!("menu entry should be clickable through its own menu: ok={ok} note={note:?} pt={pt:?}");
+        }
+
+        let obs3 = layer_test_obs(SynthScreen::new(1920, 1080).img, "", (200, 260));
+        obs3.add(Evidence::new(C_ICON, "pixel.desktop-icon", 0.8, Rect::new(180, 240, 220, 300)));
+        obs3.add(Evidence::new("desktop.context-menu", "pixel.menu", 0.9, Rect::new(150, 140, 450, 500)));
+        let icon = Arc::new(Instance {
+            concept_id: C_ICON.to_string(),
+            concept_name: "icon".to_string(),
+            rect: Rect::new(180, 240, 220, 300),
+            ..Default::default()
+        });
+        let (_, note, ok) = r.visible_target_point(&obs3, &icon, None, Some(&icon), icon.rect, 200, 270);
+        if ok || note.is_empty() {
+            panic!("icon under context menu was not refused: ok={ok} note={note:?}");
+        }
+    }
+
+    /// Go `TestContextMenuOverDesktopProbers`.
+    #[test]
+    fn context_menu_over_desktop_probers() {
+        let s = layer_test_space();
+        let icon = Rect::new(100, 100, 148, 148);
+        let before = SynthScreen::new(1920, 1080).with_desktop_icon(icon).img;
+        let mut after = SynthScreen::new(1920, 1080).with_desktop_icon(icon).img;
+        // The context menu opens over the icon (covering its lower-right part).
+        draw_menu(&mut after, Rect::new(110, 110, 380, 450));
+        let ctx = Ctx::background();
+        let ref_obs = s.new_observation(Some(Arc::new(before)), "", Point::new(150, 130), true, Duration::ZERO);
+        let cur = s.new_observation(Some(Arc::new(after)), "", Point::new(150, 130), true, Duration::ZERO);
+        for cid in [C_MENU, C_WINDOW, C_ICON] {
+            s.ensure_evidence(&ctx, &cur, cid, 0).expect("ensure evidence");
+        }
+        let m = cur.refresh_layers(Some(&s));
+        let menu = m.layers.iter().find(|l| {
+            (l.kind == LAYER_CONTEXT_MENU || l.kind == LAYER_MENU) && l.rect.iou(&Rect::new(110, 110, 380, 450)) >= 0.5
+        });
+        let Some(menu) = menu else {
+            panic!("no context menu layer; layers={:?}", layer_summary(&m));
+        };
+        if menu.kind != LAYER_CONTEXT_MENU || menu.role != "context-menu" {
+            panic!("menu classified as {}/{} , want context-menu", menu.kind, menu.role);
+        }
+        // A menu over the desktop must not produce a phantom window layer of its
+        // own size.
+        for w in m.layers_of_kind(LAYER_WINDOW) {
+            if w.rect.iou(&menu.rect) >= 0.45 {
+                panic!("context menu produced a phantom window layer: {w:?}");
+            }
+        }
+        let parent_ok = !menu.parent_id.is_empty()
+            && m.find(&menu.parent_id).map(|p| p.kind == LAYER_DESKTOP).unwrap_or(false);
+        if !parent_ok {
+            panic!("context menu parent = {:?}, want desktop", menu.parent_id);
+        }
+        let _ = ref_obs;
+    }
+
+    /// Go `TestLayerSeedConcepts`.
+    #[test]
+    fn layer_seed_concepts() {
+        let g = seed_graph();
+        for id in [
+            "ui.layer",
+            "ui.occluded",
+            "ui.fully-occluded",
+            "ui.visible-fragment",
+            "ui.overlay",
+            "ui.window-menu",
+            "ui.tab-content",
+        ] {
+            let Some(c) = g.get(id) else {
+                panic!("layer concept {id:?} missing");
+            };
+            if !c.probers.iter().any(|p| p == "pixel.layers") {
+                panic!("{id} has probers {:?}, want pixel.layers", c.probers);
+            }
+        }
+        if !g.is_a("ui.window-menu", C_MENU)
+            || !g.is_a("ui.overlay", "ui.layer")
+            || !g.is_a("ui.fully-occluded", "ui.occluded")
+        {
+            panic!("layer is-a relations wrong");
+        }
+        if !g.is_a("ui.tab-content", "desktop.window-content") {
+            panic!("tab content should be a kind of window content");
+        }
+        let c = g.get("desktop.window-content").expect("desktop.window-content");
+        if !c.probers.iter().any(|p| p == "pixel.layers") {
+            panic!("desktop.window-content must run pixel.layers for tab switches: {:?}", c.probers);
+        }
     }
 }

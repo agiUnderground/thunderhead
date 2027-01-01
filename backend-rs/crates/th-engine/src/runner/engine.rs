@@ -6407,7 +6407,7 @@ impl Runner {
         }
         self.ep_mut().expectations = exps.clone();
         self.subtask(4, &format!("Verify {}", names.join(", ")), true, None);
-        let mut met = exit_verified || self.verify(ctx, res, &exps, &inst, act_start);
+        let mut met = exit_verified || self.verify(ctx, res, &mut exps, &inst, act_start);
         if !met && plan.primitive == "act.click" && self.page_click(res, &inst) {
             // The page did not change because the click started a download:
             // the file landing in the Downloads folder is the result.
@@ -7191,4 +7191,1131 @@ pub fn plan_expect_group(plan: &Plan) -> String {
         Some(g) if !g.is_empty() => g.to_string(),
         _ => "dialog".to_string(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// verify (Go 5297-6224)
+// ---------------------------------------------------------------------------
+
+impl Runner {
+    /// Watches the screen until every expectation is met or its time window
+    /// ends. It does not re-probe the whole screen: each poll looks only where
+    /// the expected concept is supposed to appear.
+    pub fn verify(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        exps: &mut Vec<Arc<ExpectationState>>,
+        inst: &Arc<Instance>,
+        act_start: DateTime<Utc>,
+    ) -> bool {
+        let mut poll = self.deps.poll_base;
+        let mut prev_frame: Option<Arc<Observation>> = None;
+        // The last observation whose expectations were evaluated: while the
+        // screen does not change, evaluating it again would only repeat the
+        // same probers for the same answer.
+        let mut last_eval: Option<Arc<Observation>> = None;
+        let mut last_eval_hint = Rect::default();
+        let mut last_eval_elapsed = Duration::ZERO;
+        // Working copies of the expectations (their status and timing change).
+        let mut work: Vec<Arc<ExpectationState>> = exps.clone();
+        loop {
+            meet_alternatives(&mut work);
+            let mut pending = pending_indices(&work);
+            if pending.is_empty() {
+                let ok = all_met(&work);
+                *exps = work;
+                return ok;
+            }
+            if ctx.is_done() {
+                for e in pending.iter_mut() {
+                    set_status(e, "missed");
+                }
+                *exps = work;
+                return false;
+            }
+            let elapsed = dur_since(act_start);
+            let mut deadline = Duration::from_secs(u64::MAX / 2);
+            for &i in &pending {
+                let d = scaled_wait(work[i].max_ms);
+                if d < deadline {
+                    deadline = d;
+                }
+            }
+            if elapsed >= deadline {
+                for e in pending.iter_mut() {
+                    if scaled_wait(e.max_ms) <= elapsed {
+                        set_status(e, "missed");
+                        self.event_nums(
+                            "missed",
+                            &e.concept_id,
+                            "",
+                            &format!("{} not seen within {:.1}s", e.concept_name, e.max_ms as f64 / 1000.0),
+                            &[e.min_ms, e.max_ms, elapsed.as_millis() as i64],
+                        );
+                    }
+                }
+                continue;
+            }
+            // Where to look: the area around the acted instance where the
+            // expectation is supposed to show up — the union over alternatives.
+            let mut hint = Rect::default();
+            for &i in &pending {
+                let e = &work[i];
+                let h = expected_area(&e.relation, inst.rect, obs_rect_size(self));
+                if !h.is_empty() {
+                    hint = if hint.is_empty() {
+                        h
+                    } else {
+                        Rect::new(hint.x0.min(h.x0), hint.y0.min(h.y0), hint.x1.max(h.x1), hint.y1.max(h.y1))
+                    };
+                }
+            }
+            let sleep = poll.min(deadline - elapsed);
+            if !sleep_ctx(ctx, sleep) {
+                for e in pending.iter_mut() {
+                    set_status(e, "missed");
+                }
+                *exps = work;
+                return false;
+            }
+            poll = Duration::from_secs_f64((poll.as_secs_f64() * 1.5).min(self.deps.poll_max.as_secs_f64()));
+            let Some(obs) = self.observe(ctx, false) else {
+                *exps = work;
+                return false;
+            };
+            obs.set_hint(hint);
+            let prev_look = prev_frame.clone();
+            prev_frame = Some(obs.clone());
+            if let Some(le) = &last_eval {
+                if hint == last_eval_hint
+                    && obs.has_same_pixels(le)
+                    && !min_ms_crossed(&pending_arcs(&work, &pending), last_eval_elapsed, elapsed)
+                    && !settling(&pending_arcs(&work, &pending))
+                {
+                    // The frame did not change: the answer cannot either —
+                    // unless what was waited for is the change to stop.
+                    if menu_expectation_pending(&pending)
+                        && elapsed.saturating_sub(last_eval_elapsed) >= Duration::from_secs(1)
+                    {
+                        obs.rerun("pixel.menu");
+                        obs.rerun("pixel.popup");
+                    } else {
+                                continue;
+                    }
+                }
+            }
+            // Something the plan did not open may have appeared while waiting.
+            if let Some(itr) = self.detect_interruption(ctx, &obs, &work) {
+                self.event("interrupt", &itr.concept_id, &itr.source, &itr.note);
+                self.s
+                    .memory()
+                    .record_event("interrupt", &itr.concept_id, &itr.concept, &itr.note, 0);
+                self.s.memory().set_fact(
+                    "interrupt.last",
+                    &itr.concept_id,
+                    serde_json::json!(itr.note),
+                    0.8,
+                    "guard",
+                    Duration::from_secs(120),
+                );
+                for &i in &pending {
+                    if work[i].concept_id == "change" {
+                        set_status(&mut work[i], "missed");
+                    }
+                }
+                self.interrupted = Some(itr.clone());
+                if !self.interrupt_dismissed {
+                    self.interrupt_dismissed = true;
+                    if self.dismiss_interruption(ctx, &itr) {
+                        self.event("recover", &itr.concept_id, "", "the unexpected dialog was dismissed with Escape; the screen is looked at again");
+                                continue;
+                    }
+                    self.event("recover", &itr.concept_id, "", "the unexpected dialog did not go away with Escape");
+                }
+                for e in pending.iter_mut() {
+                    if e.status == "waiting" {
+                        set_status(e, "missed");
+                    }
+                }
+                *exps = work;
+                return false;
+            }
+            // Publish the layer facts on the verification frame too.
+            obs.refresh_layers(Some(&self.s));
+            let mut ev = self.s.new_evaluator(&obs);
+            for pass in 0..2 {
+                if pass == 1 {
+                    // The places the thing was looked for were a focus, not a
+                    // limit: when nothing turned up there, the whole screen is
+                    // looked at once more.
+                    if hint.is_empty() || pending_indices(&work).is_empty() {
+                        break;
+                    }
+                    obs.set_hint(Rect::default());
+                    for pid in [
+                        "pixel.menu",
+                        "pixel.popup",
+                        "pixel.frame",
+                        "pixel.cover",
+                        "pixel.delta-window",
+                        "pixel.regions",
+                    ] {
+                        obs.rerun(pid);
+                    }
+                    ev = self.s.new_evaluator(&obs);
+                    pending = pending_indices(&work);
+                    self.event("explore", "", "", "not seen where it was expected: looking over the whole screen");
+                }
+                let n = pending.len();
+                for pi in 0..n {
+                    let idx = pending[pi];
+                    let cur = work[idx].clone();
+                    let relation = cur.relation.as_str();
+                    let concept_id = cur.concept_id.as_str();
+                    if relation == "window-of" {
+                        // A window of the program itself: the window manager's
+                        // entry names the program and the window is new.
+                        let ws = x11_windows_of(&obs);
+                        for w in &ws {
+                            if !w.app() || w.minimized || w.width <= 0 {
+                                continue;
+                            }
+                            if !self.window_names_program(w, &cur.target) {
+                                continue;
+                            }
+                            if self.window_existed_before(w) {
+                                // Opening a file in an editor that is already
+                                // open reuses its window: the title now names
+                                // the file that was opened.
+                                let base = opened_file_base(res);
+                                if !base.is_empty() && w.title.to_lowercase().contains(&base.to_lowercase()) {
+                                    let mut e = (*cur).clone();
+                                    e.status = "met".to_string();
+                                    e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                    e.posterior = 0.9;
+                                    e.rect = w.rect();
+                                    self.event_nums("met", &e.concept_id, "x11.windows", &format!("the editor window {:?} shows the file opened", w.title), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                    work[idx] = Arc::new(e);
+                                    break;
+                                }
+                                continue;
+                            }
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 0.9;
+                            e.rect = w.rect();
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "x11.windows",
+                                &format!("a window of the {}: {:?} ({})", short_name(&e.target), w.title, w.class),
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
+                            work[idx] = Arc::new(e);
+                            break;
+                        }
+                        if work[idx].status == "met" || !ws.is_empty() {
+                            continue;
+                        }
+                        self.event("explore", &cur.concept_id, "", "no window manager list to name the window: confirmed from the pixels if a new window appears");
+                    }
+                    if relation == "downloaded" {
+                        // A downloaded file: a new file in the downloads folder
+                        // whose size has stopped growing.
+                        if let Some(path) = new_download_since(act_start) {
+                            let base = std::path::Path::new(&path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            e.concept_name = format!("downloaded file {base}");
+                            self.s.memory().set_fact(
+                                "last.downloaded",
+                                "file",
+                                serde_json::json!(path),
+                                0.95,
+                                "action",
+                                Duration::from_secs(30 * 60),
+                            );
+                            self.event_nums("met", &e.concept_id, "", &format!("the file landed in Downloads: {base}"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        }
+                        continue;
+                    }
+                    if relation == "unmaximized" {
+                        for w in x11_windows_of(&obs) {
+                            if !w.app() || w.minimized {
+                                continue;
+                            }
+                            // The window that was maximized is the one whose
+                            // state matters: by the window manager's id.
+                            if cur.window_id != 0 && w.id != cur.window_id {
+                                continue;
+                            }
+                            let wr = w.rect();
+                            if cur.window_id == 0 && wr.intersection(&cur.rect).area() * 10 < cur.rect.area() * 3 {
+                                continue;
+                            }
+                            if !w.maximized && !w.shaded && !w.fullscreen {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "x11.windows",
+                                    &format!("the window is restored ({}x{}, not maximized)", wr.w(), wr.h()),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
+                                work[idx] = Arc::new(e);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if relation == "header-only" {
+                        // The window is now only as high as a header, and its
+                        // top is where it was.
+                        for w in x11_windows_of(&obs) {
+                            let wr = w.rect();
+                            if w.app()
+                                && !w.minimized
+                                && (w.shaded || wr.h() <= 90)
+                                && (wr.x0 - cur.rect.x0).abs() <= 40
+                                && (wr.y0 - cur.rect.y0).abs() <= 40
+                                && wr.w() >= cur.rect.w() / 2
+                            {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "x11.windows",
+                                    &format!("the window is rolled up to its header ({}x{})", wr.w(), wr.h()),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
+                                work[idx] = Arc::new(e);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if relation == "resized" {
+                        // The window that was resized now has the size it was
+                        // asked to be.
+                        for w in x11_windows_of(&obs) {
+                            if !w.app() || w.minimized {
+                                continue;
+                            }
+                            let wr = w.rect();
+                            if cur.window_id != 0 {
+                                if w.id != cur.window_id {
+                                    continue;
+                                }
+                            } else if wr.intersection(&cur.rect).area() * 10 < cur.rect.area() * 3 {
+                                continue;
+                            }
+                            let ok_size =
+                                (wr.w() - cur.rect.w()).abs() <= 32 && (wr.h() - cur.rect.h()).abs() <= 32 && !w.maximized && !w.fullscreen;
+                            if ok_size {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "x11.windows",
+                                    &format!(
+                                        "the window is {}x{} now (was {}x{})",
+                                        wr.w(),
+                                        wr.h(),
+                                        inst.rect.w(),
+                                        inst.rect.h()
+                                    ),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
+                                work[idx] = Arc::new(e);
+                            } else if w.maximized || w.fullscreen {
+                                let e = &cur;
+                                self.event_nums(
+                                    "missed",
+                                    &e.concept_id,
+                                    "x11.windows",
+                                    "the window is still maximized after resizing",
+                                    &[e.min_ms, e.max_ms, dur_since(act_start).as_millis() as i64],
+                                );
+                            }
+                            break;
+                        }
+                        continue;
+                    }
+                    if cur.gone && cur.window_id != 0 {
+                        // Gone is judged by the window's id when it is known.
+                        let ws = x11_windows_of(&obs);
+                        if !ws.is_empty() {
+                            let mut listed = false;
+                            let mut minimized = false;
+                            for w in &ws {
+                                if w.id == cur.window_id {
+                                    listed = true;
+                                    minimized = w.minimized;
+                                }
+                            }
+                            if !listed || (cur.hidden && minimized) {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                let note = if listed {
+                                    "the window manager lists the window as hidden (minimized)"
+                                } else {
+                                    "the window manager no longer lists the window"
+                                };
+                                self.event_nums("met", &e.concept_id, "x11.windows", note, &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                            }
+                        }
+                        continue;
+                    }
+                    if cur.gone
+                        && inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows")
+                    {
+                        // A window the window manager listed is gone when the
+                        // window manager no longer shows a window there.
+                        if !x11_window_at(&obs, inst.rect) {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            self.event_nums("met", &e.concept_id, "x11.windows", "the window manager no longer lists the window", &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        }
+                        continue;
+                    }
+                    if relation == "browser-changed" {
+                        // The browser's tab strip, toolbar or page changed.
+                        let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                        let mut box_ = inst.rect;
+                        if box_.area() < obs.w * obs.h / 8 {
+                            for w in x11_windows_of(&obs) {
+                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&box_) {
+                                    box_ = w.rect();
+                                    break;
+                                }
+                            }
+                        }
+                        if let Ok(why) = browser_changed(&obs, reference.as_ref(), box_) {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 0.9;
+                            self.event_nums("met", &e.concept_id, "", &why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.subtask(4, &format!("The browser changed: {why}"), false, None);
+                            work[idx] = Arc::new(e);
+                        }
+                        continue;
+                    }
+                    if relation == "site-shown" {
+                        // The site the request named is what the browser's
+                        // address bar shows now, and the page has loaded.
+                        if !cur.want.is_empty() {
+                            let _ = self.s.ensure_evidence(ctx, &obs, "web.site", 0);
+                            let mut shown = String::new();
+                            let mut shown_rect = Rect::default();
+                            for ev2 in obs.evidence("web.site") {
+                                let v = ev2.detail_string("site");
+                                if !v.is_empty() && site_shown_matches(&v, &cur.want) {
+                                    shown = v;
+                                    shown_rect = ev2.rect;
+                                    break;
+                                }
+                            }
+                            if !shown.is_empty() {
+                                let page = browser_page_area(&obs, shown_rect);
+                                let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                                // The page is loaded when it changed since before
+                                // the action — or when the browser already showed
+                                // this site before the action.
+                                let mut already = false;
+                                if let Some(rr) = &self.recog_ref {
+                                    for ev0 in rr.evidence("web.site") {
+                                        if site_shown_matches(&ev0.detail_string("site"), &cur.want) {
+                                            already = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                let loaded = already
+                                    || reference.as_ref().is_some_and(|r| page_loaded_since(&obs, r, page));
+                                let mut settled = prev_look.as_ref().is_none_or(|pl| page_settled(&obs, pl, page));
+                                // A page that keeps animating never settles: once
+                                // the address bar has shown the site for a few
+                                // seconds and the page has loaded, the site is
+                                // open.
+                                if loaded && !settled && self.site_shown_for(&shown, &cur.want) >= Duration::from_secs(5) {
+                                    settled = true;
+                                    self.event("explore", &cur.concept_id, "", &format!("the address bar has shown {shown:?} for 5s and the page is loaded: its changing pixels are the page's own animation"));
+                                }
+                                if loaded && settled {
+                                    let mut e = (*cur).clone();
+                                    e.status = "met".to_string();
+                                    e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                    e.posterior = 0.9;
+                                    self.event_nums("met", &e.concept_id, "", &format!("the address bar shows {shown:?} and the page has loaded: the site is open"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                    self.subtask(4, &format!("The browser shows {} (the address bar reads {shown:?})", e.want), false, None);
+                                    work[idx] = Arc::new(e);
+                                } else if !loaded {
+                                    self.event_nums("explore", &cur.concept_id, "", &format!("the address bar reads {shown:?} but the page has not changed yet: still loading"), &[cur.min_ms, cur.max_ms, dur_since(act_start).as_millis() as i64]);
+                                } else {
+                                    // The page is there and still changing: the
+                                    // next look that shows the same pixels
+                                    // settles it.
+                                    let mut e = (*cur).clone();
+                                    e.settling = true;
+                                    self.event_nums("explore", &e.concept_id, "", &format!("the address bar reads {shown:?} and the page is still changing: still loading"), &[e.min_ms, e.max_ms, dur_since(act_start).as_millis() as i64]);
+                                    work[idx] = Arc::new(e);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if relation == "content-changed" && cur.want.is_empty() && !self.s.graph().is_a(&cur.concept_id, "desktop.display-area") {
+                        // The thing's inner state shows: the ink inside its box
+                        // differs from the frame taken right before the action.
+                        let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                        let mut box_ = inst.rect;
+                        if inst.rect.area() < obs.w * obs.h / 8 {
+                            for w in x11_windows_of(&obs) {
+                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&inst.rect) {
+                                    box_ = w.rect();
+                                    break;
+                                }
+                            }
+                        }
+                        if cur.concept_id == "desktop.display-area" && box_ == inst.rect {
+                            for w in x11_windows_of(&obs) {
+                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&inst.rect) {
+                                    box_ = w.rect();
+                                    break;
+                                }
+                            }
+                        }
+                        if cur.concept_id == "desktop.display-area" {
+                            // The display is the upper part of the calculator's
+                            // window: what changed there is what the key did.
+                            let Some(reference) = &reference else { continue };
+                            let top = Rect::new(box_.x0 + 12, box_.y0 + 40, box_.x1 - 12, box_.y0 + 60.max(box_.h() * 45 / 100))
+                                .clamp(obs.w, obs.h);
+                            let mut changed_px = 0;
+                            let mut y = top.y0;
+                            while y < top.y1 {
+                                let mut x = top.x0;
+                                while x < top.x1 {
+                                    if let (Some(a), Some(b)) = (
+                                        obs.pix.get((y * obs.w + x) as usize),
+                                        reference.pix.get((y * reference.w + x) as usize),
+                                    ) {
+                                        if dist(*a, *b) > 40 {
+                                            changed_px += 1;
+                                        }
+                                    }
+                                    x += 2;
+                                }
+                                y += 2;
+                            }
+                            if changed_px >= 12 {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums("met", &e.concept_id, "", &format!("the display changed ({changed_px} changed samples in its area)"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                            }
+                            continue;
+                        }
+                        if self.s.graph().is_a(&cur.concept_id, "editor.state") || cur.concept_id == "editor.document" {
+                            // The document's text is small next to the window:
+                            // the document band is compared densely.
+                            let Some(reference) = &reference else { continue };
+                            let mut ww = X11Window::default();
+                            for w in x11_windows_of(&obs) {
+                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&inst.rect) {
+                                    ww = w;
+                                    break;
+                                }
+                            }
+                            if ww.width == 0 {
+                                ww = X11Window { x: box_.x0, y: box_.y0, width: box_.w(), height: box_.h(), ..Default::default() };
+                            }
+                            let cur_pos = self.deps.cursor.as_ref().and_then(|c| c());
+                            let changed = editor_ink_changed(reference, &obs, editor_body_band(&ww), cur_pos, cur_pos.is_some());
+                            if changed >= 30 {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums("met", &e.concept_id, "", &format!("the document's text area changed ({changed} samples)"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                            }
+                            continue;
+                        }
+                        if (cur.concept_id == "web.page"
+                            || self.s.graph().is_a(&cur.concept_id, "web.page.element")
+                            || self.s.graph().is_a(&inst.concept_id, "web.page.element"))
+                            && reference.is_some()
+                        {
+                            // A page element's click shows in the page the way a
+                            // page load does.
+                            let reference = reference.as_ref().expect("checked");
+                            let page = browser_page_area(&obs, inst.rect);
+                            if page.w() >= 100 && page.h() >= 60 && page_loaded_since(&obs, reference, page) {
+                                if res.action_id == "act.click" || res.action_id == "act.download" {
+                                    if let Some(path) = new_download_since(act_start) {
+                                        let base = std::path::Path::new(&path)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        let mut e = (*cur).clone();
+                                        e.status = "met".to_string();
+                                        e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                        e.posterior = 1.0;
+                                        e.concept_name = format!("downloaded file {base}");
+                                        self.s.memory().set_fact(
+                                            "last.downloaded",
+                                            "file",
+                                            serde_json::json!(path),
+                                            0.95,
+                                            "action",
+                                            Duration::from_secs(30 * 60),
+                                        );
+                                        self.event_nums("met", &e.concept_id, "", &format!("the click started a download: the file landed in Downloads: {base}"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                        work[idx] = Arc::new(e);
+                                        continue;
+                                    }
+                                    if self.is_page_download(res, inst) {
+                                        continue;
+                                    }
+                                }
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "",
+                                    "the page reacted to the click: its area changed since before the action (a menu opened or another page loaded)",
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
+                                work[idx] = Arc::new(e);
+                                continue;
+                            }
+                        }
+                        if let Some(reference) = &reference {
+                            let before = text_ink(reference, box_);
+                            let after = text_ink(&obs, box_);
+                            let changed = region_changed(&obs, reference, box_);
+                            if changed || ((after * 1000.0) as i64 - (before * 1000.0) as i64).abs() >= 15 && (after > 0.002 || before > 0.002) {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "",
+                                    &format!("inside the box: {:.2}% ink before, {:.2}% after", before * 100.0, after * 100.0),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
+                                work[idx] = Arc::new(e);
+                            }
+                        }
+                        continue;
+                    }
+                    if (relation == "content-changed" || !cur.want.is_empty())
+                        && self.s.graph().is_a(&cur.concept_id, "desktop.display-area")
+                    {
+                        // A thing whose text is the state of what was acted on:
+                        // its text is read before the action and after.
+                        if obs.evidence("calc.display").is_empty() && obs.evidence("desktop.display-area").is_empty() {
+                            self.ensure_calc_display(ctx, &obs);
+                        }
+                        let Some(area) = display_area_of(&obs, inst) else {
+                            continue;
+                        };
+                        let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                        let before_text = reference.as_ref().map(|r| read_display(r, area)).unwrap_or_default();
+                        let after_text = read_display(&obs, area);
+                        let (met, why) = if !cur.want.is_empty() && after_text != before_text && after_text.contains(&cur.want) {
+                            (true, format!("{} reads {:?} after the action ({:?} before)", cur.concept_name, after_text, before_text))
+                        } else if !cur.want.is_empty() {
+                            (false, format!("{} reads {:?}, not {:?}", cur.concept_name, after_text, cur.want))
+                        } else if after_text != before_text {
+                            (true, format!("{} reads {:?} after the action ({:?} before)", cur.concept_name, after_text, before_text))
+                        } else if cur.may_hold && !after_text.is_empty() {
+                            (true, format!("{} still reads {:?} (the key holds the number until the next digit)", cur.concept_name, after_text))
+                        } else {
+                            (false, format!("{} still reads {:?}", cur.concept_name, after_text))
+                        };
+                        if met {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            self.event_nums("met", &e.concept_id, "", &why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        } else if cur.polls % 4 == 3 {
+                            self.event("explore", &cur.concept_id, "", &why);
+                        }
+                        continue;
+                    }
+                    if relation == "content-cleared" {
+                        // Cleared: the text the thing showed is gone except a
+                        // prompt line.
+                        let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                        if let Some(reference) = &reference {
+                            let before = text_ink(reference, inst.rect);
+                            let after = text_ink(&obs, inst.rect);
+                            if after <= 0.003 || after * 4.0 <= before {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums("met", &e.concept_id, "", &format!("entropy inside the box: {:.1}% ink before the action, {:.2}% after", before * 100.0, after * 100.0), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                            }
+                        }
+                        continue;
+                    }
+                    if relation == "in-terminal" {
+                        if let Some(tr) = &self.typed_ref {
+                            if region_changed(&obs, tr, cur.rect) {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                self.event_nums("met", &e.concept_id, "", "the terminal shows the command's output", &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                            }
+                        }
+                        continue;
+                    }
+                    if concept_id == "change" {
+                        // "Something changed" is the weakest expectation there
+                        // is: the change that was meant is inside the thing
+                        // acted on; a large change elsewhere also counts.
+                        let mut met = rect_changed(&obs, inst.rect) || rect_changed_finely(&obs, inst.rect);
+                        let mut why = "the thing acted on changed".to_string();
+                        if !met {
+                            let (box_, changed, total) = sentinel_change(&obs);
+                            if total > 0 && changed >= 18 {
+                                met = true;
+                                why = format!("the screen changed in a large area ({changed} cells at {box_:?})");
+                            }
+                        }
+                        if met {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            self.event_nums("met", &e.concept_id, "", &why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        }
+                        continue;
+                    }
+                    if relation == "cursor-on-acted" {
+                        // Moving: the cursor itself must now be on the target.
+                        let (cx, cy, has) = obs.cursor();
+                        if has && inst.rect.contains_point(cx, cy) {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            e.rect = Rect::new(cx - 8, cy - 8, cx + 8, cy + 8);
+                            self.event_nums("met", &e.concept_id, "", &format!("cursor at ({cx},{cy})"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        }
+                        continue;
+                    }
+                    if relation == "color-changed" {
+                        // The thing's own pixels show the color now.
+                        let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                        let outcome = match &reference {
+                            Some(r) => color_changed_in(&obs, r, cur.rect, &cur.want_color),
+                            None => (false, String::new()),
+                        };
+                        if outcome.0 {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            self.event_nums("met", &e.concept_id, "", &outcome.1, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        } else if let Ok(rb_why) = self.background_setting_reads_back(ctx, &obs, res, &cur) {
+                            // The desktop is covered by windows: the setting the
+                            // command wrote is read back.
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            self.remember_background_color(&e.want_color);
+                            self.event_nums("met", &e.concept_id, "env.settings", &rb_why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        } else if cur.polls >= 2
+                            && !cur.want_color.is_empty()
+                            && (is_background_thing(self.s.graph(), &res.concept_id)
+                                || is_background_thing(self.s.graph(), &res.act_on))
+                            && screen_covered_share(&obs) >= 0.8
+                            && self.background_setting_shows(ctx, &cur.want_color)
+                        {
+                            // The desktop is covered by windows: the desktop's
+                            // own settings holding it is the proof.
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 1.0;
+                            self.remember_background_color(&e.want_color);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "setting",
+                                &format!("the desktop background is {}: the desktop is covered by windows, its own settings hold the color", e.want_color),
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
+                            work[idx] = Arc::new(e);
+                        } else if cur.polls % 4 == 3 && !outcome.1.is_empty() {
+                            self.event("explore", &cur.concept_id, "", &outcome.1);
+                        }
+                        continue;
+                    }
+                    if relation == "on-target" {
+                        // The value is observed on the thing that was set.
+                        for cand in ev.evaluate(ctx, &cur.concept_id, self.s.config().max_anchors) {
+                            if !cand.identified {
+                                continue;
+                            }
+                            if cand.rect.overlaps(&inst.rect)
+                                || inst.rect.containment_of(&cand.rect) >= 0.5
+                                || cand.rect.containment_of(&inst.rect) >= 0.5
+                            {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = round_to(cand.posterior, 3);
+                                e.rect = cand.rect;
+                                self.ep_mut().chain.extend(cand.chain.iter().cloned());
+                                self.event_nums("met", &e.concept_id, "", &format!("{} observed on the {} (p={:.2})", e.concept_name, res.concept_name, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if relation == "fills-screen" {
+                        // The window manager knows a maximized window even where
+                        // the pixels do not.
+                        for w in x11_windows_of(&obs) {
+                            if w.app() && w.maximized && !w.minimized && w.rect().overlaps(&inst.rect.pad(60)) {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = 1.0;
+                                e.rect = w.rect();
+                                self.event_nums("met", &e.concept_id, "x11.windows", &format!("{} is maximized: the window manager reports it so ({}x{})", e.concept_name, w.width, w.height), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                                break;
+                            }
+                        }
+                        if work[idx].status == "met" {
+                            continue;
+                        }
+                        // A window that covers (almost) the whole screen is a
+                        // maximized one.
+                        let screen = obs_rect_size(self);
+                        for cand in ev.evaluate(ctx, &cur.concept_id, self.s.config().max_anchors) {
+                            if !cand.identified || self.looks_like_menu(&ev, cand.rect) {
+                                continue;
+                            }
+                            if cand.rect.area() >= screen.area() * 85 / 100
+                                && cand.rect.w() >= screen.w() * 95 / 100
+                                && cand.rect.h() >= screen.h() * 85 / 100
+                            {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = round_to(cand.posterior, 3);
+                                e.rect = cand.rect;
+                                self.ep_mut().chain.extend(cand.chain.iter().cloned());
+                                self.event_nums("met", &e.concept_id, "", &format!("{} fills the screen at ({},{}) p={:.2}", e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if relation == "at-rect" {
+                        // A window the window manager tracks: its whole frame is
+                        // where the request put it.
+                        if cur.window_id != 0 {
+                            for w in x11_windows_of(&obs) {
+                                if w.id != cur.window_id || w.minimized {
+                                    continue;
+                                }
+                                let wr = w.rect();
+                                let mut ok = (wr.x0 - cur.rect.x0).abs() <= GEOM_TOLERANCE
+                                    && (wr.y0 - cur.rect.y0).abs() <= GEOM_TOLERANCE;
+                                if cur.match_size {
+                                    ok = ok && (wr.w() - cur.rect.w()).abs() <= 32 && (wr.h() - cur.rect.h()).abs() <= 32;
+                                }
+                                if ok && cur.inside_work {
+                                    let mut work = desktop_work_area(&obs);
+                                    if work.is_empty() {
+                                        work = Rect::new(0, 0, obs.w, obs.h);
+                                    }
+                                    if cur.rect.w() <= work.w() && cur.rect.h() <= work.h() && !inside_work(wr, work) {
+                                        ok = false;
+                                    }
+                                }
+                                if ok {
+                                    let mut e = (*cur).clone();
+                                    e.status = "met".to_string();
+                                    e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                    e.posterior = 1.0;
+                                    e.rect = wr;
+                                    self.event_nums("met", &e.concept_id, "x11.windows", &format!("{} at ({},{}) {}x{}", e.concept_name, wr.x0, wr.y0, wr.w(), wr.h()), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                    work[idx] = Arc::new(e);
+                                }
+                                break;
+                            }
+                            continue;
+                        }
+                        // The window now is where it was moved to, and actually
+                        // moved from its old rect.
+                        for cand in ev.evaluate(ctx, &cur.concept_id, self.s.config().max_anchors) {
+                            if !cand.identified {
+                                continue;
+                            }
+                            let moved = (cand.rect.x0 - inst.rect.x0).abs() > 25 || (cand.rect.y0 - inst.rect.y0).abs() > 25;
+                            let near_target = cand.rect.iou(&cur.rect) >= 0.35
+                                || ((cand.rect.x0 - cur.rect.x0).abs() <= 60 && (cand.rect.y0 - cur.rect.y0).abs() <= 80);
+                            let snapped_side = moved
+                                && ((cur.rect.x0 <= 40 && cand.rect.x0 <= 60)
+                                    || (cur.rect.x1 >= obs.w - 40 && cand.rect.x1 >= obs.w - 60));
+                            if near_target || snapped_side {
+                                let mut e = (*cur).clone();
+                                e.status = "met".to_string();
+                                e.actual_ms = dur_since(act_start).as_millis() as i64;
+                                e.posterior = round_to(cand.posterior, 3);
+                                e.rect = cand.rect;
+                                self.ep_mut().chain.extend(cand.chain.iter().cloned());
+                                self.event_nums("met", &e.concept_id, "", &format!("{} at ({},{}) p={:.2}", e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                work[idx] = Arc::new(e);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if cur.gone {
+                        // The concept must have disappeared: nothing identified
+                        // there any more (static probers only) and the pixels of
+                        // the acted instance changed.
+                        obs.set_static_only(true);
+                        let mut still = false;
+                        for cand in ev.evaluate(ctx, &cur.concept_id, self.s.config().max_anchors) {
+                            if cand.identified && cand.rect.iou(&inst.rect) >= 0.3 {
+                                still = true;
+                            }
+                        }
+                        obs.set_static_only(false);
+                        let elapsed = dur_since(act_start);
+                        // Stacked windows: closing the frontmost reveals the
+                        // one underneath at a similar rect.
+                        let mut stacked_closed = false;
+                        if still && (cur.concept_id == C_WINDOW || self.s.graph().is_a(&cur.concept_id, C_WINDOW)) {
+                            let reference = obs.diff_ref().or_else(|| obs.prev());
+                            if let Some(reference) = reference {
+                                let n_now = x11_window_count(&obs);
+                                let n_before = x11_window_count(&reference);
+                                if n_now >= 0 && n_before >= 0 {
+                                    if n_now < n_before {
+                                        stacked_closed = true;
+                                    }
+                                } else if interior_replaced(&obs, &reference, inst.rect) {
+                                    stacked_closed = true;
+                                }
+                            }
+                        }
+                        if !still && self.occluded_not_gone(&obs, inst, &cur.concept_id) {
+                            still = true;
+                        }
+                        if self.acted_window_still_listed(&obs, inst) {
+                            // The window manager still lists the acted window:
+                            // it is covered, not closed.
+                            still = true;
+                            stacked_closed = false;
+                        }
+                        if (!still || stacked_closed) && elapsed >= scaled_wait(cur.min_ms) {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = elapsed.as_millis() as i64;
+                            e.rect = inst.rect;
+                            let note = if stacked_closed {
+                                format!("{} closed (stacked window revealed)", e.concept_name)
+                            } else {
+                                format!("{} gone", e.concept_name)
+                            };
+                            self.event_nums("met", &e.concept_id, "", &note, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            work[idx] = Arc::new(e);
+                        }
+                        continue;
+                    }
+                    let mut candidates = ev.evaluate(ctx, &cur.concept_id, self.s.config().max_anchors);
+                    // A menu the window manager's client list omits is still
+                    // there in the X server's own window tree.
+                    if self.s.graph().is_a(&cur.concept_id, C_MENU) && !cur.gone {
+                        for mr in x11_popup_menus(&obs) {
+                            let mut anchor = Evidence::new(&cur.concept_id, "x11.windows", 0.95, mr);
+                            anchor.details.insert("popup".into(), Value::Bool(true));
+                            anchor.details.insert("from".into(), Value::String("window-tree".into()));
+                            candidates.push(Arc::new(Instance {
+                                id: format!("x11menu-{}-{}", mr.x0, mr.y0),
+                                concept_id: cur.concept_id.clone(),
+                                concept_name: cur.concept_name.clone(),
+                                rect: mr,
+                                posterior: 0.95,
+                                identified: true,
+                                evaluated_at: Utc::now(),
+                                anchor: Some(Arc::new(anchor)),
+                                ..Default::default()
+                            }));
+                        }
+                    }
+                    // What an action brings on screen is new: windows that
+                    // existed before the action do not count.
+                    let fresh = (self.s.graph().is_a(&cur.concept_id, C_WINDOW)
+                        || self.s.graph().is_a(&cur.concept_id, C_MENU))
+                        && !cur.gone;
+                    // N instances of a program may lie exactly on one another:
+                    // the window manager counts them.
+                    if fresh
+                        && !self.x11_before.is_empty()
+                        && self.s.graph().has_part_to(&res.act_on, C_WINDOW)
+                        && !self.s.graph().is_a(&res.act_on, C_WINDOW)
+                    {
+                        let count = |ws: &[X11Window]| -> i32 {
+                            ws.iter()
+                                .filter(|w| {
+                                    w.app()
+                                        && !w.minimized
+                                        && w.width > 0
+                                        && self.window_names_program(*w, &res.act_on)
+                                })
+                                .count() as i32
+                        };
+                        let before = count(&self.x11_before);
+                        let now = count(&x11_windows_of(&obs));
+                        if now > before {
+                            let mut e = (*cur).clone();
+                            e.status = "met".to_string();
+                            e.actual_ms = dur_since(act_start).as_millis() as i64;
+                            e.posterior = 0.9;
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "x11.windows",
+                                &format!(
+                                    "the window manager lists {now} window(s) of the program now, {before} before ({} lie exactly on another)",
+                                    now - before.min(1)
+                                ),
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
+                            work[idx] = Arc::new(e);
+                            continue;
+                        }
+                    }
+                    for cand in &candidates {
+                        if !cand.identified {
+                            continue;
+                        }
+                        if !cur.relation.is_empty() && spatial_conf(&cur.relation, cand.rect, inst.rect) < 0.5 {
+                            continue;
+                        }
+                        if fresh && self.existed_before(cand.rect) {
+                            continue;
+                        }
+                        if fresh
+                            && self.s.graph().is_a(&cur.concept_id, C_WINDOW)
+                            && !self.s.graph().is_a(&cur.concept_id, C_MENU)
+                            && self.looks_like_menu(&ev, cand.rect)
+                        {
+                            continue; // a submenu that opened is not the program's window
+                        }
+                        let mut e = (*cur).clone();
+                        e.status = "met".to_string();
+                        e.actual_ms = dur_since(act_start).as_millis() as i64;
+                        e.posterior = round_to(cand.posterior, 3);
+                        e.rect = cand.rect;
+                        // How much probing confirmed it (the sequential test of
+                        // whichever prober saw it, on any candidate).
+                        for other in &candidates {
+                            for item in &other.chain {
+                                for evd in &item.evidence {
+                                    if let Some(tv) = evd.details.get("test") {
+                                        if let Ok(t) = serde_json::from_value::<TestView>(tv.clone()) {
+                                            e.test = Some(t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        e.chain = candidate_chain(&candidates);
+                        self.ep_mut().chain.extend(cand.chain.iter().cloned());
+                        self.event_nums("met", &e.concept_id, "", &format!("{} at ({},{}) p={:.2}", e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                        work[idx] = Arc::new(e);
+                        break;
+                    }
+                }
+                // Advance the poll counters and publish the frame.
+                for &i in &pending {
+                    let mut ev2 = (*work[i]).clone();
+                    ev2.polls += 1;
+                    work[i] = Arc::new(ev2);
+                }
+                self.ep_mut().frame = Some(obs.info());
+                self.emit(false);
+            }
+            last_eval = Some(obs.clone());
+            last_eval_hint = hint;
+            last_eval_elapsed = elapsed;
+        }
+    }
+}
+
+/// Sets the status of one shared expectation in place.
+fn set_status(e: &mut Arc<ExpectationState>, status: &str) {
+    let mut ev = (**e).clone();
+    ev.status = status.to_string();
+    *e = Arc::new(ev);
+}
+
+/// The indices of the expectations still waited for.
+fn pending_indices(exps: &[Arc<ExpectationState>]) -> Vec<usize> {
+    exps.iter()
+        .enumerate()
+        .filter(|(_, e)| e.status == "waiting" || e.status == "pending" || e.status.is_empty())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The expectations behind a list of indices.
+fn pending_arcs(work: &[Arc<ExpectationState>], pending: &[usize]) -> Vec<Arc<ExpectationState>> {
+    pending.iter().map(|&i| work[i].clone()).collect()
 }

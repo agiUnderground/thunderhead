@@ -4481,3 +4481,122 @@ mod tests {
         assert!(plan_key_sequence(&params).is_empty());
     }
 }
+
+/// The browserchrome_test.go cases of `browser_chrome_rows`.
+#[cfg(test)]
+mod browserchrome_tests {
+    use super::*;
+
+    /// A text label box as the text prober reports it.
+    fn label_ev(r: Rect, text: &str) -> Arc<Evidence> {
+        let mut e = Evidence::new(C_LABEL, "pixel.text", 0.9, r);
+        e.set_detail("text", text);
+        Arc::new(e)
+    }
+
+    /// A Chromium-style browser window: the tab strip is at the very top of the
+    /// window (there is no title bar of its own), a tab label may sit near the
+    /// middle of the window, and the toolbar row below holds the address bar's
+    /// text. Only the tab strip row is the tabs.
+    ///
+    /// Go: `TestBrowserChromeRowsReadsTheTabStripRowOnly` (browserchrome_test.go).
+    #[test]
+    fn browser_chrome_rows_reads_the_tab_strip_row_only() {
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let labels = vec![
+            label_ev(Rect::new(72, 41, 128, 53), "New Tab"),
+            label_ev(Rect::new(228, 39, 398, 55), "x Example Domain"),
+            label_ev(Rect::new(800, 41, 920, 53), "Wikipedia"),     // near the centre: not a window title
+            label_ev(Rect::new(940, 43, 948, 51), "x"),              // the tab's close mark
+            label_ev(Rect::new(1000, 41, 1016, 55), "+"),            // the new-tab button
+            label_ev(Rect::new(1831, 39, 1907, 55), ""),             // the window's own buttons (right of +)
+            label_ev(Rect::new(16, 82, 252, 98), "wikipedia.org"),   // the address bar's text in the toolbar
+            label_ev(Rect::new(870, 168, 1051, 204), "WIKIPEDIA"),   // a page heading
+            label_ev(Rect::new(0, 33, 1920, 55), "4-% (;!) New Tab"), // another window's row merged across the screen
+        ];
+        let headers = vec![Arc::new(Evidence::new(
+            "desktop.window-header",
+            "x11.windows",
+            0.9,
+            Rect::new(0, 27, 1920, 61),
+        ))];
+        let own = |r: Rect| -> bool { wr.contains_rect(&r) };
+        let labels_for_read = labels.clone();
+        let read_text = move |r: Rect| -> String {
+            for l in &labels_for_read {
+                if l.rect == r {
+                    let s = l.detail_string("text");
+                    if !s.is_empty() {
+                        return s;
+                    }
+                }
+            }
+            String::new()
+        };
+        let (_, tabs, marks, new_tab) =
+            browser_chrome_rows(&labels, &headers, wr, Some(&own), Some(&read_text));
+        assert!(!new_tab.is_empty() && new_tab.x0 >= 900, "the new-tab button was not read: {}", fmt_rect(new_tab));
+        assert_eq!(
+            tabs.len(),
+            3,
+            "tabs = {}, want 3 (the tab labels, without the toolbar, page heading or window controls)",
+            tabs.len()
+        );
+        for tb in &tabs {
+            assert_ne!(tb.rect, Rect::new(16, 82, 252, 98), "the address bar's text was counted as a tab");
+            assert_ne!(tb.rect, Rect::new(870, 168, 1051, 204), "a page heading was counted as a tab");
+            assert!(
+                tb.rect.x0 < new_tab.x0,
+                "the window's controls ({}) lie right of the new-tab + ({})",
+                fmt_rect(tb.rect),
+                fmt_rect(new_tab)
+            );
+        }
+        assert!(!marks.is_empty(), "no small marks (a tab's close x, the new-tab +) were reported");
+    }
+
+    /// A window with a title bar of its own (Firefox on a window manager): the
+    /// centered title is the title and the tab strip sits under it.
+    ///
+    /// Go: `TestBrowserChromeRowsTitleBarAndTabs` (browserchrome_test.go).
+    #[test]
+    fn browser_chrome_rows_title_bar_and_tabs() {
+        let wr = Rect::new(200, 100, 1700, 900);
+        let labels = vec![
+            label_ev(Rect::new(880, 105, 1020, 121), "Wikipedia - Falkon"),
+            label_ev(Rect::new(224, 136, 340, 152), "Example Domain"),
+            label_ev(Rect::new(400, 136, 510, 152), "Wikipedia"),
+            label_ev(Rect::new(360, 140, 368, 148), "x"),
+        ];
+        let own = |r: Rect| -> bool { wr.contains_rect(&r) };
+        let read_text = |_: Rect| -> String { String::new() };
+        let (title_bottom, tabs, _, _) = browser_chrome_rows(&labels, &[], wr, Some(&own), Some(&read_text));
+        assert!(
+            (120..=130).contains(&title_bottom),
+            "titleBottom = {title_bottom}, want the title bar's bottom (~125)"
+        );
+        assert_eq!(tabs.len(), 2, "tabs = {}, want 2", tabs.len());
+    }
+
+    /// A window title is a centered line alone in its row: in a browser whose
+    /// tabs are drawn at the very top, the tab label that happens to be near the
+    /// middle is a tab, not the window title.
+    ///
+    /// Go: `TestBrowserChromeRowsNoFalseTitleFromBaseTab` (browserchrome_test.go).
+    #[test]
+    fn browser_chrome_rows_no_false_title_from_base_tab() {
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let labels = vec![
+            label_ev(Rect::new(100, 41, 200, 53), "New Tab"),
+            label_ev(Rect::new(860, 41, 980, 53), "Wikipedia"),
+        ];
+        let own = |r: Rect| -> bool { wr.contains_rect(&r) };
+        let read_text = |_: Rect| -> String { String::new() };
+        let (title_bottom, tabs, _, _) = browser_chrome_rows(&labels, &[], wr, Some(&own), Some(&read_text));
+        assert_eq!(tabs.len(), 2, "tabs = {}, want 2 (no label is a window title here)", tabs.len());
+        assert!(
+            title_bottom <= wr.y0 + 30,
+            "a title bar was invented (titleBottom={title_bottom}) from a tab label in the middle"
+        );
+    }
+}
