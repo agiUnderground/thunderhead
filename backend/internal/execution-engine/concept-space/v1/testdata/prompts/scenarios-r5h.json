@@ -1,0 +1,108 @@
+{
+  "scenarios": [
+    {
+      "id": "r5h-editor-untitled-close-asks",
+      "title": "a text editor with unsaved changes in an untitled document: \"close the text editor\" reads the \"Save changes?\" dialog (Save / Discard changes / Cancel), answers Cancel — nothing is thrown away unasked — and reports honestly that the editor has unsaved changes and was not closed; \"discard the changes and close the editor\" then answers Discard and the window is gone",
+      "setup": [
+        "pkill -x mousepad 2>/dev/null; sleep 1; (mousepad >/dev/null 2>&1 &) ; sleep 3; true"
+      ],
+      "steps": [
+        "type hello unsaved world into the text editor",
+        "is the file saved?",
+        "close the text editor",
+        "discard the changes and close the editor"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "No."
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "unsaved changes",
+          "not_text": "Discard Changes"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "mousepad",
+          "count": 1
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "closed"
+        },
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "mousepad",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "r5h-editor-named-close-saves",
+      "title": "an editor whose named file (/root/notes.txt) has unsaved changes: \"save and close the editor\" answers Save in the \"Save changes?\" dialog — the file on disk holds the typed text and the window is gone; a plain \"close the editor\" does the same for a named file",
+      "setup": [
+        "pkill -x mousepad 2>/dev/null; sleep 1; printf 'first line\\n' > /root/notes.txt; (mousepad /root/notes.txt >/dev/null 2>&1 &); sleep 3; true"
+      ],
+      "steps": [
+        "type second line into the text editor",
+        "save and close the editor"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "saved first"
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "mousepad",
+          "count": 0
+        },
+        {
+          "after": 2,
+          "kind": "file_contains",
+          "path": "/root/notes.txt",
+          "text": "second line"
+        }
+      ]
+    },
+    {
+      "id": "r5h-fm-overwrite-replace",
+      "title": "\"copy notes.txt to archive\" when archive/notes.txt already exists: the file manager's \"A file named notes.txt already exists. Do you want to replace it?\" is answered Replace (the request said to copy), and archive/notes.txt is verified to hold the source's content — one file, the old one replaced",
+      "setup": [
+        "mkdir -p /root/archive; printf 'old archived notes\\n' > /root/archive/notes.txt; printf 'fresh notes\\n' > /root/notes.txt; pkill -x thunar 2>/dev/null; true"
+      ],
+      "steps": [
+        "open the file manager",
+        "copy notes.txt to archive"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "Replace"
+        },
+        {
+          "after": 2,
+          "kind": "file_contains",
+          "path": "/root/archive/notes.txt",
+          "text": "fresh notes",
+          "not_text": "old archived notes"
+        },
+        {
+          "after": 2,
+          "kind": "file_contains",
+          "path": "/root/notes.txt",
+          "text": "fresh notes"
+        }
+      ]
+    }
+  ]
+}

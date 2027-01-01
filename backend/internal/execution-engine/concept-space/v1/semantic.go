@@ -1802,10 +1802,21 @@ func splitNavigationArrows(text string) string {
 	return b.String()
 }
 
+// saveCloseJoinRe matches a save/discard phrase joined to a close: the
+// request is one close whose answer to the "Save changes?" dialog is in it.
+var saveCloseJoinRe = regexp.MustCompile(`(?i)\b(?:(?:discard|drop|throw away|revert)\s+(?:(?:the|my|its|these|all)\s+)?(?:changes?|edits?|text|work)|(?:save|store)(?:\s+(?:(?:the|my|its)\s+)?(?:file|document|changes?|it|them|everything))?)\s+(?:(?:and|then|before)\s+)?(?:(?:and|then)\s+)?(?:close|closing|quit|exit)\b`)
+
 func clauseSegments(text string) []ClauseSegment {
 	text = splitNavigationArrows(text)
 	text = protectKeyJoins(text)
 	protected := []string{"drag and drop", "copy and paste", "cut and paste", "back and forth", "give and take", "find and replace"}
+	// "discard the changes and close the editor", "save and close the editor",
+	// "save the file then quit": the first part is the answer to the editor's
+	// "Save changes?" dialog the close will raise — one close, not a step
+	// that "discards" or "saves" on its own.
+	for _, m := range saveCloseJoinRe.FindAllString(text, -1) {
+		protected = append(protected, m)
+	}
 	// Replace protected phrases case-insensitively while preserving original text.
 	work := text
 	origSaved := make([]string, len(protected))

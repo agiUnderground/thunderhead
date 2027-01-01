@@ -98,6 +98,13 @@ var (
 // parseQuestion tells whether a request is a question and what it asks.
 func parseQuestion(text string, conceptID, conceptName string) *Question {
 	t := strings.ToLower(strings.TrimSpace(text))
+	// "is the file saved?", "does the file have unsaved changes?": answered
+	// from the editor's title (the * marker) — before the memory questions,
+	// whose "changes" word would otherwise claim it.
+	if q := savedQuestion(t, conceptID); q != nil {
+		q.Text = strings.TrimSpace(text)
+		return q
+	}
 	// Questions about goals and memory ("what are my goals?", "what did I
 	// ask you to remember?", "what was I doing?") are answered from the
 	// semantic memory, not from the screen.
@@ -359,6 +366,8 @@ func (r *Runner) answer(ctx context.Context, res *Resolution) error {
 		text = r.windowStateAnswer(ctx, res, q)
 	case "activewindow":
 		text = r.activeWindowAnswer(ctx, res, q)
+	case "saved":
+		text = r.savedAnswer(ctx, res, q)
 	case "tabs":
 		text = r.tabsAnswer(ctx, res, q)
 	case "site":
@@ -967,6 +976,7 @@ func (r *Runner) whereAnswer(ctx context.Context, res *Resolution, q *Question) 
 
 var (
 	// A window state flag the window manager keeps for a window.
+	reSavedQ    = regexp.MustCompile(`(?i)\b(saved|unsaved|modified)\b`)
 	reWinStateQ = regexp.MustCompile(`(?i)\b(maximi[sz]ed|minimi[sz]ed|fullscreen|full[- ]screen|tiled|shaded|rolled up|snapped|hidden|visible|shown|active|focused)\b`)
 	// "which window is active?", "what is the active window?", "which window
 	// is in front?".
@@ -980,7 +990,27 @@ var (
 // or the window itself) has these: a question about the desktop's own
 // settings ("what colour is the desktop background?") is left to the generic
 // questions.
+// savedQuestion recognises "is the file saved?" / "does the file have
+// unsaved changes?" / "is the document modified?" — a question about the
+// editor's modified marker, whatever concept the other words resolve to.
+func savedQuestion(t string, conceptID string) *Question {
+	if !reSavedQ.MatchString(t) {
+		return nil
+	}
+	if !(strings.HasSuffix(t, "?") || questionStart.MatchString(t)) {
+		return nil
+	}
+	// "what was saved?" / "what did you save?" is a memory question
+	if strings.Contains(t, "what") || strings.Contains(t, "which") || strings.Contains(t, "did you") || strings.Contains(t, "do you") {
+		return nil
+	}
+	return &Question{Kind: "saved", About: conceptID}
+}
+
 func windowQuestion(t string, conceptID string) *Question {
+	if q := savedQuestion(t, conceptID); q != nil {
+		return q
+	}
 	if !isWindowConceptID(conceptID) {
 		return nil
 	}

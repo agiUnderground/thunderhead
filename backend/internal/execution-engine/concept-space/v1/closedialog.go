@@ -26,14 +26,16 @@ import (
 // window the window manager lists, the words read on it, and its positive
 // button.
 type closeDialog struct {
-	win       x11Window
-	companion uint32 // the window the dialog asks about (0 when unknown)
-	title     string
-	text      string
-	caption   string // the positive button's caption as read
-	positive  Rect   // the caption's own rectangle
-	button    Rect   // the button around the caption (else positive)
-	hasBtn    bool
+	win         x11Window
+	companion   uint32 // the window the dialog asks about (0 when unknown)
+	title       string
+	text        string
+	caption     string // the positive button's caption as read
+	positive    Rect   // the caption's own rectangle
+	button      Rect   // the button around the caption (else positive)
+	hasBtn      bool
+	answers     []dialogAnswer // every button-like caption read on it (a "Save changes?" dialog's Save / Discard / Cancel)
+	saveChanges bool           // an editor's "Save changes?" question: answered by decision (saveDialogChoice), never by a blind positive
 }
 
 // companionOf returns the id of the window of the dialog's program the dialog
@@ -70,6 +72,7 @@ func confirmDialogWindow(w x11Window) bool {
 func normLabelText(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, "&", "")
+	s = strings.ReplaceAll(s, "_", " ") // GTK mnemonics ("_Save")
 	s = strings.Trim(s, " .!?:;,()[]\"'")
 	for strings.Contains(s, "  ") {
 		s = strings.ReplaceAll(s, "  ", " ")
@@ -165,6 +168,7 @@ func (r *Runner) closeDialogText(ctx context.Context, obs *Observation, w x11Win
 		rect Rect
 		text string
 	}
+	var answers []dialogAnswer
 	for _, l := range obs.Evidence("desktop.label") {
 		if l.Rect.Empty() {
 			continue
@@ -178,6 +182,9 @@ func (r *Runner) closeDialogText(ctx context.Context, obs *Observation, w x11Win
 			continue
 		}
 		lines = append(lines, t)
+		if buttonCaption(t) {
+			answers = append(answers, dialogAnswer{rect: l.Rect, text: t})
+		}
 		if buttonCaption(t) && confirmPositiveLabel(t) {
 			cands = append(cands, struct {
 				rect Rect
@@ -203,18 +210,19 @@ func (r *Runner) closeDialogText(ctx context.Context, obs *Observation, w x11Win
 		caption = best.text
 	}
 	text := strings.Join(lines, " ")
-	if text == "" || !confirmContextText(text) {
+	saveDlg := saveChangesDialogText(text, w.Title)
+	if text == "" || (!confirmContextText(text) && !saveDlg) {
 		return nil
 	}
 	titleLow := strings.ToLower(w.Title)
 	warnTitle := strings.Contains(titleLow, "warn") || strings.Contains(titleLow, "confirm") ||
 		strings.Contains(titleLow, "close") || strings.Contains(titleLow, "quit") || strings.Contains(titleLow, "sure")
-	if pos == nil && !warnTitle {
+	if pos == nil && !warnTitle && !saveDlg {
 		// no positive caption could be read and the title does not say it is
 		// a warning/confirmation: not one to answer blindly
 		return nil
 	}
-	d := &closeDialog{win: w, title: w.Title, text: text, caption: caption}
+	d := &closeDialog{win: w, title: w.Title, text: text, caption: caption, answers: answers, saveChanges: saveDlg}
 	if pos != nil {
 		d.positive = *pos
 		d.button = *pos
@@ -359,6 +367,10 @@ func clipText(s string, n int) string {
 func (r *Runner) confirmCloseDialog(ctx context.Context, d *closeDialog, targetID uint32) bool {
 	if d == nil || r.deps.Actuator == nil {
 		return false
+	}
+	if d.saveChanges {
+		// "Save changes?": no blind positive answer — the request decides
+		return r.answerSaveDialog(ctx, d, targetID)
 	}
 	if targetID == 0 {
 		targetID = d.companion

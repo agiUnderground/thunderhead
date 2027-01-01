@@ -217,6 +217,13 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 				cmd = fmt.Sprintf("mv -- %s %s", shellQuote(srcPath), shellQuote(dstPath))
 			}
 		}
+		// A file of that name already in the destination: a person pasting it
+		// in the file manager would answer "Replace" — so the copy replaces
+		// it, and the content on disk is verified to be the source's.
+		existed := false
+		if st, err := os.Lstat(dstPath); err == nil && !st.IsDir() {
+			existed = true
+		}
 		op := &shellOp{
 			cmd: cmd, what: fmt.Sprintf("%s %s to %s", verb+"ing", src, dst),
 			check: func() bool {
@@ -224,13 +231,17 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 					return false
 				}
 				if verb == "copy" {
-					return true
+					return fileDigest(dstPath) == fileDigest(srcPath) && fileDigest(dstPath) != ""
 				}
 				_, err := os.Lstat(srcPath)
 				return err != nil
 			},
 			message: func(string) string {
-				return fmt.Sprintf("%s %s from %s to %s (typed in the terminal; %s is there)", past, base, srcDir, dstDir, dstPath)
+				note := fmt.Sprintf("%s %s from %s to %s (typed in the terminal; %s is there)", past, base, srcDir, dstDir, dstPath)
+				if existed {
+					note = fmt.Sprintf("%s %s from %s to %s (typed in the terminal; %s replaced the file of that name that was already there, as confirming Replace would — its content is now the source's)", past, base, srcDir, dstDir, dstPath)
+				}
+				return note
 			},
 		}
 		return true, r.runShellOp(ctx, op)
@@ -257,16 +268,54 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 		return true, r.fail(ctx, err.Error())
 	}
 	r.event("act", "desktop.file-manager", "", fmt.Sprintf("open %s in the file manager and paste: Ctrl+V", dstDir))
+	// A file of that name already there: the file manager asks ("A file named
+	// "notes.txt" already exists. Do you want to replace it? [Replace] [Skip]
+	// [Cancel]") — the request said to copy/move, so it is answered "Replace",
+	// and the content on disk is verified to be the source's (the old file
+	// is gone, there is one file, and it holds the source's content).
+	hadBefore := false
+	beforeDigest := ""
+	if st, err := os.Lstat(dstPath); err == nil && !st.IsDir() {
+		hadBefore = true
+		beforeDigest = fileDigest(dstPath)
+	}
 	_ = r.deps.Actuator.TapKey(ctx, "v", []string{"ctrl"})
+	pasteWaitUntil := scaledDeadline(1500 * time.Millisecond) // how long the replace question gets to appear
 	deadline := scaledDeadline(8 * time.Second)
 	landed := false
+	replaced := false
+	dialogSeen := ""
 	for time.Now().Before(deadline) && ctx.Err() == nil {
+		if fresh := r.observe(ctx, false); fresh != nil {
+			if d, ok := r.overwriteDialogFor(ctx, fresh, cur2.ID); ok {
+				dialogSeen = clipText(d.text, 120)
+				if !replaced {
+					if rect, caption, okb := overwriteReplaceAnswer(d.answers); okb {
+						cx, cy := rect.Center()
+						r.event("act", "desktop.file-manager", "pixel.letters", fmt.Sprintf("the file manager asks whether to replace the existing %s (%q): click %q at (%d,%d)", base, dialogSeen, clipText(caption, 30), cx, cy))
+						_ = r.deps.Actuator.Click(ctx, cx, cy)
+						replaced = true
+						sleepCtx(ctx, 400*time.Millisecond)
+						continue
+					}
+					// the Replace button could not be read: never answer blindly —
+					// cancel the paste and report honestly
+					_ = r.deps.Actuator.TapKey(ctx, "escape", nil)
+					return true, r.fail(ctx, fmt.Sprintf("the file manager asks whether to replace the existing %s (%q) and its Replace button could not be read: the paste was cancelled, %s is unchanged", base, dialogSeen, dstPath))
+				}
+			}
+		}
 		if _, err := os.Stat(dstPath); err == nil {
 			if verb == "copy" {
-				landed = true
-				break
-			}
-			if _, err := os.Lstat(srcPath); err != nil {
+				// the copy landed when the content is the source's (a same-named
+				// file that was there before does not count — unless the dialog
+				// was answered, or the content was already identical)
+				dg := fileDigest(dstPath)
+				if dg != "" && dg == fileDigest(srcPath) && (!hadBefore || replaced || (dg != beforeDigest) || (dialogSeen == "" && time.Now().After(pasteWaitUntil))) {
+					landed = true
+					break
+				}
+			} else if _, err := os.Lstat(srcPath); err != nil {
 				landed = true
 				break
 			}
@@ -274,6 +323,9 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 		sleepCtx(ctx, 200*time.Millisecond)
 	}
 	if !landed {
+		if hadBefore && !replaced {
+			return true, r.fail(ctx, fmt.Sprintf("a file named %s already exists in %s and the file manager's replace question was not answered: %s is unchanged (nothing was %s)", base, dstDir, dstPath, past))
+		}
 		return true, r.fail(ctx, fmt.Sprintf("pasted %s into %s but %s is not there (nothing was %s)", base, dstDir, dstPath, past))
 	}
 	r.rememberFolder(dstDir)
@@ -294,8 +346,13 @@ func (r *Runner) fmTransferStep(ctx context.Context, res *Resolution) (bool, err
 		}
 	}
 	r.s.Memory().SetFact("last."+past, "file", dstPath, 0.9, "action", 30*time.Minute)
-	return true, r.finish(executionengine.StatusCompleted,
-		fmt.Sprintf("%s %s from %s to %s in the file manager (%s, Ctrl+V): %s is there", past, base, srcDir, dstDir, keyName, dstPath))
+	detail := fmt.Sprintf("%s %s from %s to %s in the file manager (%s, Ctrl+V): %s is there", past, base, srcDir, dstDir, keyName, dstPath)
+	if replaced {
+		detail = fmt.Sprintf("%s %s from %s to %s in the file manager (%s, Ctrl+V; the file manager's \"already exists — replace?\" question was answered Replace): %s now holds the source's content, the file of that name that was there is replaced", past, base, srcDir, dstDir, keyName, dstPath)
+	} else if hadBefore {
+		detail = fmt.Sprintf("%s %s from %s to %s in the file manager (%s, Ctrl+V): %s already held the same content", past, base, srcDir, dstDir, keyName, dstPath)
+	}
+	return true, r.finish(executionengine.StatusCompleted, detail)
 }
 
 // fmNearbyFolders lists the folders a file the request names by bare name may
