@@ -57,12 +57,12 @@ pub fn release_pointer_grab(ctx: &Ctx, act: Option<&dyn Actuator>) -> bool {
     let Some(act) = act else {
         return !pointer_grabbed();
     };
-    let _ = act.tap_key(ctx, "escape", &[]);
+    let _ = act.tap_key(ctx, "escape", None);
     sleep_ctx(ctx, Duration::from_millis(250));
     if !pointer_grabbed() {
         return true;
     }
-    let _ = act.tap_key(ctx, "alt", &[]);
+    let _ = act.tap_key(ctx, "alt", None);
     sleep_ctx(ctx, Duration::from_millis(150));
     !pointer_grabbed()
 }
@@ -172,7 +172,10 @@ impl Runner {
         let Some(cur) = cursor_of(&self.deps) else {
             return false;
         };
-        if self.ep.on_screen.is_empty() {
+        let Some(ep) = self.ep.as_ref() else {
+            return false;
+        };
+        if ep.on_screen.is_empty() {
             return false;
         }
         let Some(obs) = self.s.latest_frame() else {
@@ -180,7 +183,7 @@ impl Runner {
         };
         let pt = Rect::new(cur.x - 4, cur.y - 4, cur.x + 4, cur.y + 4);
         let limit = obs.w * obs.h / 4;
-        self.ep.on_screen.iter().any(|inst| {
+        ep.on_screen.iter().any(|inst| {
             inst.identified
                 && inst.concept_id != "desktop.cursor"
                 && inst.rect.area() < limit
@@ -222,7 +225,11 @@ impl Runner {
             // Nothing named lies there — a glyph, a key, a button, an icon —
             // whether or not the on-screen list was built for this runner.
             let box_ = Rect::new(x, y, x + w, y + h);
-            for inst in &self.ep.on_screen {
+            let on_screen: &[std::sync::Arc<Instance>] = match &self.ep {
+                Some(ep) => &ep.on_screen,
+                None => &[],
+            };
+            for inst in on_screen {
                 if inst.identified
                     && inst.rect.area() < obs.w * obs.h / 16
                     && inst.rect.overlaps(&box_)

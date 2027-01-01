@@ -58,6 +58,13 @@ pub trait Engine: Send + Sync {
     /// The engine identity shown in the UI and used for lookup.
     fn info(&self) -> Info;
 
+    /// True when the engine can run without any LLM credentials (Go's
+    /// separate `OptionalLLM` interface; the host skips its credential check
+    /// for such engines).
+    fn llm_optional(&self) -> bool {
+        false
+    }
+
     /// Execute the task. Progress, terminal task state and statistics are
     /// reported through `deps.reporter`. A returned error is treated as a
     /// broken task by the host unless a terminal status was already reported.

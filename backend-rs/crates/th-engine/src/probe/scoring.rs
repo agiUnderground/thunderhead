@@ -250,3 +250,80 @@ pub fn format_score_table(scores: &[ProberScore]) -> String {
 // Keep the `Arc` import meaningful for the crate's shared registry types.
 #[allow(dead_code)]
 fn _arc_marker(_: Arc<()>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_table_lists_scores_aligned() {
+        let sc = ProberScore {
+            prober_id: "pixel.panel".into(),
+            concept_id: "desktop.panel".into(),
+            source: "benchmark".into(),
+            tp: 9,
+            fp: 1,
+            fn_count: 0,
+            runs: 2,
+            total_latency: Duration::from_millis(40),
+            samples: 1,
+            ..ProberScore::default()
+        };
+        let table = format_score_table(&[sc]);
+        assert_eq!(
+            table,
+            concat!(
+                "PROBER            CONCEPT                       TP    FP    FN  PREC   REC     F1   AVG(ms)  SAMPLES\n",
+                "pixel.panel       desktop.panel                   9     1     0  0.900  1.000  0.947     20.0       1\n"
+            )
+        );
+        // An empty list is still the table header.
+        assert_eq!(
+            format_score_table(&[]),
+            "PROBER            CONCEPT                       TP    FP    FN  PREC   REC     F1   AVG(ms)  SAMPLES\n"
+        );
+    }
+
+    #[test]
+    fn load_samples_reports_a_missing_labels_file() {
+        let dir = std::env::temp_dir().join(format!("th-samples-missing-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let err = load_samples(dir.to_str().unwrap()).expect_err("no labels.json");
+        assert!(format!("{err}").contains("read labels.json"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_samples_reads_images_and_boxes() {
+        let dir = std::env::temp_dir().join(format!("th-samples-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let img = image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 255, 255, 255]));
+        img.save(dir.join("a.png")).expect("write png");
+        std::fs::write(
+            dir.join("labels.json"),
+            r#"{"samples":[{"image":"a.png","labels":{"desktop.panel":[{"x0":0,"y0":0,"x1":4,"y1":2}]}}]}"#,
+        )
+        .expect("write labels");
+        let set = load_samples(dir.to_str().unwrap()).expect("samples");
+        assert_eq!(set.samples.len(), 1);
+        assert_eq!(set.samples[0].name, "a");
+        assert_eq!((set.samples[0].image.w, set.samples[0].image.h), (4, 2));
+        assert_eq!(
+            set.samples[0].labels["desktop.panel"],
+            vec![Rect::new(0, 0, 4, 2)]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_samples_reports_unparseable_labels() {
+        let dir = std::env::temp_dir().join(format!("th-samples-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("labels.json"), "{not json").expect("write");
+        let err = load_samples(dir.to_str().unwrap()).expect_err("bad json");
+        assert!(format!("{err}").contains("parse labels.json"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

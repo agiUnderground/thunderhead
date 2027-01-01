@@ -81,10 +81,11 @@ pub async fn llm_input_handler(
     // Resolve provider and model.
     let mut provider_name = received.provider.clone();
     let mut model_name = received.model.clone();
-    if provider_name.is_empty() && !model_name.is_empty() {
-        if let Some(resolved) = th_config::resolve_provider_for_model(&model_name) {
-            provider_name = resolved;
-        }
+    if provider_name.is_empty()
+        && !model_name.is_empty()
+        && let Some(resolved) = th_config::resolve_provider_for_model(&model_name)
+    {
+        provider_name = resolved;
     }
     if provider_name.is_empty() && model_name.is_empty() {
         let (p, m) = th_config::get_default_provider_and_model();
@@ -292,7 +293,7 @@ pub async fn artifacts_handler(
                     }
                 };
                 if data.len() > 100 << 20 {
-                    return text_error(StatusCode::REQUEST_ENTITY_TOO_LARGE, "Request body too large");
+                    return text_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
                 }
                 if let Some(file_name) = file_name {
                     file = Some((file_name, data.to_vec()));
@@ -354,11 +355,11 @@ pub fn clean_path(p: &str) -> String {
         match seg {
             "" | "." => {}
             ".." => {
-                if let Some(last) = parts.last() {
-                    if *last != ".." {
-                        parts.pop();
-                        continue;
-                    }
+                if let Some(last) = parts.last()
+                    && *last != ".."
+                {
+                    parts.pop();
+                    continue;
                 }
                 if !rooted {
                     parts.push("..");
@@ -531,6 +532,7 @@ pub async fn video2_handler() -> Response {
             th_vision::draw_bounding_box(&mut draw_img, x1, y1, x2, y2, [255, 0, 132, 255]);
             if absy >= 25 && absx >= 25 {
                 th_vision::draw_bounding_box(&mut draw_img, x1 + 1, y1 + 1, x1 + 15, y1 + 15, [12, 236, 28, 255]);
+                let _ = bb_counter;
                 bb_counter += 1;
             }
         }

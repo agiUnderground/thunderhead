@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use th_engine::Space;
 
-use crate::respond::{json_ok, json_raw, parse_json, text_error, write_json_error};
+use crate::respond::{json_ok, json_raw, parse_json, raw_json, text_error, write_json_error};
 use crate::state::AppState;
 use crate::websocket::parse_query;
 
@@ -51,10 +51,10 @@ fn parse_time(v: &str) -> DateTime<Utc> {
     if let Ok(t) = DateTime::parse_from_rfc3339(v) {
         return t.with_timezone(&Utc);
     }
-    if let Ok(n) = v.parse::<i64>() {
-        if let Some(t) = DateTime::<Utc>::from_timestamp(n, 0) {
-            return t;
-        }
+    if let Ok(n) = v.parse::<i64>()
+        && let Some(t) = DateTime::<Utc>::from_timestamp(n, 0)
+    {
+        return t;
     }
     th_engine::zero_time()
 }

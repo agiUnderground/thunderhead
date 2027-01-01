@@ -950,3 +950,132 @@ fn m_distance(concept_id: &str, s: &Space) -> f64 {
     }
     0.3
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_render::render_text;
+
+    fn solid(w: u32, h: u32, c: [u8; 4]) -> Arc<Observation> {
+        let f = Frame::filled(w, h, c);
+        Observation::new_shared(1, Some(Arc::new(f)), None)
+    }
+
+    #[test]
+    fn region_entropy_of_a_solid_area_is_zero() {
+        let obs = solid(16, 16, [10, 20, 30, 255]);
+        assert_eq!(region_entropy(&obs, Rect::new(0, 0, 16, 16), 1), 0.0);
+        // Empty and out-of-frame areas measure nothing.
+        assert_eq!(region_entropy(&obs, Rect::default(), 1), 0.0);
+        assert_eq!(region_entropy(&obs, Rect::new(100, 100, 120, 120), 1), 0.0);
+    }
+
+    #[test]
+    fn region_entropy_of_half_ink_half_paper_is_one_bit() {
+        let mut f = Frame::filled(10, 10, [0, 0, 0, 255]);
+        for y in 0..10 {
+            for x in 5..10 {
+                f.set(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let obs = Observation::new_shared(1, Some(Arc::new(f)), None);
+        assert_eq!(region_entropy(&obs, Rect::new(0, 0, 10, 10), 1), 1.0);
+        let (h, ink) = dual_entropy(&obs, Rect::new(0, 0, 10, 10), 1, 0);
+        assert_eq!(h, 1.0);
+        assert!((ink - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dual_entropy_is_zero_on_one_colour() {
+        let obs = solid(10, 10, [200, 200, 200, 255]);
+        let (h, ink) = dual_entropy(&obs, Rect::new(0, 0, 10, 10), 1, 0);
+        assert_eq!(h, 0.0);
+        assert_eq!(ink, 0.0);
+    }
+
+    #[test]
+    fn ink_grid_cells_cover_the_area_row_by_row() {
+        // A 8×6 area in 4×3 cells (2×2 px each): one ink pixel in the first
+        // cell of each row makes that cell a quarter ink.
+        let mut f = Frame::filled(8, 6, [255, 255, 255, 255]);
+        for cy in 0..3 {
+            f.set(0, cy * 2, [0, 0, 0, 255]);
+        }
+        let obs = Observation::new_shared(1, Some(Arc::new(f)), None);
+        let grid = ink_grid(&obs, Rect::new(0, 0, 8, 6), 4, 3, 48);
+        assert_eq!(grid.len(), 12);
+        assert_eq!(grid, vec![0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0]);
+        assert!(ink_grid(&obs, Rect::default(), 4, 3, 48).is_empty());
+    }
+
+    #[test]
+    fn grid_distance_and_grid_entropy() {
+        assert_eq!(grid_distance(&[0.0, 1.0, 0.5], &[0.0, 1.0, 0.5]), 0.0);
+        assert_eq!(grid_distance(&[0.0, 1.0], &[1.0, 0.0]), 1.0);
+        assert_eq!(grid_distance(&[], &[]), 1.0);
+        assert_eq!(grid_distance(&[0.0], &[0.0, 0.0]), 1.0);
+        // All the ink in one cell: no spatial entropy.
+        assert_eq!(grid_entropy(&[0.0, 0.0, 4.0, 0.0]), 0.0);
+        // Spread evenly over four cells: two bits.
+        assert_eq!(grid_entropy(&[1.0, 1.0, 1.0, 1.0]), 2.0);
+        assert_eq!(grid_entropy(&[]), 0.0);
+    }
+
+    #[test]
+    fn glyph_entropies_measure_each_letter_of_a_line() {
+        let Some((obs, box_)) = render_text(
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            24,
+            "Hello",
+        ) else {
+            return;
+        };
+        let gs = glyph_entropies(&obs, box_, None, None);
+        assert_eq!(gs.len(), 5, "one entry per letter");
+        let text: String = gs.iter().map(|g| g.rune).collect();
+        assert_eq!(text, "Hello");
+        for g in &gs {
+            assert!(g.w > 2 && g.h > 3, "box {}x{}", g.w, g.h);
+            assert!(g.ink > 0.0 && g.ink <= 1.0);
+            assert!(g.entropy >= 0.0 && g.entropy <= 1.0);
+            assert!(g.color >= 0.0);
+            assert_eq!(g.word, "Hello");
+            assert!(g.font_px > 10, "fontPx {}", g.font_px);
+            assert!(g.validated);
+            assert!(!g.grid.is_empty());
+        }
+    }
+
+    #[test]
+    fn glyph_entropies_of_an_empty_line_is_empty() {
+        let obs = solid(40, 20, [0, 0, 0, 255]);
+        assert!(glyph_entropies(&obs, Rect::default(), None, None).is_empty());
+    }
+
+    #[test]
+    fn entropy_regions_find_text_in_a_blank_screen() {
+        // A paragraph of two lines: the high-entropy tiles join into a box
+        // with blank rows between the lines, which is what makes it text-like.
+        let raw = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+            .expect("dejavu sans is installed");
+        let parsed = ParsedFont::parse(&raw).expect("font parses");
+        let face = parsed.face(24);
+        let mut f = Frame::filled(600, 120, [255, 255, 255, 255]);
+        let asc = face.ascent_ceil();
+        face.draw_string(&mut f, "The quick brown fox jumps", 20.0, (30 + asc) as f32);
+        face.draw_string(&mut f, "over the lazy dog again", 20.0, (30 + asc + 44) as f32);
+        let obs = Observation::new_shared(1, Some(Arc::new(f)), None);
+        let mut regions = entropy_regions(&obs, 16, 1, 1.5);
+        assert!(!regions.is_empty(), "text has high-entropy tiles");
+        text_like_regions(&obs, &mut regions);
+        let text_like: Vec<&HighEntropyRegion> = regions.iter().filter(|r| r.text_like).collect();
+        assert!(!text_like.is_empty(), "some region is text-like");
+        for r in &text_like {
+            assert!(r.row_peak >= 2.0, "rowPeak {}", r.row_peak);
+            assert!(r.dual >= 0.25 && r.ink >= 0.05 && r.ink <= 0.8);
+        }
+        // A blank screen has no high-entropy area at all.
+        let blank = solid(200, 100, [255, 255, 255, 255]);
+        assert!(entropy_regions(&blank, 16, 1, 1.5).is_empty());
+    }
+}

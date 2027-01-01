@@ -88,8 +88,9 @@ pub struct Manager {
     state: Mutex<ManagerState>,
     /// Serializes server start/stop and transcription (`procMu`).
     proc_lock: Mutex<()>,
-    /// Used for model downloads.
-    http_client: reqwest::blocking::Client,
+    /// Used for model downloads. Built lazily on the first download thread:
+    /// `reqwest::blocking::Client::build` must not run inside an async runtime.
+    http_client: std::sync::OnceLock<reqwest::blocking::Client>,
     model_url: Box<dyn Fn(&Model) -> String + Send + Sync>,
     startup_timeout: Duration,
 }
@@ -111,7 +112,7 @@ impl Manager {
             bin_path: bin,
             state: Mutex::new(ManagerState::default()),
             proc_lock: Mutex::new(()),
-            http_client: reqwest::blocking::Client::builder().build().unwrap_or_default(),
+            http_client: std::sync::OnceLock::new(),
             model_url: Box::new(|m: &Model| m.url.clone()),
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
         }
@@ -315,8 +316,10 @@ impl Manager {
 
     fn download_to_file(&self, model: &Model, cancel: &AtomicBool) -> DownloadOutcome {
         let url = (self.model_url)(model);
-        let response = self
+        let client = self
             .http_client
+            .get_or_init(|| reqwest::blocking::Client::builder().build().unwrap_or_default());
+        let response = client
             .get(url)
             .header(reqwest::header::USER_AGENT, "thunderhead-whisper")
             .send();

@@ -177,7 +177,7 @@ pub async fn transcribe_handler(
             }
         };
         if data.len() > MAX_TRANSCRIBE_AUDIO_BYTES {
-            return write_json_error(StatusCode::REQUEST_ENTITY_TOO_LARGE, "audio too large");
+            return write_json_error(StatusCode::PAYLOAD_TOO_LARGE, "audio too large");
         }
         if name == "file" {
             audio = Some(data.to_vec());

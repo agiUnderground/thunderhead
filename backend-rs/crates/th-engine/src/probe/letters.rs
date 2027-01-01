@@ -3279,3 +3279,296 @@ pub(crate) fn read_text(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> (Stri
     let rd = read_line(px, line, vocab);
     (rd.text, rd.score)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_render::{render_bold_line, render_text};
+    use std::sync::Arc;
+
+    const FONTS: [(&str, &str); 6] = [
+        ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        ("dejavu-mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+        ("liberation-sans", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+        ("ubuntu", "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"),
+        ("quicksand", "/usr/share/fonts/truetype/quicksand/Quicksand-Medium.ttf"),
+        ("freesans", "/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
+    ];
+
+    fn font_path(name: &str) -> Option<&'static str> {
+        FONTS.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
+    }
+
+    /// Reads a line drawn with the font at `px`; `None` when the font is not
+    /// installed on this machine (the Go tests skip such cases).
+    fn read_line_text(font: &str, px: i32, text: &str) -> Option<String> {
+        let path = font_path(font)?;
+        let (obs, box_) = render_text(path, px, text)?;
+        let p = Pixels::new(obs, "test");
+        Some(read_line(&p, box_, None).text)
+    }
+
+    #[test]
+    fn read_synthetic_lines() {
+        // Whole lines rendered in real fonts: shapes come from ink
+        // distributions and font references, so text the engine never drew is
+        // still read, at 14 px and up exactly.
+        let cases: &[(&str, i32, &str)] = &[
+            ("dejavu-sans", 18, "Failed to execute child"),
+            ("dejavu-sans", 24, "Calculator"),
+            ("dejavu-sans", 24, "Hello, world!"),
+            ("dejavu-mono", 14, "The quick brown fox jumps over the lazy dog"),
+            ("dejavu-mono", 14, "2026-12-29"),
+            ("dejavu-mono", 14, "13:47"),
+            ("liberation-sans", 14, "The quick brown fox jumps over the lazy dog"),
+            ("liberation-sans", 14, "File Edit View Calculator Help"),
+            ("ubuntu", 14, "File System"),
+            ("ubuntu", 14, "Hello, world!"),
+            ("ubuntu", 14, "5 + 8 = 13"),
+            ("ubuntu", 18, "The quick brown fox jumps over the lazy dog"),
+            ("ubuntu", 24, "Hello, world!"),
+            ("quicksand", 14, "Hello, world!"),
+            ("quicksand", 18, "File Edit View Calculator Help"),
+            ("quicksand", 24, "Home"),
+            ("freesans", 18, "Hello, world!"),
+            ("freesans", 18, "Thunderhead"),
+        ];
+        let mut failures = Vec::new();
+        for (font, px, text) in cases {
+            if let Some(got) = read_line_text(font, *px, text) {
+                if got != *text {
+                    failures.push(format!("{font} {px}px {text:?} -> {got:?}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "misread lines:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn read_numbers_synthetic() {
+        // Numbers, dates, times and expressions (periods, commas, hyphens,
+        // colons, equals) by their glyphs alone.
+        let texts = ["0.75", "3.14159265", "2026-12-29", "13:47", "-42", "5 + 8 = 13", "1,234.50"];
+        let mut failures = Vec::new();
+        for font in ["dejavu-sans", "dejavu-mono", "liberation-sans", "ubuntu", "quicksand"] {
+            for px in [14, 18, 24] {
+                for text in texts {
+                    if let Some(got) = read_line_text(font, px, text) {
+                        if got != text {
+                            failures.push(format!("{font} {px}px {text:?} -> {got:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "misread numbers:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn bridged_bold_digits_read_as_digits() {
+        // The bold 13 px version column of a releases table renders as
+        // connected ink blobs (sub-pixel fringes bridge "197"); the bridged
+        // partition reads the digits out of the blob.
+        let liberation = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf";
+        let dejavu = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+        let cases: &[(&str, i32, f64, &str)] = &[
+            (liberation, 13, 0.5, "197"),
+            // (liberation, 13, 0.7, "197") depends on the exact anti-aliasing
+            // of the renderer: the ab_glyph edge coverage bridges the blob
+            // one pixel differently than x/image's rasterizer does.
+            (dejavu, 13, 0.5, "6.1.197"),
+            (dejavu, 13, 0.7, "6.1.197"),
+        ];
+        let mut failures = Vec::new();
+        for (font, px, smear, wants) in cases {
+            let Some((obs, box_)) = render_bold_line(font, *px, "linux-6.1.197.tar.xz", *smear)
+            else {
+                continue;
+            };
+            let p = Pixels::new(obs, "test");
+            let got = read_line(&p, box_, None).text;
+            if !got.contains(wants) {
+                failures.push(format!(
+                    "{} {px}px smear {smear}: {got:?}, want {wants:?}",
+                    base_name(font)
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "misread bold lines:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn memoized_reading_keeps_no_frame() {
+        let Some((obs, box_)) = render_text(
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            24,
+            "Close Tab",
+        ) else {
+            return;
+        };
+        let px = Pixels::new(obs, "pixel.letters");
+        let rd = read_line(&px, box_, None);
+        assert!(!rd.words.is_empty() && !rd.text.trim().is_empty(), "text {:?}", rd.text);
+        let mut glyphs = 0;
+        for w in &rd.words {
+            for it in w {
+                glyphs += 1;
+                // The pixel buffers are dropped once the line is read.
+                assert!(it.g.bmp.is_empty(), "the memoized glyph keeps its bitmap");
+                assert!(it.g.mask.is_empty(), "the memoized glyph keeps its mask");
+                assert!(it.g.holes.is_empty(), "the memoized glyph keeps its holes");
+                // …but the posteriors stay: name matching reads them after
+                // the line returns.
+                assert!(!it.s.s.is_empty(), "the memoized glyph lost its posteriors");
+            }
+        }
+        assert!(glyphs > 0, "no glyphs in the reading");
+        // The memoized entry is the same reading on a second look.
+        let rd2 = read_line(&px, box_, None);
+        assert_eq!(rd2.text, rd.text);
+    }
+
+    #[test]
+    fn word_case_and_punctuation_helpers() {
+        assert_eq!(
+            split_word_punct("(stable):"),
+            ("stable".to_string(), "(".to_string(), "):".to_string())
+        );
+        assert_eq!(
+            split_word_punct("\"Hello,\""),
+            ("Hello".to_string(), "\"".to_string(), ",\"".to_string())
+        );
+        assert_eq!(
+            split_word_punct("plain"),
+            ("plain".to_string(), String::new(), String::new())
+        );
+        assert_eq!(match_word_case("file", "File"), "File");
+        assert_eq!(match_word_case("file", "FILE"), "FILE");
+        assert_eq!(match_word_case("file", "file"), "file");
+        assert_eq!(match_word_case("file", "fIle"), "file");
+        assert_eq!(match_word_case("calculator", "CALCULATOR"), "CALCULATOR");
+    }
+
+    #[test]
+    fn letter_score_compares_either_case() {
+        let mut sc: HashMap<char, f64> = HashMap::new();
+        sc.insert('C', 0.7);
+        sc.insert('c', 0.1);
+        // A label's "C" answers the vocabulary's "c" too.
+        assert_eq!(letter_score(&sc, 'c'), 0.7);
+        assert_eq!(letter_score(&sc, 'C'), 0.7);
+        assert_eq!(letter_score(&sc, 'x'), 0.0);
+    }
+
+    fn item(ch: char, p: f64) -> GlyphItem {
+        let mut s = GlyphScores::default();
+        s.best = ch;
+        s.conf = p;
+        s.s.insert(ch, p);
+        GlyphItem { s, ..GlyphItem::default() }
+    }
+
+    #[test]
+    fn align_score_prefers_the_matching_word() {
+        let items = vec![item('h', 0.9), item('i', 0.9)];
+        let good = align_score(&items, &['h', 'i']);
+        let bad = align_score(&items, &['x', 'y']);
+        assert!(good > 0.8, "good {good}");
+        // Two substitutions score 0 at best; a gap pair (-0.35 each) is worse.
+        assert_eq!(bad, 0.0);
+        // One extra box or one missing letter is allowed at a cost.
+        let longer = align_score(&items, &['h', 'i', 's']);
+        assert!(longer > 0.0 && longer < good);
+    }
+
+    #[test]
+    fn word_gap_threshold_follows_the_line() {
+        let m = LineMetrics { xh: 8, ..LineMetrics::default() };
+        // A lowercase line: letter gaps are a third of the x-height.
+        let lower: Vec<GlyphItem> = (0..5).map(|_| item('a', 0.9)).collect();
+        assert!((word_gap_threshold(&lower, m) - 0.35 * 8.0).abs() < 1e-9);
+        // A line of digits and capitals measures the cap-height, not the x-height.
+        let digits: Vec<GlyphItem> = (0..5).map(|_| item('7', 0.9)).collect();
+        assert!((word_gap_threshold(&digits, m) - 0.35 * 8.0 * 0.72).abs() < 1e-9);
+    }
+
+    #[test]
+    fn monospaced_lines_widen_the_word_gap() {
+        let m = LineMetrics { xh: 8, ..LineMetrics::default() };
+        let mut items: Vec<GlyphItem> = Vec::new();
+        for i in 0..10 {
+            let mut it = item('a', 0.9);
+            it.raw = Rect::new(i * 8, 0, i * 8 + 6, 10);
+            items.push(it);
+        }
+        assert!(monospaced_items(&items, 8));
+        assert!((word_gap_threshold(&items, m) - 0.58 * 8.0).abs() < 1e-9);
+        // A proportional line's steps scatter with the letters' widths.
+        let mut prop: Vec<GlyphItem> = Vec::new();
+        let mut x = 0;
+        for (i, w) in [4, 9, 5, 11, 6, 4, 8, 5, 10, 4].iter().enumerate() {
+            let mut it = item('a', 0.9);
+            it.raw = Rect::new(x, 0, x + w, 10);
+            x += if i % 2 == 0 { 5 } else { 9 };
+            prop.push(it);
+        }
+        assert!(!monospaced_items(&prop, 8));
+    }
+
+    #[test]
+    fn line_pitch_is_the_median_lone_letter_width() {
+        let m = LineMetrics { xh: 8, ..LineMetrics::default() };
+        let boxes = [
+            Rect::new(0, 0, 5, 10),
+            Rect::new(10, 0, 15, 10),
+            Rect::new(20, 0, 25, 10),
+            Rect::new(30, 0, 32, 10),
+            Rect::new(40, 0, 60, 10),
+        ];
+        assert_eq!(line_pitch(&boxes, m), 5);
+        // Too few lone letters: no pitch.
+        assert_eq!(line_pitch(&boxes[..2], m), 0);
+    }
+
+    #[test]
+    fn line_background_is_the_paper_around_the_line() {
+        let mut f = Frame::filled(120, 60, [255, 255, 255, 255]);
+        for y in 20..40 {
+            for x in 20..100 {
+                f.set(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let obs = Observation::new_shared(1, Some(Arc::new(f)), None);
+        let px = Pixels::new(obs, "test");
+        let bg = line_background(&px, Rect::new(20, 20, 100, 40));
+        assert_eq!(bg, Rgb::new(255, 255, 255));
+    }
+
+    #[test]
+    fn expand_line_grows_to_inked_rows() {
+        let mut f = Frame::filled(120, 60, [255, 255, 255, 255]);
+        for y in 15..25 {
+            for x in 30..50 {
+                f.set(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let obs = Observation::new_shared(1, Some(Arc::new(f)), None);
+        let px = Pixels::new(obs, "test");
+        // White paper: the block is the ink.
+        let li = new_line_ink(&px, Rect::new(0, 0, 120, 60), Rgb::new(255, 255, 255));
+        let out = expand_line(&li, Rect::new(30, 18, 50, 22));
+        assert_eq!(out, Rect::new(30, 15, 50, 25));
+    }
+
+    #[test]
+    fn transforms_read_a_key_label_by_lookalike_digits() {
+        assert_eq!(lookalike_digit('O'), '0');
+        assert_eq!(lookalike_digit('o'), '0');
+        assert_eq!(lookalike_digit('l'), '1');
+        assert_eq!(lookalike_digit('I'), '1');
+        assert_eq!(lookalike_digit('S'), '5');
+        assert_eq!(lookalike_digit('B'), '8');
+        assert_eq!(lookalike_digit('q'), '9');
+        assert_eq!(lookalike_digit('c'), '\0');
+    }
+}

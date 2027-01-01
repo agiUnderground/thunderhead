@@ -8,7 +8,6 @@
 
 use crate::*;
 
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -663,89 +662,67 @@ fn map_of(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
 // Runner: the program's windows by name, terminal, session dialog
 // ---------------------------------------------------------------------------
 
+/// The words a program concept is known by: its name and aliases, lowercased
+/// and trimmed (Go's `programNames`, on the graph directly).
+fn program_names_in(g: &Graph, concept_id: &str) -> Vec<String> {
+    let Some(c) = g.get(concept_id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for n in std::iter::once(&c.name).chain(c.aliases.iter()) {
+        let n = n.trim().to_lowercase();
+        if !n.is_empty() {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The names of the programs that are kinds of the concept, or that the
+/// concept's own commands start: a Firefox window is a web browser window too
+/// (Go's `programKindNames`, computed from the graph; the Go memo in
+/// `Runner.kindNames` is omitted because Runner methods take `&self`).
+fn program_kind_names_in(g: &Graph, concept_id: &str) -> Vec<String> {
+    let mut names = program_names_in(g, concept_id);
+    for e in g.in_(concept_id, REL_IS_A) {
+        names.extend(program_names_in(g, &e.from));
+    }
+    // A program that is the concept by a statement — Thunar is a file
+    // manager, Firefox a web browser — is its window's name too: the window
+    // manager names the program, and the program is the thing asked for.
+    for e in g.in_(concept_id, REL_IS) {
+        names.extend(program_names_in(g, &e.from));
+    }
+    // A program the concept's own commands start is the concept's window too:
+    // "open the text editor" runs mousepad (or gedit on GNOME, kate on KDE)
+    // and the window manager names that window after the program ("Untitled -
+    // Mousepad"), not after the job. Without this the window the action just
+    // opened was not recognised as the concept's, so the engine opened another
+    // editor on every try and never confirmed one.
+    for e in g.out(concept_id, REL_DONE_BY) {
+        let cmd = command_binary(&e.meta_string("cmd"));
+        if cmd.is_empty() || cmd.contains(['{', '}']) {
+            continue;
+        }
+        let pid = program_named_in(g, &cmd.to_lowercase());
+        if !pid.is_empty() && pid != concept_id {
+            names.extend(program_names_in(g, &pid));
+        }
+    }
+    uniq_strings(names)
+}
+
 impl Runner {
     /// The words the program is known by: its name and aliases.
     pub fn program_names(&self, concept_id: &str) -> Vec<String> {
-        let Some(c) = self.s.graph().get(concept_id) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for n in std::iter::once(&c.name).chain(c.aliases.iter()) {
-            let n = n.trim().to_lowercase();
-            if !n.is_empty() {
-                out.push(n);
-            }
-        }
-        out
+        program_names_in(self.s.graph(), concept_id)
     }
 
     /// The names of the programs that are kinds of the concept, or that the
     /// concept's own commands start: a Firefox window is a web browser window
     /// too.
-    ///
-    /// (Go memoizes the result in `Runner.kindNames`; the computation is pure,
-    /// so it is done per call here — Runner methods take `&self`.)
     pub fn program_kind_names(&self, concept_id: &str) -> Vec<String> {
-        let g = self.s.graph();
-        let mut names = self.program_names(concept_id);
-        for e in g.in_(concept_id, REL_IS_A) {
-            names.extend(self.program_names(&e.from));
-        }
-        // A program that is the concept by a statement — Thunar is a file
-        // manager, Firefox a web browser — is its window's name too: the
-        // window manager names the program, and the program is the thing
-        // asked for.
-        for e in g.in_(concept_id, REL_IS) {
-            names.extend(self.program_names(&e.from));
-        }
-        // A program the concept's own commands start is the concept's window
-        // too: "open the text editor" runs mousepad (or gedit on GNOME, kate
-        // on KDE) and the window manager names that window after the program
-        // ("Untitled - Mousepad"), not after the job.
-        for e in g.out(concept_id, REL_DONE_BY) {
-            let cmd = command_binary(&e.meta_string("cmd"));
-            if cmd.is_empty() || cmd.contains(['{', '}']) {
-                continue;
-            }
-            let pid = program_named_in(g, &cmd.to_lowercase());
-            if !pid.is_empty() && pid != concept_id {
-                names.extend(self.program_names(&pid));
-            }
-        }
-        uniq_strings(names)
-    }
-
-    /// Reports whether the program name is written in a window's class,
-    /// instance or title (Go's `windowNamesProgram`, in think.go).
-    pub fn window_names_program<W: Borrow<X11Window>>(&self, w: W, concept_id: &str) -> bool {
-        let w = w.borrow();
-        // A crash reporter is never the program being open: "GIMP Crash
-        // Debug" is the dialog a crashed GIMP left behind, not a GIMP window
-        // on screen — it must not make "open gimp" answer "already so — GIMP
-        // is on screen".
-        if crash_reporter_title(w) {
-            return false;
-        }
-        let names = self.program_kind_names(concept_id);
-        if names.is_empty() {
-            return false;
-        }
-        let identity = format!("{} {}", w.class, w.instance).to_lowercase();
-        for n in &names {
-            if name_matches_window(n, &identity) {
-                return true;
-            }
-        }
-        if !program_named_by_identity(self.s.graph(), w).is_empty() {
-            return false; // the class/instance names another program
-        }
-        let title = w.title.to_lowercase();
-        for n in &names {
-            if name_matches_window(n, &title) {
-                return true;
-            }
-        }
-        false
+        program_kind_names_in(self.s.graph(), concept_id)
     }
 
     /// The windows the window manager attributes to the program: its title,
@@ -807,7 +784,7 @@ impl Runner {
         );
         self.event("guard", "desktop.dialog", "x11.windows", &note);
         if let Some(act) = &self.deps.actuator {
-            let _ = act.tap_key(ctx, "esc", &[]);
+            let _ = act.tap_key(ctx, "esc", None);
         }
         sleep_ctx(ctx, Duration::from_millis(600));
         if let Some(again) = self.observe(ctx, false)
@@ -825,23 +802,6 @@ impl Runner {
     pub fn window_existed_before(&self, w: &X11Window) -> bool {
         self.x11_before.iter().any(|b| b.id == w.id)
     }
-}
-
-/// Reports whether a program name is written in a window's class/instance or
-/// title (Go's `nameMatchesWindow`, in think.go). A short name ("vi", "sh",
-/// "R") is matched as a whole word only: as a bare substring it would match
-/// any word that happens to contain it ("vi" in "Vivaldi", "video", "view"),
-/// and an open browser would pass for the program asked for ("already so, vim
-/// is on the screen").
-fn name_matches_window(name: &str, text: &str) -> bool {
-    if name.is_empty() || text.is_empty() {
-        return false;
-    }
-    if name.len() >= 4 {
-        return text.contains(name);
-    }
-    text.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'))
-        .any(|f| !f.is_empty() && f == name)
 }
 
 #[cfg(test)]
@@ -1110,6 +1070,53 @@ mod tests {
         assert_eq!(X11WindowsProber.id(), "x11.windows");
         assert_eq!(X11WindowsProber.kind(), "env");
         assert!(X11WindowsProber.needs().is_empty());
+    }
+
+    /// Port of `TestX11WindowParsingStackingMetadata` (layers_test.go).
+    #[test]
+    fn x11_window_parsing_stacking_metadata() {
+        let wj = r#"{"windows":[{"id":7,"title":"Dlg","class":"app","type":"dialog","x":10,"y":20,"width":300,"height":200,"stackRank":4,"transientFor":3,"desktop":1,"modal":true,"opacity":0.8}],"desktop":1}"#;
+        let ws = x11_windows_of(&obs_with(wj));
+        assert_eq!(ws.len(), 1, "windows = {ws:?}");
+        let w = &ws[0];
+        assert_eq!(
+            (w.stack_rank, w.transient_for, w.desktop, w.modal, w.opacity),
+            (4, 3, 1, true, 0.8)
+        );
+        assert!(w.opacity_known);
+        assert_eq!(w.rect(), Rect::new(10, 20, 310, 220));
+    }
+
+    #[test]
+    fn program_kind_names_add_kinds_statements_and_commands() {
+        let g = program_graph();
+        // Kinds of the concept: the browser window named "firefox".
+        let browser = program_kind_names_in(&g, "desktop.web-browser");
+        assert!(browser.contains(&"web browser".to_string()), "names = {browser:?}");
+        assert!(browser.contains(&"firefox".to_string()), "names = {browser:?}");
+
+        // A program the concept's own commands start is the concept's window too.
+        g.add_concept(Concept { id: "desktop.text-editor".into(), name: "text editor".into(), ..Default::default() });
+        g.add_edge("desktop.text-editor", "program", REL_IS_A, 0.95, HashMap::new());
+        g.add_concept(Concept { id: "app.mousepad".into(), name: "mousepad".into(), ..Default::default() });
+        g.add_edge("app.mousepad", "program", REL_IS_A, 0.95, HashMap::new());
+        g.add_edge("desktop.text-editor", "act.run", REL_DONE_BY, 0.8, edge_meta(&[("cmd", "mousepad %F".into())]));
+        let editor = program_kind_names_in(&g, "desktop.text-editor");
+        assert!(editor.contains(&"text editor".to_string()));
+        assert!(editor.contains(&"mousepad".to_string()), "names = {editor:?}");
+
+        // A statement "X is the concept" names X's program too (RelIs).
+        g.add_concept(Concept { id: "desktop.calculator".into(), name: "calculator".into(), ..Default::default() });
+        g.add_edge("desktop.calculator", "program", REL_IS_A, 0.95, HashMap::new());
+        g.add_concept(Concept { id: "app.calculator".into(), name: "calculator".into(), ..Default::default() });
+        g.add_edge("app.calculator", "desktop.calculator", REL_IS, 0.9, HashMap::new());
+        let calc = program_kind_names_in(&g, "desktop.calculator");
+        assert!(calc.contains(&"calculator".to_string()));
+        // No duplicates after merging the same name from several sources.
+        let mut sorted = calc.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), calc.len(), "names = {calc:?}");
     }
 
     #[test]

@@ -2003,3 +2003,244 @@ fn masks_from_bitmap(bmp: &[bool], w: i32, h: i32) -> Vec<GlyphMask> {
 pub(crate) fn fmt_font_ref(ref_: &MaskRef) -> String {
     format!("{}@{}", ref_.font, ref_.px)
 }
+
+// ---- Test support: rendering text lines -------------------------------------------
+
+#[cfg(test)]
+pub(crate) mod test_render {
+    use super::*;
+    use std::sync::Arc;
+
+    /// Renders text black on white at a pixel size into a 1400×90 frame and
+    /// returns the observation and a box around the drawn line (the Go tests'
+    /// `renderReadText`).
+    pub(crate) fn render_text(path: &str, px: i32, text: &str) -> Option<(Arc<Observation>, Rect)> {
+        let raw = std::fs::read(path).ok()?;
+        let parsed = ParsedFont::parse(&raw).ok()?;
+        let face = parsed.face(px);
+        let (w, h) = (1400u32, 90u32);
+        let mut img = Frame::filled(w, h, [0xff, 0xff, 0xff, 0xff]);
+        let asc = face.ascent_ceil();
+        let pen = face.draw_string(&mut img, text, 20.0, (25 + asc) as f32);
+        let width = (pen - 20.0).ceil() as i32;
+        let box_ = Rect::new(12, 15, (20 + width + 12).min(1400), 75);
+        Some((Observation::new_shared(1, Some(Arc::new(img)), None), box_))
+    }
+
+    /// Renders text in a bold face at a pixel size, optionally smeared with
+    /// the left neighbour's ink the way LCD sub-pixel anti-aliasing leaves
+    /// fringes that bridge glyphs (the Go tests' `renderBoldLine`).
+    pub(crate) fn render_bold_line(
+        path: &str,
+        px: i32,
+        text: &str,
+        smear: f64,
+    ) -> Option<(Arc<Observation>, Rect)> {
+        let raw = std::fs::read(path).ok()?;
+        let parsed = ParsedFont::parse(&raw).ok()?;
+        let face = parsed.face(px);
+        let (w, h) = (400u32, 60u32);
+        let mut img = Frame::filled(w, h, [0xff, 0xff, 0xff, 0xff]);
+        let asc = face.ascent_ceil();
+        let pen = face.draw_string(&mut img, text, 20.0, (25 + asc) as f32);
+        if smear > 0.0 {
+            let src = img.data.clone();
+            for y in 0..h as i32 {
+                for x in 1..w as i32 {
+                    let i = ((y * w as i32 + x) * 4) as usize;
+                    let pi = ((y * w as i32 + x - 1) * 4) as usize;
+                    let ink = (255.0 - src[i] as f64) + smear * (255.0 - src[pi] as f64);
+                    let v = (255.0 - ink).max(0.0) as u8;
+                    img.set(x, y, [v, v, v, 255]);
+                }
+            }
+        }
+        let width = (pen - 20.0).ceil() as i32;
+        let box_ = Rect::new(12, 15, (20 + width + 12).min(400), 45);
+        Some((Observation::new_shared(1, Some(Arc::new(img)), None), box_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_of_a_full_block() {
+        let bmp = vec![true; 4 * 4];
+        let f = glyph_features_of(&bmp, 4, 4);
+        assert!(f.valid);
+        assert_eq!((f.w, f.h), (4, 4));
+        assert!((f.ink - 1.0).abs() < 1e-9);
+        assert!((f.aspect - 1.0).abs() < 1e-9);
+        // The resampling blurs the border cells down; the interior is solid.
+        assert!(f.dense.iter().all(|v| *v > 100));
+        assert_eq!(f.dense[8 * GLYPH_GRID_W + 6], 255);
+    }
+
+    #[test]
+    fn features_of_an_empty_or_invalid_input() {
+        assert!(!glyph_features_of(&[], 0, 0).valid);
+        let f = glyph_features_of(&[false; 16], 4, 4);
+        assert!(f.valid);
+        assert_eq!(f.ink, 0.0);
+        assert!(f.dense.iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn features_from_coverage_marks_ink_side() {
+        // Left half ink, right half paper.
+        let (w, h) = (8, 6);
+        let mut cov = vec![0.0; w * h];
+        for y in 0..h {
+            for x in 0..w / 2 {
+                cov[y * w + x] = 1.0;
+            }
+        }
+        let f = features_from_coverage(&cov, w as i32, h as i32);
+        assert!(f.valid);
+        assert!((f.ink - 0.5).abs() < 1e-9);
+        let left = f.dense[8 * GLYPH_GRID_W + 2];
+        let right = f.dense[8 * GLYPH_GRID_W + 9];
+        assert!(left > 200, "left cell {left}");
+        assert!(right < 40, "right cell {right}");
+    }
+
+    #[test]
+    fn mask_distance_orders_shapes() {
+        let a = features_from_coverage(&vec![1.0; 64], 8, 8);
+        let b = features_from_coverage(&vec![1.0; 64], 8, 8);
+        let mut other = vec![0.0; 64];
+        for y in 0..8 {
+            for x in 0..4 {
+                other[y * 8 + x] = 1.0;
+            }
+        }
+        let c = features_from_coverage(&other, 8, 8);
+        assert_eq!(mask_distance(&a, &b), 0.0);
+        assert!(mask_distance(&a, &c) > mask_distance(&a, &b));
+        let invalid = GlyphFeatures::default();
+        assert_eq!(mask_distance(&a, &invalid), 1e9);
+    }
+
+    #[test]
+    fn probability_from_distances_is_a_posterior() {
+        let mut best = HashMap::new();
+        best.insert('o', 0.10);
+        best.insert('c', 0.20);
+        let (r, conf, second, probs) = probability_from_distances(&best);
+        assert_eq!(r, 'o');
+        assert_eq!(second, 'c');
+        assert!(conf > 0.5);
+        let sum: f64 = probs.values().sum();
+        assert!((sum - 1.0).abs() < 0.02, "sum {sum}");
+        assert!(probs[&'o'] > probs[&'c']);
+        let (r0, _, _, empty) = probability_from_distances(&HashMap::new());
+        assert_eq!(r0, '\0');
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn probability_from_distances_breaks_ties_by_rune() {
+        let mut best = HashMap::new();
+        best.insert('o', 0.1);
+        best.insert('c', 0.1);
+        let (r, _, second, _) = probability_from_distances(&best);
+        assert_eq!(r, 'c');
+        assert_eq!(second, 'o');
+    }
+
+    #[test]
+    fn normalize_probs_renormalizes_and_orders() {
+        let mut probs = HashMap::new();
+        probs.insert('a', 1.0);
+        probs.insert('b', 3.0);
+        probs.insert('c', 0.0);
+        let (r, conf, second) = normalize_probs(&mut probs);
+        assert_eq!(r, 'b');
+        assert_eq!(conf, 0.75);
+        assert_eq!(second, 'a');
+        assert_eq!(probs[&'a'], 0.25);
+    }
+
+    #[test]
+    fn shape_scale_priors_separate_case() {
+        // A 14 px line: x-height 8, ascender band 10.
+        let g = Glyph {
+            m: LineMetrics { x_top: 30, base: 37, asc_top: 28, desc_bot: 40, xh: 8, thr: 30, seg_thr: 76 },
+            ..Glyph::default()
+        };
+        let sc = new_shape_scale(Some(&g));
+        assert!(sc.has_xh);
+        assert_eq!((sc.xh, sc.line_h), (8, 10));
+        let none = new_shape_scale(None);
+        assert!(!none.has_xh);
+
+        let mut ref_i = MaskRef {
+            r: 'I',
+            font: "f".into(),
+            font_id: 0,
+            px: 14,
+            xh: 8,
+            cap_h: 10,
+            f: GlyphFeatures::default(),
+        };
+        let mut ref_l = ref_i.clone();
+        ref_l.r = 'l';
+        let f_obs = GlyphFeatures { w: 2, h: 10, aspect: 0.2, ink: 0.7, valid: true, ..Default::default() };
+        let rf = GlyphFeatures { w: 2, h: 10, aspect: 0.2, ink: 0.7, valid: true, ..Default::default() };
+        // An uppercase bar matches the capital reference, not the ascender one.
+        ref_i.cap_h = 10;
+        ref_l.cap_h = 13;
+        let di = sc.shape_distance(&f_obs, &ref_i, &rf);
+        let dl = sc.shape_distance(&f_obs, &ref_l, &rf);
+        assert!(di <= dl, "I {di} should not be worse than l {dl}");
+    }
+
+    #[test]
+    fn reference_render_produces_features() {
+        let parsed = ParsedFont::parse(EMBEDDED_FONT).expect("embedded font parses");
+        let face = parsed.face(14);
+        let f = render_mask_glyph(&face, 'x', 14).expect("x renders");
+        assert!(f.valid);
+        assert!(f.w >= 4 && f.h >= 5, "x is {}x{}", f.w, f.h);
+        let h = render_glyph_height(&face, 'H', 14);
+        assert!(h > f.h, "H {h} taller than x {}", f.h);
+        assert_eq!(render_glyph_height(&face, ' ', 14), 0);
+    }
+
+    #[test]
+    fn reference_sizes_fit_the_line() {
+        let g = Glyph {
+            m: LineMetrics { x_top: 30, base: 37, asc_top: 28, desc_bot: 40, xh: 8, thr: 30, seg_thr: 76 },
+            ..Glyph::default()
+        };
+        let mk = |xh, cap_h| MaskRef {
+            r: 'x',
+            font: "f".into(),
+            font_id: 0,
+            px: 14,
+            xh,
+            cap_h,
+            f: GlyphFeatures::default(),
+        };
+        assert!(ref_size_fits(&mk(8, 10), &g));
+        assert!(ref_size_fits(&mk(12, 14), &g)); // cap fits within ±4
+        assert!(!ref_size_fits(&mk(20, 24), &g));
+    }
+
+    #[test]
+    fn rune_slots_cover_ascii_and_signs() {
+        assert_eq!(rune_slot('A'), 'A' as usize);
+        assert_eq!(rune_slot('×'), 128);
+        assert_eq!(rune_slot('÷'), 129);
+        assert_eq!(rune_slot('−'), 130);
+        assert_eq!(rune_slot('é'), 131);
+    }
+
+    #[test]
+    fn base_name_is_the_last_path_segment() {
+        assert_eq!(base_name("/usr/share/fonts/a.TTF"), "a.TTF");
+        assert_eq!(base_name("plain.ttf"), "plain.ttf");
+    }
+}

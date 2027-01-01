@@ -154,3 +154,144 @@ fn reference_grid(r: char, font_px: i32) -> Option<Vec<f64>> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metrics(font_px: i32) -> LineMetrics {
+        let span = (font_px as f64 * 0.72).round() as i32;
+        LineMetrics {
+            x_top: 100,
+            base: 100 + span,
+            asc_top: 100,
+            desc_bot: 100 + span,
+            xh: span,
+            thr: 30,
+            seg_thr: 76,
+        }
+    }
+
+    #[test]
+    fn font_px_from_the_ascender_band() {
+        let m = LineMetrics { base: 100, asc_top: 28, ..Default::default() };
+        assert_eq!(m.font_px(), 100);
+        // Nothing taller than the baseline: unknown.
+        assert_eq!(LineMetrics { base: 30, asc_top: 30, ..Default::default() }.font_px(), 0);
+        assert_eq!(LineMetrics { base: 29, asc_top: 30, ..Default::default() }.font_px(), 0);
+        // A tiny band is clamped to the smallest font.
+        assert_eq!(LineMetrics { base: 32, asc_top: 30, ..Default::default() }.font_px(), 6);
+    }
+
+    #[test]
+    fn ink_grid_is_the_ink_share_per_cell() {
+        let (w, h) = (8, 9);
+        let mut bmp = vec![false; w * h];
+        for y in 0..h {
+            for x in 0..w / 2 {
+                bmp[y * w + x] = true;
+            }
+        }
+        let g = Glyph { bw: w as i32, bh: h as i32, bmp, ..Glyph::default() };
+        let grid = g.ink_grid(4, 3);
+        assert_eq!(grid, vec![1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+        // An empty glyph has no grid.
+        assert!(Glyph::default().ink_grid(4, 3).is_empty());
+    }
+
+    #[test]
+    fn ink_grid_never_leaves_an_empty_cell() {
+        // A one-column glyph still gives every cell a share (cells are at
+        // least one pixel wide).
+        let g = Glyph { bw: 1, bh: 1, bmp: vec![true], ..Glyph::default() };
+        let grid = g.ink_grid(4, 3);
+        assert_eq!(grid.len(), 12);
+        assert!(grid.iter().all(|v| *v == 1.0));
+    }
+
+    fn glyph_from_reference(r: char) -> (Glyph, LineMetrics) {
+        let table = glyph_reference().expect("reference");
+        let rg = table.glyphs.iter().find(|g| g.rune == r).expect("rune in the table");
+        // Realise the reference 4×3 grid as a 40×30 bitmap (10×10 px cells).
+        let (w, h) = (40i32, 30i32);
+        let mut bmp = vec![false; (w * h) as usize];
+        for cy in 0..3 {
+            for cx in 0..4 {
+                let share = rg.grid[(cy * 4 + cx) as usize];
+                let n = (share * 100.0).round() as i32;
+                for k in 0..n {
+                    let x = cx * 10 + k % 10;
+                    let y = cy * 10 + k / 10;
+                    bmp[(y * w + x) as usize] = true;
+                }
+            }
+        }
+        let m = metrics(24);
+        (Glyph { bw: w, bh: h, bmp, m, ..Glyph::default() }, m)
+    }
+
+    #[test]
+    fn validates_a_reading_whose_grid_fits() {
+        let (g, _m) = glyph_from_reference('o');
+        let mut s = GlyphScores::default();
+        s.best = 'o';
+        s.conf = 0.6;
+        s.s.insert('o', 0.60);
+        s.s.insert('l', 0.58);
+        let out = g.validate_by_entropy(s);
+        assert!(out.validated);
+        assert_eq!(out.best, 'o');
+        assert!(!out.corrected);
+        assert_eq!(out.grid.len(), 12);
+        assert!(out.dist < 0.05, "dist {}", out.dist);
+        assert!(out.conf > 0.6);
+        assert!(out.conf <= 1.0);
+    }
+
+    #[test]
+    fn corrects_a_reading_another_forms_grid_fits_better() {
+        let (g, _m) = glyph_from_reference('o');
+        let mut s = GlyphScores::default();
+        s.best = 'l';
+        s.conf = 0.6;
+        s.s.insert('l', 0.60);
+        s.s.insert('o', 0.58);
+        let out = g.validate_by_entropy(s);
+        assert!(out.validated);
+        assert!(out.corrected);
+        assert_eq!(out.best, 'o');
+        assert!(out.dist < 0.05, "dist {}", out.dist);
+    }
+
+    #[test]
+    fn does_not_swap_for_a_clearly_worse_form() {
+        let (g, _m) = glyph_from_reference('o');
+        let mut s = GlyphScores::default();
+        s.best = 'o';
+        s.conf = 0.9;
+        s.s.insert('o', 0.90);
+        s.s.insert('c', 0.40);
+        let out = g.validate_by_entropy(s);
+        assert_eq!(out.best, 'o');
+        assert!(!out.corrected);
+    }
+
+    #[test]
+    fn leaves_scores_alone_without_a_bitmap_or_candidates() {
+        let mut s = GlyphScores::default();
+        s.best = 'a';
+        s.s.insert('a', 0.5);
+        let out = Glyph::default().validate_by_entropy(s.clone());
+        assert_eq!(out.best, 'a');
+        assert!(!out.validated);
+        let out = Glyph { bw: 2, bh: 2, bmp: vec![true; 4], ..Glyph::default() }
+            .validate_by_entropy(GlyphScores::default());
+        assert!(!out.validated);
+    }
+
+    #[test]
+    fn reference_grid_only_for_known_runes() {
+        assert!(reference_grid('o', 24).is_some());
+        assert!(reference_grid('\u{4e00}', 24).is_none());
+    }
+}

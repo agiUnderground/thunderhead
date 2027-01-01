@@ -18,6 +18,7 @@ pub const MAX_CONFIG_BYTES: usize = 1 << 20;
 
 /// A freshly created disposable container.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Container {
     pub id: String,
     pub name: String,
@@ -81,9 +82,19 @@ impl DisposableClient {
     /// back to the token file). The HTTP timeout is 30 minutes: creating a
     /// container may build the desktop image first.
     pub fn from_env() -> DisposableClient {
-        let base_url = std::env::var("CONTROLLER_URL").unwrap_or_default();
-        let token = std::env::var("CONTROLLER_TOKEN").unwrap_or_default();
-        let token_file = std::env::var("CONTROLLER_TOKEN_FILE").unwrap_or_default();
+        DisposableClient::new(
+            std::env::var("CONTROLLER_URL").unwrap_or_default(),
+            std::env::var("CONTROLLER_TOKEN").unwrap_or_default(),
+            std::env::var("CONTROLLER_TOKEN_FILE").unwrap_or_default(),
+        )
+    }
+
+    /// Build a client with explicit settings (also used by tests instead of
+    /// the environment).
+    pub fn new(base_url: impl Into<String>, token: impl Into<String>, token_file: impl Into<String>) -> DisposableClient {
+        let base_url: String = base_url.into();
+        let token: String = token.into();
+        let token_file: String = token_file.into();
         DisposableClient {
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             token: token.trim().to_string(),
@@ -241,5 +252,121 @@ impl DisposableClient {
         }
         serde_json::from_slice::<Value>(data)
             .map_err(|e| DisposableError::Other(format!("docker-controller returned invalid JSON: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn mock_server(
+        handler: impl Fn(axum::body::Bytes) -> (u16, &'static str) + Send + Sync + 'static,
+    ) -> String {
+        let handler = std::sync::Arc::new(handler);
+        let app = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+            let handler = std::sync::Arc::clone(&handler);
+            async move {
+                let (status, body) = handler(body);
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::OK),
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// Port of `TestClientReadsTokenFromFile`.
+    #[tokio::test]
+    async fn client_reads_token_from_file() {
+        let url = mock_server(|_| (200, r#"{"status":"ok"}"#)).await;
+        let token_file = std::env::temp_dir().join(format!(
+            "th-disposable-token-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_file(&token_file);
+        let client = DisposableClient::new(
+            &url,
+            "",
+            token_file.to_string_lossy().into_owned(),
+        );
+        assert!(!client.configured(), "must not be configured before the controller wrote its token");
+        assert!(client.health().await.is_err(), "health must fail while no token exists");
+
+        // The controller creates the token some time after this process started.
+        std::fs::write(&token_file, b"  generated-by-controller\n").expect("write token");
+        assert!(client.configured(), "must be configured once the token file exists");
+        client.health().await.expect("Health");
+        let _ = std::fs::remove_file(&token_file);
+    }
+
+    /// Port of `TestClientCreateSendsConfig`.
+    #[tokio::test]
+    async fn client_create_sends_config() {
+        let seen: std::sync::Arc<std::sync::Mutex<(String, String, String)>> =
+            std::sync::Arc::new(std::sync::Mutex::new((String::new(), String::new(), String::new())));
+        let seen_route = std::sync::Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/containers",
+            axum::routing::post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                let seen = std::sync::Arc::clone(&seen_route);
+                async move {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    *seen.lock().unwrap_or_else(|e| e.into_inner()) = (
+                        v.get("owner").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        v.get("config").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        auth,
+                    );
+                    (
+                        axum::http::StatusCode::CREATED,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"id":"abc","name":"thunderhead-disp-1","ip":"172.18.0.4"}"#,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = DisposableClient::new(format!("http://{addr}"), "test-token", "");
+        let seed = br#"{"defaultProvider":"openai"}"#;
+        let got = client.create("user-1", seed, "", true).await.expect("Create");
+        assert_eq!(got.ip, "172.18.0.4");
+        assert_eq!(got.name, "thunderhead-disp-1");
+        let (owner, config, auth) = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(owner, "user-1");
+        assert_eq!(auth, "Bearer test-token");
+        let decoded = base64::engine::general_purpose::STANDARD.decode(config).expect("base64");
+        assert_eq!(String::from_utf8_lossy(&decoded), String::from_utf8_lossy(seed));
+
+        let oversized = vec![b'x'; MAX_CONFIG_BYTES + 1];
+        assert!(client.create("user-1", &oversized, "", true).await.is_err(), "oversized config must be refused");
+    }
+
+    /// Port of `TestClientSurfacesControllerError`.
+    #[tokio::test]
+    async fn client_surfaces_controller_error() {
+        let url = mock_server(|_| (409, r#"{"error":"conflict: container name is already in use"}"#)).await;
+        let client = DisposableClient::new(&url, "test-token", "");
+        let err = client.create("u", b"", "", true).await.expect_err("expected a 409 StatusError");
+        assert_eq!(err.status_code(), Some(409));
+        assert_eq!(err.message(), "conflict: container name is already in use");
     }
 }

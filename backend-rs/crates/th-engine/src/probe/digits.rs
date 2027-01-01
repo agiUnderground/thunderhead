@@ -1121,3 +1121,221 @@ pub(crate) fn read_sign_by_shape(bmp: &[bool], w: i32, h: i32) -> (char, f64) {
     }
     (fits[0].0, round(fits[0].1, 2.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_render::render_text;
+
+    fn bitmap(rows: &[&str]) -> (Vec<bool>, i32, i32) {
+        let h = rows.len() as i32;
+        let w = rows[0].len() as i32;
+        let mut b = vec![false; (w * h) as usize];
+        for (y, row) in rows.iter().enumerate() {
+            for (x, c) in row.chars().enumerate() {
+                b[y * w as usize + x] = c == '#';
+            }
+        }
+        (b, w, h)
+    }
+
+    #[test]
+    fn reads_numbers_in_a_display_rect() {
+        // The Go test's synthetic displays: the whole display rect is handed
+        // in and the reader finds the digits' row band.
+        for text in ["0", "1234", "1234.56", "-42", "3.14159265", "2026-12-29", "1,234.50"] {
+            let Some((obs, box_)) = render_text(
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                24,
+                text,
+            ) else {
+                continue; // font not installed
+            };
+            assert_eq!(read_digits_in(&obs, box_), text, "read_digits_in({text:?})");
+        }
+    }
+
+    #[test]
+    fn read_digits_in_rejects_small_or_empty_rects() {
+        let Some((obs, _box)) = render_text(
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            24,
+            "42",
+        ) else {
+            return;
+        };
+        assert_eq!(read_digits_in(&obs, Rect::new(0, 0, 5, 5)), "");
+        assert_eq!(read_digits_in(&obs, Rect::default()), "");
+    }
+
+    #[test]
+    fn menu_row_reading_recognizes_menu_bars() {
+        assert!(menu_row_reading("FileEditVewCalculatorHelp"));
+        assert!(menu_row_reading("FileEditVew"));
+        // Numbers and number-like readings are not menu rows.
+        assert!(!menu_row_reading("96"));
+        assert!(!menu_row_reading("-3.5"));
+        assert!(!menu_row_reading(""));
+        // A single menu word is too little.
+        assert!(!menu_row_reading("File"));
+        // A digit mixed in disqualifies the reading.
+        assert!(!menu_row_reading("File Edit 2"));
+    }
+
+    #[test]
+    fn numeric_reading_needs_a_digit_and_only_digit_signs() {
+        for s in ["25", "-3.5", "1,234", "5×3", "0", "(12+3)/4", "1,234.50"] {
+            assert!(is_numeric_reading(s), "{s:?} should be numeric");
+        }
+        for s in ["", ".", "-", "abc", "12a", "1/2x", "5 3"] {
+            assert!(!is_numeric_reading(s), "{s:?} should not be numeric");
+        }
+    }
+
+    #[test]
+    fn sign_shapes_are_the_calculator_keys() {
+        let shapes = glyph_shapes();
+        assert_eq!(shapes[&'+'].h, 1);
+        assert_eq!(shapes[&'+'].v, 1);
+        assert_eq!(shapes[&'-'].h, 1);
+        assert_eq!(shapes[&'-'].aspect_lo, 1.8);
+        assert_eq!(shapes[&'='].h, 2);
+        assert_eq!(shapes[&'×'].diag, 2);
+        assert_eq!(shapes[&'÷'].dots, 2);
+        assert!(shapes[&'.'].dot);
+        assert!(glyph_shape('+').is_some());
+        assert!(glyph_shape('z').is_none());
+        // '-' and '−' share their geometry; the plain hyphen is canonical.
+        assert_eq!(glyph_shape('-').unwrap().h, glyph_shape('−').unwrap().h);
+    }
+
+    #[test]
+    fn measures_a_plus_sign() {
+        let (b, w, h) = bitmap(&["..#..", "..#..", "#####", "..#..", "..#.."]);
+        let f = measure_sign(&b, w, h);
+        assert_eq!(f.h_bands, 1);
+        assert_eq!(f.v_bands, 1);
+        assert_eq!(f.comps, 1);
+        assert_eq!(f.dots, 0);
+        assert_eq!(f.holes, 0);
+        assert_eq!(f.bare, 0);
+        assert!(f.centred);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('+', 1.0));
+    }
+
+    #[test]
+    fn measures_an_equals_sign() {
+        let (b, w, h) = bitmap(&["######", "......", "######"]);
+        let f = measure_sign(&b, w, h);
+        assert_eq!(f.h_bands, 2);
+        assert_eq!(f.v_bands, 0, "the bars leave the end columns mostly empty");
+        assert_eq!(f.comps, 2);
+        assert_eq!(f.holes, 0);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('=', 1.0));
+    }
+
+    #[test]
+    fn reads_small_blobs_as_signs() {
+        // A row of pixels is a minus.
+        let (b, w, h) = bitmap(&["####"]);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('-', 0.75));
+        // A few pixels are a dot.
+        let (b, w, h) = bitmap(&["##", "##"]);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('.', 0.7));
+        // A two-row bar is a minus too.
+        let (b, w, h) = bitmap(&["#####", "#####"]);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('-', 0.75));
+        // A vertical bar is no sign.
+        let (b, w, h) = bitmap(&["#", "#", "#", "#"]);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('\0', 0.0));
+        // A loop is a digit's, never a sign's.
+        let (b, w, h) = bitmap(&["###", "#.#", "###"]);
+        let f = measure_sign(&b, w, h);
+        assert_eq!(f.holes, 1);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('\0', 0.0));
+        // Nothing inked: nothing read.
+        let (b, w, h) = bitmap(&["...", "...", "..."]);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('\0', 0.0));
+    }
+
+    #[test]
+    fn reads_times_and_divide_signs() {
+        let (b, w, h) = bitmap(&["#...#", ".#.#.", "..#..", ".#.#.", "#...#"]);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('×', 1.0));
+        // Dots above and below a full-width bar, in a tall enough box that the
+        // centre column is not a stroke.
+        let (b, w, h) = bitmap(&[
+            "....#....",
+            "....#....",
+            ".........",
+            ".........",
+            "#########",
+            ".........",
+            ".........",
+            "....#....",
+            "....#....",
+        ]);
+        assert_eq!(read_sign_by_shape(&b, w, h), ('÷', 1.0));
+    }
+
+    #[test]
+    fn digit_row_bands_find_rows_and_ignore_frames() {
+        let mut f = Frame::filled(60, 40, [255, 255, 255, 255]);
+        let ink = [0, 0, 0, 255];
+        // A frame column over the whole height.
+        for y in 0..40 {
+            f.set(0, y, ink);
+        }
+        // A horizontal rule across the width.
+        for x in 2..58 {
+            f.set(x, 20, ink);
+        }
+        // Two bands of ink: a small one above the rule, a taller one below.
+        for y in 5..13 {
+            for x in 10..20 {
+                f.set(x, y, ink);
+            }
+        }
+        for y in 25..36 {
+            for x in 10..30 {
+                f.set(x, y, ink);
+            }
+        }
+        let obs = Observation::new_shared(1, Some(Arc::new(f)), None);
+        let px = pixels_reader(&obs, "test", false, false);
+        let bands = digit_row_bands(&px, Rect::new(0, 0, 60, 40), Rgb::new(255, 255, 255));
+        assert_eq!(bands, vec![Rect::new(10, 25, 30, 36), Rect::new(10, 5, 20, 13)]);
+        // A blank area has no bands.
+        let blank = Frame::filled(30, 20, [255, 255, 255, 255]);
+        let bobs = Observation::new_shared(1, Some(Arc::new(blank)), None);
+        let bpx = pixels_reader(&bobs, "test", false, false);
+        assert!(digit_row_bands(&bpx, Rect::new(0, 0, 30, 20), Rgb::new(255, 255, 255)).is_empty());
+    }
+
+    #[test]
+    fn reads_key_labels_by_mask() {
+        // A standalone rendered digit is read as that digit by the key reader.
+        let Some((obs, box_)) = render_text("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 24, "7")
+        else {
+            return;
+        };
+        let px = pixels_reader(&obs, "test", true, false);
+        let bg = line_background(&px, box_.pad(6));
+        let li = new_line_ink(&px, box_, bg);
+        let line = expand_line(&li, box_);
+        let m = measure_line(&li, line);
+        let ctx = GlyphCtx { px: &px, li: Some(&li), bg };
+        for b in segment_glyphs(&li, line, m) {
+            let mut g = Glyph { rect: b, m, ..Glyph::default() };
+            g.classify(&ctx);
+            let (r, conf, _) = classify_by_mask_in(&g, &ctx, true);
+            assert_eq!(r, '7');
+            assert!(conf > 0.5, "conf {conf}");
+            assert_eq!(
+                lookalike_digit('O'),
+                '0',
+                "the oval of an O stands for a 0 on a key"
+            );
+        }
+    }
+}

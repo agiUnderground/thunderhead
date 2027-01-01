@@ -518,7 +518,7 @@ impl VisualColorHint {
     }
 }
 
-fn spec_slack(x: f64, approx: bool) -> f64 {
+fn spec_slack(_x: f64, approx: bool) -> f64 {
     if approx {
         0.12
     } else {

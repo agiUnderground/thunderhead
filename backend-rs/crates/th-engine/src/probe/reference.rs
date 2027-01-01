@@ -196,3 +196,42 @@ fn round(v: f64, digits: f64) -> f64 {
     }
     ((v * p + 0.5) as i64) as f64 / p
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_table_has_every_english_glyph() {
+        let t = glyph_reference().expect("reference glyphs");
+        assert_eq!(t.font_px, 24);
+        assert_eq!(t.bucket_step, 0.05);
+        // Every rune of the reference alphabet rendered.
+        assert_eq!(t.glyphs.len(), REFERENCE_RUNES.chars().count());
+        let a = t.glyphs.iter().find(|g| g.rune == 'A').expect("A");
+        assert_eq!(a.grid.len(), 12, "4×3 ink grid");
+        assert!(a.w > 8 && a.h > 12, "A is {}x{}", a.w, a.h);
+        assert!(a.ink > 0.2 && a.ink < 0.8);
+        assert!(a.entropy > 0.0 && a.entropy <= 1.0);
+        assert!(a.spatial > 0.0);
+        // Entropy alone does not tell the glyphs apart (the point of the study).
+        assert_eq!(t.distinguishable, t.collisions == 0);
+        assert!(!t.shareables.is_empty());
+    }
+
+    #[test]
+    fn reference_table_is_cached_per_size() {
+        let a = glyph_reference().expect("reference");
+        let b = glyph_reference().expect("reference");
+        assert!(Arc::ptr_eq(&a, &b), "the default table is built once");
+        assert!(Arc::ptr_eq(&a, &glyph_reference_at(0).expect("size 0 falls back")));
+        assert!(Arc::ptr_eq(&a, &glyph_reference_at(-3).expect("size <= 0 falls back")));
+        let t12 = glyph_reference_at(12).expect("12 px");
+        assert_eq!(t12.font_px, 12);
+        assert_eq!(t12.glyphs.len(), a.glyphs.len());
+        assert!(Arc::ptr_eq(&t12, &glyph_reference_at(12).expect("cached")));
+        // A size between two steps picks the nearer one.
+        assert_eq!(glyph_reference_at(23).expect("23 → 24").font_px, 24);
+        assert_eq!(glyph_reference_at(11).expect("11").font_px, 11);
+    }
+}

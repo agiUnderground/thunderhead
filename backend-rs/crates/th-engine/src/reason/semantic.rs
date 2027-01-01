@@ -597,6 +597,16 @@ pub fn goal_mention_is_statement(gm: &GoalMention) -> bool {
 }
 
 // ---- tokenization --------------------------------------------------------------
+//
+/// cstart is where a whole match begins (Go's `m[0]`).
+fn cstart(m: &regex::Captures) -> usize {
+    m.get(0).map_or(0, |g| g.start())
+}
+
+/// cend is where a whole match ends (Go's `m[1]`).
+fn cend(m: &regex::Captures) -> usize {
+    m.get(0).map_or(0, |g| g.end())
+}
 
 /// A byte span of a string (start, end).
 #[derive(Clone, Copy, Debug)]
@@ -619,7 +629,7 @@ pub fn sem_tokens(g: &Graph, text: &str) -> Vec<SemToken> {
         let Some((s, e)) = g1.filter(|(s, e)| e > s).or_else(|| g2.filter(|(s, e)| e > s)) else {
             continue;
         };
-        literals.push(Span { start: m.start(), end: m.end() });
+        literals.push(Span { start: cstart(&m), end: cend(&m) });
         lits.push(SemToken { text: text.get(s..e).unwrap_or_default().to_string(), start: s, end: e, kind: TOK_QUOTED.to_string(), ..Default::default() });
     }
     // Explicit paths ("in /tmp", "in Documents") are one token.
@@ -777,7 +787,7 @@ pub fn parse_goal_mentions(text: &str) -> Vec<GoalMention> {
     let mut out: Vec<GoalMention> = Vec::new();
     let low_text = t.to_lowercase();
     if let Some(m) = RE_GOAL_EXPLICIT.captures(t) {
-        let (m0, m2, m3) = (m.start(), m.get(1).map_or(0, |g| g.start()), m.get(1).map_or(0, |g| g.end()));
+        let (m0, m2, m3) = (cstart(&m), m.get(1).map_or(0, |g| g.start()), m.get(1).map_or(0, |g| g.end()));
         let kind = if t[m0..m2].to_lowercase().contains("short") { GOAL_SHORT_TERM } else { GOAL_LONG_TERM };
         let horizon = if low_text.contains("now") || low_text.contains("today") { "now" } else { "later" };
         let phrase = &t[m2..m3];
@@ -792,7 +802,7 @@ pub fn parse_goal_mentions(text: &str) -> Vec<GoalMention> {
         add_goal_mention(&mut out, &t[m2..m3], GOAL_SHORT_TERM, "later", false, false, 0.55, Some((m2, m3)));
     }
     if let Some(m) = RE_REMEMBER_TO.captures(t) {
-        let m0 = m.start();
+        let m0 = cstart(&m);
         let (m2, m3) = (m.get(1).map_or(0, |g| g.start()), m.get(1).map_or(0, |g| g.end()));
         let phrase = &t[m2..m3];
         let (kind, horizon, recurring) = if has_frequency_cue(phrase) || has_frequency_cue(&t[..m0]) { (GOAL_LONG_TERM, "recurring", true) } else { (GOAL_SHORT_TERM, "later", false) };
@@ -963,7 +973,7 @@ static RE_PROHIBIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:no,?\s*)?(?:please\s+)?(?:never|do\s+not|don'?t|must\s+not|mustn'?t|should\s+not|shouldn'?t|cannot|can'?t|you\s+(?:must\s+not|shouldn'?t|can'?t|don'?t))\s+(.+)$")
         .expect("static regex")
 });
-static RE_WITHOUT: LazyLock<Regex> = LazyLock::new(|| {
+pub static RE_WITHOUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bwithout\s+(?:ever\s+)?((?:closing|opening|deleting|removing|touching|changing|moving|stopping|installing|uninstalling|killing|restarting)\b.*)$")
         .expect("static regex")
 });
@@ -1138,6 +1148,10 @@ pub fn parse_feedback(text: &str) -> Option<FeedbackMention> {
 
 // ---- references -----------------------------------------------------------------
 
+/// reRefOtherSingular matches a singular noun after "the other" ("the other
+/// window"): it names one instance, not "all other windows".
+pub static RE_REF_OTHER_SINGULAR: LazyLock<Regex> =
+       LazyLock::new(|| Regex::new(r"(?i)\bthe\s+other\s+(one|window|file|folder|tab|program|app|dialog|icon|button|menu|document)\b").expect("static regex"));
 static RE_REF_OTHER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bthe\s+other\s+(one|window|file|folder|tab|program|app|dialog|icon|button|menu|document)?\b").expect("static regex"));
 static RE_REF_ORDINAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bthe\s+(first|second|third|fourth|fifth|last|next|previous)\s+(one|window|file|folder|tab|program|app|dialog|icon|button|menu|document)?\b").expect("static regex"));
 static RE_REF_MEMORY: LazyLock<Regex> = LazyLock::new(|| {
@@ -1170,7 +1184,7 @@ fn ordinal_word(w: &str) -> i64 {
 fn ref_occupied(refs: &[SemReference], tokens: &[SemToken], s: usize, e: usize) -> bool {
     for r in refs {
         let (rs, re) = ref_byte_span(tokens, r.start, r.end);
-        if (s as i64) < re && (e as i64) > rs {
+        if s < re && e > rs {
             return true;
         }
     }
@@ -1200,7 +1214,7 @@ pub fn parse_references(g: &Graph, text: &str) -> Vec<SemReference> {
     let tokens = sem_tokens(g, t);
     let mut refs: Vec<SemReference> = Vec::new();
     for m in RE_REF_OTHER.captures_iter(t) {
-        let (s, e) = (m.start(), m.end());
+        let (s, e) = (cstart(&m), cend(&m));
         let g1 = m.get(1).map(|g| (g.start(), g.end()));
         let span_text = &t[s..e];
         add_ref(&mut refs, &tokens, REF_OTHER, span_text, s, e, |r| {
@@ -1216,7 +1230,7 @@ pub fn parse_references(g: &Graph, text: &str) -> Vec<SemReference> {
         if g2.is_none_or(|(a, b)| b <= a) {
             // "the second floor" is an ordinal place, not "the second one":
             // without "one"/"window" the next word says whether it refers.
-            let rest = t[m.end()..].trim_start_matches([' ', ',', '.', ';', ':', '!', '?']).to_lowercase();
+            let rest = t[cend(&m)..].trim_start_matches([' ', ',', '.', ';', ':', '!', '?']).to_lowercase();
             if !rest.is_empty() {
                 let next = rest.split_whitespace().next().unwrap_or("");
                 if !next.is_empty() && !matches!(next, "is" | "are" | "was" | "were" | "please" | "now" | "then") {
@@ -1224,7 +1238,7 @@ pub fn parse_references(g: &Graph, text: &str) -> Vec<SemReference> {
                 }
             }
         }
-        let (s, e) = (m.start(), m.end());
+        let (s, e) = (cstart(&m), cend(&m));
         let span_text = &t[s..e];
         add_ref(&mut refs, &tokens, REF_ORDINAL, span_text, s, e, |r| {
             r.ordinal = ordinal_word(&word);
@@ -1237,7 +1251,7 @@ pub fn parse_references(g: &Graph, text: &str) -> Vec<SemReference> {
     for m in RE_REF_MEMORY.captures_iter(t) {
         let noun = m.get(1).map_or("", |g| g.as_str()).to_lowercase();
         let verb = m.get(2).map_or("", |g| g.as_str()).to_lowercase();
-        let (s, e) = (m.start(), m.end());
+        let (s, e) = (cstart(&m), cend(&m));
         let span_text = &t[s..e];
         add_ref(&mut refs, &tokens, REF_MEMORY, span_text, s, e, |r| {
             r.concept_id = concept_for_noun(g, &noun);
@@ -1246,28 +1260,28 @@ pub fn parse_references(g: &Graph, text: &str) -> Vec<SemReference> {
     }
     for m in RE_REF_DEFINITE.captures_iter(t) {
         let side = m.get(1).map_or("", |g| g.as_str()).to_lowercase();
-        let (s, e) = (m.start(), m.end());
+        let (s, e) = (cstart(&m), cend(&m));
         let span_text = &t[s..e];
         add_ref(&mut refs, &tokens, REF_DEFINITE, span_text, s, e, |r| r.hint = side.clone());
     }
     for m in RE_REF_SAME_FOR.captures_iter(t) {
         let target = m.get(1).map_or("", |g| g.as_str()).trim().to_string();
-        let (s, e) = (m.start(), m.end());
+        let (s, e) = (cstart(&m), cend(&m));
         let span_text = &t[s..e];
         add_ref(&mut refs, &tokens, REF_SAME_FOR, span_text, s, e, |r| r.target = target.clone());
     }
     for m in RE_REF_AGAIN.find_iter(t) {
-        add_ref(&mut refs, &tokens, REF_AGAIN, &t[m.start()..m.end()], m.start(), m.end(), |_| {});
+        add_ref(&mut refs, &tokens, REF_AGAIN, &t[cstart(&m)..cend(&m)], cstart(&m), cend(&m), |_| {});
     }
     for m in RE_REF_REPLACE.find_iter(t) {
-        add_ref(&mut refs, &tokens, REF_REPLACE, &t[m.start()..m.end()], m.start(), m.end(), |_| {});
+        add_ref(&mut refs, &tokens, REF_REPLACE, &t[cstart(&m)..cend(&m)], cstart(&m), cend(&m), |_| {});
     }
     // Pronouns and demonstratives. "this window" is a demonstrative naming the
     // window; "it" alone is a pronoun whose antecedent is outside the message.
     // "that" after remember/say/know is a conjunction, not a reference.
     static COMPLEMENTIZERS: &[&str] = &["remember", "note", "know", "think", "say", "tell", "mean", "means", "sure", "forget", "believe", "hope", "understand", "check"];
     for m in RE_REF_PRONOUN.captures_iter(t) {
-        let (s, e) = (m.start(), m.end());
+        let (s, e) = (cstart(&m), cend(&m));
         if ref_occupied(&refs, &tokens, s, e) {
             continue;
         }
@@ -1367,7 +1381,7 @@ static RE_ROLE_TIME: LazyLock<Regex> = LazyLock::new(|| {
 static MANNER_WORDS: &[&str] = &["quickly", "slowly", "carefully", "gently", "directly", "immediately", "automatically", "visibly", "quietly", "safely", "properly", "fully", "completely", "partially"];
 
 /// paramStr reads a string parameter ("" when absent or not a string).
-pub fn param_str(params: &HashMap<String, Value>, key: &str) -> String {
+pub fn str_param(params: &HashMap<String, Value>, key: &str) -> String {
     params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
 
@@ -1396,13 +1410,13 @@ pub fn semantic_roles(g: &Graph, text: &str, tokens: &[SemToken], res: Option<&R
             r.action = w;
         }
     }
-    let name = param_str(&params, "name");
+    let name = str_param(&params, "name");
     if !name.is_empty() {
         r.name = name;
     } else if res.is_some_and(|res| res.action_id == "act.create") {
         r.name = extract_create_name(text);
     }
-    let path = param_str(&params, "path");
+    let path = str_param(&params, "path");
     if !path.is_empty() {
         r.path = path;
     } else if res.is_some_and(|res| res.action_id == "act.create" || res.action_id == "act.find" || res.action_id == "act.search") {
@@ -1412,13 +1426,13 @@ pub fn semantic_roles(g: &Graph, text: &str, tokens: &[SemToken], res: Option<&R
         // "on the file system icon" names a thing, not a place on disk.
         r.path = literal_path_in(text);
     }
-    let query = param_str(&params, "query");
+    let query = str_param(&params, "query");
     if !query.is_empty() {
         r.query = query;
     } else if res.is_some_and(|res| res.action_id == "act.find" || res.action_id == "act.search") {
         r.query = extract_search_query(text);
     }
-    let typed = param_str(&params, "text");
+    let typed = str_param(&params, "text");
     if !typed.is_empty() {
         r.text = typed;
     } else {
@@ -1427,7 +1441,7 @@ pub fn semantic_roles(g: &Graph, text: &str, tokens: &[SemToken], res: Option<&R
             r.text = q;
         }
     }
-    let key = param_str(&params, "key");
+    let key = str_param(&params, "key");
     if !key.is_empty() {
         r.key = key.clone();
         let mods: Vec<&str> = params
@@ -1439,7 +1453,7 @@ pub fn semantic_roles(g: &Graph, text: &str, tokens: &[SemToken], res: Option<&R
             r.key = format!("{}+{}", mods.join("+"), key);
         }
     }
-    let where_ = param_str(&params, "where");
+    let where_ = str_param(&params, "where");
     if !where_.is_empty() {
         r.location = where_;
     } else {
@@ -1448,17 +1462,17 @@ pub fn semantic_roles(g: &Graph, text: &str, tokens: &[SemToken], res: Option<&R
             r.location = w;
         }
     }
-    let domain = param_str(&params, "domain");
+    let domain = str_param(&params, "domain");
     if !domain.is_empty() {
         r.domain = domain;
-    } else if let Some((d, _, _)) = site_domain_in(text) {
+    } else if let Some((d, _)) = site_domain_in(text) {
         r.domain = d;
     }
-    let property = param_str(&params, "property");
+    let property = str_param(&params, "property");
     if !property.is_empty() {
         r.attribute = property;
     }
-    let value = param_str(&params, "value");
+    let value = str_param(&params, "value");
     if !value.is_empty() {
         r.value = value;
     }
@@ -1468,7 +1482,7 @@ pub fn semantic_roles(g: &Graph, text: &str, tokens: &[SemToken], res: Option<&R
     } else if res.is_some_and(|res| res.action_id == "act.close" || res.action_id == "act.minimize" || res.action_id == "act.open") {
         r.quantity = extract_count(&tokenize(text)) as i64;
     }
-    let corner = param_str(&params, "corner");
+    let corner = str_param(&params, "corner");
     if !corner.is_empty() {
         r.destination = corner;
     } else {
@@ -1932,14 +1946,15 @@ pub fn starts_shell_verb(text: &str) -> bool {
 /// when it opens with a word that is also a program ("which").
 pub fn is_question_clause(text: &str) -> bool {
     let t = text.trim();
-    if t.ends_with('?') || RE_QUESTION_START.is_match(t) {
+    if t.ends_with('?') || re_question_start().is_match(t) {
         return true;
     }
-    let f: Vec<&str> = t.to_lowercase().split_whitespace().collect();
+    let low = t.to_lowercase();
+    let f: Vec<&str> = low.split_whitespace().collect();
     if f.is_empty() {
         return true;
     }
-    QUESTION_WORDS.contains(f[0].trim_matches(['"', ',', '.', '!']))
+    question_words().contains(&f[0].trim_matches(['"', ',', '.', '!']))
 }
 
 /// splitNavigationArrows turns a UI navigation arrow into the step join:
@@ -2226,7 +2241,7 @@ pub fn bare_thing_clause(text: &str) -> bool {
 /// literalPathIn returns a path written out in the text ("/tmp", "~/notes").
 pub fn literal_path_in(text: &str) -> String {
     if let Some(m) = RE_LITERAL_PATH.captures(text) {
-        return m.get(1).map_or(String::new(), |g| g.as_str()).trim_end_matches(['.', ',', ';', ':', '!', '?']).to_string();
+        return m.get(1).map_or("", |g| g.as_str()).trim_end_matches(['.', ',', ';', ':', '!', '?']).to_string();
     }
     String::new()
 }

@@ -9,7 +9,7 @@
 
 use crate::*;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use serde_json::Value;
@@ -355,7 +355,8 @@ static KEY_SEQUENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// after the verb is a sequence of at least two keys (digits and operators).
 pub fn key_sequence(clause: &str) -> Option<Vec<String>> {
     let m = KEY_SEQUENCE_RE.captures(clause.trim())?;
-    let keys: Vec<&str> = m.get(2).map_or("", |g| g.as_str()).split_whitespace().collect();
+    let keys_str = m.get(2).map_or("", |g| g.as_str());
+    let keys: Vec<&str> = keys_str.split_whitespace().collect();
     if keys.len() < 2 {
         return None;
     }
@@ -868,6 +869,7 @@ fn neovim_edit_resolution(g: &Graph, text: &str) -> Option<Resolution> {
 /// One object alias matched in the request: the concept, the (lemmatized)
 /// alias phrase, where it sits, its context score when the alias is shared,
 /// and whether the alias matched the words as written (not only lemmatized).
+#[derive(Clone)]
 struct Match {
     c: Arc<Concept>,
     phrase: Vec<String>,
@@ -1016,7 +1018,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // "open example.com", "download from kernel.org"): the words its address
     // is made of are not other concepts ("kernel" in "kernel.org" is not the
     // Linux kernel), so the domain is read before any alias is matched.
-    if let Some((domain, url, _)) = site_domain_in(&text)
+    if let Some((domain, url)) = site_domain_in(&text)
         && !tab_domain_request(&text)
     {
         if let Some(mut res) = site_resolution(g, &text, &domain, &url, &tokens, rc) {
@@ -1665,7 +1667,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     if action_id == "act.switch-workspace"
         && let Some(t) = &target
         && (t.id == "background" || t.id == "desktop.wallpaper")
-        && named_property(g, &tokens, &vocab, t).is_some()
+        && named_property(g, &tokens, &vocab, Some(t.as_ref())).is_some()
         && let Some(c) = g.get("act.set")
     {
         action_id = c.id.clone();
@@ -1814,7 +1816,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // A path written out in the request ("delete the file /root/junk.txt",
     // "open /root/shopping.txt in a text editor", "copy /root/a.txt to
     // /root/backup/") names what the action is about, not a concept.
-    if param_str(&params, "path").is_empty() && file_object_action(&action_id) {
+    if str_param(&params, "path").is_empty() && file_object_action(&action_id) {
         let lit = literal_path(&text);
         if !lit.is_empty() {
             params.insert("path".to_string(), Value::String(lit));
@@ -1829,7 +1831,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // file notes.txt"): its name is the thing the action is about when no
     // path was written.
     if !params.contains_key("name") && !action_id.is_empty() && action_id != "act.type" {
-        let p = param_str(&params, "path");
+        let p = str_param(&params, "path");
         if (p.is_empty() || path_looks_like_dir(&p)) && contains_any_token(&tokens, &["file", "files", "document", "documents"]) {
             let name = file_name_in(&text);
             if !name.is_empty() {
@@ -1846,7 +1848,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // was named ("copy /root/keep.txt to /root/backup/", "go to /tmp/tht123"):
     // the file it names, or the folder it names when it has no extension.
     if target.is_none() && !action_id.is_empty() && action_id != "act.type" {
-        let p = param_str(&params, "path");
+        let p = str_param(&params, "path");
         if !p.is_empty() {
             let target_id = if path_looks_like_dir(&p) { "folder" } else { "file" };
             target = g.get(target_id);
@@ -1888,7 +1890,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         // X", "search online for ...") is looked up in the browser on the web,
         // not on this computer's disk: only a file or folder name is a disk
         // search. The search engine's page is what the browser is shown.
-        let mut q = param_str(&params, "query");
+        let mut q = str_param(&params, "query");
         if q.is_empty() || carries_web_words(&q) {
             // "google what is thunar", "search the web for vlc": the words
             // after the verb are the query — never the "web for" that the
@@ -2212,7 +2214,7 @@ pub fn page_ordinal_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Res
     }
     // The words as written: the tokenizer folds some ordinals into measure
     // words ("third" -> "f333"), so the ordinal is read from the plain words.
-    let mut words: Vec<String> = text.to_lowercase().split_whitespace().map(|w| w.trim_matches(['.', ',', ';', ':', '!', '?', '(', ')']).to_string()).collect();
+    let words: Vec<String> = text.to_lowercase().split_whitespace().map(|w| w.trim_matches(['.', ',', ';', ':', '!', '?', '(', ')']).to_string()).collect();
     let has = |want: &[&str]| words.iter().any(|t| want.contains(&t.as_str()));
     // A tab, a window or a workspace has its own place: those ordinals are
     // not page rows.
@@ -2648,7 +2650,7 @@ pub fn resolve_with_llm_context(ctx: &Ctx, llm_access: Option<&dyn LlmAccess>, p
             options.push(format!("{:?}: {} (aliases: {})", c.id, c.description, c.aliases.join(", ")));
         }
     }
-    let actions: Vec<String> = g.concepts().into_iter().filter(|a| a.kind == KIND_ACTION).map(|a| a.id).collect();
+    let actions: Vec<String> = g.concepts().into_iter().filter(|a| a.kind == KIND_ACTION).map(|a| a.id.clone()).collect();
     let mut prompt = format!(
         "You map a desktop task to one target concept and one action (goal).\nConcepts:\n{}\nActions: {}\nTask: {:?}\nReply with JSON only: {{\"concept\":\"<concept id>\",\"action\":\"<action id>\",\"key\":\"<optional key>\",\"text\":\"<optional text to type>\"}}. Use concept \"none\" when nothing fits.",
         options.join("\n"),
@@ -3473,11 +3475,11 @@ pub fn correct_typos(tokens: &[String], vocab: &HashSet<String>) -> Vec<String> 
         // Short words get one edit only (a four-letter word must be a
         // transposition of another four-letter word: "mneu" → menu); long
         // words may be two slips away.
-        let max_d = if w.len() <= 6 { 1 } else { 2 };
+        let max_d: usize = if w.len() <= 6 { 1 } else { 2 };
         let (mut best, mut best_d, mut tie) = (String::new(), max_d + 1, false);
         for v in &words {
             let v: &String = v;
-            if (v.len() as isize - w.len() as isize).abs() > max_d {
+            if v.len().abs_diff(w.len()) > max_d {
                 continue;
             }
             if w.len() == 4 && v.len() != 4 {
@@ -3778,7 +3780,8 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
     }
     let mut name = String::new();
     if !host.is_empty() {
-        let labels: Vec<&str> = host.trim().to_lowercase().trim_matches('.').split('.').collect();
+        let low_host = host.trim().to_lowercase();
+        let labels: Vec<&str> = low_host.trim_matches('.').split('.').collect();
         if labels.len() < 2 {
             return None;
         }
@@ -4178,6 +4181,7 @@ pub fn not_a_program_word(tokens: &[String], p: &TextProgram) -> bool {
 /// programsInText returns the programs the request names (its words matched
 /// against each program's names and aliases), in the order written.
 pub fn programs_in_text(g: &Graph, tokens: &[String], vocab: &HashSet<String>) -> Vec<TextProgram> {
+    #[derive(Clone)]
     struct Hit {
         id: String,
         at: usize,
@@ -4741,7 +4745,7 @@ mod tests {
     use super::*;
 
     fn p_str(res: &Resolution, key: &str) -> String {
-        param_str(&res.params, key)
+        str_param(&res.params, key)
     }
 
     // A way written with no modifiers may spell its key "+delete" (older data):

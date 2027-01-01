@@ -20,6 +20,9 @@ pub mod state;
 pub mod websocket;
 pub mod whisper;
 
+#[cfg(test)]
+mod tests;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 

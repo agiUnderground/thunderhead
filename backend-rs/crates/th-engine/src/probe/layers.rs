@@ -2314,3 +2314,538 @@ impl Prober for LayerProber {
         Ok(Vec::new())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- synthetic screens (a local copy of Go's synth_test.go helpers) ----
+
+    const PANEL_COLOR: [u8; 3] = [0xf6, 0xf5, 0xf4];
+    const BORDER_COLOR: [u8; 3] = [0xb2, 0xac, 0xa6];
+    const TEXT_DARK: [u8; 3] = [0x22, 0x22, 0x22];
+    const WINDOW_BODY: [u8; 3] = [0xf0, 0xf0, 0xf0];
+    const WINDOW_HEADER: [u8; 3] = [0xc4, 0xc4, 0xc4];
+    const BUTTON_FACE: [u8; 3] = [0xe4, 0xe4, 0xe4];
+
+    fn fill(img: &mut Frame, r: Rect, c: [u8; 3]) {
+        let b = img.bounds();
+        let (x0, y0) = (r.x0.max(b.x0), r.y0.max(b.y0));
+        let (x1, y1) = (r.x1.min(b.x1), r.y1.min(b.y1));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.set(x, y, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+
+    /// A simplified XFCE-like screen: black desktop, a light top panel, a
+    /// window with a header and three buttons.
+    struct SynthScreen {
+        img: Frame,
+    }
+
+    impl SynthScreen {
+        fn new(w: i32, h: i32) -> SynthScreen {
+            let mut img = Frame::new(w as u32, h as u32);
+            fill(&mut img, Rect::new(0, 0, w, h), [0, 0, 0]);
+            SynthScreen { img }
+        }
+
+        fn with_panel(mut self) -> SynthScreen {
+            fill(&mut self.img, Rect::new(0, 0, 1920, 26), PANEL_COLOR);
+            fill(&mut self.img, Rect::new(0, 26, 1920, 27), BORDER_COLOR);
+            self
+        }
+
+        /// A window with a header, a title and window buttons at the right end
+        /// of the header; the close button is the rightmost.
+        fn with_window(mut self, r: Rect) -> SynthScreen {
+            fill(&mut self.img, r, WINDOW_BODY);
+            fill(&mut self.img, Rect::new(r.x0, r.y0, r.x1, r.y0 + 28), WINDOW_HEADER);
+            for i in 0..6 {
+                let x = r.x0 + 12 + i * 7;
+                fill(&mut self.img, Rect::new(x, r.y0 + 9, x + 4, r.y0 + 20), TEXT_DARK);
+            }
+            for (i, bx) in [r.x1 - 96, r.x1 - 64, r.x1 - 32].into_iter().enumerate() {
+                fill(&mut self.img, Rect::new(bx, r.y0 + 2, bx + 28, r.y0 + 26), BUTTON_FACE);
+                let (gx, gy) = (bx + 9, r.y0 + 9);
+                match i {
+                    0 => fill(&mut self.img, Rect::new(gx, gy + 8, gx + 10, gy + 10), TEXT_DARK),
+                    1 => {
+                        fill(&mut self.img, Rect::new(gx, gy, gx + 10, gy + 2), TEXT_DARK);
+                        fill(&mut self.img, Rect::new(gx, gy + 8, gx + 10, gy + 10), TEXT_DARK);
+                        fill(&mut self.img, Rect::new(gx, gy, gx + 2, gy + 10), TEXT_DARK);
+                        fill(&mut self.img, Rect::new(gx + 8, gy, gx + 10, gy + 10), TEXT_DARK);
+                    }
+                    _ => {
+                        for d in 0..10 {
+                            fill(&mut self.img, Rect::new(gx + d, gy + d, gx + d + 1, gy + d + 1), TEXT_DARK);
+                            fill(&mut self.img, Rect::new(gx + 9 - d, gy + d, gx + 10 - d, gy + d + 1), TEXT_DARK);
+                        }
+                    }
+                }
+            }
+            self
+        }
+    }
+
+    fn layer_test_x11(ws: &[X11Window]) -> String {
+        let ws: Vec<X11Window> = ws
+            .iter()
+            .map(|w| {
+                let mut w = w.clone();
+                if w.desktop == 0 {
+                    w.desktop = -2;
+                }
+                w
+            })
+            .collect();
+        json!({"windows": ws, "desktop": 0, "desktops": 1}).to_string()
+    }
+
+    fn layer_test_obs(img: Frame, windows: &str, cursor: (i32, i32)) -> Arc<Observation> {
+        let obs = Observation::new(1, Some(Arc::new(img)), None);
+        obs.set_windows(windows);
+        obs.set_cursor(cursor.0, cursor.1, true);
+        Arc::new(obs)
+    }
+
+    fn win(id: u32, title: &str, class: &str, type_: &str, x: i32, y: i32, w: i32, h: i32, stack_rank: i32) -> X11Window {
+        X11Window {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            type_: type_.to_string(),
+            x,
+            y,
+            width: w,
+            height: h,
+            stack_rank,
+            ..Default::default()
+        }
+    }
+
+    fn layer_by_window<'a>(m: &'a LayerModel, id: u32) -> &'a Layer {
+        m.find_window(id).unwrap_or_else(|| panic!("no layer for window {id}; layers={:?}", layer_summary(m)))
+    }
+
+    fn layer_summary(m: &LayerModel) -> Vec<String> {
+        m.layers.iter().map(|l| format!("{}({},z={})", l.id, l.kind, l.z)).collect()
+    }
+
+    fn ev(cid: &str, pid: &str, conf: f64, rect: Rect) -> Evidence {
+        Evidence::new(cid, pid, conf, rect)
+    }
+
+    fn sum_area(rs: &[Rect]) -> i32 {
+        rs.iter().map(|r| r.area()).sum()
+    }
+
+    fn dialog_and_cover(dialog_rank: i32, cover_rank: i32) -> String {
+        layer_test_x11(&[
+            win(10, "Dialog", "app", "dialog", 300, 200, 600, 400, dialog_rank),
+            win(11, "Covering window", "app", "normal", 500, 100, 200, 600, cover_rank),
+        ])
+    }
+
+    // ---- tests ----
+
+    /// Go `TestLayerGeometryFragments`.
+    #[test]
+    fn layer_geometry_fragments() {
+        let r = Rect::new(300, 200, 900, 600);
+        // A window crossing the dialog from top to bottom leaves two pieces.
+        let occ = Rect::new(500, 150, 700, 650);
+        let vis = subtract_rects(r, &[occ]);
+        assert_eq!(vis.len(), 2, "visible rects = {vis:?}, want 2");
+        let frags = fragments_of_visible(&vis);
+        assert_eq!(frags.len(), 2, "fragments = {frags:?}, want 2");
+        let area: i32 = vis.iter().map(|v| v.area()).sum();
+        assert_eq!(area, 160000, "visible area = {area}, want 160000");
+        assert!(
+            vis[0].x0 == 300 && vis[0].x1 == 500 && vis[1].x0 == 700 && vis[1].x1 == 900,
+            "fragments are not the left/right wings: {vis:?}"
+        );
+
+        // An occluder inside the dialog leaves a connected ring, not a split.
+        let ring_vis = subtract_rects(r, &[Rect::new(500, 300, 700, 500)]);
+        let ring = fragments_of_visible(&ring_vis);
+        assert_eq!(ring.len(), 1, "ring fragments = {ring:?}, want one connected fragment");
+        assert_eq!(sum_area(&ring_vis), 240000 - 40000, "ring visible area");
+
+        // Fully covered.
+        let full = subtract_rects(r, &[Rect::new(200, 100, 1000, 700)]);
+        assert!(full.is_empty() && fragments_of_visible(&full).is_empty(), "fully covered visible = {full:?}");
+    }
+
+    /// Go `TestX11WindowParsingStackingMetadata`.
+    #[test]
+    fn x11_window_parsing_stacking_metadata() {
+        let wj = r#"{"windows":[{"id":7,"title":"Dlg","class":"app","type":"dialog","x":10,"y":20,"width":300,"height":200,"stackRank":4,"transientFor":3,"desktop":1,"modal":true,"opacity":0.8}],"desktop":1}"#;
+        let obs = Observation::new(1, None, None);
+        obs.set_windows(wj);
+        let ws = x11_windows_of(&obs);
+        assert_eq!(ws.len(), 1, "windows = {ws:?}");
+        let w = &ws[0];
+        assert!(
+            w.stack_rank == 4 && w.transient_for == 3 && w.desktop == 1 && w.modal && w.opacity == 0.8,
+            "parsed metadata = {w:?}"
+        );
+        assert_eq!(w.rect(), Rect::new(10, 20, 310, 220), "rect = {:?}", w.rect());
+        assert_eq!(x11_layer_kind(w), LAYER_DIALOG, "kind = {}", x11_layer_kind(w));
+    }
+
+    /// Go `TestLayerModelSplitDialogFromX11Stacking`.
+    #[test]
+    fn layer_model_split_dialog_from_x11_stacking() {
+        let img = SynthScreen::new(1920, 1080).img;
+        let obs = layer_test_obs(img.clone(), &dialog_and_cover(1, 2), (10, 10));
+        let m = obs.layers();
+        let dialog = layer_by_window(&m, 10);
+        let cover = layer_by_window(&m, 11);
+        assert_eq!(dialog.kind, LAYER_DIALOG, "dialog kind = {}", dialog.kind);
+        assert!(
+            dialog.split && dialog.visible_fragments.len() == 2,
+            "dialog should be split into 2 visible parts: split={} fragments={:?}",
+            dialog.split,
+            dialog.visible_fragments
+        );
+        assert!(!dialog.fully_occluded, "dialog must not be fully occluded");
+        assert!((0.32..=0.35).contains(&dialog.occlusion), "dialog occlusion = {:.3}, want ~0.333", dialog.occlusion);
+        assert!(
+            dialog.covered_by.iter().any(|c| c == &cover.id) && cover.covers.iter().any(|c| c == &dialog.id),
+            "covering relation missing: dialog coveredBy={:?} cover covers={:?}",
+            dialog.covered_by,
+            cover.covers
+        );
+        assert!(cover.z > dialog.z, "stacking wrong: dialog z={} cover z={}", dialog.z, cover.z);
+
+        // The centre of the dialog (and a control in the covered middle) must not
+        // be clicked through the covering window.
+        let center = Point::new(600, 400);
+        if cover.rect.contains_point(center.x, center.y) {
+            let pt = m.click_point_for(dialog.rect, Some(dialog), Some(center)).expect("no clickable point in the split dialog");
+            assert!(
+                !cover.rect.contains_point(pt.x, pt.y) && dialog.rect.contains_point(pt.x, pt.y),
+                "click point {pt:?} is not in a visible dialog wing (cover {:?}, dialog {:?})",
+                cover.rect,
+                dialog.rect
+            );
+        }
+        let hidden_button = Rect::new(520, 300, 680, 500);
+        if let Some(pt) = m.click_point_for(hidden_button, Some(dialog), Some(Point::new(600, 400))) {
+            panic!("clicked hidden button at {pt:?}");
+        }
+
+        // Reversing the stacking order puts the dialog above the window: it is
+        // fully visible again.
+        let obs2 = layer_test_obs(img.clone(), &dialog_and_cover(2, 1), (10, 10));
+        let m2 = obs2.layers();
+        let d2 = layer_by_window(&m2, 10);
+        assert!(
+            d2.occlusion == 0.0 && !d2.split && d2.opaque,
+            "dialog above window should be fully visible: occlusion={:.3} split={}",
+            d2.occlusion,
+            d2.split
+        );
+        assert!(d2.z > layer_by_window(&m2, 11).z, "dialog should be above window in stack");
+
+        // A window covering the whole dialog hides it completely, but it still
+        // exists in the model.
+        let wj3 = layer_test_x11(&[
+            win(10, "Dialog", "app", "dialog", 300, 200, 600, 400, 1),
+            win(11, "Big window", "app", "normal", 200, 100, 800, 700, 2),
+        ]);
+        let m3 = layer_test_obs(img, &wj3, (10, 10)).layers();
+        let d3 = layer_by_window(&m3, 10);
+        assert!(
+            d3.fully_occluded && d3.visible_area == 0 && d3.visible_fragments.is_empty(),
+            "fully covered dialog: fully={} area={} frags={:?}",
+            d3.fully_occluded,
+            d3.visible_area,
+            d3.visible_fragments
+        );
+        if let Some(pt) = m3.click_point_for(d3.rect, Some(d3), Some(Point::new(600, 400))) {
+            panic!("fully covered dialog got click point {pt:?}");
+        }
+    }
+
+    /// Go `TestLayerWindowMenuCoversWorkingAreaAndContextMenuCoversIcons`.
+    #[test]
+    fn layer_window_menu_covers_working_area_and_context_menu_covers_icons() {
+        let img = SynthScreen::new(1920, 1080).with_panel().with_window(Rect::new(200, 100, 1200, 900)).img;
+        let wj = layer_test_x11(&[win(20, "File Manager", "thunar", "normal", 200, 100, 1000, 800, 1)]);
+        let obs = layer_test_obs(img, &wj, (300, 150));
+        obs.add(ev("desktop.window-header", "pixel.header", 0.9, Rect::new(200, 100, 1200, 132)));
+        let mut menu_ev = ev(C_MENU, "pixel.menu", 0.85, Rect::new(250, 200, 550, 600));
+        menu_ev.set_detail("static", json!(true));
+        menu_ev.set_detail("lines", json!(8));
+        obs.add(menu_ev);
+
+        let m = obs.layers();
+        let win_layer = layer_by_window(&m, 20);
+        assert!(
+            win_layer.working_area.y0 >= 150 && win_layer.working_area.y1 == 900,
+            "working area = {:?}, want below chrome to window bottom",
+            win_layer.working_area
+        );
+        let menu = m.layer_at(Rect::new(250, 200, 550, 600), 0.5).unwrap_or_else(|| panic!("menu layer not found; layers={:?}", layer_summary(&m)));
+        assert!(menu.kind == LAYER_WINDOW_MENU && menu.role == "window-menu", "menu kind={} role={}, want window-menu", menu.kind, menu.role);
+        assert!(menu.parent_id == win_layer.id && menu.overlay, "menu parent={:?} overlay={}, want {}", menu.parent_id, menu.overlay, win_layer.id);
+        assert!(
+            menu.covers_working_area && menu.working_area_coverage >= 0.15,
+            "menu should cover working area: covers={} coverage={:.3}",
+            menu.covers_working_area,
+            menu.working_area_coverage
+        );
+        // A right-click point under the menu must move to a visible part of the
+        // working area, not click the menu.
+        let pt = m.click_point_for(win_layer.working_area, Some(win_layer), Some(Point::new(400, 400))).expect("no visible point in working area");
+        assert!(
+            !menu.rect.contains_point(pt.x, pt.y) && win_layer.working_area.contains_point(pt.x, pt.y),
+            "working-area click point {pt:?} landed under the menu {:?}",
+            menu.rect
+        );
+
+        // Context menu over desktop icons.
+        let obs2 = layer_test_obs(SynthScreen::new(1920, 1080).img, "", (140, 140));
+        obs2.add(ev(C_ICON, "pixel.desktop-icon", 0.8, Rect::new(100, 220, 148, 268)));
+        obs2.add(ev(C_ICON, "pixel.desktop-icon", 0.8, Rect::new(150, 200, 190, 240))); // fully under menu
+        obs2.add(ev("desktop.context-menu", "pixel.menu", 0.9, Rect::new(140, 140, 400, 500)));
+        let m2 = obs2.layers();
+        let ctx = m2.layer_at(Rect::new(140, 140, 400, 500), 0.5).expect("context menu layer missing");
+        assert!(ctx.kind == LAYER_CONTEXT_MENU && ctx.role == "context-menu", "context menu layer = {ctx:?}");
+        let icons = m2.layers_of_kind(LAYER_ICON);
+        assert_eq!(icons.len(), 2, "icons = {:?}", layer_summary(&m2));
+        for ic in icons {
+            assert!(ctx.covers.iter().any(|c| c == &ic.id), "context menu should cover icon {}: covers={:?}", ic.id, ctx.covers);
+            if ic.rect.x0 == 150 {
+                assert!(ic.fully_occluded && ic.visible_area == 0, "icon under menu should be fully occluded: {ic:?}");
+                assert!(m2.click_point_for(ic.rect, Some(ic), None).is_none(), "fully covered icon got a click point");
+            } else {
+                assert!(ic.visible_area != 0, "partially covered icon should keep a visible part: {ic:?}");
+            }
+        }
+    }
+
+    /// Go `TestLayerBrowserTabSwitchReplacesWorkingAreaOnly`.
+    #[test]
+    fn layer_browser_tab_switch_replaces_working_area_only() {
+        let win = Rect::new(200, 100, 1400, 900);
+        let make = |body: [u8; 3], bar_x: i32, bar_w: i32, bar_color: [u8; 3]| -> Frame {
+            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win);
+            fill(&mut sc.img, Rect::new(210, 200, 1390, 890), body);
+            for i in 0..8 {
+                let y = 260 + i * 60;
+                fill(&mut sc.img, Rect::new(bar_x, y, bar_x + bar_w, y + 18), bar_color);
+            }
+            sc.img
+        };
+        let ref_img = make([30, 60, 150], 260, 500, [220, 220, 240]);
+        let cur_img = make([40, 150, 70], 300, 800, [230, 240, 200]);
+        let wj = layer_test_x11(&[win(30, "Mozilla Firefox", "firefox", "normal", 200, 100, 1200, 800, 1)]);
+        let ref_obs = layer_test_obs(ref_img, &wj, (10, 10));
+        let cur_obs = Observation::new(2, Some(Arc::new(cur_img)), Some(ref_obs));
+        cur_obs.set_windows(wj);
+        cur_obs.set_cursor(10, 10, true);
+        let m = cur_obs.layers();
+        let win_layer = layer_by_window(&m, 30);
+        assert!(
+            win_layer.content_changed && win_layer.tab_switch,
+            "tab switch not detected: content={} tab={} wa={:.3} chrome={:.3}",
+            win_layer.content_changed,
+            win_layer.tab_switch,
+            win_layer.working_area_changed,
+            win_layer.chrome_changed
+        );
+        assert!(
+            win_layer.working_area_changed >= 0.5 && win_layer.chrome_changed <= 0.12,
+            "change stats: working={:.3} chrome={:.3}",
+            win_layer.working_area_changed,
+            win_layer.chrome_changed
+        );
+        assert_eq!(m.layers_of_kind(LAYER_WINDOW).len(), 1, "tab switch created extra window layers: {:?}", layer_summary(&m));
+    }
+
+    /// Go `TestLayerPixelSplitInferenceAroundOccluder`.
+    #[test]
+    fn layer_pixel_split_inference_around_occluder() {
+        let mut img = SynthScreen::new(1920, 1080).img;
+        // Two same-colored visible wings of a dialog behind a central window.
+        fill(&mut img, Rect::new(300, 200, 500, 600), [210, 220, 235]);
+        fill(&mut img, Rect::new(700, 200, 900, 600), [210, 220, 235]);
+        fill(&mut img, Rect::new(500, 150, 700, 650), [90, 120, 160]);
+        let obs = layer_test_obs(img, "", (10, 10));
+        obs.add(ev(C_WINDOW, "pixel.frame", 0.65, Rect::new(300, 200, 500, 600)));
+        obs.add(ev(C_WINDOW, "pixel.frame", 0.65, Rect::new(700, 200, 900, 600)));
+        obs.add(ev(C_WINDOW, "pixel.frame", 0.8, Rect::new(500, 150, 700, 650)));
+        let m = obs.layers();
+        let inferred = m.layers.iter().find(|l| l.inferred && l.rect == Rect::new(300, 200, 900, 600)).unwrap_or_else(|| panic!("split object was not reconstructed; layers={:?}", layer_summary(&m)));
+        assert!(
+            inferred.split && inferred.visible_fragments.len() == 2 && !inferred.fully_occluded,
+            "inferred split layer = {inferred:?}"
+        );
+        assert!((0.30..=0.40).contains(&inferred.occlusion), "inferred occlusion = {:.3}, want ~0.333", inferred.occlusion);
+    }
+
+    /// Go `TestLayerTemporalOcclusionKeepsSplitDialog`.
+    #[test]
+    fn layer_temporal_occlusion_keeps_split_dialog() {
+        let mut prev_img = SynthScreen::new(1920, 1080).img;
+        let mut cur_img = SynthScreen::new(1920, 1080).img;
+        // A dialog is visible in the previous frame.
+        fill(&mut prev_img, Rect::new(300, 200, 900, 600), [215, 220, 230]);
+        fill(&mut cur_img, Rect::new(300, 200, 500, 600), [215, 220, 230]);
+        fill(&mut cur_img, Rect::new(700, 200, 900, 600), [215, 220, 230]);
+        fill(&mut cur_img, Rect::new(500, 150, 700, 650), [60, 80, 120]);
+
+        let prev = layer_test_obs(prev_img, "", (10, 10));
+        prev.add(ev(C_WINDOW, "pixel.frame", 0.7, Rect::new(300, 200, 900, 600)));
+        let cur = Observation::new(2, Some(Arc::new(cur_img)), Some(prev));
+        cur.set_cursor(10, 10, true);
+        // Only the covering window is detected by the pixels now.
+        cur.add(ev(C_WINDOW, "pixel.frame", 0.8, Rect::new(500, 150, 700, 650)));
+
+        let m = cur.layers();
+        let kept = m.layers.iter().find(|l| l.inferred && l.rect == Rect::new(300, 200, 900, 600)).unwrap_or_else(|| panic!("covered dialog was forgotten; layers={:?}", layer_summary(&m)));
+        assert!(kept.split && kept.visible_fragments.len() == 2, "temporally preserved dialog should still be split: {kept:?}");
+        assert!(!kept.fully_occluded, "dialog with two wings marked fully occluded");
+    }
+
+    /// Go `TestPanelItemOwnerIsItsPanel` (the owner part).
+    #[test]
+    fn panel_item_owner_is_its_panel() {
+        let img = SynthScreen::new(1920, 1080).img;
+        let wj = layer_test_x11(&[win(3, "plasmashell", "plasmashell", "dock", 0, 1024, 1920, 56, 0)]);
+        let obs = layer_test_obs(img, &wj, (10, 10));
+        obs.add(ev(C_PANEL, "pixel.panel", 0.9, Rect::new(0, 1024, 1920, 1080)));
+        obs.add(ev(C_WINDOW, "pixel.regions", 0.8, Rect::new(24, 536, 1920, 1080)));
+        let lm = obs.layers();
+        let owner = lm.owner_for_concept(Rect::new(17, 1032, 44, 1072), C_APPLICATIONS_BUTTON).expect("no owner");
+        assert_eq!(owner.kind, LAYER_PANEL, "applications button owner = {owner:?}, want the panel layer");
+        // The panel is not a cover over its own buttons.
+        let (vis, hidden) = lm.visibility(Rect::new(17, 1032, 44, 1072), owner.z);
+        assert_eq!(hidden, 0.0, "panel button reported covered: {vis:?}");
+    }
+
+    /// Go `TestTemporalOcclusionRetainsIconUnderContextMenu` (the evidence the
+    /// probers would have found is added directly).
+    #[test]
+    fn temporal_occlusion_retains_icon_under_context_menu() {
+        let icon = Rect::new(100, 100, 148, 148);
+        let before = SynthScreen::new(1920, 1080).img;
+        let mut after = SynthScreen::new(1920, 1080).img;
+        // A context menu opens directly over the icon, hiding all of it.
+        fill(&mut after, Rect::new(80, 80, 400, 400), [247, 247, 247]);
+        let ref_ = layer_test_obs(before, "", (150, 150));
+        ref_.add(ev(C_ICON, "pixel.desktop-icon", 0.8, icon));
+        let cur = Observation::new(2, Some(Arc::new(after)), Some(ref_));
+        cur.set_cursor(150, 150, true);
+        let mut menu = ev(C_MENU, "pixel.menu", 0.9, Rect::new(80, 80, 400, 400));
+        menu.set_detail("static", json!(true));
+        cur.add(menu);
+        let m = cur.layers();
+        let menu = m.layer_at(Rect::new(80, 80, 400, 400), 0.5).unwrap_or_else(|| panic!("context menu layer missing (layers={:?})", layer_summary(&m)));
+        assert_eq!(menu.kind, LAYER_CONTEXT_MENU, "context menu layer = {menu:?}");
+        let icon_layer = m.layers.iter().find(|l| l.kind == LAYER_ICON && l.rect.iou(&icon) >= 0.6).unwrap_or_else(|| panic!("icon under the context menu was forgotten; layers={:?}", layer_summary(&m)));
+        assert!(
+            icon_layer.fully_occluded || icon_layer.occlusion >= 0.9,
+            "icon should be (almost) fully covered: {icon_layer:?}"
+        );
+        assert!(
+            menu.covers.iter().any(|c| c == &icon_layer.id) || icon_layer.covered_by.iter().any(|c| c == &menu.id),
+            "covering relation missing: menu covers={:?} icon coveredBy={:?}",
+            menu.covers,
+            icon_layer.covered_by
+        );
+    }
+
+    /// Go `TestContextMenuOverDesktopProbers` (with the menu evidence added
+    /// directly) and Go `TestLayerEvidenceDoesNotFeedBackIntoTheModel`.
+    #[test]
+    fn context_menu_over_desktop_and_layer_evidence_does_not_feed_back() {
+        // A menu over the desktop must not produce a phantom window layer of its
+        // own size, and its parent is the desktop.
+        let obs = layer_test_obs(SynthScreen::new(1920, 1080).img, "", (150, 130));
+        let mut menu = ev(C_MENU, "pixel.menu", 0.9, Rect::new(110, 110, 380, 450));
+        menu.set_detail("static", json!(true));
+        obs.add(menu);
+        let m = obs.refresh_layers(None);
+        let menu = m
+            .layers
+            .iter()
+            .find(|l| (l.kind == LAYER_CONTEXT_MENU || l.kind == LAYER_MENU) && l.rect.iou(&Rect::new(110, 110, 380, 450)) >= 0.5)
+            .unwrap_or_else(|| panic!("no context menu layer; layers={:?}", layer_summary(&m)));
+        assert!(menu.kind == LAYER_CONTEXT_MENU && menu.role == "context-menu", "menu classified as {}/{}, want context-menu", menu.kind, menu.role);
+        for w in m.layers_of_kind(LAYER_WINDOW) {
+            assert!(w.rect.iou(&menu.rect) < 0.45, "context menu produced a phantom window layer: {w:?}");
+        }
+        let parent = m.find(&menu.parent_id).unwrap_or_else(|| panic!("context menu parent = {:?}, want desktop", menu.parent_id));
+        assert_eq!(parent.kind, LAYER_DESKTOP, "context menu parent = {:?}, want desktop", menu.parent_id);
+        // The layer facts were published once, as evidence of their own.
+        assert!(obs.evidence("ui.layer").iter().any(|e| e.detail_string("layerKind") == LAYER_DESKTOP || e.rect == menu.rect));
+        assert!(!obs.evidence("ui.overlay").is_empty(), "overlay evidence published");
+
+        // Adding any evidence invalidates the model cache; the derived inferred
+        // window published by refresh_layers must not be re-read as a pixel window.
+        let mut prev_img = SynthScreen::new(1920, 1080).img;
+        let mut cur_img = SynthScreen::new(1920, 1080).img;
+        fill(&mut prev_img, Rect::new(300, 200, 900, 600), [215, 220, 230]);
+        fill(&mut cur_img, Rect::new(300, 200, 500, 600), [215, 220, 230]);
+        fill(&mut cur_img, Rect::new(700, 200, 900, 600), [215, 220, 230]);
+        fill(&mut cur_img, Rect::new(500, 150, 700, 650), [60, 80, 120]);
+        let ref_ = layer_test_obs(prev_img, "", (10, 10));
+        ref_.add(ev(C_WINDOW, "pixel.frame", 0.7, Rect::new(300, 200, 900, 600)));
+        let cur = Observation::new(2, Some(Arc::new(cur_img)), Some(ref_));
+        cur.add(ev(C_WINDOW, "pixel.frame", 0.8, Rect::new(500, 150, 700, 650)));
+        cur.refresh_layers(None);
+        cur.add(ev("desktop.label", "pixel.text", 0.6, Rect::new(10, 10, 100, 30)));
+        let m = cur.layers();
+        let (inferred, real) = m.layers.iter().filter(|l| l.kind == LAYER_WINDOW).fold((0, 0), |(i, r), l| if l.inferred { (i + 1, r) } else { (i, r + 1) });
+        assert_eq!((inferred, real), (1, 1), "inferred={} real={} layers={:?}", inferred, real, layer_summary(&m));
+    }
+
+    #[test]
+    fn subtract_rect_splits_and_keeps_disjoint_pieces() {
+        let r = Rect::new(0, 0, 10, 10);
+        // No overlap: the rectangle itself.
+        assert_eq!(subtract_rect(r, Rect::new(10, 0, 20, 10)), vec![r]);
+        // A cover crossing the whole height leaves the left and right wings.
+        let pieces = subtract_rect(r, Rect::new(4, -5, 6, 50));
+        assert_eq!(pieces, vec![Rect::new(0, 0, 4, 10), Rect::new(6, 0, 10, 10)]);
+        let (vis, hidden) = (subtract_rects(r, &[Rect::new(0, 0, 10, 5)]), 0.5);
+        assert_eq!(sum_area(&vis) as f64 / r.area() as f64, 1.0 - hidden);
+    }
+
+    #[test]
+    fn layer_kinds_and_orders() {
+        assert_eq!(layer_concept_for_kind(LAYER_DESKTOP), "desktop");
+        assert_eq!(layer_concept_for_kind(LAYER_PANEL), C_PANEL);
+        assert_eq!(layer_concept_for_kind(LAYER_WINDOW_MENU), C_MENU);
+        assert_eq!(layer_semantic_order(LAYER_DESKTOP, 3), -997);
+        assert_eq!(layer_semantic_order(LAYER_CURSOR, 3), 10003);
+        assert!(layer_kind_priority(LAYER_TOOLTIP) > layer_kind_priority(LAYER_MENU));
+        assert!(layer_specificity(LAYER_WINDOW_MENU) > layer_specificity(LAYER_MENU));
+        assert!(layer_kinds_compatible(LAYER_MENU, LAYER_POPUP));
+        assert!(layer_kinds_compatible(LAYER_WINDOW, LAYER_DIALOG));
+        assert!(!layer_kinds_compatible(LAYER_PANEL, LAYER_WINDOW));
+        assert_eq!(pixel_rect_precision("x11.windows"), 100);
+        assert_eq!(pixel_rect_precision("pixel.unknown"), 40);
+        assert_eq!(pixel_layer_id(LAYER_MENU, Rect::new(1, 2, 3, 4)), "px:menu:1_2_3_4");
+    }
+
+    #[test]
+    fn browser_layer_by_name() {
+        let mut l = Layer { kind: LAYER_WINDOW.to_string(), ..Default::default() };
+        assert!(!is_browser_layer(&l));
+        l.class = "Firefox".to_string();
+        assert!(is_browser_layer(&l));
+        l.class = String::new();
+        l.title = "File Manager".to_string();
+        assert!(!is_browser_layer(&l));
+    }
+}

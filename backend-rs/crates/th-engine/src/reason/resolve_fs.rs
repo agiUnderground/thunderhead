@@ -4,6 +4,7 @@
 //! another folder, listing what a folder holds, making a folder in it.
 
 use crate::*;
+use serde_json::Value;
 
 /// mentionsTerminal reports whether the words name a terminal program.
 pub fn mentions_terminal(tokens: &[String]) -> bool {
@@ -116,7 +117,7 @@ pub fn filesystem_resolution(g: &Graph, text: &str, tokens: &[String], res: &mut
     } else if is_folder_concept(g, &res.concept_id) {
         dir_id = res.concept_id.clone();
     }
-    let mut path = param_str(&res.params, "path");
+    let mut path = str_param(&res.params, "path");
     if path.is_empty() {
         let p = extract_path(text);
         if !p.is_empty() {
@@ -232,9 +233,10 @@ pub fn request_makes_file(g: &Graph, text: &str, res: &Resolution) -> bool {
     if file_word {
         return true;
     }
-    let name = param_str(&res.params, "name");
+    let name = str_param(&res.params, "name");
     if !name.is_empty() {
-        let ext = filepath_ext(&clean_entry_name(&name));
+        let clean = clean_entry_name(&name);
+        let ext = filepath_ext(&clean);
         if ext.len() > 1 {
             return true;
         }

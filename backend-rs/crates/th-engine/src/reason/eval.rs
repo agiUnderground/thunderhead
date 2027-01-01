@@ -7,10 +7,8 @@
 
 use crate::*;
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -131,12 +129,6 @@ pub struct Evaluator<'a> {
     s: &'a Space,
     obs: &'a Observation,
     seq: AtomicI32,
-}
-
-impl Default for Evaluator<'_> {
-    fn default() -> Self {
-        unreachable!("an evaluator always belongs to a space and an observation")
-    }
 }
 
 impl Space {

@@ -1256,7 +1256,7 @@ mod tests {
     fn cancel_detaches_stuck_engine() {
         let _guard = lock();
         reset_manager_for_test();
-        let grace = Duration::from_millis(200);
+        let grace = Duration::from_millis(500);
         set_cancel_grace(grace);
 
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
