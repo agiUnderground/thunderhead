@@ -105,7 +105,7 @@ func TestTabQuestions(t *testing.T) {
 		{"what tabs are open?", "tabs", false, false, false},
 		{"how many tabs are open?", "tabs", false, true, false},
 		{"what's on the screen?", "what", false, false, true},
-		{"what windows are open?", "what", false, false, true},
+		{"what windows are open?", "count", false, false, true}, // the window list (openWindowsQuestion), not the tab strip
 	}
 	for _, c := range cases {
 		q := parseQuestion(c.text, "browser.tab", "browser tab")

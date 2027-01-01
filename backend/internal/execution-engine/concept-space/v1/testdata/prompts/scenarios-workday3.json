@@ -1,0 +1,294 @@
+{
+ "scenarios": [
+  {
+   "id": "wd3a-browser-download-unpack-edit",
+   "title": "workday3 1 (no cleanup): browser research on a GNU listing -> download which-2.23.tar.gz -> unpack it in the terminal -> open the unpacked README in the text editor, add a line, save -> see the download in the file manager",
+   "setup": [
+    "mkdir -p /root/workday3 /root/Downloads && rm -rf /root/workday3/* /root/Downloads/which-2.23* 2>/dev/null; true"
+   ],
+   "steps": [
+    "open a browser and go to ftp.gnu.org/gnu/which/",
+    "download the link which-2.23.tar.gz",
+    "open a terminal",
+    "extract the downloaded archive to /root/workday3",
+    "list the files in /root/workday3/which-2.23",
+    "open /root/workday3/which-2.23/README in a text editor",
+    "go to the end of the document",
+    "type: verified the download",
+    "save the file",
+    "open the Downloads folder in the file manager",
+    "list the files in the Downloads folder",
+    "what did you do?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "detail_contains",
+     "text": "ftp.gnu.org"
+    },
+    {
+     "after": 1,
+     "kind": "window",
+     "contains": "gnu/which"
+    },
+    {
+     "after": 2,
+     "kind": "file",
+     "path": "/root/Downloads/which-2.23.tar.gz"
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "which-2.23"
+    },
+    {
+     "after": 4,
+     "kind": "dir",
+     "path": "/root/workday3/which-2.23"
+    },
+    {
+     "after": 4,
+     "kind": "file",
+     "path": "/root/workday3/which-2.23/README"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "unpacked"
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "README"
+    },
+    {
+     "after": 6,
+     "kind": "window",
+     "contains": "README"
+    },
+    {
+     "after": 9,
+     "kind": "file_contains",
+     "path": "/root/workday3/which-2.23/README",
+     "text": "verified the download"
+    },
+    {
+     "after": 9,
+     "kind": "file_contains",
+     "path": "/root/workday3/which-2.23/README",
+     "text": "Install"
+    },
+    {
+     "after": 10,
+     "kind": "window",
+     "contains": "Downloads"
+    },
+    {
+     "after": 11,
+     "kind": "detail_contains",
+     "text": "which-2.23"
+    },
+    {
+     "after": 12,
+     "kind": "detail_contains",
+     "text": "which-2.23"
+    },
+    {
+     "after": 12,
+     "kind": "detail_contains",
+     "text": "README"
+    }
+   ]
+  },
+  {
+   "id": "wd3b-terminal-editor-calc",
+   "title": "workday3 2 (accumulated): terminal printf creates a three-line file, the text editor replaces a word (find & replace) and saves, the terminal counts the lines with wc -l, the calculator computes 3 times 7",
+   "setup": [
+    "mkdir -p /root/workday3 && rm -f /root/workday3/plan.txt"
+   ],
+   "steps": [
+    "open a terminal",
+    "run the command printf 'draft one\\ndraft two\\ndraft three\\n' > /root/workday3/plan.txt",
+    "open /root/workday3/plan.txt in a text editor",
+    "find and replace draft with final",
+    "save the file",
+    "count the lines in /root/workday3/plan.txt",
+    "open the calculator",
+    "calculate 3 times 7",
+    "what does the calculator show?",
+    "what did you do?"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "file",
+     "path": "/root/workday3/plan.txt"
+    },
+    {
+     "after": 3,
+     "kind": "window",
+     "contains": "plan.txt"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "final"
+    },
+    {
+     "after": 5,
+     "kind": "file_contains",
+     "path": "/root/workday3/plan.txt",
+     "text": "final one"
+    },
+    {
+     "after": 5,
+     "kind": "file_not_contains",
+     "path": "/root/workday3/plan.txt",
+     "text": "draft"
+    },
+    {
+     "after": 6,
+     "kind": "detail_contains",
+     "text": "lines"
+    },
+    {
+     "after": 6,
+     "kind": "detail_regex",
+     "pattern": "\\b3\\b"
+    },
+    {
+     "after": 8,
+     "kind": "detail_contains",
+     "text": "21"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "21"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "plan.txt"
+    },
+    {
+     "after": 10,
+     "kind": "file_contains",
+     "path": "/root/workday3/plan.txt",
+     "text": "final three"
+    }
+   ]
+  },
+  {
+   "id": "wd3c-windows-workspace-browser",
+   "title": "workday3 3 (accumulated): close everything except the browser, open a terminal and the calculator, tile them side by side, move the terminal to workspace 2, go there and back, close the right window, then ask what is open and what was done",
+   "setup": [],
+   "steps": [
+    "close all windows except the browser",
+    "open a terminal",
+    "open the calculator",
+    "tile the terminal and the calculator side by side",
+    "move the terminal to workspace 2",
+    "switch to workspace 2",
+    "switch back to workspace 1",
+    "close the right window",
+    "what is open?",
+    "what did you do?",
+    "how many windows are open?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "xfce4-terminal",
+     "count": 0
+    },
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 0
+    },
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "Mousepad",
+     "count": 0
+    },
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "Thunar",
+     "count": 0
+    },
+    {
+     "after": 1,
+     "kind": "window",
+     "contains": "Chromium"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "side by side"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "left half"
+    },
+    {
+     "after": 4,
+     "kind": "detail_contains",
+     "text": "right half"
+    },
+    {
+     "after": 5,
+     "kind": "window_desktop",
+     "contains": "terminal",
+     "desktop": 1
+    },
+    {
+     "after": 5,
+     "kind": "detail_contains",
+     "text": "workspace 2"
+    },
+    {
+     "after": 7,
+     "kind": "desktop",
+     "desktop": 0
+    },
+    {
+     "after": 8,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 0
+    },
+    {
+     "after": 8,
+     "kind": "window",
+     "contains": "Chromium"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "window"
+    },
+    {
+     "after": 9,
+     "kind": "detail_contains",
+     "text": "Chromium"
+    },
+    {
+     "after": 10,
+     "kind": "detail_contains",
+     "text": "terminal"
+    },
+    {
+     "after": 11,
+     "kind": "detail_regex",
+     "pattern": "\\d+\\s+window"
+    }
+   ]
+  }
+ ]
+}
