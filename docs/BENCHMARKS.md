@@ -36,7 +36,7 @@ list.
 ## Baseline
 
 AMD Ryzen 5 3600 (6 cores / 12 threads), 12 cores visible, Go 1.27.4, `-benchtime=300ms`, commit
-`699f9d0` + the tokenize-memo fix (see below), one run per benchmark (the observation and
+`c9fcba9` (includes the tokenize-memo fix below), one run per benchmark (the observation and
 resolution workloads are heavy, so a single `-benchtime` iteration is the sample). `ns/op` are wall-clock per operation; `B/op` and
 `allocs/op` are Go heap allocation counts (a port only needs to match `ns/op`).
 
