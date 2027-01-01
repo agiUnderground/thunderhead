@@ -4975,35 +4975,7 @@ mod windowgeom_suite_tests {
                 Rect::new(300, 1056, 900, 1356),
             )
         });
-        {
-            let s = crate::test_support::new_test_space();
-            let obs = Observation::new_shared(0, Some(d.screen()), None);
-            obs.set_windows(d.windows_json());
-            obs.set_cursor(960, 540, true);
-            let ctx = Ctx::background();
-            let _ = s.ensure_evidence(&ctx, &obs, "desktop.dialog", 0);
-            let _ = s.ensure_evidence(&ctx, &obs, "desktop.window", 0);
-            for cid in ["desktop.dialog", "desktop.window", C_WINDOW] {
-                let ev: Vec<(i32, i32, i32, i32, String)> = obs.evidence(cid).iter().map(|e| (e.rect.x0, e.rect.y0, e.rect.w(), e.rect.h(), e.prober_id.clone())).collect();
-                eprintln!("DBG evidence {cid}: {ev:?}");
-                let insts: Vec<(i32, i32, i32, i32)> = s.new_evaluator(&obs).evaluate(&ctx, cid, 24).iter().filter(|i| i.identified).map(|i| (i.rect.x0, i.rect.y0, i.rect.w(), i.rect.h())).collect();
-                eprintln!("DBG instances {cid}: {insts:?}");
-            }
-        }
-        let (rep, act, r) = run_wd(&d, "close all");
-        for ev in &r.ep_ref().timeline {
-            if ev.note.contains("close") || ev.note.contains("Close") {
-                eprintln!("DBG t {}: {}", ev.kind, ev.note);
-            }
-        }
-        eprintln!("DBG clicks {:?}", act.clicks());
-        for a in &r.ep_ref().attempts {
-            eprintln!("DBG att {} {} {:?} {:?}", a.action_id, a.outcome, a.note, a.rect);
-        }
-        for e in &r.ep_ref().expectations {
-            eprintln!("DBG exp {} rel={:?} status={} rect={:?} want={:?}", e.concept_id, e.relation, e.status, e.rect, e.concept_name);
-        }
-        eprintln!("DBG left ids {:?}", d.ids());
+        let (rep, _, _) = run_wd(&d, "close all");
         assert_eq!(
             rep.status(),
             STATUS_COMPLETED,
