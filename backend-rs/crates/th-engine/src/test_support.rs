@@ -5286,6 +5286,13 @@ pub fn nav_bar_page() -> Option<(Frame, HashMap<String, Rect>)> {
 /// `$TH_GO_TESTDATA`. `None` when none of them exists (the ported tests
 /// return then, as Go's do when the file is missing).
 pub fn go_testdata_dir() -> Option<std::path::PathBuf> {
+    go_testdata_dirs().into_iter().find(|p| p.is_dir())
+}
+
+/// Every place the Go package's `testdata` can live, in preference order: the
+/// copy inside this crate, the Go package in the checkout (the spec), then
+/// `$TH_GO_TESTDATA`.
+pub fn go_testdata_dirs() -> Vec<std::path::PathBuf> {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut tried = vec![
         base.join("testdata"),
@@ -5294,15 +5301,25 @@ pub fn go_testdata_dir() -> Option<std::path::PathBuf> {
     if let Ok(dir) = std::env::var("TH_GO_TESTDATA") {
         tried.push(std::path::PathBuf::from(dir));
     }
-    tried.into_iter().find(|p| p.is_dir())
+    tried
+}
+
+/// The first candidate testdata dir that actually holds `rel` (a path relative
+/// to the `testdata` folder). The crate's own `testdata` only mirrors a few
+/// fixtures, so a directory that exists can still lack the file asked for —
+/// checking for the file avoids picking an incomplete copy.
+pub fn go_testdata_file(rel: &str) -> Option<std::path::PathBuf> {
+    go_testdata_dirs()
+        .into_iter()
+        .map(|d| d.join(rel))
+        .find(|p| p.exists())
 }
 
 /// A decoded image of the Go testdata, by name relative to its `testdata`
 /// folder (Go's `loadTestPNG` / `image.Decode`), or `None` when it is not
 /// there or cannot be decoded (Go's tests skip then).
 pub fn load_go_testdata(name: &str) -> Option<Frame> {
-    let dir = go_testdata_dir()?;
-    let img = image::open(dir.join(name)).ok()?;
+    let img = image::open(go_testdata_file(name)?).ok()?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Some(Frame::from_rgba(w, h, rgba.into_raw()))

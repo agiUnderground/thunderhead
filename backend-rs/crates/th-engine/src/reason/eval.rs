@@ -1099,14 +1099,17 @@ mod settle_tests {
 #[cfg(test)]
 mod real_screen_tests {
     use super::*;
-    use crate::test_support::{go_testdata_dir, new_test_space};
+    use crate::test_support::{go_testdata_file, new_test_space};
     use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
     use std::time::Duration;
 
     fn load_real_samples() -> Option<SampleSet> {
-        let dir = go_testdata_dir()?;
-        let samples = dir.join("samples");
+        // The crate's own `testdata` only mirrors a few fixtures: find the
+        // copy that actually has the sample set (`crates/th-engine/testdata`
+        // → the Go package's testdata in the checkout → `$TH_GO_TESTDATA`).
+        let labels = go_testdata_file("samples/labels.json")?;
+        let samples = labels.parent()?;
         Some(load_samples(&samples.to_string_lossy()).unwrap_or_else(|e| panic!("testdata/samples: {e}")))
     }
 
