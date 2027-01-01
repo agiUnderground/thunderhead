@@ -48,7 +48,7 @@ type scenarioCheck struct {
 	After    int    `json:"after"`
 	Kind     string `json:"kind"` // dir|file|absent|file_contains|file_not_contains|detail_contains|detail_regex|window|window_count|active_window|window_state|window_geom|window_half|window_corner|desktop|dir_glob
 	Path     string `json:"path,omitempty"`
-	Dir      string `json:"dir,omitempty"` // dir_glob: the folder (alias of path)
+	Dir      string `json:"dir,omitempty"`  // dir_glob: the folder (alias of path)
 	Glob     string `json:"glob,omitempty"` // dir_glob: a file matching it is in Path
 	Text     string `json:"text,omitempty"`
 	Pattern  string `json:"pattern,omitempty"`
@@ -177,6 +177,21 @@ func scenarioVisibleWindow(ws []x11WindowInfo, class string, notMaximized bool) 
 		}
 	}
 	return hit
+}
+
+// scenarioVisibleWindows is every visible window of the class: a scene with
+// two windows of one class side by side ("move calculators side by side") has
+// one on each half, and a check about one half must not look at the other.
+func scenarioVisibleWindows(ws []x11WindowInfo, class string) []x11WindowInfo {
+	var out []x11WindowInfo
+	for i := range ws {
+		w := ws[i]
+		if skipWindowForCount(w) || !strings.Contains(strings.ToLower(w.Class+" "+w.Instance), strings.ToLower(class)) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 func scenarioWindowMaximized(w x11WindowInfo) bool {
@@ -591,12 +606,9 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 		// the half on the side the window already is (the work area's left
 		// or right half) — not maximized and not merely resting on that side.
 		lst := windows()
-		hit := scenarioVisibleWindow(lst.Windows, chk.Class, false)
-		if hit == nil {
+		cands := scenarioVisibleWindows(lst.Windows, chk.Class)
+		if len(cands) == 0 {
 			return false, fmt.Sprintf("no %s window on screen", chk.Class)
-		}
-		if scenarioWindowMaximized(*hit) {
-			return false, fmt.Sprintf("%s at (%d,%d) %dx%d is maximized", chk.Class, hit.X, hit.Y, hit.Width, hit.Height)
 		}
 		wa := scenarioWorkArea(lst)
 		mid := wa.X + wa.Width/2
@@ -605,13 +617,26 @@ func evalScenarioCheck(chk scenarioCheck, detail string, windows func() x11List,
 			tol = 40
 		}
 		side := strings.ToLower(chk.Side)
-		ok := false
-		switch side {
-		case "left":
-			ok = scenarioAbsInt(hit.X-wa.X) <= tol && scenarioAbsInt(hit.X+hit.Width-mid) <= tol
-		case "right":
-			ok = scenarioAbsInt(hit.X-mid) <= tol && scenarioAbsInt(hit.X+hit.Width-(wa.X+wa.Width)) <= tol
+		onSide := func(w x11WindowInfo) bool {
+			switch side {
+			case "left":
+				return scenarioAbsInt(w.X-wa.X) <= tol && scenarioAbsInt(w.X+w.Width-mid) <= tol
+			case "right":
+				return scenarioAbsInt(w.X-mid) <= tol && scenarioAbsInt(w.X+w.Width-(wa.X+wa.Width)) <= tol
+			}
+			return false
 		}
+		hit := cands[0]
+		for _, w := range cands {
+			if onSide(w) && !scenarioWindowMaximized(w) {
+				hit = w
+				break
+			}
+		}
+		if scenarioWindowMaximized(hit) {
+			return false, fmt.Sprintf("%s at (%d,%d) %dx%d is maximized", chk.Class, hit.X, hit.Y, hit.Width, hit.Height)
+		}
+		ok := onSide(hit)
 		return ok, fmt.Sprintf("%s on the %s half (work area %dx%d at %d,%d): (%d,%d) %dx%d", chk.Class, side, wa.Width, wa.Height, wa.X, wa.Y, hit.X, hit.Y, hit.Width, hit.Height)
 	case "window_corner":
 		lst := windows()
