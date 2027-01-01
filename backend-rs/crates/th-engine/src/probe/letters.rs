@@ -18,15 +18,6 @@ use crate::*;
 
 // ---- Local helpers (shadow any crate-level ones) -------------------------------
 
-fn round(v: f64, digits: f64) -> f64 {
-    let mut p = 1.0;
-    let n = digits as i32;
-    for _ in 0..n {
-        p *= 10.0;
-    }
-    ((v * p + 0.5) as i64) as f64 / p
-}
-
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     if v < lo {
         lo
@@ -176,8 +167,6 @@ pub(crate) fn measure_line(li: &LineInk, line: Rect) -> LineMetrics {
     // Horizontal runs of ink-bearing columns: each is a glyph or a kerned
     // pair. Their tight vertical extents give the line's height statistics.
     struct Run {
-        x0: i32,
-        x1: i32,
         y0: i32,
         y1: i32,
     }
@@ -226,7 +215,7 @@ pub(crate) fn measure_line(li: &LineInk, line: Rect) -> LineMetrics {
             }
         }
         if y1 > y0 && !(x1 - x0 >= w * 4 / 5 && y1 - y0 <= 3.max(line.h() / 10)) {
-            runs.push(Run { x0, x1, y0, y1 });
+            runs.push(Run { y0, y1 });
         }
     }
     if runs.is_empty() {
@@ -332,6 +321,8 @@ pub(crate) fn measure_line(li: &LineInk, line: Rect) -> LineMetrics {
 pub(crate) struct Hole {
     pub cx: f64,
     pub cy: f64,
+    /// Pixel area of the enclosed component (kept for diagnostics).
+    #[allow(dead_code)]
     pub area: f64,
 }
 
@@ -413,7 +404,7 @@ impl Glyph {
             !self.bmp[((y - 1) * w + (x - 1)) as usize]
         };
         let mut stack: Vec<usize> = Vec::new();
-        let mut push = |i: usize, reached: &mut Vec<bool>, stack: &mut Vec<usize>| {
+        let push = |i: usize, reached: &mut Vec<bool>, stack: &mut Vec<usize>| {
             if !reached[i] && is_bg(i) {
                 reached[i] = true;
                 stack.push(i);
@@ -822,6 +813,7 @@ fn frac(hits: i32, n: i32) -> f64 {
 
 /// A geometric form probed in a letter box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum ProbeKind {
     /// Vertical stroke at fx between fy0..fy1: ink fraction ≥ want (want < 0: below |want|).
     V,
@@ -885,6 +877,7 @@ fn no_h(fy: f64, fx0: f64, fx1: f64) -> FormProbe {
     FormProbe { kind: ProbeKind::H, fx: 0.0, fy, fx1, fy1: fx0, want: -0.4, ink: false }
 }
 
+#[allow(dead_code)]
 fn fill(want: f64) -> FormProbe {
     FormProbe { kind: ProbeKind::F, fx: 0.0, fy: 0.0, fx1: 0.0, fy1: 0.0, want, ink: true }
 }
@@ -1474,7 +1467,7 @@ impl Glyph {
         let narrow = w <= 0.45 * xh;
         let wide = w >= 1.2 * xh;
         let mut gs = GlyphScores { best: '?', s: HashMap::new(), ..GlyphScores::default() };
-        let mut score_table = |table: &BTreeMap<char, Vec<FormProbe>>,
+        let score_table = |table: &BTreeMap<char, Vec<FormProbe>>,
                                gs: &mut GlyphScores,
                                filter: Option<&dyn Fn(char) -> bool>| {
             for (ch, probes) in table.iter() {
@@ -1611,9 +1604,9 @@ pub(crate) struct LineReader<'a> {
     /// Glyph ownership masks by box.
     masks: HashMap<Rect, Vec<bool>>,
     /// Width of a typical glyph of the line (0 when the line has no lone glyphs).
-    pub(crate) pitch: i32,
+    pitch: i32,
     /// The line's lone glyphs are digits and signs only (a version, a date, a key label).
-    pub(crate) numeric: bool,
+    numeric: bool,
 }
 
 impl<'a> LineReader<'a> {
@@ -1636,19 +1629,19 @@ impl<'a> LineReader<'a> {
     }
 
     /// Stores the pixel-ownership mask for a segmented glyph.
-    pub(crate) fn set_mask(&mut self, r: Rect, mask: Vec<bool>) {
+    fn set_mask(&mut self, r: Rect, mask: Vec<bool>) {
         self.masks.insert(r, mask);
         self.cache.remove(&r);
     }
 
-    pub(crate) fn mask_for(&self, r: Rect) -> Option<&Vec<bool>> {
+    fn mask_for(&self, r: Rect) -> Option<&Vec<bool>> {
         self.masks.get(&r)
     }
 
     /// Re-segments a sub-box into its own glyph components. It is used after a
     /// cut inside a touching pair: pixels of the other letter that sit in the
     /// same rectangle are rejected instead of polluting this glyph's shape.
-    pub(crate) fn refine_box(&mut self, box_: Rect) -> Vec<Rect> {
+    fn refine_box(&mut self, box_: Rect) -> Vec<Rect> {
         let segs = segment_ink(self.li, box_, self.m);
         let mut out = Vec::new();
         let n = segs.len();
@@ -1670,7 +1663,7 @@ impl<'a> LineReader<'a> {
 
     /// Scores the letter boxes, remembering each box; the items keep the raw
     /// box as their key and the classified box as their extent.
-    pub(crate) fn items(&mut self, boxes: &[Rect]) -> Vec<GlyphItem> {
+    fn items(&mut self, boxes: &[Rect]) -> Vec<GlyphItem> {
         let mut items: Vec<GlyphItem> = Vec::new();
         let mut prev_x1: i32 = -1;
         for b in boxes {
@@ -1721,7 +1714,7 @@ impl<'a> LineReader<'a> {
     /// are refined into their own ink components and recursively split if
     /// they still hold more than one letter. The unsplit line is kept as a
     /// fallback for the line-level likelihood to choose.
-    pub(crate) fn alternatives(&mut self, boxes: &[Rect]) -> Vec<Vec<Rect>> {
+    fn alternatives(&mut self, boxes: &[Rect]) -> Vec<Vec<Rect>> {
         if boxes.is_empty() {
             return vec![Vec::new()];
         }
@@ -1740,7 +1733,7 @@ impl<'a> LineReader<'a> {
     /// several stems/joins or is unreadable is partitioned by dynamic
     /// programming over candidate column valleys: the best sequence of
     /// single-glyph segments wins, not the best one-cut-at-a-time guess.
-    pub(crate) fn refine_glyph_box(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
+    fn refine_glyph_box(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
         if depth <= 0 || !self.may_split(b) {
             return vec![b];
         }
@@ -1769,7 +1762,7 @@ impl<'a> LineReader<'a> {
     /// Hashes everything the split of box `b` reads: the tone values inside
     /// the box (as lineInk holds them, 0 outside the line box), the line
     /// metrics, the box's ownership mask and the reader's digit setting.
-    pub(crate) fn refine_key_for(&self, b: Rect, depth: i32) -> Option<RefineKey> {
+    fn refine_key_for(&self, b: Rect, depth: i32) -> Option<RefineKey> {
         if self.li.w <= 0
             || self.li.h <= 0
             || b.w() <= 0
@@ -1822,7 +1815,7 @@ impl<'a> LineReader<'a> {
         })
     }
 
-    pub(crate) fn remember_refine(&self, key: RefineKey, b: Rect, out: &[Rect]) {
+    fn remember_refine(&self, key: RefineKey, b: Rect, out: &[Rect]) {
         let mut val = RefineVal { boxes: Vec::with_capacity(out.len()), masks: Vec::with_capacity(out.len()) };
         for r in out {
             val.boxes.push(Rect::new(r.x0 - b.x0, r.y0 - b.y0, r.x1 - b.x0, r.y1 - b.y0));
@@ -1836,7 +1829,7 @@ impl<'a> LineReader<'a> {
         }
     }
 
-    pub(crate) fn refine_glyph_box_uncached(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
+    fn refine_glyph_box_uncached(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
         let out = match self.partition(b, false) {
             Some(o) => o,
             None => {
@@ -1875,7 +1868,7 @@ impl<'a> LineReader<'a> {
     /// Tiles a box with glyph segments by dynamic programming over candidate
     /// cut columns: the best sequence of single-glyph segments wins, not the
     /// best one-cut-at-a-time guess.
-    pub(crate) fn partition(&mut self, b: Rect, bridged: bool) -> Option<Vec<Rect>> {
+    fn partition(&mut self, b: Rect, bridged: bool) -> Option<Vec<Rect>> {
         let bounds = self.boundaries(b, bridged);
         let n = bounds.len();
         if n < 3 {
@@ -1966,7 +1959,7 @@ impl<'a> LineReader<'a> {
     /// Reports whether the box's lone glyphs are digits and signs only, read
     /// with confidence: a version or date column ("6.1.197") holds no wide
     /// letter, so two touching digits are never one glyph.
-    pub(crate) fn numeric_line(&mut self, boxes: &[Rect], m: LineMetrics) -> bool {
+    fn numeric_line(&mut self, boxes: &[Rect], m: LineMetrics) -> bool {
         let mut digits = 0;
         let mut letters = 0;
         let items = self.items(boxes);
@@ -1987,7 +1980,7 @@ impl<'a> LineReader<'a> {
     }
 
     /// Reports whether a box is a candidate for partitioning.
-    pub(crate) fn may_split(&mut self, b: Rect) -> bool {
+    fn may_split(&mut self, b: Rect) -> bool {
         let items = self.items(&[b]);
         if items.is_empty() || items[0].g.rect.w() <= 0 {
             return false;
@@ -2044,7 +2037,7 @@ impl<'a> LineReader<'a> {
     /// both ends. With `even`, every even split of the box into 2..6 parts (and
     /// the columns next to it) is offered too: a bridged run of glyphs has no
     /// ink valley where its letters touch.
-    pub(crate) fn boundaries(&mut self, b: Rect, even: bool) -> Vec<i32> {
+    fn boundaries(&mut self, b: Rect, even: bool) -> Vec<i32> {
         let items = self.items(&[b]);
         if items.is_empty() {
             return Vec::new();
@@ -2091,7 +2084,7 @@ impl<'a> LineReader<'a> {
     /// Finds the plausible cuts of a possibly-merged letter box: the valleys
     /// of its full-height ink column profile, its join columns and thin
     /// columns. Candidates are ranked by the ink at the cut boundary.
-    pub(crate) fn cut_candidates(&self, b: Rect, g: &Glyph) -> Vec<i32> {
+    fn cut_candidates(&self, b: Rect, g: &Glyph) -> Vec<i32> {
         let w = b.w();
         if w < 4 {
             return Vec::new();
@@ -2165,7 +2158,7 @@ impl<'a> LineReader<'a> {
     /// cost per glyph, so a needless split does not win by inventing an extra
     /// low-probability glyph). It is the local objective used while choosing
     /// cuts.
-    pub(crate) fn boxes_log_score(&mut self, boxes: &[Rect]) -> f64 {
+    fn boxes_log_score(&mut self, boxes: &[Rect]) -> f64 {
         let items = self.items(boxes);
         if items.is_empty() {
             return -1e9;
@@ -2236,7 +2229,7 @@ pub(crate) fn is_ascii_digit(r: char) -> bool {
     r.is_ascii_digit()
 }
 
-fn is_ascii_letter(r: char) -> bool {
+pub(crate) fn is_ascii_letter(r: char) -> bool {
     r.is_ascii_alphabetic()
 }
 
@@ -2255,6 +2248,7 @@ const WORD_PUNCT: &str = ".,;:!?'\"";
 /// is numeric (a number, time or calculation) or a word, then lets case
 /// context resolve the classic shape ties (I/l/1, O/0, S/5, B/8) before
 /// consulting the vocabulary.
+#[allow(dead_code)]
 pub(crate) fn decode_word(w: &[GlyphItem], vocab: Option<&Vocab>) -> (String, f64, bool) {
     decode_word_in(w, vocab, false)
 }
@@ -2798,7 +2792,7 @@ fn read_line_key_for(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Option<R
     const OFF: u64 = 1469598103934665603;
     const PRIME: u64 = 1099511628211;
     let mut hsh = OFF;
-    let mut mix = |hsh: &mut u64, v: u8| {
+    let mix = |hsh: &mut u64, v: u8| {
         *hsh = (*hsh ^ v as u64).wrapping_mul(PRIME);
     };
     for hr in &px.hide {
@@ -3275,6 +3269,7 @@ pub(crate) fn line_background(px: &Pixels, line: Rect) -> Rgb {
 }
 
 /// Reads the words of a text line from pixels.
+#[allow(dead_code)]
 pub(crate) fn read_text(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> (String, f64) {
     let rd = read_line(px, line, vocab);
     (rd.text, rd.score)

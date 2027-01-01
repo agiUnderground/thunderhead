@@ -46,14 +46,6 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
-fn abs64(v: i32) -> i32 {
-    if v < 0 {
-        -v
-    } else {
-        v
-    }
-}
-
 /// How far from the remembered desktop a pixel may be (Go's `bgTolerance`).
 const BG_TOLERANCE: i32 = 28;
 
@@ -191,7 +183,7 @@ pub fn grid_distance(a: &[f64], b: &[f64]) -> f64 {
 /// distribution over the cells (0 = all ink in one cell, log2(cells) = spread
 /// evenly). Unlike the dual entropy, which is about 1 bit for nearly every
 /// glyph, this one tells forms apart by their ink layout.
-pub(crate) fn grid_entropy(grid: &[f64]) -> f64 {
+pub fn grid_entropy(grid: &[f64]) -> f64 {
     let mut sum = 0.0;
     for v in grid {
         sum += *v;
@@ -716,6 +708,7 @@ impl Space {
 
 /// Builds an evidence value stamped with the current time (Go's
 /// `&Evidence{...}` literal).
+#[allow(dead_code)]
 fn evidence_new(
     concept_id: &str,
     prober_id: &str,

@@ -351,35 +351,41 @@ static KEY_SEQUENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?i)(press|click|hit|push|enter)\s+([0-9+\-*/=().,\s]+?)\s*(on (the )?(calculator|calc|keypad|number pad))?$").expect("static regex")
 });
 
+/// keySeqName is the spoken name of a key sequence's operator ("+" is
+/// "plus"); other keys keep their name.
+fn key_seq_name(k: &str) -> &str {
+    match k {
+        "+" => "plus",
+        "-" => "minus",
+        "*" => "multiply",
+        "x" => "multiply",
+        "/" => "divide",
+        "=" => "equals",
+        "." => "point",
+        "(" => "left parenthesis",
+        ")" => "right parenthesis",
+        "," => "comma",
+        _ => k,
+    }
+}
+
 /// keySequence expands "press 4 + 4" into the steps it names, when the text
 /// after the verb is a sequence of at least two keys (digits and operators).
 pub fn key_sequence(clause: &str) -> Option<Vec<String>> {
     let m = KEY_SEQUENCE_RE.captures(clause.trim())?;
-    let keys_str = m.get(2).map_or("", |g| g.as_str());
+    let keys_str = match m.get(2) {
+        Some(g) => g.as_str(),
+        None => "",
+    };
     let keys: Vec<&str> = keys_str.split_whitespace().collect();
     if keys.len() < 2 {
         return None;
     }
-    let name_of = |k: &str| -> &str {
-        match k {
-            "+" => "plus",
-            "-" => "minus",
-            "*" => "multiply",
-            "x" => "multiply",
-            "/" => "divide",
-            "=" => "equals",
-            "." => "point",
-            "(" => "left parenthesis",
-            ")" => "right parenthesis",
-            "," => "comma",
-            _ => k,
-        }
-    };
     let verb = m.get(1).map_or("", |g| g.as_str()).to_lowercase();
     let mut out = Vec::with_capacity(keys.len());
     for k in keys {
         let kl = k.to_lowercase();
-        let named = name_of(&kl);
+        let named = key_seq_name(&kl);
         let k = if named != kl { named.to_string() } else { k.to_string() };
         out.push(format!("{verb} {k}"));
     }
@@ -393,9 +399,11 @@ const TOKENIZE_MEMO_LIMIT: usize = 65536;
 static TOKENIZE_MEMO: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
 
 fn tokenize_uncached(text: &str) -> Vec<String> {
-    let mut words: Vec<&str> = Vec::new();
-    for w in WORD_SPLIT.find_iter(&normalize_measures(&text.to_lowercase())) {
-        words.push(w.as_str());
+    let lower = text.to_lowercase();
+    let normalized = normalize_measures(&lower);
+    let mut words: Vec<String> = Vec::new();
+    for w in WORD_SPLIT.find_iter(&normalized) {
+        words.push(w.as_str().to_string());
     }
     // Two-word keys ("page up") become one token.
     let mut out: Vec<String> = Vec::new();
@@ -404,8 +412,8 @@ fn tokenize_uncached(text: &str) -> Vec<String> {
         if i + 1 < words.len() && words[i] == "page" && (words[i + 1] == "up" || words[i + 1] == "down") {
             out.push(format!("page{}", words[i + 1]));
             i += 1;
-        } else if !is_stop_word(words[i]) {
-            out.push(words[i].to_string());
+        } else if !is_stop_word(&words[i]) {
+            out.push(words[i].clone());
         }
         i += 1;
     }
@@ -880,6 +888,11 @@ struct Match {
     exact: bool,
 }
 
+/// inAction reports whether token `i` lies inside the matched action phrase.
+fn in_action(action_at: isize, action_phrase: &[String], i: usize) -> bool {
+    action_at >= 0 && (i as isize) >= action_at && (i as isize) < action_at + action_phrase.len() as isize
+}
+
 fn new_resolution(concept_id: &str, concept_name: &str, action_id: &str, action_name: &str, confidence: f64, tokens: Vec<String>, reason: &str, act_on: &str) -> Resolution {
     Resolution {
         concept_id: concept_id.to_string(),
@@ -1105,7 +1118,6 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             }
         }
     }
-    let in_action = |i: usize| -> bool { action_at >= 0 && i as isize >= action_at && (i as isize) < action_at + action_phrase.len() as isize };
 
     // "discard the changes and close the editor", "close it without saving",
     // "save and close the editor": the request is a close whose words carry
@@ -1169,7 +1181,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // the verb, not the object — except the "tab" of "close tab":
             // the tab closed is the object, routed by context (the browser's
             // tab when a browser is on screen).
-            if phrase.len() == 1 && in_action(at) && !(action_id == "act.close-tab" && phrase[0] == "tab") {
+            if phrase.len() == 1 && in_action(action_at, &action_phrase, at) && !(action_id == "act.close-tab" && phrase[0] == "tab") {
                 continue;
             }
             // "create a new folder": the words of the creation verb ("new
@@ -1423,7 +1435,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     if si >= 0 {
         let mut qual: Vec<String> = Vec::new();
         for (i, w) in tokens.iter().enumerate() {
-            if i as isize == si || in_action(i) {
+            if i as isize == si || in_action(action_at, &action_phrase, i) {
                 continue;
             }
             qual.push(w.clone());
@@ -1515,14 +1527,14 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         // key token completes the combination.
         let mut spoken: Vec<String> = Vec::new();
         for (i, tok) in tokens.iter().enumerate() {
-            if let Some(t) = &target
+            if target.is_some()
                 && object_at >= 0
                 && (i as isize) >= object_at
                 && (i as isize) < object_at + object_phrase.len() as isize
             {
                 continue;
             }
-            if action_id == "act.key" && in_action(i) {
+            if action_id == "act.key" && in_action(action_at, &action_phrase, i) {
                 continue;
             }
             if tok == "plus" || tok == "and" {
@@ -1775,7 +1787,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         if named_at >= 0 && i as isize >= named_at && (i as isize) < named_at + 1 {
             continue; // the part word ("window") belongs to the object
         }
-        if in_action(i) || i as isize == key_at {
+        if in_action(action_at, &action_phrase, i) || i as isize == key_at {
             continue;
         }
         // What is typed is kept as written ("world" is not folded to "word").
@@ -2933,7 +2945,7 @@ pub fn extract_unknown_program(text: &str, action_phrase: &[String]) -> String {
     if !q.is_empty() {
         return q.trim().to_string();
     }
-    let mut skip: HashSet<&str> = [
+    let skip: HashSet<&str> = [
         "the", "a", "an", "please", "can", "you", "app", "application", "program", "software", "tool", "named", "called", "me", "my", "up", "open", "launch", "start", "run", "show",
         "opening", "launching", "starting", "running",
     ]
@@ -3297,7 +3309,7 @@ pub fn page_chrome_target(g: &Graph, id: &str) -> bool {
 /// interface: a click the request says is on page words ("click on About
 /// website", after the previous request "go to freebsd.org") picks the words
 /// in the page, never a tab.
-pub fn page_content_target(g: &Graph, id: &str) -> bool {
+pub fn page_content_target(_g: &Graph, id: &str) -> bool {
     matches!(id, "web.page" | "web-page" | "web.site" | "web.page.content" | "web.page.text" | "web.page.nav" | "web.page.header")
 }
 
@@ -3320,7 +3332,7 @@ pub fn chrome_word(w: &str) -> bool {
 /// browserContextOnScreen reports whether a browser is part of the current
 /// context: a site is shown in its address bar, or its window, tab strip or
 /// page is on screen.
-pub fn browser_context_on_screen(g: &Graph, rc: &ResolveContext) -> bool {
+pub fn browser_context_on_screen(_g: &Graph, rc: &ResolveContext) -> bool {
     if !rc.site.is_empty() {
         return true;
     }
@@ -4983,7 +4995,7 @@ mod tests {
         .unzip::<&str, &str, Vec<&str>, Vec<&str>>();
         for (i, (text, concept, action)) in cases.iter().enumerate() {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert!((res.concept_id, res.action_id.clone()) == (*concept, action.to_string()), "{text:?} → {res:?}, want {concept}/{action}");
+            assert!((res.concept_id.as_str(), res.action_id.as_str()) == (*concept, *action), "{text:?} → {res:?}, want {concept}/{action}");
             assert_eq!(p_str(&res, "key"), want_key[i], "{text:?} key");
             assert_eq!(p_str(&res, "text"), want_text[i], "{text:?} text");
         }

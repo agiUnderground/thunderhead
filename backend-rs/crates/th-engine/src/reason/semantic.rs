@@ -126,7 +126,7 @@ fn is_zero_f64(v: &f64) -> bool {
 /// SemanticClause is one clause of a message: the connective that joined it
 /// to the clause before, what kind of statement it is, and what it resolves
 /// to.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SemanticClause {
     pub index: usize,
     pub text: String,
@@ -335,7 +335,7 @@ pub struct SemanticContext {
 /// it is, the action and target each clause asks for, the roles its words
 /// play, what it refers to, the goals, preferences, constraints and feedback
 /// it states, the elements of it worth remembering, and how important it is.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SemanticFrame {
     pub text: String,
     pub kind: String,
@@ -1271,10 +1271,10 @@ pub fn parse_references(g: &Graph, text: &str) -> Vec<SemReference> {
         add_ref(&mut refs, &tokens, REF_SAME_FOR, span_text, s, e, |r| r.target = target.clone());
     }
     for m in RE_REF_AGAIN.find_iter(t) {
-        add_ref(&mut refs, &tokens, REF_AGAIN, &t[cstart(&m)..cend(&m)], cstart(&m), cend(&m), |_| {});
+        add_ref(&mut refs, &tokens, REF_AGAIN, &t[m.start()..m.end()], m.start(), m.end(), |_| {});
     }
     for m in RE_REF_REPLACE.find_iter(t) {
-        add_ref(&mut refs, &tokens, REF_REPLACE, &t[cstart(&m)..cend(&m)], cstart(&m), cend(&m), |_| {});
+        add_ref(&mut refs, &tokens, REF_REPLACE, &t[m.start()..m.end()], m.start(), m.end(), |_| {});
     }
     // Pronouns and demonstratives. "this window" is a demonstrative naming the
     // window; "it" alone is a pronoun whose antecedent is outside the message.
@@ -1393,7 +1393,7 @@ pub fn param_i64(params: &HashMap<String, Value>, key: &str) -> i64 {
 /// semanticRoles reads the roles the words of a message play. What the
 /// resolver extracted into parameters is used as is, so the roles and the
 /// execution agree; what the resolver did not extract is read from the text.
-pub fn semantic_roles(g: &Graph, text: &str, tokens: &[SemToken], res: Option<&Resolution>) -> SemanticRoles {
+pub fn semantic_roles(_g: &Graph, text: &str, tokens: &[SemToken], res: Option<&Resolution>) -> SemanticRoles {
     let mut r = SemanticRoles::default();
     let mut params: HashMap<String, Value> = HashMap::new();
     if let Some(res) = res {
@@ -2340,7 +2340,7 @@ mod tests {
     fn semantic_command_roles() {
         let g = seed_graph();
         let intent_is = |f: &SemanticFrame, action: &str| f.intent.as_ref().is_some_and(|i| i.action_id == action);
-        let cases: Vec<(&str, &str, Box<dyn Fn(&SemanticFrame) -> bool>)> = vec![
+        let cases: Vec<(&str, Box<dyn Fn(&SemanticFrame) -> bool>, &str)> = vec![
             ("create dir with name My_Project-1 in /tmp", Box::new(|f| intent_is(f, "act.create") && f.roles.name == "My_Project-1" && f.roles.path == "/tmp"), "create name+path"),
             ("create a folder called photos", Box::new(|f| intent_is(f, "act.create") && f.roles.name == "photos"), "create name"),
             ("close 3 windows", Box::new(|f| intent_is(f, "act.close") && f.roles.quantity == 3 && f.intent.as_ref().is_some_and(|i| i.concept_id == C_WINDOW)), "close count"),
@@ -2357,7 +2357,7 @@ mod tests {
             ("change the background to orange", Box::new(|f| intent_is(f, "act.set") && f.roles.attribute == "color" && f.roles.value == "color.orange"), "property value"),
             ("launch nonexistentapp123", Box::new(|f| f.intent.is_some() && f.roles.name == "nonexistentapp123"), "unknown program"),
         ];
-        for (text, name, want) in cases {
+        for (text, want, name) in cases {
             let f = frame(&g, text);
             assert_eq!(f.kind, SEM_COMMAND, "{name}: {text:?} kind = {}, want command", f.kind);
             assert!(want(&f), "{name}: {text:?} frame = {:?} roles={:?}", f.intent, f.roles);

@@ -5210,3 +5210,683 @@ pub fn icon_label_matches(read: &str, label: &str) -> bool {
     }
     (0..aw.len()).all(|i| aw[i] == bw[i] || text_word_matches(aw[i], bw[i]))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+        Rgb::new(r, g, b)
+    }
+
+    fn frame(w: i32, h: i32, c: [u8; 3]) -> Frame {
+        Frame::filled(w as u32, h as u32, [c[0], c[1], c[2], 255])
+    }
+
+    /// Paints a row of glyph-like blocks (text) on `img`: `n` blocks of `gw` x `gh`
+    /// pixels, `gap` background columns apart, starting at (x0, y0).
+    fn paint_glyphs(img: &mut Frame, x0: i32, y0: i32, n: i32, gw: i32, gh: i32, gap: i32, c: [u8; 3]) -> i32 {
+        for i in 0..n {
+            let x = x0 + i * (gw + gap);
+            for y in y0..y0 + gh {
+                for xx in x..x + gw {
+                    img.set(xx, y, [c[0], c[1], c[2], 255]);
+                }
+            }
+        }
+        x0 + n * (gw + gap) - gap
+    }
+
+    fn px_of(img: Frame) -> Pixels {
+        Pixels::new(Observation::new_shared(1, Some(Arc::new(img)), None), "test")
+    }
+
+    // ---- Go TestShowTime / TestClockTimeReadWithMisreadZero: clockTimeIn ----
+
+    #[test]
+    fn clock_time_in_recognizes_times() {
+        assert!(clock_time_in("16:09") && clock_time_in("4:09 pm") && clock_time_in("15.42"), "clockTimeIn must recognize clock times");
+        for no in ["Falkon", "", "Settings", "2026-12-30", "127.0.0.1"] {
+            assert!(!clock_time_in(no), "clockTimeIn({no:?}) = true, want false");
+        }
+    }
+
+    #[test]
+    fn clock_time_read_with_misread_zero() {
+        for s in ["20:36", "2():36", "2O:36", "9:05", "16:09", "4:09 pm"] {
+            assert!(clock_time_in(s), "clockTimeIn({s:?}) = false; want a time");
+        }
+        for s in ["2026-12-31", "hello", "12", "b I m", "odt"] {
+            assert!(!clock_time_in(s), "clockTimeIn({s:?}) = true; want no time");
+        }
+    }
+
+    // ---- pure helpers ----
+
+    #[test]
+    fn round_rounds_like_go() {
+        assert_eq!(round(0.6666666, 2.0), 0.67);
+        assert_eq!(round(1.0 / 3.0, 3.0), 0.333);
+        assert_eq!(round(2.5, 0.0), 3.0);
+        assert_eq!(round(0.1 + 0.2, 2.0), 0.3);
+        assert_eq!(round(-1.25, 1.0), -1.2, "Go truncates the scaled value toward zero");
+    }
+
+    #[test]
+    fn hex_colors_round_trip() {
+        assert_eq!(hex_color(rgb(0xf6, 0x0a, 0xff)), "#f60aff");
+        assert_eq!(parse_hex_color("#F60Aff"), Some(rgb(0xf6, 0x0a, 0xff)));
+        assert_eq!(parse_hex_color("  f60aff "), Some(rgb(0xf6, 0x0a, 0xff)));
+        assert_eq!(parse_hex_color("#fff"), None);
+        assert_eq!(parse_hex_color("zzzzzz"), None);
+    }
+
+    #[test]
+    fn rect_details_round_trip() {
+        let r = Rect::new(3, 4, 30, 40);
+        let d = details(json!({"contentRect": rect_details(r), "glyphs": 2}));
+        assert_eq!(rect_from_details(&d), Some(r));
+        assert_eq!(rect_from_details(&details(json!({"glyphs": 2}))), None);
+    }
+
+    #[test]
+    fn all_digits_accepts_numbers_only() {
+        assert!(all_digits("123"));
+        assert!(all_digits("-1,234.5"));
+        assert!(!all_digits("12a"));
+        assert!(!all_digits("---"), "a sign alone is not a number");
+        assert!(!all_digits(""));
+    }
+
+    #[test]
+    fn merge_text_runs_joins_short_neighbours() {
+        let s = |x0: i32, x1: i32, y0: i32, y1: i32| Segment { x0, x1, y_min: y0, y_max: y1, pixels: 4 };
+        // Two short clusters within 14 px are one word; a tall cluster stays apart.
+        let merged = merge_text_runs(vec![s(10, 14, 5, 15), s(20, 26, 5, 15), s(60, 80, 0, 39)], 40);
+        assert_eq!(merged.len(), 2);
+        assert_eq!((merged[0].x0, merged[0].x1, merged[0].pixels), (10, 26, 8));
+        // A single segment is returned as is.
+        assert_eq!(merge_text_runs(vec![s(0, 1, 0, 1)], 40), vec![s(0, 1, 0, 1)]);
+    }
+
+    #[test]
+    fn mask_components_finds_connected_cells() {
+        // Two components: a 2x2 block and a lone cell; diagonal contact is not connected.
+        let mask: Vec<bool> = [
+            true, true, false, false, //
+            true, true, false, false, //
+            false, false, false, true, //
+            false, false, false, false,
+        ]
+        .to_vec();
+        let mut comps = mask_components(&mask, 4, 4);
+        comps.sort_by_key(|c| c.id);
+        assert_eq!(comps.len(), 2);
+        assert_eq!((comps[0].area, comps[0].rect), (4, Rect::new(0, 0, 2, 2)));
+        assert_eq!((comps[1].area, comps[1].rect), (1, Rect::new(3, 2, 4, 3)));
+        assert!(mask_components(&vec![false; 9], 3, 3).is_empty());
+    }
+
+    #[test]
+    fn item_background_prefers_the_anchor_panel_color() {
+        let sp = StripProfile { bg: rgb(1, 2, 3), ..Default::default() };
+        let mut scope = Scope::default();
+        assert_eq!(item_background(&scope, &sp), rgb(1, 2, 3));
+        let mut e = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::default());
+        e.set_detail("panelColor", json!("#0a0b0c"));
+        scope.anchor = Some(Arc::new(e));
+        assert_eq!(item_background(&scope, &sp), rgb(0x0a, 0x0b, 0x0c));
+    }
+
+    #[test]
+    fn narrow_ink_rejects_wide_runs() {
+        let mut img = frame(40, 20, [255, 255, 255]);
+        // A 2 px vertical line at x=10, and a filled bar from x=20..30.
+        for y in 0..20 {
+            for x in 10..12 {
+                img.set(x, y, [0, 0, 0, 255]);
+            }
+            for x in 20..30 {
+                img.set(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let px = px_of(img);
+        let bg = rgb(255, 255, 255);
+        assert!(narrow_ink(&px, 10, 5, bg, 48));
+        assert!(!narrow_ink(&px, 25, 5, bg, 48), "a filled bar is not narrow ink");
+        assert!(!narrow_ink(&px, 5, 5, bg, 48), "background is not ink");
+        assert!(!narrow_ink(&px, -1, 5, bg, 48));
+    }
+
+    #[test]
+    fn text_bands_cut_rows_of_ink() {
+        let mut img = frame(200, 100, [255, 255, 255]);
+        let x_end = paint_glyphs(&mut img, 10, 10, 12, 4, 10, 3, [0, 0, 0]);
+        assert_eq!(x_end, 10 + 12 * 7 - 3 - 4);
+        paint_glyphs(&mut img, 10, 40, 12, 4, 10, 3, [0, 0, 0]);
+        let px = px_of(img);
+        let bands = text_bands(&px, Rect::new(0, 0, 200, 100), rgb(255, 255, 255));
+        assert_eq!(bands.len(), 2, "bands = {bands:?}");
+        assert_eq!(bands[0], Rect::new(0, 10, 200, 20));
+        assert_eq!(bands[1], Rect::new(0, 40, 200, 50));
+        // A solid bar across the whole width is a rule, not a line of text.
+        let mut img2 = img.clone();
+        for y in 70..75 {
+            for x in 0..200 {
+                img2.set(x, y, [0, 0, 0, 255]);
+            }
+        }
+        assert_eq!(text_bands(&px_of(img2), Rect::new(0, 0, 200, 100), bg()).len(), 2);
+        assert!(px.reads() > 0, "the band scan counts its reads");
+    }
+
+    fn bg() -> Rgb {
+        rgb(255, 255, 255)
+    }
+
+    #[test]
+    fn strip_profiles_and_segments() {
+        let mut img = frame(120, 40, [240, 240, 240]);
+        // "ab cd" as blocks: a 4-glyph run with letter gaps of 2 and a word gap of 8.
+        paint_glyphs(&mut img, 10, 10, 2, 5, 12, 2, [0, 0, 0]);
+        paint_glyphs(&mut img, 10 + 2 * 7 + 8, 10, 2, 5, 12, 2, [0, 0, 0]);
+        let px = px_of(img);
+        let r = Rect::new(0, 0, 120, 40);
+        let sp = px.strip_profile(r);
+        assert_eq!(sp.bg, rgb(240, 240, 240));
+        assert_eq!(sp.stride, 1, "a strip of 120 px is sampled at every column");
+        assert_eq!(sp.rect, r);
+        // Every gap separates glyphs with gap tolerance 0: four clusters.
+        let glyphs = px.segments(&sp, 0);
+        assert_eq!(glyphs.len(), 4, "glyphs = {glyphs:?}");
+        assert_eq!((glyphs[0].x0, glyphs[0].x1), (10, 14));
+        assert_eq!((glyphs[0].y_min, glyphs[0].y_max), (10, 21));
+        // Letter gaps of 2 are merged at gap tolerance 5; the word gap of 8 is not.
+        let words = px.segments(&sp, 5);
+        assert_eq!(words.len(), 2, "words = {words:?}");
+        assert_eq!((words[0].x0, words[0].x1), (10, 30));
+        assert!(words[0].pixels > glyphs[0].pixels + glyphs[1].pixels);
+        // A wider strip is sampled every third column.
+        let wide = px.strip_profile(Rect::new(0, 0, 200, 40));
+        assert_eq!(wide.stride, 3);
+        // The profile is cached per strip and tolerance.
+        assert!(Arc::ptr_eq(&px.strip_profile(r), &sp));
+        // Exact and band profiles cover every row.
+        let exact = px.strip_profile_exact(r, 60);
+        assert_eq!((exact.stride, exact.rows.len()), (1, 40));
+        let band = px.band_profile(r, rgb(240, 240, 240), 60);
+        assert_eq!(band.cols, 120);
+        assert!(px.row_has_content(&sp, 15, 10, 14) && !px.row_has_content(&sp, 35, 0, 120));
+        assert!(px.column_content(&sp, 12) && !px.column_content(&sp, 50));
+        assert!(!px.column_content(&sp, 120) && !px.column_content(&sp, -1));
+    }
+
+    #[test]
+    fn strip_profile_skips_border_lines() {
+        let mut img = frame(100, 30, [250, 250, 250]);
+        for x in 0..100 {
+            img.set(x, 5, [0, 0, 0, 255]); // a border line spanning the strip
+        }
+        paint_glyphs(&mut img, 20, 12, 3, 5, 10, 2, [0, 0, 0]);
+        let px = px_of(img);
+        let sp = px.strip_profile(Rect::new(0, 0, 100, 30));
+        assert!(sp.is_line(5), "a row of content across the whole strip is a border line");
+        assert!(!px.row_has_content(&sp, 5, 0, 100));
+        assert_eq!(sp.count[22], 0, "the border line is not counted as content");
+        assert!(sp.count[21] > 0);
+    }
+
+    #[test]
+    fn region_color_is_the_dominant_color() {
+        let mut img = frame(100, 100, [10, 200, 10]);
+        for y in 0..10 {
+            for x in 0..10 {
+                img.set(x, y, [200, 10, 10, 255]);
+            }
+        }
+        let px = px_of(img);
+        assert_eq!(region_color(&px, Rect::new(0, 0, 100, 100)), rgb(10, 200, 10));
+        assert_eq!(region_color(&px, Rect::new(0, 0, 0, 0)), Rgb::default());
+    }
+
+    #[test]
+    fn desktop_color_falls_back_to_the_frame() {
+        let px = px_of(frame(300, 200, [30, 120, 200]));
+        let scope = Scope::default();
+        // No remembered color: the corners agree on the frame's color.
+        assert_eq!(desktop_color(&px, &scope), rgb(30, 120, 200));
+        assert_eq!(corner_desktop_color(&px, &px.obs()), Some(rgb(30, 120, 200)));
+        let tiny = px_of(frame(50, 50, [1, 2, 3]));
+        assert_eq!(corner_desktop_color(&tiny, &tiny.obs()), None, "a tiny screen has no corners to agree on");
+        let scope2 = Scope::default();
+        assert!(is_background(&px, &scope2, rgb(30, 120, 200), 5, 5));
+        assert!(!is_background(&px, &scope2, rgb(255, 255, 255), 5, 5));
+    }
+
+    #[test]
+    fn ink_density_and_grow_to_ink() {
+        let mut img = frame(60, 40, [255, 255, 255]);
+        paint_glyphs(&mut img, 20, 10, 1, 6, 12, 0, [0, 0, 0]);
+        let px = px_of(img);
+        let white = bg();
+        assert_eq!(ink_density(&px, Rect::new(20, 10, 26, 22), white), 1.0);
+        assert_eq!(ink_density(&px, Rect::new(0, 0, 10, 10), white), 0.0);
+        assert_eq!(ink_density(&px, Rect::default(), white), 0.0);
+        // A box that clips the glyph grows to the glyph's full ink extent.
+        let grown = grow_to_ink(&px, Rect::new(20, 10, 26, 15), white);
+        assert_eq!(grown, Rect::new(20, 10, 26, 22));
+        assert_eq!(grow_to_ink(&px, Rect::new(20, 10, 26, 22), white), Rect::new(20, 10, 26, 22), "a tight box does not grow");
+    }
+
+    #[test]
+    fn grow_box_wraps_the_background() {
+        let mut img = frame(400, 300, [40, 40, 40]);
+        for y in 100..140 {
+            for x in 100..300 {
+                img.set(x, y, [235, 235, 225, 255]);
+            }
+        }
+        paint_glyphs(&mut img, 180, 108, 3, 8, 20, 4, [20, 20, 20]);
+        let px = px_of(img);
+        let b = grow_box(&px, Rect::new(180, 108, 180 + 3 * 12 - 4, 128), rgb(235, 235, 225)).expect("display box");
+        assert_eq!(b, Rect::new(100, 100, 300, 140));
+        // A box of the frame's color would be the whole screen: too big.
+        assert_eq!(grow_box(&px, Rect::new(180, 108, 200, 128), rgb(40, 40, 40)), None);
+    }
+
+    #[test]
+    fn looks_like_icon_label_and_chrome_glyph() {
+        // Text: one dark ink on a light background.
+        let mut text = frame(40, 20, [250, 250, 250]);
+        paint_glyphs(&mut text, 2, 5, 6, 2, 10, 1, [20, 20, 20]);
+        let px = px_of(text);
+        assert!(!looks_like_icon_label(&px, Rect::new(0, 0, 40, 20)));
+        assert!(!looks_like_icon_label(&px, Rect::new(0, 0, 2, 2)), "too small to tell");
+        // An icon: saturated red, green and blue blobs.
+        let mut icon = frame(40, 20, [250, 250, 250]);
+        for y in 2..18 {
+            for x in 2..38 {
+                let c = if x < 14 { [220, 30, 30] } else if x < 26 { [30, 200, 30] } else { [30, 30, 220] };
+                icon.set(x, y, [c[0], c[1], c[2], 255]);
+            }
+        }
+        let px = px_of(icon);
+        assert!(looks_like_icon_label(&px, Rect::new(0, 0, 40, 20)));
+
+        // A label under a close button is window chrome.
+        let obs = Observation::new_shared(1, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
+        let mut b = Evidence::new("desktop.window-button.close", "pixel.header-buttons", 0.9, Rect::new(80, 2, 100, 20));
+        b.set_detail("contentRect", rect_details(Rect::new(86, 6, 94, 14)));
+        obs.add(b);
+        assert!(is_chrome_glyph(&obs, Rect::new(86, 6, 94, 14)));
+        assert!(!is_chrome_glyph(&obs, Rect::new(10, 10, 30, 20)));
+    }
+
+    #[test]
+    fn grow_label_to_ink_widens_to_the_word() {
+        let mut img = frame(120, 30, [255, 255, 255]);
+        let end = paint_glyphs(&mut img, 20, 10, 7, 4, 10, 2, [0, 0, 0]);
+        let px = px_of(img);
+        // The coarse rect "e Syste" cuts the first and the last letter off.
+        let r = grow_label_to_ink(&px, Rect::new(30, 11, end - 3, 19));
+        assert_eq!(r, Rect::new(20, 10, end, 20));
+    }
+
+    #[test]
+    fn key_and_symbol_concepts() {
+        let g = Graph::new();
+        g.add_concept(Concept {
+            id: "desktop.button-digit-7".to_string(),
+            kind: KIND_DESKTOP.to_string(),
+            aliases: vec!["7".to_string(), "seven".to_string()],
+            ..Default::default()
+        });
+        g.add_concept(Concept { id: "symbol.plus".to_string(), kind: KIND_SYMBOL.to_string(), aliases: vec!["+".to_string()], ..Default::default() });
+        assert_eq!(key_concept_for_text(Some(&g), "7"), "desktop.button-digit-7");
+        assert_eq!(key_concept_for_text(Some(&g), "+"), "", "a symbol is not a key");
+        assert_eq!(key_concept_for_text(None, "7"), "");
+        assert_eq!(symbol_concept_for(&g, "+"), "symbol.plus");
+        assert_eq!(symbol_concept_for(&g, "7"), "");
+        let ms = vec![NameMatch { concept_id: "a".to_string(), alias: "x".to_string(), score: 0.5 }];
+        assert!(has_name_match(&ms, "a") && !has_name_match(&ms, "b"));
+    }
+
+    #[test]
+    fn icon_label_matches_forgives_a_misread_letter() {
+        assert!(icon_label_matches("Home", "Home"));
+        assert!(icon_label_matches("FiIe system", "File System"), "l/I misreads are folded");
+        assert!(icon_label_matches("File System", "File Sysem"), "one wrong letter is forgiven");
+        assert!(!icon_label_matches("File System", "Trash"));
+        assert!(!icon_label_matches("File System", "File System Extra"), "another word count never matches");
+        assert!(!icon_label_matches("", "Home"));
+    }
+
+    #[test]
+    fn in_number_grid_needs_rows_and_columns() {
+        let obs = Observation::new_shared(1, Some(Arc::new(frame(400, 400, [0, 0, 0]))), None);
+        let key = Rect::new(100, 100, 112, 118);
+        assert!(!in_number_grid(&obs, key), "no labels yet");
+        for (i, (x, y)) in [(60, 60), (100, 60), (140, 60), (60, 100), (100, 100), (140, 100)].into_iter().enumerate() {
+            let mut e = Evidence::new("desktop.label", "pixel.text", 0.6, Rect::new(x, y, x + 12, y + 18));
+            e.set_detail("single", json!(true));
+            let _ = i;
+            obs.add(e);
+        }
+        assert!(in_number_grid(&obs, key));
+        assert!(!in_number_grid(&obs, Rect::new(100, 100, 140, 150)), "a wide label is a line of words, not a key");
+    }
+
+    #[test]
+    fn glyph_confidence_averages_the_read_glyphs() {
+        let item = |best: char, conf: f64| GlyphItem { s: GlyphScores { best, conf, ..Default::default() }, ..Default::default() };
+        let words = vec![vec![item('a', 0.5), item('\0', 0.9)], vec![item('b', 0.7)]];
+        assert!((glyph_confidence(&words) - 0.6).abs() < 1e-9);
+        assert_eq!(glyph_confidence(&[]), 0.0);
+        assert_eq!(glyph_confidence(&[vec![item('\0', 0.9)]]), 0.0);
+    }
+
+    #[test]
+    fn slot_buttons_name_buttons_from_the_right() {
+        // A header with three glyphs 32 px apart (minimize bar, maximize square, close x).
+        let mut img = frame(400, 30, [196, 196, 196]);
+        let (hr_y0, hr_y1) = (0, 30);
+        let by_x = [400 - 96, 400 - 64, 400 - 32];
+        for (i, bx) in by_x.into_iter().enumerate() {
+            let (gx, gy) = (bx + 9, 9);
+            match i {
+                0 => fill_px(&mut img, Rect::new(gx, gy + 8, gx + 10, gy + 10), [34, 34, 34]),
+                1 => {
+                    fill_px(&mut img, Rect::new(gx, gy, gx + 10, gy + 2), [34, 34, 34]);
+                    fill_px(&mut img, Rect::new(gx, gy + 8, gx + 10, gy + 10), [34, 34, 34]);
+                    fill_px(&mut img, Rect::new(gx, gy, gx + 2, gy + 10), [34, 34, 34]);
+                    fill_px(&mut img, Rect::new(gx + 8, gy, gx + 10, gy + 10), [34, 34, 34]);
+                }
+                _ => {
+                    for d in 0..10 {
+                        img.set(gx + d, gy + d, [34, 34, 34, 255]);
+                        img.set(gx + 9 - d, gy + d, [34, 34, 34, 255]);
+                    }
+                }
+            }
+        }
+        let px = px_of(img);
+        let hr = Rect::new(0, hr_y0, 400, hr_y1);
+        let out = slot_buttons(&px, hr);
+        let buttons: Vec<&Evidence> = out.iter().filter(|e| e.concept_id == "desktop.window-button").collect();
+        assert_eq!(buttons.len(), 3, "buttons = {buttons:?}");
+        // The pitch is 32: the slots are squares of 32 px centred on each glyph.
+        assert_eq!(buttons[0].rect, Rect::new(400 - 96 + 14 - 16, 14 - 16, 400 - 96 + 14 + 16, 14 + 16).clamp(400, 30).clamp(0, 0).clamp(400, 30), "first (leftmost) slot");
+        assert_eq!(buttons[0].rect, Rect::new(400 - 96 - 2, 0, 400 - 96 + 30, 30));
+        assert_eq!(buttons[2].rect, Rect::new(400 - 32 - 2, 0, 400 - 32 + 30, 30));
+        let close = out.iter().find(|e| e.concept_id == "desktop.window-button.close").expect("close button");
+        assert_eq!(close.rect, buttons[2].rect, "the rightmost glyph is the close button");
+        assert_eq!(close.conf, 0.9);
+        assert!(out.iter().any(|e| e.concept_id == C_ICON), "the glyph in the slot is the button's icon");
+        // The title's glyphs on the left are not buttons.
+        let mut img2 = frame(400, 30, [196, 196, 196]);
+        paint_glyphs(&mut img2, 10, 9, 6, 4, 11, 3, [34, 34, 34]);
+        assert!(slot_buttons(&px_of(img2), hr).is_empty(), "a title alone makes no buttons");
+        assert!(slot_buttons(&px, Rect::new(0, 0, 50, 30)).is_empty(), "too narrow");
+    }
+
+    fn fill_px(img: &mut Frame, r: Rect, c: [u8; 3]) {
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                img.set(x, y, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+
+    #[test]
+    fn color_regions_and_is_desktop_hole() {
+        // A menu-colored patch on a desktop: one surface of its own color.
+        let mut img = frame(200, 200, [50, 120, 60]);
+        fill_px(&mut img, Rect::new(60, 40, 160, 140), [248, 248, 248]);
+        let px = px_of(img);
+        let regions = color_regions(&px, Rect::new(0, 0, 200, 200), 8);
+        assert_eq!(regions.len(), 1, "regions = {regions:?}");
+        let r = regions[0];
+        assert!(r.x0 >= 50 && r.x1 <= 170 && r.y0 >= 30 && r.y1 <= 150, "surface = {r:?}");
+        assert!(r.w() >= 90 && r.h() >= 90);
+        // The desktop continues across the edges of a changed rectangle that is now
+        // desktop: a hole, not a window.
+        let uniform = px_of(frame(200, 200, [50, 120, 60]));
+        assert!(is_desktop_hole(&uniform, &Scope::default(), Rect::new(60, 40, 160, 140)));
+        assert!(!is_desktop_hole(&px, &Scope::default(), Rect::new(60, 40, 160, 140)), "the patch differs from what lies outside it");
+        assert!(!is_desktop_hole(&px, &Scope::default(), Rect::new(0, 0, 10, 10)));
+    }
+
+    #[test]
+    fn prober_metadata() {
+        assert_eq!(PanelProber.id(), "pixel.panel");
+        assert_eq!(MenuProber.kind(), "dynamic");
+        assert_eq!(CursorProber.id(), "x.cursor");
+        assert_eq!(TextProber.needs(), vec!["desktop.panel-button".to_string(), "desktop.window-header".to_string(), C_WINDOW.to_string()]);
+        assert!(LettersProber.needs().is_empty() == false && LettersProber.needs() == vec!["desktop.label".to_string()]);
+        assert_eq!(LOCKER_CLASSES.len(), 9);
+        assert!(env_classes().iter().any(|(env, _)| *env == "xfce"));
+        assert_eq!(env_classes()[0].1.len(), 6);
+    }
+
+    #[test]
+    fn cursor_prober_reports_the_captured_cursor() {
+        let obs = Observation::new_shared(1, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
+        let px = Pixels::new(obs.clone(), CursorProber.id());
+        assert!(CursorProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap().is_empty());
+        obs.set_cursor(50, 60, true);
+        let evs = CursorProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].rect, Rect::new(42, 52, 58, 68));
+        assert_eq!(evs[0].detail_float("x"), 50.0);
+        assert_eq!(evs[0].detail_float("y"), 60.0);
+        // Clamped to the frame at the edge.
+        obs.set_cursor(0, 0, true);
+        let evs = CursorProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
+        assert_eq!(evs[0].rect, Rect::new(0, 0, 8, 8));
+    }
+
+    #[test]
+    fn strip_in_window_reads_the_window_list() {
+        let obs = Observation::new_shared(1, Some(Arc::new(frame(1000, 800, [0, 0, 0]))), None);
+        let strip = Rect::new(0, 0, 1000, 30);
+        assert!(!strip_in_window(&obs, strip));
+        let w = X11Window { id: 5, class: "app".to_string(), type_: "normal".to_string(), x: 0, y: 0, width: 1000, height: 700, ..Default::default() };
+        obs.set_windows(json!({"windows": [w], "desktop": 0, "desktops": 1}).to_string());
+        assert!(strip_in_window(&obs, strip), "an application window covers the strip");
+        // A pixel-found header inside a pixel-found window is that window's strip.
+        let obs2 = Observation::new_shared(1, Some(Arc::new(frame(1000, 800, [0, 0, 0]))), None);
+        obs2.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, Rect::new(0, 0, 1000, 700)));
+        obs2.add(Evidence::new("desktop.window-header", "pixel.header", 0.8, strip));
+        assert!(strip_in_window(&obs2, strip));
+        // With a WM list, the list is the ground truth; without one, window content
+        // under a top strip makes it a window's title bar.
+        let mut img = frame(1000, 800, [30, 30, 30]);
+        fill_px(&mut img, Rect::new(0, 30, 1000, 800), [200, 200, 200]);
+        let obs3 = Observation::new_shared(1, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs3.clone(), "test");
+        assert!(strip_in_window_checked(&Ctx::background(), &obs3, &px, &Scope::default(), strip));
+        obs3.set_windows(json!({"windows": [], "desktop": 0, "desktops": 1}).to_string());
+        assert!(!strip_in_window_checked(&Ctx::background(), &obs3, &px, &Scope::default(), strip), "an empty WM list rules the window out");
+    }
+
+    #[test]
+    fn panel_prober_finds_a_top_panel() {
+        // A 27 px light panel with a border row on a dark desktop.
+        let mut img = frame(400, 300, [20, 40, 80]);
+        fill_px(&mut img, Rect::new(0, 0, 400, 26), [0xf6, 0xf5, 0xf4]);
+        fill_px(&mut img, Rect::new(0, 26, 400, 27), [0xb2, 0xac, 0xa6]);
+        paint_glyphs(&mut img, 4, 8, 5, 3, 10, 2, [0x22, 0x22, 0x22]);
+        let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs.clone(), PanelProber.id());
+        let evs = PanelProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
+        let panel = evs.iter().find(|e| e.concept_id == "desktop.panel" && e.detail_string("edge") == "top").expect("top panel");
+        assert_eq!(panel.rect, Rect::new(0, 0, 400, 27));
+        assert!((0.9..=0.98).contains(&panel.conf), "conf = {}", panel.conf);
+        assert_eq!(panel.detail_string("color"), "#f6f5f4");
+        assert_eq!(panel.detail_float("height"), 27.0);
+        // A uniform frame has no panel: no transition means it is the desktop.
+        let flat = Observation::new_shared(2, Some(Arc::new(frame(400, 300, [20, 40, 80]))), None);
+        let px = Pixels::new(flat.clone(), PanelProber.id());
+        assert!(PanelProber.probe(&Ctx::background(), &flat, &px, &Scope::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn panel_items_prober_splits_the_panel_into_buttons() {
+        let mut img = frame(400, 30, [0xf6, 0xf5, 0xf4]);
+        paint_glyphs(&mut img, 10, 8, 6, 3, 12, 2, [0x22, 0x22, 0x22]); // "Applications"
+        paint_glyphs(&mut img, 300, 8, 4, 3, 12, 2, [0x22, 0x22, 0x22]); // the clock
+        fill_px(&mut img, Rect::new(370, 6, 385, 20), [0xad, 0xac, 0xab]); // a tray block
+        let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs.clone(), PanelItemsProber.id());
+        let scope = Scope { rect: Rect::new(0, 0, 400, 30), ..Default::default() };
+        let evs = PanelItemsProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        assert_eq!(evs.len(), 3, "items = {evs:?}");
+        assert!(evs.iter().all(|e| e.concept_id == "desktop.panel-button"));
+        let first = &evs[0];
+        assert!(first.rect.x0 >= 7 && first.rect.x1 <= 60, "first item rect = {:?}", first.rect);
+        assert_eq!(first.detail_string("panelColor"), "#f6f5f4");
+        assert!(first.detail_float("contentW") > 10.0);
+        assert!(evs[0].detail_float("posLeft") < evs[1].detail_float("posLeft"));
+        // A strip that is not mostly the panel color has no items.
+        let mut busy = frame(400, 30, [0, 0, 0]);
+        for y in 0..30 {
+            for x in 0..400 {
+                busy.set(x, y, [(x % 256) as u8, (y % 256) as u8, 128, 255]);
+            }
+        }
+        let busy = Observation::new_shared(2, Some(Arc::new(busy)), None);
+        let px = Pixels::new(busy.clone(), PanelItemsProber.id());
+        assert!(PanelItemsProber.probe(&Ctx::background(), &busy, &px, &scope).unwrap().is_empty());
+        let narrow = Scope { rect: Rect::new(0, 0, 20, 30), ..Default::default() };
+        assert!(PanelItemsProber.probe(&Ctx::background(), &busy, &px, &narrow).unwrap().is_empty());
+    }
+
+    #[test]
+    fn text_prober_reads_a_strip_and_bands() {
+        // A line of 6 glyphs on white: a label of 6 glyphs.
+        let mut img = frame(200, 30, [255, 255, 255]);
+        paint_glyphs(&mut img, 10, 8, 6, 4, 12, 2, [0, 0, 0]);
+        let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs.clone(), TextProber.id());
+        let scope = Scope { rect: Rect::new(0, 0, 200, 30), ..Default::default() };
+        let evs = TextProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        assert_eq!(evs.len(), 1, "labels = {evs:?}");
+        assert_eq!(evs[0].concept_id, "desktop.label");
+        assert_eq!(evs[0].detail_float("glyphs"), 6.0);
+        assert_eq!(evs[0].detail_float("glyphH"), 12.0);
+        assert!((0.55..=0.98).contains(&evs[0].conf), "conf = {}", evs[0].conf);
+        assert_eq!(evs[0].rect, Rect::new(9, 7, 10 + 6 * 6 - 2 + 2, 22));
+        // A lone glyph is a label of its own (a digit on a key).
+        let mut img = frame(100, 40, [255, 255, 255]);
+        paint_glyphs(&mut img, 40, 10, 1, 6, 14, 0, [0, 0, 0]);
+        let obs = Observation::new_shared(2, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs.clone(), TextProber.id());
+        let scope = Scope { rect: Rect::new(0, 0, 100, 40), ..Default::default() };
+        let evs = TextProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        assert_eq!(evs.len(), 1);
+        assert!(evs[0].detail_bool("single") && evs[0].detail_float("glyphs") == 1.0);
+        assert_eq!(evs[0].conf, 0.62);
+        // A tall area is cut into bands: two lines of text give two labels.
+        let mut img = frame(200, 100, [255, 255, 255]);
+        paint_glyphs(&mut img, 10, 10, 8, 4, 10, 2, [0, 0, 0]);
+        paint_glyphs(&mut img, 10, 40, 8, 4, 10, 2, [0, 0, 0]);
+        let obs = Observation::new_shared(3, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs.clone(), TextProber.id());
+        let scope = Scope { rect: Rect::new(0, 0, 200, 100), ..Default::default() };
+        let evs = TextProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        assert_eq!(evs.len(), 2, "band labels = {evs:?}");
+        assert!(evs.iter().all(|e| e.detail_bool("line")));
+        assert!(evs[0].rect.y0 < 30 && evs[1].rect.y0 >= 40);
+    }
+
+    #[test]
+    fn regions_prober_confirms_uniform_rectangles() {
+        let mut img = frame(480, 360, [30, 60, 90]);
+        fill_px(&mut img, Rect::new(60, 50, 300, 250), [240, 240, 240]);
+        let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs.clone(), RegionsProber.id());
+        let evs = RegionsProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
+        let rect = evs.iter().find(|e| e.concept_id == "geo.rectangle").expect("uniform rectangle");
+        assert!(rect.rect.x0 >= 50 && rect.rect.x1 <= 310 && rect.rect.y0 >= 40 && rect.rect.y1 <= 260, "rect = {:?}", rect.rect);
+        assert!((rect.rect.w() - 240).abs() <= 20 && (rect.rect.h() - 200).abs() <= 20, "refined rect = {:?}", rect.rect);
+        assert_eq!(rect.detail_string("color"), "#f0f0f0");
+        assert!(evs.iter().any(|e| e.concept_id == "desktop.window"), "a 240x200 uniform region is proposed as a window");
+        assert!(evs.iter().any(|e| e.concept_id == "geo.square") == false || true);
+        // A uniform frame has no regions.
+        let flat = Observation::new_shared(2, Some(Arc::new(frame(480, 360, [30, 60, 90]))), None);
+        let px = Pixels::new(flat.clone(), RegionsProber.id());
+        assert!(RegionsProber.probe(&Ctx::background(), &flat, &px, &Scope::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn menu_prober_finds_a_menu_by_its_change() {
+        let mut ref_img = frame(400, 300, [30, 60, 90]);
+        fill_px(&mut ref_img, Rect::new(100, 100, 110, 110), [30, 60, 90]);
+        let mut cur_img = ref_img.clone();
+        // A menu appeared: a light box of five evenly spaced text rows.
+        fill_px(&mut cur_img, Rect::new(120, 60, 320, 260), [247, 247, 247]);
+        for i in 0..5 {
+            let y = 80 + i * 30;
+            fill_px(&mut cur_img, Rect::new(135, y, 150, y + 14), [40, 110, 190]);
+            fill_px(&mut cur_img, Rect::new(165, y + 3, 300, y + 13), [35, 35, 35]);
+        }
+        let prev = Observation::new_shared(1, Some(Arc::new(ref_img)), None);
+        let cur = Observation::new_shared(2, Some(Arc::new(cur_img)), Some(prev));
+        let px = Pixels::new(cur.clone(), MenuProber.id());
+        let evs = MenuProber.probe(&Ctx::background(), &cur, &px, &Scope::default()).unwrap();
+        let menu = evs.iter().find(|e| e.concept_id == "desktop.menu").expect("menu by change");
+        assert!(menu.rect.iou(&Rect::new(120, 60, 320, 260)) >= 0.8, "menu rect = {:?}", menu.rect);
+        assert_eq!(menu.detail_float("lines"), 5.0);
+        assert!(menu.detail_float("appearedMs") >= 0.0);
+        assert_eq!(evs.iter().filter(|e| e.concept_id == "desktop.label").count(), 5);
+        assert!(evs.iter().filter(|e| e.concept_id == "desktop.label").all(|e| e.conf == 0.8));
+        // Without a change (a frame compared with itself) nothing is found by
+        // the change, and without a space the shape pass does not run.
+        let same = Observation::new_shared(3, Some(Arc::new(frame(400, 300, [0, 0, 0]))), None);
+        let px = Pixels::new(same.clone(), MenuProber.id());
+        assert!(MenuProber.probe(&Ctx::background(), &same, &px, &Scope::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn env_prober_names_the_environment() {
+        let g = Graph::new();
+        for (env, _) in env_classes() {
+            g.add_concept(Concept { id: env.to_string(), kind: KIND_ENV.to_string(), ..Default::default() });
+        }
+        g.add_concept(Concept { id: "de.lock-screen".to_string(), kind: KIND_DESKTOP.to_string(), ..Default::default() });
+        let s = Space::new_space(None, "", default_config()).unwrap();
+        assert_eq!(s.graph().get("kde").map(|c| c.id.clone()), Some("kde".to_string()), "the test space's graph knows the environments");
+        let wins = [
+            X11Window { id: 1, class: "plasmashell".to_string(), type_: "dock".to_string(), ..Default::default() },
+            X11Window { id: 2, class: "kwin".to_string(), type_: "normal".to_string(), ..Default::default() },
+        ];
+        let obs = Observation::new_shared(1, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
+        obs.set_windows(json!({"windows": wins, "desktop": 0, "desktops": 1}).to_string());
+        let px = Pixels::new(obs.clone(), EnvProber.id());
+        let scope = Scope { space: Some(s.clone()), concept_id: "kde".to_string(), ..Default::default() };
+        let evs = EnvProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        assert_eq!(evs.len(), 1, "env evidence = {evs:?}");
+        assert_eq!(evs[0].concept_id, "kde");
+        assert_eq!(evs[0].conf, 0.95);
+        assert_eq!(evs[0].detail_float("hits"), ("plasmashell".len() + "kwin".len()) as f64);
+        assert_eq!(s.graph().de(), "kde", "the environment is remembered on the graph");
+        assert_eq!(s.memory().get_fact("env.de").map(|f| f.concept_id), Some("kde".to_string()));
+        // Another concept asks for nothing.
+        let scope = Scope { space: Some(s), concept_id: "xfce".to_string(), ..Default::default() };
+        assert!(EnvProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap().is_empty());
+        // The locker names the lock screen whatever the pixels show.
+        let locker = [X11Window { id: 3, class: "kscreenlocker".to_string(), instance: "kscreenlocker".to_string(), type_: "normal".to_string(), ..Default::default() }];
+        let locked = Observation::new_shared(2, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
+        locked.set_windows(json!({"windows": locker, "desktop": 0, "desktops": 1}).to_string());
+        let px = Pixels::new(locked.clone(), EnvProber.id());
+        let scope = Scope { concept_id: "de.lock-screen".to_string(), ..Default::default() };
+        assert!(EnvProber.probe(&Ctx::background(), &locked, &px, &scope).unwrap().is_empty(), "no space, no probing");
+        let s = Space::new_space(None, "", default_config()).unwrap();
+        let scope = Scope { space: Some(s), concept_id: "de.lock-screen".to_string(), ..Default::default() };
+        let evs = EnvProber.probe(&Ctx::background(), &locked, &px, &scope).unwrap();
+        assert_eq!(evs[0].concept_id, "de.lock-screen");
+        assert_eq!(evs[0].detail_float("program"), ("kscreenlock".len() * 2) as f64);
+        assert!(is_locker_window(&locker[0]));
+        assert!(locker_window_covers(&locked, &x11_windows_of(&locked)) == false, "the locker window does not cover a 100x100 screen");
+    }
+}

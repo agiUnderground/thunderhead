@@ -85,7 +85,7 @@ impl ParsedFont {
         // ab_glyph's PxScale is the text height (ascent - descent), while
         // Go's DPI 72 size is the em: convert so one em is `px` pixels.
         let scale = PxScale::from(px as f32 * self.height_unscaled / self.units_per_em);
-        GlyphFace { font: self.font.clone(), px, scale }
+        GlyphFace { font: self.font.clone(), scale }
     }
 }
 
@@ -94,7 +94,6 @@ impl ParsedFont {
 #[derive(Clone)]
 pub(crate) struct GlyphFace {
     font: FontArc,
-    px: i32,
     scale: PxScale,
 }
 
@@ -108,11 +107,6 @@ impl GlyphFace {
     pub fn ascent(&self) -> f32 {
         let scaled = self.font.as_scaled(self.scale);
         scaled.ascent()
-    }
-
-    /// The pixel size the face was made at.
-    pub fn px(&self) -> i32 {
-        self.px
     }
 
     /// The horizontal advance of a rune in pixels (Go's `face.GlyphAdvance`,
@@ -146,25 +140,6 @@ impl GlyphFace {
                 continue;
             }
             self.draw_char(frame, c, x, dot_y);
-            x += self.advance(c);
-            prev = Some(c);
-        }
-        x
-    }
-
-    /// The drawn width of a string in pixels (the advanced pen distance, Go's
-    /// `font.Drawer.MeasureString(text).Ceil()` without the ceiling).
-    pub fn measure_string(&self, text: &str) -> f32 {
-        let mut x = 0.0f32;
-        let mut prev: Option<char> = None;
-        for c in text.chars() {
-            if let Some(p) = prev {
-                x += self.kern(p, c);
-            }
-            let id = self.font.glyph_id(c);
-            if id.0 == 0 {
-                continue;
-            }
             x += self.advance(c);
             prev = Some(c);
         }
@@ -236,6 +211,7 @@ const MASK_REF_SIZES: [i32; 12] = [8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48
 
 /// `maskSizes` are the square-grid sizes of the small glyph entropy masks
 /// exposed through GlyphMask/DigitMasks.
+#[allow(dead_code)]
 const MASK_SIZES: [i32; 4] = [3, 4, 5, 6];
 
 /// `uiFontPaths` are common desktop fonts, used in addition to the installed
@@ -320,6 +296,7 @@ impl TightCoverage {
 }
 
 /// Measures a binary bitmap (kept for tests/debug helpers).
+#[allow(dead_code)]
 pub(crate) fn glyph_features_of(bmp: &[bool], w: i32, h: i32) -> GlyphFeatures {
     if w <= 0 || h <= 0 || bmp.len() < (w * h) as usize {
         return GlyphFeatures::default();
@@ -335,7 +312,7 @@ pub(crate) fn glyph_features_of(bmp: &[bool], w: i32, h: i32) -> GlyphFeatures {
 
 /// Builds the normalized ink probability map from a coverage image (0..1),
 /// tight to its non-zero extent.
-pub(crate) fn features_from_coverage(cov: &[f64], w: i32, h: i32) -> GlyphFeatures {
+fn features_from_coverage(cov: &[f64], w: i32, h: i32) -> GlyphFeatures {
     if w <= 0 || h <= 0 || cov.len() < (w * h) as usize {
         return GlyphFeatures::default();
     }
@@ -423,19 +400,6 @@ pub(crate) fn features_from_coverage(cov: &[f64], w: i32, h: i32) -> GlyphFeatur
         f.dense[i] = v.clamp(0, 255) as u8;
     }
     f
-}
-
-/// Trims a tone map (distance from the background) to the glyph's ink extent,
-/// returning its normalized ink probability (anti-aliasing is a probability)
-/// and the tight box.
-fn coverage_from_tones<F: Fn(i32, i32) -> i32>(
-    x0: i32,
-    y0: i32,
-    w: i32,
-    h: i32,
-    tone: F,
-) -> Option<TightCoverage> {
-    coverage_from_masked_tones(x0, y0, w, h, None, tone)
 }
 
 /// `coverage_from_tones` with an optional ownership mask (aligned to the w×h
@@ -576,7 +540,7 @@ pub(crate) fn soft_glyph_features(g: &Glyph, ctx: &GlyphCtx) -> Option<(GlyphFea
 
 /// Extracts a glyph's ink probabilities from a rendered frame (white paper,
 /// black ink).
-pub(crate) fn image_coverage(img: &Frame, bg: Rgb) -> Option<GlyphFeatures> {
+fn image_coverage(img: &Frame, bg: Rgb) -> Option<GlyphFeatures> {
     let t = coverage_from_frame(img, bg)?;
     if t.w == 0 || t.h == 0 {
         return None;
@@ -592,7 +556,7 @@ pub(crate) fn image_coverage(img: &Frame, bg: Rgb) -> Option<GlyphFeatures> {
 /// The fast path for an RGBA frame: reads the pixel buffer directly, finds the
 /// ink bounding box in one pass over the paper, and only then builds the tone
 /// map for the area that actually carries ink.
-pub(crate) fn coverage_from_frame(im: &Frame, bg: Rgb) -> Option<TightCoverage> {
+fn coverage_from_frame(im: &Frame, bg: Rgb) -> Option<TightCoverage> {
     let w = im.w as i32;
     let h = im.h as i32;
     if w <= 0 || h <= 0 {
@@ -703,7 +667,7 @@ pub(crate) fn coverage_from_frame(im: &Frame, bg: Rgb) -> Option<TightCoverage> 
 /// The drawing canvas for a reference glyph at `px`: the same dot position as
 /// a full square canvas, cropped to the area a glyph can ink (blank paper
 /// costs a scan for every glyph rendered).
-pub(crate) fn mask_canvas_size(asc: i32, px: i32) -> (i32, i32) {
+fn mask_canvas_size(asc: i32, px: i32) -> (i32, i32) {
     // The dot sits at (px/2+4, asc+px); the widest rune of the reference
     // alphabet reaches a little over 1.1× its size to the right and its
     // descender about px/8 below the baseline, so the canvas only needs a
@@ -715,7 +679,7 @@ pub(crate) fn mask_canvas_size(asc: i32, px: i32) -> (i32, i32) {
 /// Draws one rune black on white into a reusable canvas and measures its ink
 /// probability map. `phase` is the sub-pixel x offset in 1/64 px units (0 for
 /// the reference render).
-pub(crate) fn render_mask_glyph_canvas(
+fn render_mask_glyph_canvas(
     canvas: &mut Frame,
     face: &GlyphFace,
     r: char,
@@ -735,7 +699,7 @@ pub(crate) fn render_mask_glyph_canvas(
 }
 
 /// Renders one rune black on white and measures its ink probability map.
-pub(crate) fn render_mask_glyph(face: &GlyphFace, r: char, px: i32) -> Option<GlyphFeatures> {
+fn render_mask_glyph(face: &GlyphFace, r: char, px: i32) -> Option<GlyphFeatures> {
     let (w, h) = mask_canvas_size(face.ascent_ceil(), px);
     let mut img = Frame::filled(w as u32, h as u32, [0xff, 0xff, 0xff, 0xff]);
     render_mask_glyph_canvas(&mut img, face, r, px, 0)
@@ -745,13 +709,14 @@ pub(crate) fn render_mask_glyph(face: &GlyphFace, r: char, px: i32) -> Option<Gl
 /// renderers position glyphs at fractional advances, so the same letter can
 /// have a slightly different anti-aliased bitmap from one word to the next;
 /// phase references cover that variation.
-pub(crate) fn render_mask_glyph_phase(face: &GlyphFace, r: char, px: i32, phase: i32) -> Option<GlyphFeatures> {
+fn render_mask_glyph_phase(face: &GlyphFace, r: char, px: i32, phase: i32) -> Option<GlyphFeatures> {
     let (w, h) = mask_canvas_size(face.ascent_ceil(), px);
     let mut img = Frame::filled(w as u32, h as u32, [0xff, 0xff, 0xff, 0xff]);
     render_mask_glyph_canvas(&mut img, face, r, px, phase)
 }
 
 /// The rendered pixel height of a rune at a size (0 when it renders nothing).
+#[allow(dead_code)]
 pub(crate) fn render_glyph_height(face: &GlyphFace, r: char, px: i32) -> i32 {
     match render_mask_glyph(face, r, px) {
         Some(f) => f.h,
@@ -1211,8 +1176,6 @@ pub(crate) fn is_letter_rune(r: char) -> bool {
 pub(crate) struct ShapeScale {
     xh: i32,
     line_h: i32,
-    ratio_xh: f64,
-    ratio_line: f64,
     has_xh: bool,
 }
 
@@ -1229,7 +1192,7 @@ pub(crate) fn new_shape_scale(g: Option<&Glyph>) -> ShapeScale {
     if line_h < 1 {
         line_h = xh;
     }
-    ShapeScale { xh, line_h, ratio_xh: 1.0, ratio_line: 1.0, has_xh: true }
+    ShapeScale { xh, line_h, has_xh: true }
 }
 
 impl ShapeScale {
@@ -1512,7 +1475,10 @@ pub(crate) fn classify_ref_set(
             est_px = (line_h as f64 / 0.72).round() as i32;
         }
     }
-    let mut d = match_refs(
+    // The first two passes only fill the per-rune arrays (best distance,
+    // best per font); the overall best distance is recomputed after the
+    // phase refinement.
+    match_refs(
         &f,
         g,
         &idxs,
@@ -1527,7 +1493,7 @@ pub(crate) fn classify_ref_set(
         &mut by_font,
     );
     if !idxs.is_empty() && !any_seen(&seen_rune) && use_size {
-        d = match_refs(
+        match_refs(
             &f,
             g,
             &idxs,
@@ -1580,7 +1546,7 @@ pub(crate) fn classify_ref_set(
         }
     }
     let bank = mask_bank();
-    let mut phase_refine = |sl: usize, best_by_rune: &mut [f64; RUNE_SLOTS]| {
+    let phase_refine = |sl: usize, best_by_rune: &mut [f64; RUNE_SLOTS]| {
         let fm = &by_font[sl];
         if fm.is_empty() {
             return;
@@ -1636,7 +1602,7 @@ pub(crate) fn classify_ref_set(
         phase_refine(rank[i].slot, &mut best_by_rune);
     }
     let mut best: HashMap<char, f64> = HashMap::with_capacity(rank.len());
-    d = f64::INFINITY;
+    let mut d = f64::INFINITY;
     for sl in 0..RUNE_SLOTS {
         if !seen_rune[sl] {
             continue;
@@ -1883,13 +1849,15 @@ pub(crate) fn base_name(p: &str) -> &str {
 
 // ---- The legacy square masks (DigitMasks) ------------------------------------------
 
+#[allow(dead_code)]
 static DIGIT_MASKS: OnceLock<HashMap<char, Vec<GlyphMask>>> = OnceLock::new();
 
 /// Returns the approximate mask numbers of a digit or operator as the concept
 /// space holds them: the UI font's rendering at 10 px, else the engine's
 /// font. This is the public entropy-mask view used when seeding symbol
 /// concepts.
-pub(crate) fn digit_masks(r: char) -> Vec<GlyphMask> {
+#[allow(dead_code)]
+pub fn digit_masks(r: char) -> Vec<GlyphMask> {
     let bank = mask_bank();
     if bank.err.is_some() {
         return Vec::new();
@@ -1926,6 +1894,7 @@ pub(crate) fn digit_masks(r: char) -> Vec<GlyphMask> {
 
 /// Renders a rune and returns its legacy 3..6 square ink-share masks (at a 40%
 /// tone cut, tight to its ink).
+#[allow(dead_code)]
 fn render_mask_glyph_masks(face: &GlyphFace, r: char) -> Vec<GlyphMask> {
     const SIZE: i32 = 64;
     let mut img = Frame::filled(SIZE as u32, SIZE as u32, [0xff, 0xff, 0xff, 0xff]);
@@ -1959,6 +1928,7 @@ fn render_mask_glyph_masks(face: &GlyphFace, r: char) -> Vec<GlyphMask> {
 }
 
 /// Computes the legacy square masks over a binary glyph.
+#[allow(dead_code)]
 fn masks_from_bitmap(bmp: &[bool], w: i32, h: i32) -> Vec<GlyphMask> {
     if w == 0 || h == 0 || bmp.len() < (w * h) as usize {
         return Vec::new();
@@ -2000,6 +1970,7 @@ fn masks_from_bitmap(bmp: &[bool], w: i32, h: i32) -> Vec<GlyphMask> {
 }
 
 /// A small debug helper naming a reference.
+#[allow(dead_code)]
 pub(crate) fn fmt_font_ref(ref_: &MaskRef) -> String {
     format!("{}@{}", ref_.font, ref_.px)
 }

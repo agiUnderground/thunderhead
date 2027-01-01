@@ -80,6 +80,7 @@ pub struct GlyphMask {
 
 /// Reads a glyph as the digit or operator whose rendered ink distribution lies
 /// closest; `conf` is the posterior of the best reading.
+#[allow(dead_code)]
 pub(crate) fn classify_by_mask(g: &Glyph, ctx: &GlyphCtx) -> (char, f64, char) {
     let (r, conf, second, _, _) = classify_by_mask_full(g, ctx, false);
     (r, conf, second)

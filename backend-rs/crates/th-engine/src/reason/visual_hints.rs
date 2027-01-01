@@ -10,7 +10,7 @@
 use crate::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use th_core::{Rect, Rgb};
 
 /// VisualHints are approximate visual qualities the user described of a
@@ -1085,8 +1085,8 @@ mod tests {
 
     #[test]
     fn hint_score_rect_and_evidence_adjustment() {
-        let obs = test_hint_screen();
-        let px = Pixels::new(Arc::new(obs), "test");
+        let obs = Arc::new(test_hint_screen());
+        let px = Pixels::new(obs.clone(), "test");
         let blue_hints = parse_visual_hints("a little blue rectangle").unwrap();
         let red_hints = parse_visual_hints("a little red rectangle").unwrap();
         let blue_box = Rect::new(40, 40, 100, 80);
@@ -1125,8 +1125,8 @@ mod tests {
         apply_hints_to_hypothesis(&mut h2, parse_visual_hints("a little blue rectangle").as_ref());
         assert!(h2.max_w <= 128 && h2.max_h <= 128, "small size did not cap the bounds: {h2:?}");
 
-        let obs = test_hint_screen();
-        let px = Pixels::new(Arc::new(obs), "test");
+        let obs = Arc::new(test_hint_screen());
+        let px = Pixels::new(obs.clone(), "test");
         let boxes = [Rect::new(140, 40, 200, 80), Rect::new(40, 40, 100, 80)];
         let ordered = hint_order_boxes(&obs, &px, &boxes, parse_visual_hints("a little blue rectangle").as_ref());
         assert_eq!(ordered[0], boxes[1], "blue hint did not put the blue box first: {ordered:?}");

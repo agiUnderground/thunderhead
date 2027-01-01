@@ -281,7 +281,7 @@ impl Space {
         let mut best_from = String::new();
         let mut best_act = String::new();
         let mut best_p = 0.0f64;
-        for cid in uniq_strings(&sources) {
+        for cid in uniq_strings(sources) {
             for e in g.in_(&cid, REL_EXPECT) {
                 if e.from == need {
                     continue;

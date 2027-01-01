@@ -1,3 +1,444 @@
-//! Port of `backend/internal/execution-engine/concept-space/v1/terminalops.go`.
+//! More shell jobs: counting occurrences, archives and folder sizes
+//! (port of `terminalops.go`).
+//!
+//! The GNU tools a person reaches for at a prompt:
+//!   - "how many times does each host appear in hosts.txt" → `sort | uniq -c`
+//!   - "extract the archive /root/x.tar.gz into /root/dst" → `tar -xzf … -C …`
+//!   - "list the contents of the archive /root/x.tar.gz" → `tar -tzf …` (or `unzip -Z1`)
+//!   - "how much disk space does /root/office use?" → `du -sh /root/office`
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::*;
+
+use crate::terminalcmd::{ShellOp, ShellOpMatch};
+
+/// Matches the verb of unpacking an archive (not the noun "archive" of a
+/// request that asks for something else with it).
+pub(crate) static RE_EXTRACT_VERB: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:extract|unpack|untar|unzip|decompress|unarchive)\b").expect("valid regex")
+});
+
+/// Matches a request to count how often each line (or value) appears in a
+/// file: "how many times does each host appear in …", "count how many times
+/// each line occurs in …", "sort and count duplicates in …".
+static RE_UNIQ_COUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:how\s+many\s+times|times\s+each|each\s+\w+\s+appear|count\s+each|each\s+line|duplicates?|unique\s+lines|uniq|most\s+(?:frequent|common)|frequency)\b")
+        .expect("valid regex")
+});
+
+/// Turns "how many times does each host appear in F" into `sort F | uniq -c`:
+/// every distinct line of the file with how often it is in it.
+pub(crate) fn uniq_count_op(req: &str, paths: &[String]) -> ShellOpMatch {
+    let low = req.to_lowercase();
+    if !RE_UNIQ_COUNT.is_match(&low) {
+        return (None, String::new());
+    }
+    if paths.is_empty() {
+        return (None, String::new());
+    }
+    let p = &paths[paths.len() - 1];
+    let target = expand_path(p);
+    if !host_exists(p) {
+        return (None, format!("the file {p} is not there to count in"));
+    }
+    if host_dir(p) {
+        return (None, String::new());
+    }
+    let cmd = format!("sort -- {} | uniq -c", shell_quote(&target));
+    let p_owned = p.clone();
+    (
+        Some(ShellOp {
+            cmd,
+            what: format!("counting how many times each line appears in {p}"),
+            read_out: true,
+            message: Some(Box::new(move |out: &str| {
+                let counts = parse_uniq_counts(out);
+                if counts.is_empty() {
+                    return format!("{p_owned} has no lines to count");
+                }
+                format!(
+                    "in {p_owned} each line and how many times it appears: {}",
+                    counts.join(", ")
+                )
+            })),
+            ..Default::default()
+        }),
+        String::new(),
+    )
+}
+
+/// Turns `uniq -c` output ("      3 server1") into "server1 (3)" items, most
+/// frequent first as printed.
+pub(crate) fn parse_uniq_counts(out: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    for ln in out.split('\n') {
+        let ln = ln.trim();
+        if ln.is_empty() {
+            continue;
+        }
+        let Some(i) = ln.find(|c| c == ' ' || c == '\t') else {
+            continue;
+        };
+        let Ok(n) = ln[..i].trim().parse::<i32>() else {
+            continue;
+        };
+        let val = ln[i..].trim();
+        if val.is_empty() {
+            continue;
+        }
+        items.push(format!("{val} ({n})"));
+    }
+    items
+}
+
+/// Reports whether a path names a tar (possibly compressed) or zip archive
+/// by its suffix.
+pub(crate) fn is_archive_file(path: &str) -> bool {
+    let l = path.to_lowercase();
+    [
+        ".zip", ".jar", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst",
+        ".7z", ".rar", ".deb", ".gz", ".xz", ".bz2",
+    ]
+    .iter()
+    .any(|suf| l.ends_with(suf))
+}
+
+/// Lists an archive's entries: tar's own listing or unzip's.
+pub(crate) fn archive_list_cmd(target: &str) -> String {
+    let l = target.to_lowercase();
+    let q = shell_quote(target);
+    if l.ends_with(".zip") || l.ends_with(".jar") {
+        format!("unzip -Z1 {q} 2>/dev/null || unzip -l {q}")
+    } else if l.ends_with(".tar.gz") || l.ends_with(".tgz") {
+        format!("tar -tzf {q}")
+    } else if l.ends_with(".tar.bz2") || l.ends_with(".tbz2") {
+        format!("tar -tjf {q}")
+    } else if l.ends_with(".tar.xz") || l.ends_with(".txz") {
+        format!("tar -tJf {q}")
+    } else {
+        format!("tar -tf {q}")
+    }
+}
+
+/// Reads the entries of an archive instead of its bytes: a tar/zip is not
+/// text, so "list the contents of /root/x.tar.gz" runs tar -t (or unzip) and
+/// names what is inside.
+pub(crate) fn archive_list_op(low: &str, p: &str, target: &str) -> ShellOpMatch {
+    if !is_archive_file(target) {
+        return (None, String::new());
+    }
+    let wants_list = low.contains("list")
+        || low.contains("contents")
+        || low.contains("content")
+        || low.contains("entries")
+        || low.contains("inside")
+        || low.contains("files in")
+        || low.contains("what is in")
+        || low.contains("archive");
+    if !wants_list {
+        return (None, String::new());
+    }
+    let cmd = archive_list_cmd(target);
+    let p_owned = p.to_string();
+    (
+        Some(ShellOp {
+            cmd,
+            what: format!("listing the archive {p}"),
+            read_out: true,
+            message: Some(Box::new(move |out: &str| {
+                let mut names: Vec<String> = Vec::new();
+                for ln in out.split('\n') {
+                    let ln = ln.trim();
+                    if ln.is_empty()
+                        || ln.starts_with("Archive:")
+                        || ln.starts_with("Length ")
+                        || ln.starts_with("---------")
+                        || ln.ends_with("files")
+                    {
+                        continue;
+                    }
+                    names.push(ln.to_string());
+                }
+                if names.is_empty() {
+                    return format!("the archive {p_owned} has no entries");
+                }
+                format!("the archive {p_owned} contains: {}", names.join(", "))
+            })),
+            ..Default::default()
+        }),
+        String::new(),
+    )
+}
+
+/// Unpacks a named archive into a folder ("extract the archive
+/// /root/x.tar.gz into /root/dst"): tar -xf / unzip -d typed in the
+/// terminal, and the files appearing in the folder is the proof. A request
+/// that names no path ("unpack the downloaded archive") is left to the
+/// artifact step.
+pub(crate) fn extract_op(req: &str, low: &str, paths: &[String]) -> ShellOpMatch {
+    let _ = req;
+    if !RE_EXTRACT_VERB.is_match(low) {
+        return (None, String::new());
+    }
+    if paths.is_empty() {
+        return (None, String::new());
+    }
+    // A folder named as the place to unpack into ("extract the downloaded
+    // zip to /root/out") is the destination, not the archive: the archive is
+    // named by state ("downloaded") and the artifact step unpacks it there.
+    if paths.len() == 1 && host_dir(&paths[0]) && (low.contains(" to ") || low.contains(" into ")) {
+        return (None, String::new());
+    }
+    let src = &paths[0];
+    if !host_exists(src) {
+        return (None, format!("the archive {src} is not there to extract"));
+    }
+    if host_dir(src) {
+        return (None, format!("{src} is a folder, not an archive: nothing to extract"));
+    }
+    if !is_archive_file(src) {
+        return (
+            None,
+            format!("{src} is not an archive (not a tar or a zip): nothing to extract"),
+        );
+    }
+    let mut dst = parent_dir(&expand_path(src));
+    if paths.len() >= 2 {
+        dst = expand_path(&paths[paths.len() - 1]);
+        let is_dir = std::fs::metadata(&dst).map(|m| m.is_dir()).unwrap_or(false);
+        if !is_dir {
+            return (None, format!("the folder {dst} is not there to extract into"));
+        }
+    } else if archive_top_dir(&expand_path(src)).is_empty() {
+        // No destination named: a tarball carrying its own top folder
+        // unpacks next to the archive into it; loose files (a zip, a .deb)
+        // go into a folder named after the archive.
+        dst = join_path(&dst, &archive_stem(&base_name(&expand_path(src))));
+    }
+    let before: BTreeSet<String> = dir_entries(&dst);
+    let (cmd, mut why) = archive_unpack_line(&expand_path(src), &dst);
+    if cmd.is_empty() {
+        if why.is_empty() {
+            why = "no tool to unpack it is installed".to_string();
+        }
+        return (None, format!("{src} cannot be unpacked: {why}"));
+    }
+    let mut src_name = src.clone();
+    if !src_name.starts_with('/') && !src_name.starts_with('~') {
+        src_name = format!("{dst}/{}", base_name(src));
+    }
+    let before_check = before.clone();
+    let dst_check = dst.clone();
+    let before_msg = before.clone();
+    let dst_msg = dst.clone();
+    let src_msg = src_name.clone();
+    (
+        Some(ShellOp {
+            cmd,
+            what: format!("extracting {src_name} into {dst}"),
+            read_out: true,
+            check: Some(Box::new(move || {
+                let now: BTreeSet<String> = dir_entries(&dst_check);
+                now.iter().any(|k| !before_check.contains(k))
+            })),
+            message: Some(Box::new(move |_out: &str| {
+                let now: BTreeSet<String> = dir_entries(&dst_msg);
+                let mut added: Vec<String> =
+                    now.iter().filter(|k| !before_msg.contains(*k)).cloned().collect();
+                if added.is_empty() {
+                    added = expected_names(&dst_msg, false);
+                }
+                if added.is_empty() {
+                    return format!(
+                        "extracted {src_msg} into {dst_msg} (the folder is still empty)"
+                    );
+                }
+                format!(
+                    "extracted {src_msg} into {dst_msg}: {} is there now ({dst_msg})",
+                    added.join(", ")
+                )
+            })),
+            ..Default::default()
+        }),
+        String::new(),
+    )
+}
+
+/// Answers "how much disk space does FOLDER use?" (du -sh) — the folder's own
+/// size, not the whole disk's free space (df): the df answer is for "how much
+/// disk space is free?".
+pub(crate) fn du_question_op(low: &str, paths: &[String]) -> Option<ShellOp> {
+    if paths.is_empty() {
+        return None;
+    }
+    let asks_usage = low.contains("use")
+        || low.contains("uses")
+        || low.contains("taking")
+        || low.contains("takes")
+        || low.contains("how big")
+        || low.contains("size of")
+        || low.contains("how large");
+    if !asks_usage {
+        return None;
+    }
+    let about_disk = low.contains("disk")
+        || low.contains("space")
+        || low.contains("storage")
+        || low.contains("how big")
+        || low.contains("size")
+        || low.contains("how large");
+    if !about_disk {
+        return None;
+    }
+    let p = &paths[paths.len() - 1];
+    if !host_exists(p) {
+        return None;
+    }
+    let target = expand_path(p);
+    let p_owned = p.clone();
+    Some(ShellOp {
+        cmd: format!("du -sh -- {}", shell_quote(&target)),
+        what: format!("asking how much disk space {p} uses"),
+        read_out: true,
+        message: Some(Box::new(move |out: &str| {
+            let line = first_line(out);
+            let mut size = line.clone();
+            if let Some(i) = line.find(|c| c == ' ' || c == '\t') {
+                if i > 0 {
+                    size = line[..i].trim().to_string();
+                }
+            }
+            if size.is_empty() {
+                return format!("{p_owned} does not use any disk space (du printed nothing)");
+            }
+            format!("{p_owned} uses {size} on disk")
+        })),
+        ..Default::default()
+    })
+}
+
+/// Go's `filepath.Dir` for the paths the terminal layer handles.
+pub(crate) fn parent_dir(path: &str) -> String {
+    let cleaned = clean_go_path(path);
+    match cleaned.rfind('/') {
+        None => ".".to_string(),
+        Some(0) => "/".to_string(),
+        Some(i) => cleaned[..i].to_string(),
+    }
+}
+
+/// Lexical path cleaning matching Go's `filepath.Clean`.
+pub(crate) fn clean_go_path(p: &str) -> String {
+    if p.is_empty() {
+        return ".".to_string();
+    }
+    let rooted = p.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => match parts.last() {
+                Some(&last) if last != ".." => {
+                    parts.pop();
+                }
+                Some(_) => {
+                    if !rooted {
+                        parts.push("..");
+                    }
+                }
+                None => {
+                    if !rooted {
+                        parts.push("..");
+                    }
+                }
+            },
+            s => parts.push(s),
+        }
+    }
+    let joined = parts.join("/");
+    if rooted {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
+    }
+}
+
+/// Go's `filepath.Join` (empty elements ignored, result cleaned, all-empty "").
+pub(crate) fn join_path(a: &str, b: &str) -> String {
+    let parts: Vec<&str> = [a, b].iter().copied().filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    clean_go_path(&parts.join("/"))
+}
+
+/// Go's `filepath.Base`.
+pub(crate) fn base_name(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_string();
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/".to_string();
+    }
+    match trimmed.rfind('/') {
+        Some(i) => trimmed[i + 1..].to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_uniq_counts_formats_count_then_value() {
+        let out = "      3 server1\n      1 server2\n\n  no-count\n      2 two words\n";
+        assert_eq!(
+            parse_uniq_counts(out),
+            vec!["server1 (3)", "server2 (1)", "two words (2)"]
+        );
+        assert!(parse_uniq_counts("").is_empty());
+    }
+
+    #[test]
+    fn archive_suffixes_and_commands() {
+        for p in ["/a/x.zip", "/a/x.tar.gz", "/a/x.tgz", "/a/x.tar", "/a/x.deb", "/a/x.7z"] {
+            assert!(is_archive_file(p), "{p} should be an archive");
+        }
+        for p in ["/a/x.txt", "/a/x.tar.gz.bak", "/a/x"] {
+            assert!(!is_archive_file(p), "{p} is not an archive");
+        }
+        assert_eq!(archive_list_cmd("/r/x.zip"), "unzip -Z1 '/r/x.zip' 2>/dev/null || unzip -l '/r/x.zip'");
+        assert_eq!(archive_list_cmd("/r/x.tar.gz"), "tar -tzf '/r/x.tar.gz'");
+        assert_eq!(archive_list_cmd("/r/x.tar.bz2"), "tar -tjf '/r/x.tar.bz2'");
+        assert_eq!(archive_list_cmd("/r/x.txz"), "tar -tJf '/r/x.txz'");
+        assert_eq!(archive_list_cmd("/r/x.rar"), "tar -tf '/r/x.rar'");
+    }
+
+    #[test]
+    fn archive_list_op_needs_an_archive_and_a_listing_word() {
+        let (op, why) = archive_list_op("list the contents of /r/x.tar.gz", "/r/x.tar.gz", "/r/x.tar.gz");
+        let op = op.expect("op");
+        assert_eq!(op.cmd, "tar -tzf '/r/x.tar.gz'");
+        assert_eq!(op.what, "listing the archive /r/x.tar.gz");
+        assert!(why.is_empty());
+        assert!(op.read_out);
+        let msg = (op.message.unwrap())("a.txt\nb.txt\n");
+        assert_eq!(msg, "the archive /r/x.tar.gz contains: a.txt, b.txt");
+        // An archive with no entries says so.
+        let (op, _) = archive_list_op("list /r/x.tar.gz", "/r/x.tar.gz", "/r/x.tar.gz");
+        assert_eq!((op.unwrap().message.unwrap())(""), "the archive /r/x.tar.gz has no entries");
+        // Not an archive, or not a listing request.
+        let (op, _) = archive_list_op("list /r/x.txt", "/r/x.txt", "/r/x.txt");
+        assert!(op.is_none());
+        let (op, _) = archive_list_op("read /r/x.tar.gz", "/r/x.tar.gz", "/r/x.tar.gz");
+        assert!(op.is_none());
+    }
+}

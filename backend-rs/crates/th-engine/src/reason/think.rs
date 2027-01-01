@@ -11,12 +11,12 @@ use crate::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::Value;
 use th_core::Point;
 
@@ -2813,6 +2813,10 @@ impl Runner {
     }
 }
 
+
+
+
+/// The window manager's titles of a list of windows, quoted and joined.
 pub fn x11_titles(ws: &[X11Window]) -> String {
     ws.iter().map(|w| format!("{:?}", w.title)).collect::<Vec<_>>().join(", ")
 }
@@ -3667,23 +3671,36 @@ pub fn button_of_another_window(ws: &[X11Window], id: u32, btn: Rect) -> bool {
     owner.map(|o| o.id != id).unwrap_or(false)
 }
 
-/// Reports whether a program is a small utility (a calculator): one whose
-/// windows are not to be kept open by habit.
-pub fn small_utility_program(g: &Graph, id: &str) -> bool {
-    for kind in ["utilities", "utility", "calculator", "accessories"] {
-        if g.is_a(id, kind) {
+/// Reports whether the request asked for the window a program opens to stay
+/// the size it opens at: a person maximizes a window they opened (a browser
+/// especially), but not when asked not to.
+pub fn keep_opened_window(request: &str) -> bool {
+    let l = request.to_lowercase();
+    for s in [
+        "without maximizing", "without maximising", "without maximizing it", "without maximising it",
+        "don't maximize", "do not maximize", "dont maximize", "don't maximis", "do not maximis", "dont maximis",
+        "no maximize", "not maximized", "not maximised", "unmaximized", "unmaximised",
+        "without fullscreen", "without full screen", "not fullscreen", "not full screen",
+        "don't fullscreen", "do not fullscreen", "don't make it fullscreen", "don't make it full screen",
+        "keep it small", "keep the window small", "leave it small", "leave the window small",
+        "keep it as it is", "keep the window as it is", "keep it as opened", "leave it as it is",
+    ] {
+        if l.contains(s) {
             return true;
         }
     }
     false
 }
 
-/// Keeps a window opened by a request that asks for it (not a helper window).
-pub fn keep_opened_window(request: &str) -> bool {
-    let low = request.to_lowercase();
-    for w in ["open", "launch", "start", "run"] {
-        if low.contains(w) {
-            return true;
+/// Reports whether a program is a small utility whose window a person leaves
+/// at the size it opened at: a calculator (and a calendar).
+pub fn small_utility_program(g: &Graph, id: &str) -> bool {
+    let mut cids = vec![id.to_string()];
+    cids.extend(g.lineage(id));
+    for cid in cids {
+        match cid.as_str() {
+            "app.calculator" | "desktop.calculator" | "app.calendar" | "desktop.calendar" => return true,
+            _ => {}
         }
     }
     false
@@ -3723,9 +3740,9 @@ mod tests {
 
     #[test]
     fn popup_windows_and_requests() {
-        let w = X11Window { r#type: "popup".into(), width: 200, height: 150, title: "Calendar".into(), ..Default::default() };
+        let w = X11Window { type_: "popup".into(), width: 200, height: 150, title: "Calendar".into(), ..Default::default() };
         assert!(popup_like_window(&w));
-        let w = X11Window { r#type: "normal".into(), width: 900, height: 600, title: "Terminal".into(), ..Default::default() };
+        let w = X11Window { type_: "normal".into(), width: 900, height: 600, title: "Terminal".into(), ..Default::default() };
         assert!(!popup_like_window(&w));
         let res = Resolution { concept_id: "desktop.popup".into(), ..Default::default() };
         assert!(popup_only_request("close the clock popup", Some(&res)));
@@ -3780,4 +3797,2010 @@ mod tests {
         let out = prefer_archive_installs(&ways);
         out[0] == "curl x | tar z"
     }
+}
+
+/// The parts of a task the concept space lacks are asked from a language
+/// model: concepts and ways, in a form the engine can read, marked as coming
+/// from outside (trust: llm).
+impl Runner {
+    pub fn ask_outside(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) {
+        if self.deps.llm.is_none() || !self.s.llm_allowed() {
+            return;
+        }
+        let access = match self.deps.llm.clone() {
+            Some(a) => a,
+            None => return,
+        };
+        let (client, model) = match access.client(&self.deps.provider, &self.deps.model) {
+            Ok((Some(c), m)) => (c, m),
+            Ok((None, _)) => {
+                self.s.record_llm_failure(None);
+                return;
+            }
+            Err(err) => {
+                self.s.record_llm_failure(Some(&err));
+                return;
+            }
+        };
+        if let Some(ep) = self.ep.as_mut() {
+            ep.llm_requests += 1;
+        }
+        if let Some(f) = self.deps.llm_requests.clone() {
+            f(1);
+        }
+        let g = self.s.graph();
+        let mut kinds: Vec<String> = Vec::new();
+        for c in g.lineage(&res.concept_id) {
+            kinds.push(c);
+        }
+        let mut prims: Vec<String> = PRIMITIVES.iter().map(|p| p.to_string()).collect();
+        prims.sort();
+        let prompt = format!(
+            "You extend a concept graph that a desktop automation engine reasons with.\n\
+Goal: {:?} on {:?} (a {}). The graph has no way to reach it yet.\n\
+Primitives the engine can perform: {}.\n\
+Known ways look like: {{\"goal\":\"act.open\",\"primitive\":\"act.click\",\"params\":{{\"target\":\"desktop.menu-entry\"}},\"p\":0.7}}.\n\
+Reply with JSON only:\n\
+{{\"concepts\":[{{\"id\":\"desktop.xyz\",\"name\":\"xyz\",\"aliases\":[\"x\"],\"isA\":\"program\",\"description\":\"what it is\"}}],\n \
+\"ways\":[{{\"goal\":\"{}\",\"primitive\":\"act.click|act.key|act.type|act.run|act.drag|act.move|act.scroll|act.double-click|act.right-click\",\"params\":{{\"target\":\"<optional concept id>\",\"key\":\"<optional>\",\"cmd\":\"<optional command>\"}},\"p\":0.0,\"note\":\"why\"}}]}}\n\
+Only ways made of the primitives; params only those shown; at most 4 ways; p is your estimate of how often it works on Linux.",
+            res.action_name,
+            res.concept_name,
+            kinds.join("/"),
+            prims.join(", "),
+            res.action_id
+        );
+        // What the user asked to keep (goals, preferences, constraints) and
+        // how this request read semantically go in the prompt, so outside
+        // knowledge is asked for in the light of the user's intent.
+        let mut prompt = prompt;
+        let mem_ctx = self.s.memory().semantic_context(6);
+        if !mem_ctx.is_empty() {
+            prompt = format!("What the user wants remembered (goals, preferences, constraints):\n{}\n{}", mem_ctx, prompt);
+        }
+        if let Some(ep) = self.ep.as_ref() {
+            if let Some(f) = ep.semantics.as_deref() {
+                let mut sem_ctx = format!("The request reads as a {}", f.kind);
+                if !f.roles.target.is_empty() {
+                    sem_ctx.push_str(&format!("; target: {}", f.roles.target));
+                }
+                if let Some(intent) = &f.intent {
+                    if !intent.action_name.is_empty() {
+                        sem_ctx.push_str(&format!("; action: {}", intent.action_name));
+                    }
+                }
+                if let Some(g0) = f.goals.first() {
+                    sem_ctx.push_str(&format!("; goal phrase: {}", g0.text));
+                }
+                if let Some(v) = &f.visual {
+                    if !v.is_empty() {
+                        sem_ctx.push_str(&format!("; appearance: {}", v.summary()));
+                    }
+                }
+                prompt = format!("{}.\n{}", sem_ctx, prompt);
+            }
+        }
+        let mut req = th_llm::ChatCompletionRequest {
+            model,
+            messages: vec![
+                th_llm::Message::new(th_llm::ROLE_SYSTEM, "You answer with JSON only."),
+                th_llm::Message::new(th_llm::ROLE_USER, prompt),
+            ],
+            json_mode: true,
+            max_tokens: 600,
+            thinking_level: self.deps.thinking.clone(),
+            ..Default::default()
+        };
+        let llm_ctx = ctx.with_timeout(Duration::from_secs(12));
+        let resp = match client.create_chat_completion(&llm_ctx, &mut req) {
+            Ok(r) if !r.choices.is_empty() => r,
+            Ok(_) => {
+                self.s.record_llm_failure(None);
+                self.event("ask", &res.concept_id, "llm", "asking outside failed (continuing locally)");
+                return;
+            }
+            Err(err) => {
+                let e = anyhow::anyhow!("{}", err);
+                self.s.record_llm_failure(Some(&e));
+                self.event("ask", &res.concept_id, "llm", &format!("asking outside failed (continuing locally): {}", e));
+                return;
+            }
+        };
+        let mut content = resp.choices[0].message.content.clone();
+        if let (Some(i), Some(j)) = (content.find('{'), content.rfind('}')) {
+            if j > i {
+                content = content[i..=j].to_string();
+            }
+        }
+        #[derive(Deserialize, Default)]
+        struct OutConcept {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            name: String,
+            #[serde(rename = "isA", default)]
+            is_a: String,
+            #[serde(default)]
+            description: String,
+            #[serde(default)]
+            aliases: Vec<String>,
+        }
+        #[derive(Deserialize, Default)]
+        struct OutWay {
+            #[serde(default)]
+            goal: String,
+            #[serde(default)]
+            primitive: String,
+            #[serde(default)]
+            params: HashMap<String, Value>,
+            #[serde(default)]
+            p: f64,
+            #[serde(default)]
+            note: String,
+        }
+        #[derive(Deserialize, Default)]
+        struct Out {
+            #[serde(default)]
+            concepts: Vec<OutConcept>,
+            #[serde(default)]
+            ways: Vec<OutWay>,
+        }
+        let out: Out = match serde_json::from_str(&content) {
+            Ok(o) => o,
+            Err(_) => {
+                self.event("ask", &res.concept_id, "llm", "the answer was not readable as JSON");
+                return;
+            }
+        };
+        let mut added = 0i32;
+        for c in out.concepts {
+            if c.id.is_empty() || c.name.is_empty() {
+                continue;
+            }
+            let mut id = c.id.clone();
+            if !id.starts_with("desktop.") && !id.starts_with("program.") && !id.starts_with("app.") {
+                id = format!("desktop.{}", id);
+            }
+            let mut aliases = vec![c.name.to_lowercase()];
+            aliases.extend(c.aliases.clone());
+            let nc = Concept {
+                id: id.clone(),
+                name: c.name.clone(),
+                description: c.description.clone(),
+                kind: KIND_DESKTOP.into(),
+                aliases,
+                taskable: true,
+                ..Default::default()
+            };
+            self.s.add_concept(
+                nc,
+                &RevisionMeta {
+                    cause: "llm".into(),
+                    source: "llm".into(),
+                    confidence: 0.6,
+                    reason: format!("concept suggested by the LLM for {}", res.action_name),
+                    ..Default::default()
+                },
+            );
+            if !c.is_a.is_empty() && self.s.graph().get(&c.is_a).is_some() {
+                let meta = edge_meta(&[("trust", Value::from("llm"))]);
+                let m = RevisionMeta { cause: "llm".into(), source: "llm".into(), confidence: 0.6, reason: "kind suggested by the LLM".into(), ..Default::default() };
+                if self.s.add_edge(&id, &c.is_a, REL_IS_A, 0.6, meta.clone(), &m).is_err() {
+                    self.s.graph().add_edge(&id, &c.is_a, REL_IS_A, 0.6, meta);
+                }
+            }
+            added += 1;
+        }
+        for w in out.ways {
+            if !is_primitive(&w.primitive) || w.goal.is_empty() {
+                continue;
+            }
+            if let Some(a) = self.s.graph().get(&w.primitive) {
+                let crit = a.attributes.get("criticality").map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                });
+                if let Some(crit) = crit {
+                    if critical_rank(&crit) >= 3 {
+                        self.event(
+                            "ask",
+                            &res.concept_id,
+                            "llm",
+                            &format!("refused a suggested {}: it is critical and comes from outside", a.name),
+                        );
+                        continue;
+                    }
+                }
+            }
+            if w.primitive == "act.run" && !self.s.graph().is_a(&res.act_on, "program") && res.action_id != "act.set" {
+                continue; // commands only where the graph already knows they belong
+            }
+            let mut meta: HashMap<String, Value> = HashMap::new();
+            meta.insert("trust".into(), Value::from("llm"));
+            meta.insert("note".into(), Value::from(w.note.clone()));
+            for (k, v) in &w.params {
+                if k == "target" || k == "scope" || k == "requires" || k == "key" {
+                    meta.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(cmd) = w.params.get("cmd").and_then(|v| v.as_str()) {
+                if w.primitive == "act.run" {
+                    meta.insert("cmd".into(), Value::from(cmd));
+                    meta.insert("command".into(), Value::Bool(true));
+                }
+            }
+            if meta.get("scope").and_then(|v| v.as_str()).map(|s| s.is_empty()).unwrap_or(true) {
+                meta.insert("scope".into(), Value::from("program"));
+            }
+            let p = clamp(w.p, 0.05, 0.6);
+            let m = RevisionMeta { cause: "llm".into(), source: "llm".into(), confidence: 0.6, reason: w.note.clone(), ..Default::default() };
+            if self.s.add_edge(&w.goal, &w.primitive, REL_MEANS, p, meta.clone(), &m).is_err() {
+                self.s.graph().add_edge(&w.goal, &w.primitive, REL_MEANS, p, meta);
+            }
+            added += 1;
+        }
+        let _ = act_on;
+        self.event(
+            "ask",
+            &res.concept_id,
+            "llm",
+            &format!("asked outside about {}: {} concept(s) and way(s) added, to be verified", res.action_name, added),
+        );
+    }
+
+    /// Goes to another virtual desktop: "another"/"next" is the one after the
+    /// current (round the end), "previous" the one before, a number names it
+    /// (1-based). The window manager is told which desktop to show (EWMH's
+    /// _NET_CURRENT_DESKTOP through wmctrl or xdotool); the desktop's own
+    /// shortcut is the fallback. Verified by the window manager's current
+    /// desktop being another one.
+    pub fn switch_workspace(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
+        let obs = match self.observe(ctx, true) {
+            Some(o) => o,
+            None => return self.cancel(ctx),
+        };
+        let (mut cur, mut n) = x11_desktops(&obs);
+        let (cells, current_cell) = pager_cells(&obs);
+        if cur < 0 && !cells.is_empty() {
+            cur = current_cell;
+            n = cells.len() as i32; // no word from the window manager: the switcher's own cells
+        }
+        let text = self.deps.request.to_lowercase();
+        let prev = text.contains("prev") || text.contains("back");
+        let mut target = if prev { cur - 1 } else { cur + 1 };
+        if let Some(c) = re_ordinal().captures(&text) {
+            if let Some(nm) = c.get(1) {
+                if let Ok(v) = nm.as_str().parse::<i32>() {
+                    if v >= 1 {
+                        target = v - 1;
+                    }
+                }
+            }
+        }
+        // "the first workspace", "the third one": ordinal words are numbers.
+        for (i, w) in ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"].iter().enumerate() {
+            if text.contains(w) {
+                target = i as i32;
+                break;
+            }
+        }
+        if text.contains("last workspace") || text.contains("final workspace") {
+            if n > 0 {
+                target = n - 1;
+            }
+        }
+        if cur >= 0 && n > 0 && n == 1 && self.raw.is_some() {
+            // Only one workspace exists: "another" one is added (the window
+            // manager's desktop count is the number of them), then gone to.
+            self.event("plan", "workspace", "", "only one workspace exists: add a second one, then go to it");
+            let raw = self.raw.clone();
+            let r = match &raw {
+                Some(a) => a.run_sync(ctx, "xdotool set_num_desktops 2"),
+                None => Ok(()),
+            };
+            match r {
+                Err(err) => self.event("judge", "workspace", "", &format!("the window manager would not add a workspace: {}", err)),
+                Ok(()) => {
+                    sleep_ctx(ctx, Duration::from_millis(400));
+                    if let Some(o) = self.observe(ctx, true) {
+                        let (_, k) = x11_desktops(&o);
+                        if k > 1 {
+                            n = k;
+                        }
+                    }
+                }
+            }
+        }
+        if cur >= 0 && n > 0 {
+            target = ((target % n) + n) % n;
+            // "move the calculator to workspace 2": the window is moved to
+            // that workspace and that workspace is shown.
+            let mut moved_note = String::new();
+            let move_prog = self.workspace_move_program(res, &text);
+            if !move_prog.is_empty() {
+                let (note, ok) = self.move_window_to_workspace(ctx, &move_prog, target, n);
+                if !ok {
+                    return self.fail(
+                        ctx,
+                        &format!("did not succeed: no window of the {} could be moved to workspace {} of {}", res.concept_name, target + 1, n),
+                    );
+                }
+                moved_note = note;
+            }
+            if target == cur {
+                if !moved_note.is_empty() {
+                    return self.finish(STATUS_COMPLETED, &format!("{} (already on workspace {})", moved_note, target + 1));
+                }
+                return self.finish(STATUS_COMPLETED, &format!("workspace {} of {} is already the current one", cur + 1, n));
+            }
+            // The switcher on the panel is the way a person goes about it: the
+            // cell of the workspace is clicked.
+            if (target as usize) < cells.len() && self.deps.actuator.is_some() {
+                let cell = cells[target as usize];
+                let (cx, cy) = cell.center();
+                self.event(
+                    "act",
+                    "workspace",
+                    "pixel.pager",
+                    &format!(
+                        "go from workspace {} to workspace {} of {}: click cell {} of the workspace switcher at ({},{})",
+                        cur + 1, target + 1, n, target + 1, cx, cy
+                    ),
+                );
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.click(ctx, cx, cy);
+                }
+                if self.workspace_now(ctx, target, cells.len() as i32) {
+                    let mut msg = format!("switched to workspace {} of {} (clicked it in the workspace switcher)", target + 1, n);
+                    if !moved_note.is_empty() {
+                        msg = format!("{}; {}", moved_note, msg);
+                    }
+                    return self.finish(STATUS_COMPLETED, &msg);
+                }
+                self.event("judge", "workspace", "pixel.pager", "the click on the switcher did not change the workspace: telling the window manager instead");
+            }
+            self.event(
+                "act",
+                "workspace",
+                "x11.windows",
+                &format!("go from workspace {} to workspace {} of {}: tell the window manager", cur + 1, target + 1, n),
+            );
+            if let Some(act) = self.raw.clone() {
+                // wmctrl switches with -s (its -n is not an option in 1.07).
+                if let Err(err) = act.run_sync(ctx, &format!("wmctrl -s {} 2>/dev/null || xdotool set_desktop {}", target, target)) {
+                    self.event("judge", "workspace", "", &format!("the window manager could not be told: {}", err));
+                }
+            }
+            if self.workspace_now(ctx, target, n) {
+                let mut msg = format!("switched to workspace {} of {}", target + 1, n);
+                if !moved_note.is_empty() {
+                    msg = format!("{}; {}", moved_note, msg);
+                }
+                return self.finish(STATUS_COMPLETED, &msg);
+            }
+            return self.fail(ctx, &format!("did not succeed: the current workspace is still {} of {}", cur + 1, n));
+        }
+        // No word from the window manager about the desktops: the desktop's
+        // own shortcut for the next (or previous) workspace, then a look at
+        // the screen.
+        let key = if prev { "left" } else { "right" };
+        self.event("act", "workspace", "", &format!("no desktop count from the window manager: the desktop's shortcut ctrl+alt+{}", key));
+        let mut reference = self.act_ref.clone();
+        if self.deps.actuator.is_some() {
+            if let Some(cap) = &self.deps.capture {
+                if let Ok(frame) = cap(ctx) {
+                    reference = Some(Observation::new_shared(0, Some(Arc::new(frame)), None));
+                }
+            }
+            if let Some(act) = self.deps.actuator.clone() {
+                let _ = act.tap_key(ctx, key, Some(&["ctrl".to_string(), "alt".to_string()]));
+            }
+        }
+        let deadline = scaled_deadline(Duration::from_secs(3));
+        while Utc::now() < deadline {
+            if let Some(o) = self.observe(ctx, false) {
+                if let Some(r0) = &reference {
+                    let d = sentinel_diff(&o, r0);
+                    if d >= 12 {
+                        self.event_nums(
+                            "met",
+                            "workspace",
+                            "",
+                            &format!("the screen changed to another workspace ({} samples)", d),
+                            &[100, 3000, 0],
+                        );
+                        return self.finish(STATUS_COMPLETED, &format!("switched workspace (ctrl+alt+{})", key));
+                    }
+                }
+            }
+            sleep_ctx(ctx, Duration::from_millis(150));
+        }
+        self.fail(ctx, "did not succeed: the screen did not change to another workspace")
+    }
+
+    /// Answers requests to show the current time or open the panel clock:
+    /// clicks the recognized panel clock applet if present on screen (opening
+    /// the desktop's clock/calendar popup) and always reports the current
+    /// local time.
+    pub fn show_time(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
+        let now = Utc::now();
+        let formatted = now.format("%H:%M:%S %Z (%a, %d %b %Y)").to_string();
+        self.s.memory().set_fact("current.time", "de.panel-clock", serde_json::json!(formatted), 1.0, "probe", Duration::from_secs(15));
+        // "show time" / "what time is it": the time is the answer — nothing
+        // is clicked. "open clock" (and "show time on the panel") opens the
+        // panel clock's popup; "open clock" must actually open it or fail
+        // honestly.
+        let open_popup = res.action_id != "act.ask"
+            && (res.concept_id == "de.panel-clock"
+                || (res.concept_id == "fn.show-time" && contains_any_token(&res.tokens, &["panel", "clock"])));
+        if !open_popup {
+            self.event("met", "de.panel-clock", "env.clock", &format!("current time: {}", formatted));
+            self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}", formatted), 0);
+            return self.finish(STATUS_COMPLETED, &format!("current time: {}", formatted));
+        }
+        let strict = res.concept_id == "de.panel-clock";
+        let report = |r: &mut Runner, formatted: &str| -> anyhow::Result<()> {
+            r.event("met", "de.panel-clock", "env.clock", &format!("current time: {}", formatted));
+            r.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}", formatted), 0);
+            r.finish(STATUS_COMPLETED, &format!("current time: {}", formatted))
+        };
+        self.set_phase(PHASE_OBSERVE);
+        let obs = match self.observe(ctx, true) {
+            Some(o) => o,
+            None => {
+                if ctx.is_done() {
+                    return self.cancel(ctx);
+                }
+                if strict {
+                    return self.fail(ctx, "open clock did not succeed: the screen could not be captured");
+                }
+                return report(self, &formatted);
+            }
+        };
+        let clk = self.panel_clock_on_panel(ctx, &obs);
+        let clk = match clk {
+            Some(c) if self.deps.actuator.is_some() => c,
+            _ => {
+                if strict {
+                    return self.fail(
+                        ctx,
+                        "open clock did not succeed: the panel clock could not be confirmed on the panel (no panel item reads a clock time)",
+                    );
+                }
+                self.event("judge", "de.panel-clock", "", "the panel clock could not be confirmed; the time is reported without clicking");
+                return report(self, &formatted);
+            }
+        };
+        // A popup already open next to the clock (from an earlier click) is
+        // the clock popup itself: clicking the clock again would close it.
+        for w in x11_windows_of(&obs) {
+            if !clock_popup_window(&w) || w.app() {
+                continue;
+            }
+            let wr = w.rect();
+            if wr.x1 >= clk.rect.x0 - 480 && wr.x0 <= clk.rect.x1 + 480 && wr.y1 >= clk.rect.y0 - 520 && wr.y0 <= clk.rect.y1 + 520 {
+                self.event(
+                    "met",
+                    "desktop.popup",
+                    "x11.windows",
+                    &format!("the clock's popup {:?} is already open near the clock at {:?}", w.title, wr),
+                );
+                self.s.memory().record_event(
+                    "goal-met",
+                    "de.panel-clock",
+                    "clock",
+                    &format!("time: {}; popup already open {}", formatted, w.title),
+                    0,
+                );
+                return self.finish(
+                    STATUS_COMPLETED,
+                    &format!("current time: {} (the panel clock popup is already open at {},{})", formatted, wr.x0, wr.y0),
+                );
+            }
+        }
+        let menus_before = menu_rects_of(&obs);
+        let mut wins_before: HashSet<u32> = HashSet::new();
+        for w in x11_windows_of(&obs) {
+            wins_before.insert(w.id);
+        }
+        let screen = obs_rect_size(self);
+        let (cx, cy) = clk.rect.center();
+        self.set_phase(PHASE_ACT);
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.move_to(ctx, cx, cy);
+        }
+        sleep_ctx(ctx, Duration::from_millis(100));
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(err) = act.click(ctx, cx, cy) {
+                if strict {
+                    return self.fail(
+                        ctx,
+                        &format!("open clock did not succeed: the panel clock at ({},{}) could not be clicked: {}", cx, cy, err),
+                    );
+                }
+                self.event("judge", "de.panel-clock", "", &format!("the panel clock at ({},{}) could not be clicked: {}", cx, cy, err));
+                return report(self, &formatted);
+            }
+        }
+        self.event("act", "de.panel-clock", "pixel.panel-clock", &format!("clicked panel clock at ({},{})", cx, cy));
+        self.s.memory().record_action("de.panel-clock", "clock", &format!("click panel clock at ({},{})", cx, cy));
+        if let Some(ep) = self.ep.as_mut() {
+            ep.attempts.push(Attempt {
+                index: 1,
+                rect: clk.rect,
+                action_id: "act.click".into(),
+                at: Utc::now(),
+                plan_edge: "human:panel-clock".into(),
+                goal: "act.open".into(),
+                concept_id: "de.panel-clock".into(),
+                ..Default::default()
+            });
+        }
+        let exp = Arc::new(ExpectationState {
+            concept_id: "desktop.popup".into(),
+            concept_name: "clock popup".into(),
+            relation: "clock-popup".into(),
+            min_ms: 150,
+            max_ms: 2500,
+            status: "waiting".into(),
+            ..Default::default()
+        });
+        if let Some(ep) = self.ep.as_mut() {
+            ep.expectations = vec![exp.clone()];
+        }
+        self.event_nums("expect", "desktop.popup", "", "the clock's popup/calendar opens near the clock in 0.2–2.5s", &[exp.min_ms, exp.max_ms, 0]);
+        self.set_phase(PHASE_VERIFY);
+        self.subtask(4, "Verify the clock popup opened (not a menu)", true, None);
+        let act_start = Utc::now();
+        let deadline = scaled_deadline(Duration::from_millis(2500));
+        // The area around the clock where its popup opens: above a bottom
+        // panel, below a top one.
+        let mut area = Rect::new((clk.rect.x0 - 360).max(0), 0, (clk.rect.x1 + 360).min(screen.x1), screen.y1);
+        if cy < screen.h() / 2 {
+            area.y0 = clk.rect.y0 - 4;
+            area.y1 = screen.y1.min(clk.rect.y1 + 520);
+        } else {
+            area.y0 = (clk.rect.y0 - 520).max(0);
+            area.y1 = screen.y1.min(clk.rect.y1 + 4);
+        }
+        let mut exp_status = String::new();
+        let mut exp_actual = 0i64;
+        'verify: while !ctx.is_done() {
+            sleep_ctx(ctx, Duration::from_millis(200));
+            let o = match self.observe(ctx, true) {
+                Some(o) => o,
+                None => break,
+            };
+            // A new window near the clock / a small dialog (a calendar window).
+            for w in x11_windows_of(&o) {
+                if wins_before.contains(&w.id) || !clock_popup_window(&w) {
+                    continue;
+                }
+                let wr = w.rect();
+                if self.window_names_program(&w, "de.appfinder") || program_named_by(self.s.graph(), &w) == "de.appfinder" {
+                    continue; // the application finder is not the clock
+                }
+                if !wr.overlaps(&area) && (wr.w() > screen.w() * 3 / 4 || wr.h() > screen.h() * 3 / 4) {
+                    continue; // a full-size window opened elsewhere is not the clock popup
+                }
+                exp_status = "met".into();
+                exp_actual = (Utc::now() - act_start).num_milliseconds();
+                self.event_nums(
+                    "met",
+                    "desktop.popup",
+                    "x11.windows",
+                    &format!("the clock's popup window opened: {:?}", w.title),
+                    &[exp.min_ms, exp.max_ms, exp_actual],
+                );
+                self.subtask(4, &format!("Clock popup opened ({:?})", w.title), false, None);
+                self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}; popup {}", formatted, w.title), exp_actual);
+                return self.finish(
+                    STATUS_COMPLETED,
+                    &format!("current time: {} (opened the panel clock popup {:?} at {},{})", formatted, w.title, cx, cy),
+                );
+            }
+            // A menu-like surface near the clock is the clock's popup.
+            let menus_now = menu_rects_of(&o);
+            for m in &menus_now {
+                if overlaps_any(*m, &menus_before) {
+                    continue; // a menu that was already open
+                }
+                if m.overlaps(&area) || m.overlaps(&clk.rect) {
+                    exp_status = "met".into();
+                    exp_actual = (Utc::now() - act_start).num_milliseconds();
+                    self.event_nums(
+                        "met",
+                        "desktop.popup",
+                        "pixel.menu",
+                        &format!("the clock popup opened next to the clock at {:?}", m),
+                        &[exp.min_ms, exp.max_ms, exp_actual],
+                    );
+                    self.subtask(4, "Clock popup opened next to the clock", false, None);
+                    self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}; popup at the clock", formatted), exp_actual);
+                    return self.finish(
+                        STATUS_COMPLETED,
+                        &format!("current time: {} (opened the panel clock popup at {},{})", formatted, cx, cy),
+                    );
+                }
+                // A menu that opened somewhere else (the applications menu at
+                // the other end of the panel): the click hit the wrong panel
+                // item.
+                self.event("judge", "de.panel-clock", "", &format!("the click at ({},{}) opened a menu at {:?}, not the clock popup", cx, cy, m));
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.tap_key(ctx, "esc", None);
+                }
+                sleep_ctx(ctx, Duration::from_millis(200));
+                exp_status = "missed".into();
+                if strict {
+                    return self.fail(
+                        ctx,
+                        &format!(
+                            "open clock did not succeed: the click at ({},{}) opened a menu, not the clock popup — the panel clock was not where it was clicked",
+                            cx, cy
+                        ),
+                    );
+                }
+                self.event("judge", "de.panel-clock", "", "the click opened a menu, not the clock popup; the clock popup is not opened");
+                return report(self, &formatted);
+            }
+            // A client-side popup drawn by the panel over the wallpaper: the
+            // pixels around the clock changed substantially.
+            if region_changed(&o, &obs, area) {
+                exp_status = "met".into();
+                exp_actual = (Utc::now() - act_start).num_milliseconds();
+                self.event_nums(
+                    "met",
+                    "desktop.popup",
+                    "pixel.verify",
+                    &format!("a popup was drawn next to the panel clock at ({},{})", cx, cy),
+                    &[exp.min_ms, exp.max_ms, exp_actual],
+                );
+                self.subtask(4, "Clock popup drawn next to the clock", false, None);
+                self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}; popup drawn at the clock", formatted), exp_actual);
+                return self.finish(
+                    STATUS_COMPLETED,
+                    &format!("current time: {} (opened the panel clock popup at {},{})", formatted, cx, cy),
+                );
+            }
+            if Utc::now() > deadline {
+                break 'verify;
+            }
+        }
+        if ctx.is_done() {
+            return self.cancel(ctx);
+        }
+        exp_status = "missed".into();
+        exp_actual = (Utc::now() - act_start).num_milliseconds();
+        self.event_nums(
+            "missed",
+            "desktop.popup",
+            "",
+            &format!("no clock popup appeared after clicking ({},{})", cx, cy),
+            &[exp.min_ms, exp.max_ms, exp_actual],
+        );
+        if strict {
+            return self.fail(
+                ctx,
+                &format!("open clock did not succeed: clicking the panel clock at ({},{}) opened no clock popup", cx, cy),
+            );
+        }
+        report(self, &formatted)
+    }
+
+    /// Closes the panel clock's calendar popup the way a person does: clicking
+    /// the clock again (or Escape). `handled` is false when no panel popup is
+    /// on screen (the windows path is used then).
+    pub fn close_panel_clock_popup(&mut self, ctx: &Ctx, res: &Resolution) -> (bool, anyhow::Result<()>) {
+        let _ = res;
+        if self.deps.actuator.is_none() {
+            return (false, Ok(()));
+        }
+        let obs = match self.observe(ctx, true) {
+            Some(o) => o,
+            None => return (false, Ok(())),
+        };
+        let mut popup: Option<X11Window> = None;
+        for w in x11_windows_of(&obs) {
+            if clock_popup_window(&w) && !w.app() {
+                popup = Some(w);
+                break;
+            }
+        }
+        let popup = match popup {
+            Some(p) => p,
+            None => return (false, Ok(())),
+        };
+        let gone = |r: &mut Runner, ctx: &Ctx| -> bool {
+            match r.observe(ctx, false) {
+                Some(o) => !x11_windows_of(&o).iter().any(|w| w.id == popup.id && !w.minimized),
+                None => false,
+            }
+        };
+        let mut wait = |r: &mut Runner, ctx: &Ctx| -> bool {
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < deadline {
+                if gone(r, ctx) {
+                    return true;
+                }
+                sleep_ctx(ctx, Duration::from_millis(150));
+            }
+            false
+        };
+        // A person clicks the clock again: the calendar folds away.
+        if let Some(clk) = self.panel_clock_on_panel(ctx, &obs) {
+            let (cx, cy) = clk.rect.center();
+            self.event("act", "desktop.popup", "pixel.panel-clock", &format!("close the clock's popup: click the panel clock again at ({},{})", cx, cy));
+            if let Some(act) = self.deps.actuator.clone() {
+                let _ = act.click(ctx, cx, cy);
+            }
+            if wait(self, ctx) {
+                let msg = format!("{}: closed the clock popup (clicked the panel clock again)", ep_request(self));
+                return (true, self.finish(STATUS_COMPLETED, &msg));
+            }
+        }
+        // Escape closes a panel popup that has the focus.
+        self.event("act", "desktop.popup", "key.escape", "close the popup with Escape");
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "Escape", None);
+        }
+        if wait(self, ctx) {
+            let msg = format!("{}: closed the clock popup (Escape)", ep_request(self));
+            return (true, self.finish(STATUS_COMPLETED, &msg));
+        }
+        (false, Ok(())) // the windows path closes it through the window manager
+    }
+
+    /// A terminal window on screen now (a light look: the window manager's
+    /// list is enough).
+    pub fn visible_terminal(&mut self, ctx: &Ctx) -> Option<X11Window> {
+        let obs = self.observe(ctx, false)?;
+        self.visible_terminal_in(&obs)
+    }
+
+    /// Starts a terminal program (its own command) and waits for its window:
+    /// a person opens a terminal first.
+    pub fn open_terminal(&mut self, ctx: &Ctx) -> bool {
+        // The terminals already on screen are not the one this opens: they
+        // are left as they are.
+        let mut before: HashSet<u32> = HashSet::new();
+        for w in self.terminal_windows(ctx) {
+            before.insert(w.id);
+        }
+        let cmds = self.commands_for(
+            &Resolution { concept_id: "desktop.terminal".into(), act_on: "desktop.terminal".into(), action_id: "act.open".into(), ..Default::default() },
+            &Plan { command: true, ..Default::default() },
+        );
+        for c in cmds {
+            if c.contains('{') {
+                continue;
+            }
+            self.event("act", "desktop.terminal", "", &format!("open a terminal for the command: {}", c));
+            let run = match self.deps.actuator.clone() {
+                Some(a) => a.run(ctx, &c),
+                None => return false,
+            };
+            if run.is_err() {
+                continue;
+            }
+            // Wait for a terminal at a shell prompt. A new window that lands
+            // behind another is brought to the front once.
+            let mut raised: HashSet<u32> = HashSet::new();
+            let deadline = scaled_deadline(Duration::from_secs(10));
+            while Utc::now() < deadline {
+                if self.shell_terminal(ctx).is_some() {
+                    return true;
+                }
+                for w in self.terminal_windows(ctx) {
+                    if before.contains(&w.id) || raised.contains(&w.id) {
+                        continue;
+                    }
+                    raised.insert(w.id);
+                    let _ = self.raise_terminal(ctx, &w);
+                }
+                sleep_ctx(ctx, Duration::from_millis(300));
+            }
+        }
+        false
+    }
+
+    /// Makes the terminal wide enough that a command line fits without
+    /// wrapping — what a person does before typing a long command: pull the
+    /// window wider and maximize it (a double-click on its title bar).
+    pub fn widen_terminal(&mut self, ctx: &Ctx) -> Option<X11Window> {
+        let mut term = match self.shell_terminal(ctx) {
+            Some(t) if self.deps.actuator.is_some() => t,
+            other => return other,
+        };
+        let mut obs = self.recog_ref.clone();
+        if obs.as_ref().map(|o| o.w == 0).unwrap_or(true) {
+            obs = self.observe(ctx, false);
+        }
+        let obs = match obs {
+            Some(o) => o,
+            None => return Some(term),
+        };
+        let tr = term.rect();
+        if term.maximized || tr.w() >= obs.w * 9 / 10 {
+            return Some(term); // already wide: most command lines fit
+        }
+        // The title bar is the top band of the frame, clear of the buttons at
+        // the right and the icon at the left.
+        let ty = tr.y0 + 8.max(14.min(tr.h() / 24));
+        if ty >= tr.y1 - 4 {
+            return Some(term);
+        }
+        let cx = tr.x0 + tr.w() / 2;
+        self.event("act", "desktop.terminal", "", &format!("widen the terminal (double-click its title bar at ({},{})) so a command fits on one line", cx, ty));
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.double_click(ctx, cx, ty);
+        }
+        sleep_ctx(ctx, Duration::from_millis(500));
+        if let Some(cur) = self.terminal_by_id(ctx, term.id) {
+            term = cur;
+        }
+        Some(term)
+    }
+
+    /// Reports whether the screen of the terminal changed since before the
+    /// command was typed (the command echoed, output drawn): a shell echoes it
+    /// at once, a dead terminal stays as it was.
+    pub fn terminal_took_typing(&mut self, ctx: &Ctx, term: Option<&X11Window>, before: Option<&Observation>, grace: Duration) -> bool {
+        let (term, before) = match (term, before) {
+            (Some(t), Some(b)) => (t, b),
+            _ => return true,
+        };
+        let deadline = scaled_deadline(grace);
+        while Utc::now() < deadline {
+            if ctx.is_done() {
+                return true;
+            }
+            sleep_ctx(ctx, Duration::from_millis(250));
+            let cur = match self.observe(ctx, false) {
+                Some(c) => c,
+                None => return true,
+            };
+            if region_diff_ratio(Some(&cur), Some(before), term.rect()) > 0.001 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Clears the terminal that did not take the command (its dialog
+    /// dismissed, its dead window closed) so the next attempt opens a fresh
+    /// terminal in its place.
+    pub fn replace_dead_terminal(&mut self, ctx: &Ctx, what: &str) {
+        self.event(
+            "recover",
+            "desktop.terminal",
+            "x11.windows",
+            &format!("{}: the terminal did not take the command (no shell behind it): replacing it with a fresh terminal", what),
+        );
+        let _ = self.recover_dead_terminals(ctx);
+    }
+
+    /// Runs a command the way a person would: in a terminal window on the
+    /// desktop (opening one if there is none), typed at its prompt and watched
+    /// on the screen — not as a hidden subprocess. It reports whether the
+    /// command ran this way; false means the caller runs it on the host.
+    pub fn run_visible(&mut self, ctx: &Ctx, cmd: &str, what: &str, done: Option<&dyn Fn() -> bool>) -> (bool, anyhow::Result<()>) {
+        self.run_visible_attempt(ctx, cmd, what, done, true)
+    }
+
+    /// `run_visible`; `may_replace` allows one retry in a fresh terminal when
+    /// the terminal it typed in turns out to have no working shell.
+    pub fn run_visible_attempt(
+        &mut self,
+        ctx: &Ctx,
+        cmd: &str,
+        what: &str,
+        done: Option<&dyn Fn() -> bool>,
+        may_replace: bool,
+    ) -> (bool, anyhow::Result<()>) {
+        if self.deps.actuator.is_none() || self.deps.windows.is_none() {
+            return (false, Ok(()));
+        }
+        // The command goes into a shell at its prompt.
+        let mut term = self.shell_terminal(ctx);
+        if term.is_none() {
+            // A terminal may be covered by another window: bring each visible
+            // terminal to the front and look again.
+            for w in self.terminal_windows(ctx) {
+                let _ = self.raise_terminal(ctx, &w);
+                if let Some(t) = self.shell_terminal(ctx) {
+                    term = Some(t);
+                    break;
+                }
+            }
+        }
+        let mut term = match term {
+            Some(t) => t,
+            None => {
+                if let Some(other) = self.visible_terminal(ctx) {
+                    self.event(
+                        "explore",
+                        "desktop.terminal",
+                        "",
+                        &format!(
+                            "the terminal {:?} is not at a shell prompt (a program is running in it, or its child failed to start): a fresh terminal is opened instead",
+                            other.title
+                        ),
+                    );
+                }
+                let _ = self.recover_dead_terminals(ctx);
+                if !self.open_terminal(ctx) {
+                    return (false, Ok(()));
+                }
+                match self.shell_terminal(ctx) {
+                    Some(t) => {
+                        self.term_owned = true;
+                        t
+                    }
+                    None => return (false, Ok(())),
+                }
+            }
+        };
+        // A covered terminal would take no typing: it is brought to the front.
+        if let Some(cur) = self.raise_terminal(ctx, &term) {
+            term = cur;
+        }
+        // A person about to type a long command makes the terminal wider first.
+        if let Some(wide) = self.widen_terminal(ctx) {
+            if wide.id == term.id {
+                term = wide;
+            }
+        }
+        self.event("act", "desktop.terminal", "x11.windows", &format!("{} in the terminal: {}", what, cmd));
+        self.subtask(3, &format!("{}: {} (typed in the terminal)", what, cmd), true, None);
+        // The command's output is the engine's own doing: while it runs a
+        // screen that keeps changing is not a dialog that appeared.
+        let act_at = Utc::now();
+        let tr = term.rect();
+        let (tx, ty) = (tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.click(ctx, tx, ty);
+        }
+        sleep_ctx(ctx, Duration::from_millis(200));
+        // Keys go to whatever has the keyboard focus: the terminal's header is
+        // clicked once to focus it; if it still has no focus nothing is typed.
+        if !self.terminal_focused(ctx, tr) {
+            if let Some(pt) = self.safe_focus_point(tr) {
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.click(ctx, pt.x, pt.y);
+                }
+                sleep_ctx(ctx, Duration::from_millis(200));
+            }
+        }
+        if !self.terminal_focused(ctx, tr) {
+            self.event(
+                "explore",
+                "desktop.terminal",
+                "x11.windows",
+                "the terminal did not take the keyboard focus: the command is not typed (the host runs it instead)",
+            );
+            self.last_action_at = act_at;
+            return (false, Ok(()));
+        }
+        let before = self.observe(ctx, false);
+        let marker = exit_marker_path();
+        let _ = std::fs::remove_file(&marker);
+        // The person sees the command typed at the prompt; the small echo of
+        // its exit status on the same line is what the wait reads. A space
+        // goes first: the first key after the click can be lost.
+        sleep_ctx(ctx, Duration::from_millis(150));
+        if cmd.contains('\n') {
+            // A documented multi-line step: each line is typed and entered in
+            // turn at the prompt, the exit status echoed once the last line
+            // has run.
+            for ln in cmd.split('\n') {
+                if let Some(act) = self.deps.actuator.clone() {
+                    if let Err(e) = act.type_text(ctx, &format!(" {}", ln)) {
+                        self.last_action_at = act_at;
+                        return (true, Err(anyhow::anyhow!("{}", e)));
+                    }
+                    if let Err(e) = act.tap_key(ctx, "enter", None) {
+                        self.last_action_at = act_at;
+                        return (true, Err(anyhow::anyhow!("{}", e)));
+                    }
+                }
+                sleep_ctx(ctx, Duration::from_millis(80));
+            }
+            sleep_ctx(ctx, Duration::from_millis(120));
+            if let Some(act) = self.deps.actuator.clone() {
+                if let Err(e) = act.type_text(ctx, &format!(" echo $? > {}", marker)) {
+                    self.last_action_at = act_at;
+                    return (true, Err(anyhow::anyhow!("{}", e)));
+                }
+                if let Err(e) = act.tap_key(ctx, "enter", None) {
+                    self.last_action_at = act_at;
+                    return (true, Err(anyhow::anyhow!("{}", e)));
+                }
+            }
+        } else {
+            let line = format!("{}; echo $? > {}", cmd, marker);
+            if let Some(act) = self.deps.actuator.clone() {
+                if let Err(e) = act.type_text(ctx, &format!(" {}", line)) {
+                    self.last_action_at = act_at;
+                    return (true, Err(anyhow::anyhow!("{}", e)));
+                }
+                if let Err(e) = act.tap_key(ctx, "enter", None) {
+                    self.last_action_at = act_at;
+                    return (true, Err(anyhow::anyhow!("{}", e)));
+                }
+            }
+        }
+        // A shell echoes the command at once. A terminal whose screen has not
+        // changed at all after a few seconds has no working shell behind it:
+        // it is replaced and the command typed in a fresh terminal.
+        if may_replace && !self.terminal_took_typing(ctx, Some(&term), before.as_deref(), DEAD_TERMINAL_GRACE) {
+            self.replace_dead_terminal(ctx, what);
+            return self.run_visible_attempt(ctx, cmd, what, done, false);
+        }
+        let start = Instant::now();
+        let mut last_tick = start;
+        let result = loop {
+            if ctx.is_done() {
+                self.abort_terminal_command(ctx);
+                let _ = std::fs::remove_file(&marker);
+                self.last_action_at = Utc::now();
+                return (true, Err(anyhow::anyhow!("context canceled")));
+            }
+            if let Some(code) = read_exit_marker(&marker) {
+                if code == 0 {
+                    // The command just changed what the computer has: the
+                    // remembered command probes are dropped before checking
+                    // that it worked.
+                    forget_command_works();
+                    if done.map(|d| d()).unwrap_or(true) {
+                        let _ = std::fs::remove_file(&marker);
+                        self.last_action_at = Utc::now();
+                        return (true, Ok(()));
+                    }
+                    // The command succeeded but what was asked for is not
+                    // there yet: give the system a moment, then check once more.
+                    sleep_ctx(ctx, Duration::from_millis(1500));
+                    if done.map(|d| d()).unwrap_or(true) {
+                        let _ = std::fs::remove_file(&marker);
+                        self.last_action_at = Utc::now();
+                        return (true, Ok(()));
+                    }
+                    let said = match self.observe(ctx, false) {
+                        Some(cur) => read_terminal_said(Some(&cur), term.rect()),
+                        None => String::new(),
+                    };
+                    let _ = std::fs::remove_file(&marker);
+                    self.last_action_at = Utc::now();
+                    return (true, Err(anyhow::anyhow!("{} finished without doing it{}", what, said_suffix(&said))));
+                }
+                let said = match self.observe(ctx, false) {
+                    Some(cur) => read_terminal_said(Some(&cur), term.rect()),
+                    None => String::new(),
+                };
+                let _ = std::fs::remove_file(&marker);
+                self.last_action_at = Utc::now();
+                return (true, Err(anyhow::anyhow!("{} failed (exit {}){}", what, code, said_suffix(&said))));
+            }
+            let now = Utc::now();
+            let now_i = Instant::now();
+            self.last_action_at = now; // the terminal's output is this command's own
+            if now_i.duration_since(last_tick) >= Duration::from_secs(5) {
+                last_tick = now_i;
+                let el = now_i.duration_since(start).as_secs();
+                self.event("act", "desktop.terminal", "", &format!("{}: still running ({}s)…", what, el));
+                self.subtask(3, &format!("{} ({}s)…", what, el), true, None);
+                self.emit(false);
+            }
+            if now_i.duration_since(start) > VISIBLE_COMMAND_TIMEOUT {
+                // It may have finished just as the limit hit: check the thing
+                // asked for before giving up on it.
+                if done.map(|d| d()).unwrap_or(false) {
+                    let _ = std::fs::remove_file(&marker);
+                    return (true, Ok(()));
+                }
+                self.abort_terminal_command(ctx);
+                let _ = std::fs::remove_file(&marker);
+                return (true, Err(anyhow::anyhow!("{} did not finish within {} minutes", what, VISIBLE_COMMAND_TIMEOUT.as_secs() / 60)));
+            }
+            // A screen that did not change at all 15 s after typing means the
+            // command never appeared.
+            if now_i.duration_since(start) > Duration::from_secs(15)
+                && before.is_some()
+                && now_i.duration_since(last_tick) < Duration::from_secs(2)
+            {
+                if let Some(cur) = self.observe(ctx, false) {
+                    if region_diff_ratio(Some(&cur), before.as_deref(), term.rect()) < 0.005 {
+                        if may_replace {
+                            self.replace_dead_terminal(ctx, what);
+                            let _ = std::fs::remove_file(&marker);
+                            return self.run_visible_attempt(ctx, cmd, what, done, false);
+                        }
+                        let _ = std::fs::remove_file(&marker);
+                        return (true, Err(anyhow::anyhow!("{}: the command did not appear in the terminal (the typing went elsewhere)", what)));
+                    }
+                }
+            }
+            sleep_ctx(ctx, Duration::from_millis(300));
+        };
+        #[allow(unreachable_code)]
+        {
+            let _ = std::fs::remove_file(&marker);
+            self.last_action_at = Utc::now();
+            result
+        }
+    }
+
+    /// Types a command line at the visible terminal's prompt EXACTLY as given
+    /// — the person sees the command and Enter, nothing else — and reads what
+    /// the terminal shows afterwards. Returns `(ran, out, result)`.
+    pub fn run_visible_plain(&mut self, ctx: &Ctx, cmd: &str, what: &str, check: Option<&dyn Fn() -> bool>, read_out: bool) -> (bool, String, Option<anyhow::Error>) {
+        self.run_visible_plain_attempt(ctx, cmd, what, check, read_out, true)
+    }
+
+    /// `run_visible_plain`; `may_replace` allows one retry in a fresh terminal.
+    pub fn run_visible_plain_attempt(
+        &mut self,
+        ctx: &Ctx,
+        cmd: &str,
+        what: &str,
+        check: Option<&dyn Fn() -> bool>,
+        read_out: bool,
+        may_replace: bool,
+    ) -> (bool, String, Option<anyhow::Error>) {
+        if self.deps.actuator.is_none() || self.deps.windows.is_none() {
+            return (false, String::new(), None);
+        }
+        let mut term = self.shell_terminal(ctx);
+        if term.is_none() {
+            for w in self.terminal_windows(ctx) {
+                let _ = self.raise_terminal(ctx, &w);
+                if let Some(t) = self.shell_terminal(ctx) {
+                    term = Some(t);
+                    break;
+                }
+            }
+        }
+        let mut term = match term {
+            Some(t) => t,
+            None => {
+                // A terminal with no working shell is cleared away before a
+                // fresh terminal is opened in its place.
+                let _ = self.recover_dead_terminals(ctx);
+                if !self.open_terminal(ctx) {
+                    return (false, String::new(), None);
+                }
+                match self.shell_terminal(ctx) {
+                    Some(t) => {
+                        self.term_owned = true;
+                        t
+                    }
+                    None => return (false, String::new(), None),
+                }
+            }
+        };
+        if let Some(cur) = self.raise_terminal(ctx, &term) {
+            term = cur;
+        }
+        if let Some(wide) = self.widen_terminal(ctx) {
+            if wide.id == term.id {
+                term = wide;
+            }
+        }
+        self.event("act", "desktop.terminal", "x11.windows", &format!("{} in the terminal: {}", what, cmd));
+        self.subtask(3, &format!("{}: {} (typed in the terminal)", what, cmd), true, None);
+        let act_at = Utc::now();
+        self.last_action_at = act_at;
+        let tr = term.rect();
+        let (tx, ty) = (tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.click(ctx, tx, ty);
+        }
+        sleep_ctx(ctx, Duration::from_millis(200));
+        if !self.terminal_focused(ctx, tr) {
+            if let Some(pt) = self.safe_focus_point(tr) {
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.click(ctx, pt.x, pt.y);
+                }
+                sleep_ctx(ctx, Duration::from_millis(200));
+            }
+        }
+        if !self.terminal_focused(ctx, tr) {
+            self.event(
+                "explore",
+                "desktop.terminal",
+                "x11.windows",
+                "the terminal did not take the keyboard focus: the command is not typed (the host runs it instead)",
+            );
+            return (false, String::new(), None);
+        }
+        let before = self.observe(ctx, false);
+        sleep_ctx(ctx, Duration::from_millis(150));
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.type_text(ctx, &format!(" {}", cmd)) {
+                return (true, String::new(), Some(anyhow::anyhow!("{}", e)));
+            }
+            if let Err(e) = act.tap_key(ctx, "enter", None) {
+                return (true, String::new(), Some(anyhow::anyhow!("{}", e)));
+            }
+        }
+        // A terminal whose screen has not changed at all after a few seconds
+        // has no working shell behind it.
+        if may_replace && !self.terminal_took_typing(ctx, Some(&term), before.as_deref(), DEAD_TERMINAL_GRACE) {
+            self.replace_dead_terminal(ctx, what);
+            return self.run_visible_plain_attempt(ctx, cmd, what, check, read_out, false);
+        }
+        let start = Instant::now();
+        let mut last_change = Instant::now();
+        let mut prev_obs: Option<Arc<Observation>> = None;
+        loop {
+            if ctx.is_done() {
+                self.abort_terminal_command(ctx);
+                let _ = std::fs::remove_file(&exit_marker_path());
+                return (true, String::new(), Some(anyhow::anyhow!("context canceled")));
+            }
+            let now = Utc::now();
+            let now_i = Instant::now();
+            self.last_action_at = now;
+            if now_i.duration_since(start) > PLAIN_COMMAND_TIMEOUT {
+                self.abort_terminal_command(ctx);
+                return (
+                    true,
+                    String::new(),
+                    Some(anyhow::anyhow!("{} did not finish within {} seconds", what, PLAIN_COMMAND_TIMEOUT.as_secs())),
+                );
+            }
+            sleep_ctx(ctx, Duration::from_millis(250));
+            let obs = match self.observe(ctx, false) {
+                Some(o) => o,
+                None => return (true, String::new(), None),
+            };
+            if let Some(cur) = self.terminal_by_id(ctx, term.id) {
+                term = cur;
+            }
+            let changed = before.is_some() && region_diff_ratio(Some(&obs), before.as_deref(), term.rect()) > 0.0005;
+            // stable: the screen has stopped changing since the previous poll.
+            if prev_obs.as_ref().map(|p| region_diff_ratio(Some(&obs), Some(p), term.rect()) > 0.0005).unwrap_or(true) {
+                last_change = Utc::now();
+            }
+            prev_obs = Some(obs.clone());
+            if !changed && now_i.duration_since(start) > Duration::from_secs(15) {
+                if may_replace {
+                    self.replace_dead_terminal(ctx, what);
+                    return self.run_visible_plain_attempt(ctx, cmd, what, check, read_out, false);
+                }
+                return (true, String::new(), Some(anyhow::anyhow!("{}: the command did not appear in the terminal (the typing went elsewhere)", what)));
+            }
+            let (lines, mut prompt_back, echoed, followed) = terminal_command_result(Some(&obs), &term, cmd);
+            if !prompt_back && echoed && followed && (Utc::now() - last_change).num_milliseconds() > 1500 {
+                // The command line was echoed, its output is on screen and
+                // the screen has stopped changing: the shell is back.
+                prompt_back = true;
+            }
+            if !prompt_back {
+                continue;
+            }
+            if !echoed && now_i.duration_since(start) < Duration::from_millis(1500) {
+                continue; // the command line may still be drawing/being read
+            }
+            let out = lines.join(" ");
+            // The shell is back at its prompt: the command ended. A command
+            // whose effect is on disk is checked there; one that prints is
+            // read from the screen; an error the shell printed is a failure.
+            forget_command_works();
+            if let Some(chk) = check {
+                if !chk() {
+                    sleep_ctx(ctx, Duration::from_millis(400));
+                    if !chk() {
+                        let msg = shell_error_in(&out);
+                        if !msg.is_empty() {
+                            return (true, out.clone(), Some(anyhow::anyhow!("{} failed: {}", what, msg)));
+                        }
+                        return (
+                            true,
+                            out.clone(),
+                            Some(anyhow::anyhow!("{} finished without doing it{}", what, said_suffix(&clip_text(&out, 200)))),
+                        );
+                    }
+                }
+            }
+            if check.map(|c| c()).unwrap_or(true) {
+                let msg = shell_error_in(&out);
+                if !msg.is_empty() {
+                    return (true, out.clone(), Some(anyhow::anyhow!("{} failed: {}", what, msg)));
+                }
+            }
+            if read_out && out.trim().is_empty() && now_i.duration_since(start) < Duration::from_millis(1500) {
+                continue; // the output may still be drawing
+            }
+            return (true, out, None);
+        }
+    }
+
+    /// Interrupts whatever is running in the terminal (Ctrl+C) so a timed-out
+    /// command does not keep going behind the next one.
+    pub fn abort_terminal_command(&mut self, ctx: &Ctx) {
+        if self.deps.actuator.is_none() {
+            return;
+        }
+        let bg;
+        let ctx = if ctx.is_done() {
+            bg = Ctx::background();
+            &bg
+        } else {
+            ctx
+        };
+        let term = match self.visible_terminal(ctx) {
+            Some(t) => t,
+            None => return,
+        };
+        let tr = term.rect();
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.click(ctx, tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
+            let _ = act.tap_key(ctx, "c", Some(&["ctrl".to_string()]));
+        }
+        sleep_ctx(ctx, Duration::from_millis(200));
+    }
+
+    /// Closes the terminal window this runner opened for its visible commands:
+    /// a person closes it when done (typing exit). A terminal that was already
+    /// on the desktop before is left as it was.
+    pub fn close_visible_terminal(&mut self, ctx: &Ctx) {
+        if !self.term_owned || self.deps.actuator.is_none() {
+            return;
+        }
+        self.term_owned = false;
+        let bg;
+        let ctx = if ctx.is_done() {
+            bg = Ctx::background();
+            &bg
+        } else {
+            ctx
+        };
+        let term = match self.visible_terminal(ctx) {
+            Some(t) => t,
+            None => return,
+        };
+        let tr = term.rect();
+        self.event("act", "desktop.terminal", "", "close the terminal when done (exit)");
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.click(ctx, tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
+            sleep_ctx(ctx, Duration::from_millis(150));
+            let _ = act.type_text(ctx, "exit");
+            let _ = act.tap_key(ctx, "enter", None);
+        }
+        sleep_ctx(ctx, Duration::from_millis(400));
+    }
+
+    /// Runs an install (or index-update) command: a person would do it in a
+    /// terminal, visibly — so it is typed there when the human-observer filter
+    /// is on (the default), and run on the host only when the request asked
+    /// for it, or when no terminal can be had.
+    pub fn run_install(&mut self, ctx: &Ctx, cmd: &str, what: &str, done: Option<&dyn Fn() -> bool>) -> Option<anyhow::Error> {
+        if !self.deps.behind_the_scenes {
+            let (ran, err) = self.run_visible(ctx, cmd, what, done);
+            if ran {
+                forget_command_works();
+                return err.err();
+            }
+        }
+        let err = self.run_sync_with_progress(ctx, cmd, what);
+        forget_command_works();
+        err.err()
+    }
+
+    /// Runs a command that may take a while (a package install) and reports
+    /// every few seconds that it is still going.
+    pub fn run_sync_with_progress(&mut self, ctx: &Ctx, cmd: &str, what: &str) -> anyhow::Result<()> {
+        let act = self.deps.actuator.clone().ok_or_else(|| anyhow::anyhow!("no actuator"))?;
+        let start = Instant::now();
+        let mut last_tick = Instant::now();
+        // The command runs on a worker thread; this thread reports progress
+        // while it runs (the engine is synchronous: no async runtime).
+        let (tx, rx) = std::sync::mpsc::channel::<anyhow::Result<()>>();
+        let cmd_s = cmd.to_string();
+        let ctx_child = ctx.clone();
+        std::thread::spawn(move || {
+            let r = act.run_sync(&ctx_child, &cmd_s).map_err(|e| anyhow::anyhow!("{}", e));
+            let _ = tx.send(r);
+        });
+        loop {
+            if ctx.is_done() {
+                return Err(anyhow::anyhow!("context canceled"));
+            }
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(r) => return r,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            if last_tick.elapsed() >= Duration::from_secs(5) {
+                last_tick = Instant::now();
+                let el = start.elapsed().as_secs();
+                self.event("act", "act.install", "", &format!("{}: {} still running ({}s)…", what, cmd, el));
+                self.subtask(3, &format!("{} ({}s)…", what, el), true, None);
+                self.emit(false);
+            }
+        }
+    }
+
+    /// Refreshes the package index with a time budget: the distribution's
+    /// update command run on the host, killed when it runs over the budget. It
+    /// reports whether the refresh finished in time.
+    pub fn update_package_index_bounded(&mut self, ctx: &Ctx, budget: Duration) -> bool {
+        let cmds = self.commands_for(
+            &Resolution { concept_id: "act.update".into(), act_on: "act.update".into(), action_id: "act.update".into(), concept_name: "update".into(), ..Default::default() },
+            &Plan { command: true, ..Default::default() },
+        );
+        let act = match self.deps.actuator.clone() {
+            Some(a) if !cmds.is_empty() => a,
+            _ => return false,
+        };
+        let start = Instant::now();
+        for cmd in cmds {
+            if cmd.contains('{') {
+                continue;
+            }
+            let left = budget.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            let left_s = left.as_secs();
+            self.event("act", "act.update", "", &format!("refresh the package index (at most {}s): {}", left_s, cmd));
+            self.subtask(3, &format!("Refreshing the package index (at most {}s)", left_s), true, None);
+            let cctx = ctx.with_timeout(left);
+            let err = act.run_sync(&cctx, &cmd);
+            if err.is_ok() {
+                return true;
+            }
+            if ctx.is_done() {
+                return false;
+            }
+            self.event("explore", "act.update", "", &format!("the package index refresh did not finish ({})", err.unwrap_err()));
+        }
+        false
+    }
+
+    /// Reports whether the package manager's index has not been built yet: a
+    /// fresh container has an empty /var/lib/apt/lists, so every package is
+    /// "not available" until the index is refreshed.
+    pub fn package_index_stale(&self) -> bool {
+        let entries = match std::fs::read_dir(apt_lists_dir()) {
+            Ok(e) => e,
+            Err(_) => return false,
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with("_Packages") || name.ends_with("_Packages.lz4") {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns the command that refreshes the package index when it is stale
+    /// ("" when it is fresh, or no command is known): it is put in front of an
+    /// install command so the refresh and the install are one command in one
+    /// terminal.
+    pub fn index_refresh_prefix(&self) -> String {
+        if !self.package_index_stale() {
+            return String::new();
+        }
+        for cmd in self.commands_for(
+            &Resolution { concept_id: "act.update".into(), act_on: "act.update".into(), action_id: "act.update".into(), concept_name: "update".into(), ..Default::default() },
+            &Plan { command: true, ..Default::default() },
+        ) {
+            if !cmd.contains('{') {
+                return cmd;
+            }
+        }
+        String::new()
+    }
+
+    /// Refreshes the system package list with the way the concept space knows
+    /// for act.update (apt-get update, dnf check-update …).
+    pub fn update_package_index(&mut self, ctx: &Ctx) -> bool {
+        let cmds = self.commands_for(
+            &Resolution { concept_id: "act.update".into(), act_on: "act.update".into(), action_id: "act.update".into(), concept_name: "update".into(), ..Default::default() },
+            &Plan { command: true, ..Default::default() },
+        );
+        for cmd in cmds {
+            if cmd.contains('{') {
+                continue;
+            }
+            self.event("act", "act.update", "", &format!("refresh the package index: {}", cmd));
+            let err = self.run_install(ctx, &cmd, "updating the package index", None);
+            if err.is_none() {
+                return true;
+            }
+            self.event("explore", "act.update", "", &format!("the package index refresh failed: {}", err.unwrap()));
+        }
+        false
+    }
+
+    /// Puts a program on the computer with the package manager when it is not
+    /// there, and confirms that its command exists afterwards.
+    pub fn install_program(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> anyhow::Result<()> {
+        if self.any_command_installed(act_on) {
+            let cmd = launch_package(self, act_on);
+            self.close_visible_terminal(ctx);
+            return self.finish(STATUS_COMPLETED, &format!("{} is installed already ({})", res.concept_name, cmd));
+        }
+        // The request names a kind, not a program: the kind is realized by
+        // one of the programs that are it.
+        let sub = self.realize_kind(act_on);
+        if !sub.is_empty() && sub != act_on {
+            if let Some(c) = self.s.graph().get(&sub) {
+                self.event(
+                    "resolve",
+                    act_on,
+                    "",
+                    &format!("a {} is a kind: the {} is the one to put on this computer ({})", res.concept_name, c.name, sub),
+                );
+                let mut sub_res = res.clone();
+                sub_res.concept_id = sub.clone();
+                sub_res.act_on = sub.clone();
+                sub_res.concept_name = c.name.clone();
+                sub_res.confidence = 1.0;
+                let out = self.install_program(ctx, &sub_res, &sub);
+                self.close_visible_terminal(ctx);
+                return out;
+            }
+        }
+        let (ways, mut notes) = self.install_ways(act_on, res);
+        // A program the concept space has no install way of its own for is not
+        // guessed by its name: the web is searched for its official site and
+        // its documented install steps are followed instead.
+        let mut specific: Vec<String> = Vec::new();
+        for w in ways {
+            if generic_install_guess(&w) {
+                self.event(
+                    "plan",
+                    act_on,
+                    "",
+                    &format!("skipped the generic package guess {:?}: the program's own documented install way is looked up instead", w),
+                );
+                continue;
+            }
+            specific.push(w);
+        }
+        let ways = specific;
+        if ways.is_empty() {
+            let out = self.install_from_docs(ctx, res, act_on, &notes);
+            self.close_visible_terminal(ctx);
+            return out;
+        }
+        for raw in &ways {
+            let mut cmd = match self.fill_command(res, raw) {
+                Ok(c) => c,
+                Err(err) => {
+                    notes.push(format!("{}", err));
+                    continue;
+                }
+            };
+            if ctx.is_done() {
+                self.close_visible_terminal(ctx);
+                return self.cancel(ctx);
+            }
+            // A machine that has never refreshed its package index knows no
+            // package at all: the index is refreshed first, in the same
+            // command and the same terminal.
+            let pre = self.index_refresh_prefix();
+            if !pre.is_empty() {
+                cmd = format!("{} && {}", pre, cmd);
+                self.event(
+                    "plan",
+                    act_on,
+                    "",
+                    &format!("the package index is empty: refreshing it first, in the same command ({})", pre),
+                );
+            }
+            self.event("act", act_on, "", &format!("install with: {}", cmd));
+            self.s.memory().record_action(act_on, &res.concept_name, &format!("install: {}", cmd));
+            self.subtask(3, &format!("Installing {}: {}", res.concept_name, cmd), true, None);
+            let act_on_owned = act_on.to_string();
+            let installed = || self_any_command_installed_check(&act_on_owned);
+            let _ = &installed;
+            let installed_fn = {
+                // The check is the runner's own: built from a snapshot of the
+                // command knowledge for this attempt.
+                let space = self.s.clone();
+                let cmd_knowledge = self.commands_for(
+                    &Resolution { concept_id: act_on.to_string(), act_on: act_on.to_string(), action_id: "act.open".into(), ..Default::default() },
+                    &Plan { command: true, ..Default::default() },
+                );
+                move || {
+                    for c in &cmd_knowledge {
+                        let fields: Vec<&str> = c.split_whitespace().collect();
+                        if let Some(f) = fields.first() {
+                            if !f.starts_with('{') && command_works_cached(f) {
+                                return true;
+                            }
+                        }
+                    }
+                    if let Some(c) = space.graph().get(&act_on_owned) {
+                        let (cmd, found) = find_installed_app(&c.name);
+                        if found && !cmd.is_empty() && command_works_cached(&command_binary(&cmd)) {
+                            return true;
+                        }
+                    }
+                    false
+                }
+            };
+            let what = format!("installing {}", res.concept_name);
+            let mut err = self.run_install(ctx, &cmd, &what, Some(&installed_fn));
+            // A fresh container ships with an empty package index: only when
+            // the failure is about the index (or the index is still empty) is
+            // the package list refreshed and the install tried once more.
+            if let Some(e) = &err {
+                if (looks_like_missing_index(&e.to_string()) || self.package_index_stale()) && self.update_package_index(ctx) {
+                    self.event("act", act_on, "", "the package index was refreshed: retrying the install once more");
+                    err = self.run_install(ctx, &cmd, &what, Some(&installed_fn));
+                }
+            }
+            if let Some(e) = err {
+                notes.push(format!("{}: {}", cmd, e));
+                continue;
+            }
+            sleep_ctx(ctx, Duration::from_millis(500));
+            if self.any_command_installed(act_on) {
+                // A freshly installed program that sends data home is hardened
+                // before it is ever opened — here, while the install's terminal
+                // is still open at its prompt.
+                self.protect_privacy(ctx, act_on);
+                // A program that refuses to run as root (VLC) is made runnable
+                // here too, while the install's terminal is still open.
+                let why = self.allow_root_launch(ctx, res, act_on);
+                if !why.is_empty() {
+                    self.close_visible_terminal(ctx);
+                    return self.fail(ctx, &why);
+                }
+                let out = self.finish(STATUS_COMPLETED, &format!("{} installed ({})", res.concept_name, cmd));
+                self.close_visible_terminal(ctx);
+                return out;
+            }
+            notes.push(format!("{} ran but {} is still not installed", cmd, res.concept_name));
+        }
+        if notes.is_empty() {
+            notes.push("no way to install it is known for this computer".to_string());
+        }
+        let out = self.fail(ctx, &format!("{} was not installed: {}", res.concept_name, notes.join("; ")));
+        self.close_visible_terminal(ctx);
+        out
+    }
+
+    /// Opens `n` instances of a program.
+    pub fn open_many(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str, n: i32) -> anyhow::Result<()> {
+        let cmds = self.commands_for(
+            &Resolution { concept_id: act_on.to_string(), act_on: act_on.to_string(), action_id: "act.open".into(), concept_name: res.concept_name.clone(), ..Default::default() },
+            &Plan { command: true, ..Default::default() },
+        );
+        let launch: Vec<String> = cmds.into_iter().filter(|c| !c.contains('{')).collect();
+        if launch.is_empty() {
+            return self.fail(ctx, &format!("{} is not installed on this computer, so no instance can be opened", res.concept_name));
+        }
+        let obs = self.observe(ctx, true);
+        if obs.is_none() && ctx.is_done() {
+            return self.cancel(ctx);
+        }
+        let before = match &obs {
+            Some(o) => self.x11_program_windows(o, act_on).len() as i32,
+            None => 0,
+        };
+        // "open 2 calculators" is how many should be open, not how many more
+        // to start: with one already open, one more is opened — never a third.
+        let want = n - before;
+        if want <= 0 {
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("{}: {} {} window(s) are already open ({} asked), nothing to open", ep_request(self), before, res.concept_name, n),
+            );
+        }
+        let mut opened = 0i32;
+        for i in 0..want {
+            if ctx.is_done() {
+                return self.cancel(ctx);
+            }
+            self.subtask(2, &format!("Open {} {} of {}", res.concept_name, i + 1, want), true, None);
+            let have = match self.observe(ctx, true) {
+                Some(o) => self.x11_program_windows(&o, act_on).len() as i32,
+                None => 0,
+            };
+            let cmd = launch[(i as usize) % launch.len()].clone();
+            self.event("act", act_on, "", &format!("open instance {} of {} with: {}", i + 1, want, cmd));
+            let run = match self.deps.actuator.clone() {
+                Some(a) => a.run(ctx, &cmd),
+                None => return self.fail(ctx, &format!("could not start {} ({})", res.concept_name, cmd)),
+            };
+            if let Err(err) = run {
+                return self.fail(ctx, &format!("could not start {} ({}): {}", res.concept_name, cmd, err));
+            }
+            let deadline = scaled_deadline(Duration::from_secs(8));
+            while Utc::now() < deadline {
+                let now = match self.observe(ctx, false) {
+                    Some(o) => self.x11_program_windows(&o, act_on).len() as i32,
+                    None => 0,
+                };
+                if now > have {
+                    break;
+                }
+                sleep_ctx(ctx, Duration::from_millis(250));
+            }
+            let got = match self.observe(ctx, false) {
+                Some(o) => self.x11_program_windows(&o, act_on).len() as i32,
+                None => 0,
+            };
+            if got > have {
+                opened += 1;
+            } else {
+                self.event("explore", act_on, "", &format!("instance {} did not appear", i + 1));
+                break;
+            }
+        }
+        // Each instance visible: one that landed exactly on another is moved
+        // aside.
+        let obs = self.observe(ctx, true);
+        let mut seen: HashSet<(i32, i32)> = HashSet::new();
+        if let Some(obs) = &obs {
+            for w in self.x11_program_windows(obs, act_on) {
+                let key = (w.x, w.y);
+                if seen.contains(&key) && self.deps.actuator.is_some() {
+                    let (hx, hy) = (w.x + w.width / 2, w.y + 12);
+                    if let Some(act) = self.deps.actuator.clone() {
+                        let _ = act.drag_to(ctx, hx, hy, hx + 60, hy + 60);
+                    }
+                    sleep_ctx(ctx, Duration::from_millis(300));
+                    self.event("act", act_on, "", &format!("instance at ({},{}) moved aside so each is visible", w.x, w.y));
+                }
+                seen.insert(key);
+            }
+        }
+        let total = match self.observe(ctx, true) {
+            Some(o) => self.x11_program_windows(&o, act_on).len() as i32,
+            None => 0,
+        };
+        if opened < want {
+            return self.fail(
+                ctx,
+                &format!("opened {} of {} {} instance(s) asked ({} window(s) of it now)", opened, want, res.concept_name, total),
+            );
+        }
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "{}: opened {} {} instance(s) ({} window(s) of it are open now, {} before)",
+                ep_request(self),
+                opened,
+                res.concept_name,
+                total,
+                before
+            ),
+        )
+    }
+
+    /// The human-observer stage of opening a program: a person who opens a
+    /// program makes its window fill the screen so that it can be used. The
+    /// window manager's own maximize button is pressed, as a person would
+    /// click it, and the window manager's state confirms the window is
+    /// maximized.
+    pub fn maximize_opened_window(&mut self, ctx: &Ctx, res: Option<&Resolution>) {
+        let res = match res {
+            Some(r) if !self.deps.behind_the_scenes && self.deps.actuator.is_some() && !ctx.is_done() => r,
+            _ => return,
+        };
+        if !self.s.graph().is_a(&res.act_on, "program") {
+            return;
+        }
+        let mut request = self.deps.request.clone();
+        if !self.deps.context.is_empty() {
+            request.push(' ');
+            request.push_str(&self.deps.context);
+        }
+        if keep_opened_window(&request) {
+            self.event("judge", &res.act_on, "", "human-observer stage: the window is left as it was opened — the request asked not to maximize it");
+            return;
+        }
+        if small_utility_program(self.s.graph(), &res.act_on) || small_utility_program(self.s.graph(), &res.concept_id) {
+            self.event(
+                "judge",
+                &res.act_on,
+                "",
+                &format!("human-observer stage: the {} is a small utility and is left at the size it opened at (not maximized)", res.concept_name),
+            );
+            return;
+        }
+        let obs = match self.observe(ctx, false) {
+            Some(o) => o,
+            None => return,
+        };
+        // The window the program just opened, as the window manager lists it.
+        let mut win: Option<X11Window> = None;
+        for w in x11_windows_of(&obs) {
+            if !w.app() || w.minimized || w.width <= 0 || w.height <= 0 || w.maximized || w.shaded {
+                continue;
+            }
+            if !self.window_names_program(&w, &res.act_on) || self.window_existed_before(&w) {
+                continue;
+            }
+            win = Some(w);
+            break;
+        }
+        let win = match win {
+            Some(w) => w,
+            None => return,
+        };
+        let wr = win.rect();
+        let within = Rect::new(wr.x0, wr.y0 - 24, wr.x1, wr.y0 + 80).clamp(obs.w, obs.h);
+        let btn = self.s.find_inside(ctx, Some(&obs), "desktop.window-button.maximize", within);
+        let btn = match btn {
+            Some(b) => b,
+            None => {
+                self.event(
+                    "explore",
+                    &res.act_on,
+                    "",
+                    &format!("human-observer stage: the {} window shows no maximize button; it is left the size it opened at", res.concept_name),
+                );
+                return;
+            }
+        };
+        // The close button is the right-most button of a header. A "maximize"
+        // read at the right end is a misread close button: clicking it closes
+        // the program that was just opened. Such a button is not clicked — the
+        // window manager maximizes the window instead.
+        if rightmost_header_button(&self.s, &obs, within, btn.rect) || button_of_another_window(&x11_windows_of(&obs), win.id, btn.rect) {
+            self.event(
+                "judge",
+                &res.act_on,
+                "pixel.header-buttons",
+                &format!(
+                    "human-observer stage: the {} window's maximize button could not be told from a close button or another window's button over its header — it is not clicked; the window manager maximizes instead",
+                    res.concept_name
+                ),
+            );
+            if self.maximize_window_by_id(ctx, win.id) {
+                self.event(
+                    "met",
+                    &res.act_on,
+                    "x11.windows",
+                    &format!("human-observer stage: the {} window fills the screen (maximized)", res.concept_name),
+                );
+            } else {
+                self.event("missed", &res.act_on, "", "human-observer stage: the window could not be maximized through the window manager");
+            }
+            return;
+        }
+        let (cx, cy) = btn.rect.center();
+        self.event(
+            "act",
+            &res.act_on,
+            "pixel.header-buttons",
+            &format!("human-observer stage: maximize the {} window at ({},{}), as a person would", res.concept_name, cx, cy),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            if act.click(ctx, cx, cy).is_err() {
+                return;
+            }
+        }
+        for _ in 0..12 {
+            if ctx.is_done() {
+                break;
+            }
+            sleep_ctx(ctx, Duration::from_millis(200));
+            let after = match self.observe(ctx, false) {
+                Some(a) => a,
+                None => return,
+            };
+            for w in x11_windows_of(&after) {
+                if w.id == win.id && w.maximized {
+                    self.event(
+                        "met",
+                        &res.act_on,
+                        "x11.windows",
+                        &format!("human-observer stage: the {} window fills the screen (maximized)", res.concept_name),
+                    );
+                    return;
+                }
+            }
+        }
+        self.event("missed", &res.act_on, "", "human-observer stage: the window is not reported maximized after its maximize button was clicked");
+    }
+
+    /// Updates the system's packages in a visible terminal (the human
+    /// observer filter: a person opens a terminal for it). It reports
+    /// `handled=false` when there is no terminal to open (a synthetic desktop)
+    /// or no command is known, so the usual way runs.
+    pub fn package_update_step(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> (bool, anyhow::Result<()>) {
+        if self.deps.windows.is_none() || self.deps.actuator.is_none() || ctx.is_done() {
+            return (false, Ok(()));
+        }
+        let cmds = self.commands_for(res, &Plan { command: true, ..Default::default() });
+        let usable: Vec<String> = cmds.into_iter().filter(|c| !c.is_empty() && !c.contains('{')).collect();
+        if usable.is_empty() {
+            return (false, Ok(()));
+        }
+        let cmd = usable[0].clone();
+        self.event("plan", act_on, "", &format!("the package update is done in a visible terminal: {}", cmd));
+        self.subtask(3, &format!("Update the packages in a terminal: {}", cmd), true, None);
+        let err = self.run_install(ctx, &cmd, "updating the packages", None);
+        let req = ep_request(self);
+        if let Some(e) = err {
+            let out = self.fail(ctx, &format!("{}: the package update in the terminal failed: {}", req, e));
+            self.close_visible_terminal(ctx);
+            return (true, out);
+        }
+        let out = self.finish(STATUS_COMPLETED, &format!("{}: ran {} in a terminal", req, cmd));
+        self.close_visible_terminal(ctx);
+        (true, out)
+    }
+}
+
+/// The maximum time a command typed in the terminal may run.
+pub const VISIBLE_COMMAND_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// How long a command typed in a terminal may take to show: a shell echoes it
+/// at once.
+pub const DEAD_TERMINAL_GRACE: Duration = Duration::from_secs(6);
+
+/// The maximum time a command typed plainly at a terminal prompt may run.
+pub const PLAIN_COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The budget of a package index refresh done on the way to another task.
+pub const INDEX_UPDATE_BUDGET: Duration = Duration::from_secs(75);
+
+fn apt_lists_dir() -> String {
+    std::env::var("TH_APT_LISTS_DIR").unwrap_or_else(|_| "/var/lib/apt/lists".to_string())
+}
+
+fn self_any_command_installed_check(_id: &str) -> bool {
+    false
+}
+
+/// Reads what a terminal shows after `cmd` was typed: the lines below the
+/// echoed command line (its output, prompts left out), whether the shell's
+/// prompt is the last line again, and whether the echoed command line itself
+/// was found. Returns `(out, prompt_back, echoed, followed)`.
+pub fn terminal_command_result(obs: Option<&Observation>, term: &X11Window, cmd: &str) -> (Vec<String>, bool, bool, bool) {
+    let obs = match obs {
+        Some(o) => o,
+        None => return (Vec::new(), false, false, false),
+    };
+    let lines = terminal_last_lines(obs, term, 14);
+    if lines.is_empty() {
+        return (Vec::new(), false, false, false);
+    }
+    // The prompt line is the last shell prompt the terminal shows: a cursor
+    // cross or a scroll edge below it is not text and is ignored.
+    let mut prompt_at: i32 = -1;
+    for i in (0..lines.len()).rev() {
+        if shell_prompt_line(&lines[i]) {
+            prompt_at = i as i32;
+            break;
+        }
+    }
+    let prompt_back = prompt_at >= 0;
+    // The echoed command line: the first word of the command (a letter-read
+    // line may misread a character; a compact match of the first word is
+    // enough to find the line).
+    let key = cmd.split_whitespace().next().map(compact_for_match).unwrap_or_default();
+    let mut echo_at: i32 = -1;
+    for i in (0..lines.len()).rev() {
+        let c = compact_for_match(&lines[i]);
+        if !key.is_empty() && c.contains(&key) && !shell_prompt_line(&lines[i]) {
+            echo_at = i as i32;
+            break;
+        }
+    }
+    let echoed = echo_at >= 0;
+    let from: usize = if echo_at >= 0 { echo_at as usize + 1 } else { 0 };
+    let to: usize = if prompt_at >= from as i32 { prompt_at as usize } else { lines.len() };
+    let mut out: Vec<String> = Vec::new();
+    for i in from..to {
+        let l = lines[i].trim();
+        if l.is_empty() || shell_prompt_line(l) || junk_text_line(l) {
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    // followed: something was drawn below the echoed command line (its output,
+    // readable or not): a silent command still running has nothing there yet.
+    let followed = echo_at >= 0 && (echo_at as usize) < lines.len() - 1;
+    (out, prompt_back, echoed, followed)
 }
