@@ -53,3 +53,8 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
 # mounts a rebuilt binary there).
 FROM thunderhead-backend:latest
 COPY --from=builder /out-thunderhead /app/main
+# The base image is the dev stage of backend/Dockerfile (`.build.sh` tags
+# `--target dev` as thunderhead-backend:latest), whose entrypoint starts the
+# Go source watcher. The Rust image runs the plain runtime entrypoint: start.sh
+# (which prefers the live /app/bin/main from live-build.sh, else /app/main).
+ENTRYPOINT ["/app/start.sh"]
