@@ -127,6 +127,11 @@ type fakeFSDesktop struct {
 	newTerminalOnRun bool
 	// failTerminalRun makes terminal commands fail (no terminal can be had).
 	failTerminalRun bool
+	// stuckRepl makes exit() at a fake Python REPL prompt do nothing (a REPL
+	// that refuses to exit): the honest answer is that it is still running.
+	stuckRepl bool
+	// debFiles maps a .deb path to the files dpkg-deb -x unpacks from it.
+	debFiles map[string][]string
 	// onRunSync answers a host command (RunSync) in a test: "" or nil result
 	// means the default behaviour.
 	onRunSync func(cmd string, ctx context.Context) error
@@ -738,6 +743,25 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 		}
 		a.d.term.typed = append(a.d.term.typed, text)
 		a.d.tuiTyped = append(a.d.tuiTyped, text)
+	case term != nil && key == "enter" && term.repl && a.d.pending != "":
+		// A Python REPL is running: what is typed is read by Python, not by
+		// the shell. "exit()" ends it and the shell prompt comes back; any
+		// other line is echoed behind the >>> prompt.
+		line := a.d.pending
+		a.d.pending = ""
+		term.typed = append(term.typed, line)
+		term.lines = append(term.lines, ">>> "+line)
+		if strings.TrimSpace(line) == "exit()" || strings.TrimSpace(line) == "quit()" {
+			if !a.d.stuckRepl {
+				term.repl = false
+				term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ ", term.cwd))
+			} else {
+				term.lines = append(term.lines, ">>> ")
+			}
+		} else {
+			term.lines = append(term.lines, ">>> ")
+		}
+		a.d.trim()
 	case term != nil && key == "enter" && a.d.pending != "":
 		line := a.d.pending
 		a.d.pending = ""

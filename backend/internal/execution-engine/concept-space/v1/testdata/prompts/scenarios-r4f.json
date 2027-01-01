@@ -1,0 +1,151 @@
+{
+  "scenarios": [
+    {
+      "id": "r4f-repl-exit",
+      "title": "Python REPL: 'exit repl' / 'close repl' / 'quit python' really close the running REPL (exit() typed, shell prompt back)",
+      "setup": [
+        "pkill -f 'python3$' 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a terminal and run python3",
+        "exit repl",
+        "open python repl",
+        "close repl",
+        "open a python shell",
+        "quit python"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "terminal"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "exited",
+          "not_text": "already open"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "shell prompt"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": ">>>"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "exited",
+          "not_text": "nothing to close"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "shell prompt"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "exited"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "shell prompt"
+        }
+      ]
+    },
+    {
+      "id": "r4f-unpack-tar-no-download-fact",
+      "title": "archive extraction: 'unpack downloaded archive' finds test.tar.gz in Downloads, unpacks it into a folder named after it and lists it",
+      "setup": [
+        "rm -rf /root/Downloads && mkdir -p /root/Downloads/src",
+        "printf 'hello archive\\n' > /root/Downloads/src/hello.txt && printf 'second file\\n' > /root/Downloads/src/notes.txt",
+        "tar -C /root/Downloads/src -czf /root/Downloads/test.tar.gz . && rm -rf /root/Downloads/src"
+      ],
+      "steps": [
+        "unpack downloaded archive",
+        "what is in the archive?"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "unpacked",
+          "not_text": "no way to extract"
+        },
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/Downloads/test"
+        },
+        {
+          "after": 1,
+          "kind": "file_contains",
+          "path": "/root/Downloads/test/hello.txt",
+          "text": "hello archive"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/Downloads/test/notes.txt"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "hello.txt"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "notes.txt"
+        }
+      ]
+    },
+    {
+      "id": "r4f-unpack-zip-extract-the-archive",
+      "title": "archive extraction: 'extract the archive' / 'unzip it' unpacks a downloaded .zip into a folder named after it",
+      "setup": [
+        "rm -rf /root/Downloads && mkdir -p /root/Downloads",
+        "python3 -c \"import zipfile; z=zipfile.ZipFile('/root/Downloads/bundle.zip','w'); z.writestr('docs/readme.txt','zip readme\\n'); z.writestr('run.sh','echo hi\\n'); z.close()\""
+      ],
+      "steps": [
+        "extract the archive",
+        "what is in the archive?"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "unpacked",
+          "not_text": "no way to extract"
+        },
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/Downloads/bundle"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/Downloads/bundle/run.sh"
+        },
+        {
+          "after": 1,
+          "kind": "file_contains",
+          "path": "/root/Downloads/bundle/docs/readme.txt",
+          "text": "zip readme"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "run.sh"
+        }
+      ]
+    }
+  ]
+}

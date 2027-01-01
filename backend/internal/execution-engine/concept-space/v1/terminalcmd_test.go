@@ -1,9 +1,13 @@
 package conceptspace
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
 	"context"
 	"image"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -74,6 +78,8 @@ func (d *fakeFSDesktop) fakeShellExtra(core string) (lines []string, exit int, h
 		strings.HasPrefix(core, "grep -n -- ") || core == "df -h /" ||
 		strings.HasPrefix(core, "pwd > ") || (strings.HasPrefix(core, "cd ") && strings.Contains(core, " && pwd")) ||
 		strings.HasPrefix(core, "tar -czf ") || strings.HasPrefix(core, "printf ") ||
+		strings.Contains(core, " && tar -xf ") || strings.Contains(core, " && unzip ") ||
+		strings.Contains(core, " && python3 -m zipfile ") || strings.Contains(core, " && dpkg-deb -x ") ||
 		strings.HasPrefix(core, "ls -d -- ") || strings.Contains(core, " && ls -d -- ") ||
 		strings.Contains(core, " && mv -- ") || strings.Contains(core, " && cp -r -- ") ||
 		strings.Contains(core, " > ") {
@@ -216,6 +222,57 @@ func (d *fakeFSDesktop) fakeExecInner(core string) (lines []string, exit int) {
 			return []string{"mkdir: cannot create directory: " + err.Error()}, 1
 		}
 		return []string{dest}, 0
+	case strings.Contains(core, " && tar -xf "):
+		// mkdir -p -- DEST && tar -xf ARCHIVE -C DEST (or into the archive's folder)
+		parts := strings.SplitN(core, " && ", 2)
+		dest := unq(strings.TrimSpace(strings.TrimPrefix(parts[0], "mkdir -p -- ")))
+		f := splitShellFields(parts[1]) // tar -xf ARCHIVE -C DEST
+		if len(f) < 4 {
+			return []string{"tar: usage error"}, 2
+		}
+		archive, target := f[2], dest
+		for i := 3; i+1 < len(f); i++ {
+			if f[i] == "-C" {
+				target = f[i+1]
+			}
+		}
+		return d.fakeUnpack(archive, target)
+	case strings.Contains(core, " && unzip "):
+		// mkdir -p -- DEST && unzip -o -q ARCHIVE -d DEST
+		parts := strings.SplitN(core, " && ", 2)
+		dest := unq(strings.TrimSpace(strings.TrimPrefix(parts[0], "mkdir -p -- ")))
+		f := splitShellFields(parts[1]) // unzip -o -q ARCHIVE -d DEST
+		archive, target := "", dest
+		for i := 1; i < len(f); i++ {
+			switch f[i] {
+			case "-d":
+				if i+1 < len(f) {
+					target = f[i+1]
+				}
+			default:
+				if !strings.HasPrefix(f[i], "-") && archive == "" {
+					archive = f[i]
+				}
+			}
+		}
+		return d.fakeUnpack(archive, target)
+	case strings.Contains(core, " && python3 -m zipfile "):
+		// mkdir -p -- DEST && python3 -m zipfile -e ARCHIVE DEST
+		parts := strings.SplitN(core, " && ", 2)
+		f := splitShellFields(parts[1]) // python3 -m zipfile -e ARCHIVE DEST
+		if len(f) < 6 {
+			return []string{"zipfile: usage error"}, 2
+		}
+		return d.fakeUnpack(f[4], f[5])
+	case strings.Contains(core, " && dpkg-deb -x "):
+		// mkdir -p -- DEST && dpkg-deb -x ARCHIVE DEST
+		parts := strings.SplitN(core, " && ", 2)
+		dest := unq(strings.TrimSpace(strings.TrimPrefix(parts[0], "mkdir -p -- ")))
+		f := splitShellFields(parts[1]) // dpkg-deb -x ARCHIVE DEST
+		if len(f) < 4 {
+			return []string{"dpkg-deb: usage error"}, 2
+		}
+		return d.fakeDeb(f[2], f[3], dest)
 	case strings.HasPrefix(core, "tar -czf "):
 		f := splitShellFields(core)
 		if err := os.WriteFile(f[2], []byte("tar"), 0o644); err != nil {
@@ -234,6 +291,91 @@ func (d *fakeFSDesktop) fakeExecInner(core string) (lines []string, exit int) {
 		return nil, 0
 	}
 	return []string{"bash: " + core + ": command not found"}, 127
+}
+
+// fakeUnpack extracts a real tar(.gz) or zip archive into dir the way
+// tar/unzip would: the fake terminal runs the commands with Go's stdlib so
+// the files really appear on disk.
+func (d *fakeFSDesktop) fakeUnpack(archive, dir string) ([]string, int) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return []string{"mkdir: " + err.Error()}, 1
+	}
+	low := strings.ToLower(archive)
+	if strings.HasSuffix(low, ".zip") || strings.HasSuffix(low, ".jar") {
+		zr, err := zip.OpenReader(archive)
+		if err != nil {
+			return []string{"unzip: " + err.Error()}, 9
+		}
+		defer zr.Close()
+		for _, f := range zr.File {
+			target := filepath.Join(dir, f.Name)
+			if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
+				_ = os.MkdirAll(target, 0o755)
+				continue
+			}
+			_ = os.MkdirAll(filepath.Dir(target), 0o755)
+			rc, err := f.Open()
+			if err != nil {
+				return []string{"unzip: " + err.Error()}, 9
+			}
+			b, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			_ = os.WriteFile(target, b, 0o644)
+		}
+		return nil, 0
+	}
+	f, err := os.Open(archive)
+	if err != nil {
+		return []string{"tar: " + err.Error()}, 2
+	}
+	defer f.Close()
+	var r io.Reader = f
+	if strings.HasSuffix(low, ".gz") || strings.HasSuffix(low, ".tgz") {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return []string{"tar: " + err.Error()}, 2
+		}
+		defer gz.Close()
+		r = gz
+	}
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return []string{"tar: " + err.Error()}, 2
+		}
+		target := filepath.Join(dir, hdr.Name)
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			_ = os.MkdirAll(target, 0o755)
+		case tar.TypeReg:
+			_ = os.MkdirAll(filepath.Dir(target), 0o755)
+			b, _ := io.ReadAll(tr)
+			_ = os.WriteFile(target, b, 0o644)
+		}
+	}
+	return nil, 0
+}
+
+// fakeDeb is dpkg-deb -x in the fake: the test registers the files a .deb
+// holds (fakeFSDesktop.debFiles) and they are written under dir.
+func (d *fakeFSDesktop) fakeDeb(archive, dir, _ string) ([]string, int) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return []string{"mkdir: " + err.Error()}, 1
+	}
+	files := d.debFiles[archive]
+	if len(files) == 0 {
+		return []string{"dpkg-deb: error: '" + archive + "' is not a Debian format archive"}, 2
+	}
+	for _, name := range files {
+		target := filepath.Join(dir, name)
+		_ = os.MkdirAll(filepath.Dir(target), 0o755)
+		_ = os.WriteFile(target, []byte("deb\n"), 0o644)
+	}
+	return nil, 0
 }
 
 func fakeCopy(src, dst string) error {
