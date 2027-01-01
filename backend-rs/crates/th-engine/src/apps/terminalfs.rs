@@ -5229,3 +5229,1749 @@ mod tests_entry_names {
         }
     }
 }
+
+// ---- Fake desktop test harness (port of terminalfs_test.go / terminalcmd_test.go) ----
+
+#[cfg(test)]
+pub(crate) mod test_harness {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use serde_json::{json, Map, Value};
+
+    use crate::probe::glyph_model::{GlyphFace, ParsedFont};
+    use crate::*;
+
+    /// The test time scale (Go's `waitScale = 0.5` in tests).
+    pub(crate) fn test_scale() {
+        set_wait_scale(0.5);
+    }
+
+    /// A fresh seeded in-memory space (Go's `newTestSpace`).
+    pub(crate) fn new_test_space() -> Arc<Space> {
+        test_scale();
+        Space::new_space(None, "1920x1080", default_config()).expect("open space")
+    }
+
+    /// A temporary folder with a short name (Go's `shortTempDir`), removed on
+    /// drop.
+    pub(crate) struct TempDir {
+        pub path: PathBuf,
+    }
+
+    impl TempDir {
+        pub(crate) fn short() -> TempDir {
+            static COUNTER: AtomicU32 = AtomicU32::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!("tht{}{:04}", std::process::id() % 10000, n))
+                .with_file_name(format!("tht{}-{}-{}", std::process::id() % 10000, n, nanos));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("temp dir");
+            TempDir { path }
+        }
+
+        pub(crate) fn s(&self) -> String {
+            self.path.to_string_lossy().into_owned()
+        }
+
+        pub(crate) fn join(&self, name: &str) -> String {
+            self.path.join(name).to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// Draws text into synthetic frames with the monospace font the Go tests
+    /// use (`DejaVuSansMono.ttf` / `LiberationMono-Regular.ttf`, 14 px).
+    pub(crate) struct TextDrawer {
+        face: GlyphFace,
+    }
+
+    impl TextDrawer {
+        pub(crate) fn new() -> Option<TextDrawer> {
+            for p in [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            ] {
+                if let Ok(raw) = std::fs::read(p) {
+                    if let Ok(font) = ParsedFont::parse(&raw) {
+                        return Some(TextDrawer { face: font.face(14) });
+                    }
+                }
+            }
+            None
+        }
+
+        /// Draws `text` with its baseline at (`x`, `y`) in `color`
+        /// (source-over, like Go's `font.Drawer` with `image.NewUniform(c)`).
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn draw(&self, img: &mut Frame, x: i32, y: i32, text: &str, color: [u8; 4]) {
+            if text.is_empty() {
+                return;
+            }
+            let asc = self.face.ascent_ceil();
+            let w = (text.chars().count() as u32 * 16 + 64).max(64);
+            let h = (asc as u32 + 24).max(32);
+            let mut tmp = Frame::filled(w, h, [255, 255, 255, 255]);
+            let base_x = 8.0;
+            let base_y = (8 + asc) as f32;
+            self.face.draw_string(&mut tmp, text, base_x, base_y);
+            for ty in 0..h as i32 {
+                for tx in 0..w as i32 {
+                    let p = tmp.at(tx, ty);
+                    let cov = (255 - p[0]) as f32 / 255.0;
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let dx = x + tx - 8;
+                    let dy = y + ty - (8 + asc);
+                    if !img.contains(dx, dy) {
+                        continue;
+                    }
+                    let d = img.at(dx, dy);
+                    let f = 1.0 - cov;
+                    let blend = |a: u8, b: u8| -> u8 {
+                        (b as f32 * cov + a as f32 * f).round().clamp(0.0, 255.0) as u8
+                    };
+                    img.set(
+                        dx,
+                        dy,
+                        [blend(d[0], color[0]), blend(d[1], color[1]), blend(d[2], color[2]), 255],
+                    );
+                }
+            }
+        }
+    }
+
+    /// Where the failed-child dialog of a dead terminal sits (inside the
+    /// terminal window, as xfce4-terminal puts it).
+    pub(crate) fn fake_term_dialog_rect() -> Rect {
+        Rect::new(120, 280, 760, 440)
+    }
+
+    #[derive(Clone, Default)]
+    pub(crate) struct FakeTermWindow {
+        pub rect: Rect,
+        pub cwd: String,
+        pub lines: Vec<String>,
+        pub repl: bool,
+        /// a terminal-hosted program running in it: "vim", "nvim", "nano"
+        pub tui: String,
+        /// command lines run in this terminal
+        pub typed: Vec<String>,
+        /// a failed-child error dialog ("Failed to execute child") sits on it
+        pub dialog: bool,
+        /// the child program failed to start: no shell behind the window
+        pub dead: bool,
+    }
+
+    #[derive(Clone, Default)]
+    pub(crate) struct FakeFmWindow {
+        pub rect: Rect,
+        /// the folder it shows
+        pub folder: String,
+        /// Ctrl+L location entry is open
+        pub location: bool,
+        /// Ctrl+Shift+N name field is open
+        pub create_open: bool,
+        /// what was typed into the open field
+        pub entry: String,
+        /// the entry a click in the file area picked
+        pub selected: String,
+        /// the Rename dialog (F2): the new name being typed for `rename_from`
+        pub rename_open: bool,
+        pub rename_from: String,
+        pub rename_entry: String,
+        /// the confirmation dialog a Delete key opened
+        pub delete_pending: bool,
+        pub delete_name: String,
+        /// Ctrl+L + Enter does nothing (the navigation fails)
+        pub frozen: bool,
+    }
+
+    pub(crate) struct FakeFsDesktop {
+        pub draw: TextDrawer,
+        pub home: String,
+        pub no_python: bool,
+        pub no_vim: bool,
+        pub term: Option<FakeTermWindow>,
+        pub fm: Option<FakeFmWindow>,
+        pub typed: Vec<String>,
+        pub pending: String,
+        pub keys: Vec<String>,
+        pub commands: Vec<String>,
+        pub clicks: Vec<(i32, i32)>,
+        pub tui_typed: Vec<String>,
+        pub active_id: i32,
+        pub krunner: bool,
+        pub new_terminal_on_run: bool,
+        pub fail_terminal_run: bool,
+        pub stuck_repl: bool,
+        pub deb_files: BTreeMap<String, Vec<String>>,
+        pub on_run_sync: Option<Box<dyn Fn(&str, &Ctx) -> anyhow::Result<()> + Send + Sync>>,
+    }
+
+    impl FakeFsDesktop {
+        pub(crate) fn new(home: &str, draw: TextDrawer) -> Arc<Mutex<FakeFsDesktop>> {
+            test_scale();
+            Arc::new(Mutex::new(FakeFsDesktop {
+                draw,
+                home: home.to_string(),
+                no_python: false,
+                no_vim: false,
+                term: None,
+                fm: None,
+                typed: Vec::new(),
+                pending: String::new(),
+                keys: Vec::new(),
+                commands: Vec::new(),
+                clicks: Vec::new(),
+                tui_typed: Vec::new(),
+                active_id: 0,
+                krunner: false,
+                new_terminal_on_run: false,
+                fail_terminal_run: false,
+                stuck_repl: false,
+                deb_files: BTreeMap::new(),
+                on_run_sync: None,
+            }))
+        }
+
+        pub(crate) fn home_dir_or(&self) -> String {
+            if !self.home.is_empty() { self.home.clone() } else { home_dir() }
+        }
+
+        pub(crate) fn prompt_for(cwd: &str) -> String {
+            format!("user@host:{cwd}$ ")
+        }
+
+        pub(crate) fn prompt(&self) -> String {
+            match &self.term {
+                Some(t) => FakeFsDesktop::prompt_for(&t.cwd),
+                None => "user@host: $ ".to_string(),
+            }
+        }
+
+        pub(crate) fn open_terminal(&mut self, cwd: &str) {
+            self.term = Some(FakeTermWindow {
+                rect: Rect::new(40, 200, 1900, 880),
+                cwd: cwd.to_string(),
+                lines: vec![FakeFsDesktop::prompt_for(cwd)],
+                ..Default::default()
+            });
+        }
+
+        /// Sets up the failure state: a terminal started with a program that
+        /// is not installed (a "Failed to execute child process" dialog, no
+        /// shell behind the window).
+        pub(crate) fn dead_terminal(&mut self, cwd: &str) {
+            self.term = Some(FakeTermWindow {
+                rect: Rect::new(40, 200, 1900, 880),
+                cwd: cwd.to_string(),
+                dead: true,
+                dialog: true,
+                ..Default::default()
+            });
+        }
+
+        pub(crate) fn open_file_manager(&mut self, folder: &str) {
+            self.fm = Some(FakeFmWindow {
+                rect: Rect::new(100, 120, 1500, 900),
+                folder: folder.to_string(),
+                ..Default::default()
+            });
+        }
+
+        pub(crate) fn fm_title(&self) -> String {
+            let Some(fm) = &self.fm else {
+                return String::new();
+            };
+            let mut base = crate::terminalops::go_base_name(&fm.folder);
+            if base == "/" || base == "." || base.is_empty() {
+                base = "File System".to_string();
+            }
+            format!("{base} - Thunar")
+        }
+
+        /// Paints the fake desktop onto a synthetic 1920x1080 frame.
+        pub(crate) fn screen(&self) -> Frame {
+            let mut img = Frame::new(1920, 1080);
+            fill_frame(&mut img, Rect::new(0, 0, 1920, 1080), [30, 34, 40, 255]);
+            let mut draw_fm = |img: &mut Frame| {
+                let Some(fm) = &self.fm else {
+                    return;
+                };
+                let r = fm.rect;
+                fill_frame(img, r, [0xf4, 0xf4, 0xf4, 255]);
+                fill_frame(img, Rect::new(r.x0, r.y0, r.x1, r.y0 + 28), [0x88, 0x90, 0x9c, 255]);
+                // the location bar, as the file manager draws it
+                self.draw.draw(img, r.x0 + 20, r.y0 + 58, &format!("{}/", fm.folder), [20, 20, 20, 255]);
+                self.draw.draw(img, r.x0 + 20, r.y0 + 90, "File Edit View Go Bookmarks Help", [20, 20, 20, 255]);
+                // the folder's entries as captions in the file area (right of
+                // the places sidebar, below the toolbar)
+                for (i, name) in fake_list_dir(&fm.folder, false, false).iter().enumerate() {
+                    let col = (i % 5) as i32;
+                    let row = (i / 5) as i32;
+                    self.draw.draw(
+                        img,
+                        r.x0 + 200 + col * 170,
+                        r.y0 + 180 + row * 52,
+                        name,
+                        [20, 20, 20, 255],
+                    );
+                }
+            };
+            let mut draw_term = |img: &mut Frame| {
+                let Some(t) = &self.term else {
+                    return;
+                };
+                let r = t.rect;
+                fill_frame(img, r, [24, 24, 24, 255]);
+                if !t.tui.is_empty() {
+                    // A TUI program (vim, neovim, nano) owns the whole screen:
+                    // its ~ column down the left edge and its own text.
+                    for i in 0..9 {
+                        self.draw.draw(img, r.x0 + 8, r.y0 + 60 + i * 46, "~", [90, 110, 200, 255]);
+                    }
+                    let cx = r.x0 + r.w() / 2;
+                    match t.tui.as_str() {
+                        "nvim" => {
+                            self.draw.draw(img, cx - 60, r.y0 + 240, "NVIM v0.11.6", [232, 232, 232, 255]);
+                            self.draw.draw(img, cx - 230, r.y0 + 280, "Nvim is open source and freely distributable", [232, 232, 232, 255]);
+                            self.draw.draw(img, cx - 190, r.y0 + 320, "type :help nvim<Enter> to exit", [232, 232, 232, 255]);
+                        }
+                        "vim" => {
+                            self.draw.draw(img, cx - 70, r.y0 + 240, "VIM - Vi IMproved", [232, 232, 232, 255]);
+                            self.draw.draw(img, cx - 100, r.y0 + 280, "version 9.1.2141", [232, 232, 232, 255]);
+                            self.draw.draw(img, cx - 220, r.y0 + 320, "Vim is open source and freely distributable", [232, 232, 232, 255]);
+                        }
+                        "nano" => {
+                            self.draw.draw(img, cx - 60, r.y0 + 60, "GNU nano 8.3", [232, 232, 232, 255]);
+                        }
+                        _ => {}
+                    }
+                    if !self.tui_typed.is_empty() {
+                        self.draw.draw(
+                            img,
+                            r.x0 + 40,
+                            r.y1 - 60,
+                            &format!("keys: {}", self.tui_typed.join(" ")),
+                            [232, 232, 232, 255],
+                        );
+                    }
+                    return;
+                }
+                let mut lines: Vec<&String> = t.lines.iter().collect();
+                if lines.len() > 10 {
+                    lines = lines[lines.len() - 10..].to_vec();
+                }
+                let mut y = r.y0 + 16;
+                for ln in lines {
+                    self.draw.draw(img, r.x0 + 16, y + 14, ln, [232, 232, 232, 255]);
+                    y += 22;
+                }
+                if t.dialog {
+                    // The failed-child error dialog xfce4-terminal puts over
+                    // the empty window: a light box with its message and a
+                    // Close button.
+                    let dr = fake_term_dialog_rect();
+                    fill_frame(img, dr, [0xf0, 0xf0, 0xf0, 255]);
+                    self.draw.draw(img, dr.x0 + 24, dr.y0 + 40, "Failed to execute child", [20, 20, 20, 255]);
+                    self.draw.draw(img, dr.x0 + 24, dr.y0 + 72, "No such file or directory", [20, 20, 20, 255]);
+                    fill_frame(img, Rect::new(dr.x0 + 20, dr.y1 - 44, dr.x1 - 20, dr.y1 - 12), [0xdc, 0xdc, 0xdc, 255]);
+                    self.draw.draw(img, (dr.x0 + dr.x1) / 2 - 24, dr.y1 - 22, "Close", [20, 20, 20, 255]);
+                }
+            };
+            // The focused window is drawn on top, as the window manager stacks
+            // it.
+            if self.active_id == 1 && self.fm.is_some() && self.term.is_some() {
+                draw_term(&mut img);
+                draw_fm(&mut img);
+            } else {
+                draw_fm(&mut img);
+                draw_term(&mut img);
+            }
+            img
+        }
+
+        /// The window manager's list of the fake desktop's windows.
+        pub(crate) fn windows_json(&self) -> String {
+            let mut ws: Vec<Value> = Vec::new();
+            if self.krunner {
+                ws.push(json!({
+                    "id": 99, "title": "KRunner", "class": "krunner", "instance": "krunner", "visible": true,
+                    "active": self.active_id == 99,
+                    "position": {"x": 600, "y": 80}, "size": {"width": 700, "height": 160}, "windowType": "NORMAL"
+                }));
+            }
+            if let Some(fm) = &self.fm {
+                let r = fm.rect;
+                ws.push(json!({
+                    "id": 1, "title": self.fm_title(), "class": "Thunar", "instance": "thunar", "visible": true,
+                    "active": self.active_id == 1,
+                    "position": {"x": r.x0, "y": r.y0}, "size": {"width": r.w(), "height": r.h()}, "windowType": "NORMAL"
+                }));
+                let mut dialog = |id: i64, title: String| {
+                    ws.push(json!({
+                        "id": id, "title": title, "class": "Thunar", "instance": "thunar", "visible": true,
+                        "position": {"x": 700, "y": 400}, "size": {"width": 320, "height": 160}, "windowType": "DIALOG"
+                    }));
+                };
+                if fm.create_open {
+                    dialog(5, "Create New Folder".to_string());
+                }
+                if fm.rename_open {
+                    dialog(3, format!("Rename \"{}\"", fm.rename_from));
+                }
+                if fm.delete_pending {
+                    dialog(4, "Attention".to_string());
+                }
+            }
+            if let Some(t) = &self.term {
+                let r = t.rect;
+                let title = if t.repl {
+                    "python3".to_string()
+                } else {
+                    format!("Terminal - user@host: {}", t.cwd)
+                };
+                ws.push(json!({
+                    "id": 2, "title": title, "class": "Xfce4-terminal", "instance": "xfce4-terminal", "visible": true,
+                    "active": self.active_id == 2,
+                    "position": {"x": r.x0, "y": r.y0}, "size": {"width": r.w(), "height": r.h()},
+                    "windowType": "_NET_WM_WINDOW_TYPE_NORMAL"
+                }));
+                if t.dialog {
+                    // The failed-child dialog as the session's window list
+                    // describes it: a dialog of the terminal, transient for
+                    // it, with NO title.
+                    let dr = fake_term_dialog_rect();
+                    ws.push(json!({
+                        "id": 7, "title": "", "class": "Xfce4-terminal", "instance": "xfce4-terminal", "visible": true,
+                        "active": self.active_id == 0,
+                        "position": {"x": dr.x0, "y": dr.y0}, "size": {"width": dr.w(), "height": dr.h()},
+                        "windowType": "_NET_WM_WINDOW_TYPE_DIALOG", "transientFor": 2
+                    }));
+                }
+            }
+            json!({ "windows": ws }).to_string()
+        }
+
+        /// The entry whose caption is at (x,y) in the file manager's file area
+        /// ("" when the point is on empty space).
+        pub(crate) fn fm_entry_at(&self, x: i32, y: i32) -> String {
+            let Some(fm) = &self.fm else {
+                return String::new();
+            };
+            let r = fm.rect;
+            for (i, name) in fake_list_dir(&fm.folder, false, false).iter().enumerate() {
+                let col = (i % 5) as i32;
+                let row = (i / 5) as i32;
+                let ex = r.x0 + 200 + col * 170;
+                let ey = r.y0 + 180 + row * 52;
+                if x >= ex - 8 && x <= ex + 150 && y >= ey - 18 && y <= ey + 8 {
+                    return name.clone();
+                }
+            }
+            String::new()
+        }
+
+        /// Executes one shell line the way the terminal's shell would, and
+        /// writes the exit status to the marker when the line asks for it.
+        pub(crate) fn run_line(&mut self, line: &str) {
+            if self.term.is_none() || self.term.as_ref().map(|t| t.dead).unwrap_or(false) {
+                return; // no shell behind the window: what is typed there goes nowhere
+            }
+            let line = line.trim_start_matches(' ');
+            let (core, marker) = match line.find("; echo $? > ") {
+                Some(i) => (
+                    line[..i].to_string(),
+                    line[i + "; echo $? > ".len()..].trim().to_string(),
+                ),
+                None => (line.to_string(), String::new()),
+            };
+            let mut exit_code = 0i32;
+            let before = self.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+            if let Some(t) = self.term.as_mut() {
+                t.lines.push(format!("user@host:{before}$ {core}"));
+            }
+            let mut finish = |d: &mut FakeFsDesktop, exit_code: i32, marker: &str, prompt: &str| {
+                if let Some(t) = d.term.as_mut() {
+                    t.lines.push(prompt.to_string());
+                }
+                if !marker.is_empty() {
+                    let _ = std::fs::write(marker, format!("{exit_code}\n"));
+                }
+                d.trim();
+            };
+            if let Some((extra, ex)) = self.fake_shell_extra(&core) {
+                if let Some(t) = self.term.as_mut() {
+                    t.lines.extend(extra);
+                }
+                let prompt = self.prompt();
+                finish(self, ex, &marker, &prompt);
+                return;
+            }
+            match core.as_str() {
+                "vim" | "vi" | "nvim" | "nano" | "htop" => {
+                    if self.no_vim {
+                        if let Some(t) = self.term.as_mut() {
+                            t.lines.push(format!("bash: {core}: command not found"));
+                        }
+                        exit_code = 127;
+                    } else {
+                        let tui = if core == "vi" { "vim" } else { core.as_str() };
+                        if let Some(t) = self.term.as_mut() {
+                            t.tui = tui.to_string();
+                        }
+                        if !marker.is_empty() {
+                            let _ = std::fs::write(&marker, "0\n");
+                        }
+                        return;
+                    }
+                }
+                "python3" | "python" => {
+                    if self.no_python {
+                        if let Some(t) = self.term.as_mut() {
+                            t.lines.push(format!("bash: {core}: command not found"));
+                        }
+                        exit_code = 127;
+                    } else {
+                        if let Some(t) = self.term.as_mut() {
+                            t.repl = true;
+                            t.lines.push("Python 3.12.0 (main, test) [GCC 13.2.0] on linux".to_string());
+                            t.lines.push("Type \"help\", \"copyright\", \"credits\" or \"license\" for more information.".to_string());
+                            t.lines.push(">>> ".to_string());
+                        }
+                        if !marker.is_empty() {
+                            let _ = std::fs::write(&marker, "0\n");
+                        }
+                        self.trim();
+                        return;
+                    }
+                }
+                _ if core.contains("apt-get download ") => {
+                    // the package manager fetches the .deb into the folder
+                    // cd'ed to
+                    let mut dir = self.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+                    if let Some(i) = core.find("cd ") {
+                        let rest = &core[i + 3..];
+                        if let Some(j) = rest.find(" && ") {
+                            dir = shell_unquote(&rest[..j]);
+                        }
+                    }
+                    let pkg = match core.find("apt-get download ") {
+                        Some(i) => shell_unquote(core[i + "apt-get download ".len()..].trim()),
+                        None => String::new(),
+                    };
+                    let name = format!("{pkg}_1.0_amd64.deb");
+                    let line = format!("Get:1 http://archive.ubuntu.com {pkg} [{name}]");
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.push(line);
+                    }
+                    if !pkg.is_empty() {
+                        let target = Path::new(&dir).join(&name);
+                        match std::fs::write(&target, b"!<arch>\ndeb") {
+                            Ok(()) => {
+                                if let Some(t) = self.term.as_mut() {
+                                    t.lines.push("Fetched 7349 kB in 1s (8000 kB/s)".to_string());
+                                }
+                            }
+                            Err(e) => {
+                                if let Some(t) = self.term.as_mut() {
+                                    t.lines.push(format!("E: {e}"));
+                                }
+                                exit_code = 1;
+                            }
+                        }
+                    } else {
+                        exit_code = 1;
+                    }
+                }
+                _ if core.starts_with("cd ") => {
+                    let rest = &core[3..];
+                    let (path_part, tail) = match rest.find(" && ") {
+                        Some(j) => (&rest[..j], &rest[j + 4..]),
+                        None => (rest, ""),
+                    };
+                    let path = shell_unquote(path_part);
+                    let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
+                    if !is_dir {
+                        if let Some(t) = self.term.as_mut() {
+                            t.lines.push(format!("bash: cd: {path}: No such file or directory"));
+                        }
+                        exit_code = 1;
+                    } else {
+                        let mut cwd = path.clone();
+                        if let Some(t) = self.term.as_mut() {
+                            t.cwd = path.clone();
+                            cwd = t.cwd.clone();
+                        }
+                        let mut out_lines: Vec<String> = Vec::new();
+                        if tail.contains("pwd | grep") {
+                            out_lines.push(cwd.clone());
+                        } else if tail.contains("ls -d */") {
+                            let names = fake_list_dir(&cwd, true, true);
+                            self.write_tee(tail, &names);
+                            out_lines.extend(names);
+                        } else if tail.contains("ls -lah") || tail.contains("ls -la") {
+                            let lines = fake_ls_long(&cwd);
+                            self.write_tee(tail, &lines);
+                            out_lines.extend(lines);
+                        } else if tail.contains("ls") {
+                            let names = fake_list_dir(&cwd, false, true);
+                            self.write_tee(tail, &names);
+                            out_lines.extend(names);
+                        }
+                        if let Some(t) = self.term.as_mut() {
+                            t.lines.extend(out_lines);
+                        }
+                    }
+                }
+                _ if core.starts_with("{ ls") => {
+                    let dirs_only = core.contains("ls -d */");
+                    let cwd = self.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+                    let names = fake_list_dir(&cwd, dirs_only, dirs_only);
+                    self.write_tee(&core, &names);
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.extend(names);
+                    }
+                }
+                _ if core.starts_with("ls -lah") || core.starts_with("ls -la") => {
+                    let cwd = self.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+                    let lines = fake_ls_long(&cwd);
+                    self.write_tee(&core, &lines);
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.extend(lines);
+                        if core.contains("column -t") || core.contains("awk ") {
+                            t.lines.push("-- table --".to_string());
+                        }
+                    }
+                }
+                "apt-get update" => {
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.push("Hit:1 http://archive.ubuntu.com/ubuntu noble InRelease".to_string());
+                        t.lines.push("Reading package lists... Done".to_string());
+                    }
+                }
+                _ if core.starts_with("ping ") => {
+                    let host = core.split_whitespace().nth(1).unwrap_or("").to_string();
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.push(format!("PING {host} ({host}) 56(84) bytes of data."));
+                        t.lines.push(format!("64 bytes from {host}: icmp_seq=1 ttl=59 time=4.21 ms"));
+                        t.lines.push("4 packets transmitted, 4 received, 0% packet loss".to_string());
+                    }
+                }
+                "uname -a" => {
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.push("Linux testhost 7.0.0-56-generic #56-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux".to_string());
+                    }
+                }
+                "uname -r" => {
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.push("7.0.0-56-generic".to_string());
+                    }
+                }
+                _ if core.starts_with("echo ") => {
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.push(core["echo ".len()..].trim().to_string());
+                    }
+                }
+                _ if core.starts_with("touch -- ") => {
+                    let mut target = core["touch -- ".len()..].trim().to_string();
+                    if let Some(j) = target.find(" && ") {
+                        target = target[..j].trim().to_string();
+                    }
+                    let target = shell_unquote(&target);
+                    match std::fs::OpenOptions::new().create(true).write(true).open(&target) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            if let Some(t) = self.term.as_mut() {
+                                t.lines.push(format!("touch: cannot touch: {e}"));
+                            }
+                            exit_code = 1;
+                        }
+                    }
+                }
+                _ if core.starts_with("mkdir -p -- ") => {
+                    let rest = &core["mkdir -p -- ".len()..];
+                    let mut target = shell_unquote(rest);
+                    if let Some(j) = rest.find(" && ") {
+                        target = shell_unquote(&rest[..j]);
+                    }
+                    match std::fs::create_dir_all(&target) {
+                        Ok(()) => {
+                            if let Some(t) = self.term.as_mut() {
+                                t.lines.push(target.clone());
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(t) = self.term.as_mut() {
+                                t.lines.push(format!("mkdir: cannot create directory: {e}"));
+                            }
+                            exit_code = 1;
+                        }
+                    }
+                }
+                _ => {
+                    exit_code = 1;
+                    if let Some(t) = self.term.as_mut() {
+                        t.lines.push(format!("bash: {core}: command not found"));
+                    }
+                }
+            }
+            let prompt = self.prompt();
+            finish(self, exit_code, &marker, &prompt);
+        }
+
+        pub(crate) fn trim(&mut self) {
+            if let Some(t) = self.term.as_mut() {
+                if t.lines.len() > 16 {
+                    let skip = t.lines.len() - 16;
+                    t.lines = t.lines[skip..].to_vec();
+                }
+            }
+        }
+
+        pub(crate) fn write_tee(&self, cmd: &str, lines: &[String]) {
+            let Some(i) = cmd.find("| tee ") else {
+                return;
+            };
+            let p = shell_unquote(cmd[i + "| tee ".len()..].trim());
+            if p.is_empty() {
+                return;
+            }
+            let _ = std::fs::write(&p, format!("{}\n", lines.join("\n")));
+        }
+
+        /// The shell commands the terminal-command layer types (`handled` is
+        /// false for lines the older fake shell knows).
+        pub(crate) fn fake_shell_extra(&self, core: &str) -> Option<(Vec<String>, i32)> {
+            // The output-capturing wrapper: o=OUT; { cmd; } > $o 2>&1; r=$?; cat $o; (exit $r)
+            if core.starts_with("o=") {
+                if let Some(i) = core.find("; { ") {
+                    let out = &core[2..i];
+                    let rest = &core[i + 4..];
+                    if let Some(j) = rest.find("; } > $o 2>&1; ") {
+                        let inner = &rest[..j];
+                        let (ilines, iex) = self.fake_exec_inner(inner);
+                        let _ = std::fs::write(out, format!("{}\n", ilines.join("\n")));
+                        return Some((ilines, iex));
+                    }
+                }
+            }
+            if core.contains("| wc -l")
+                || core.starts_with("wc -l")
+                || core.starts_with("cat -- ")
+                || core.starts_with("mv -- ")
+                || core.starts_with("cp -r -- ")
+                || core.starts_with("rm -f -- ")
+                || core.starts_with("rm -rf -- ")
+                || core.starts_with("find ")
+                || core.starts_with("grep -n -- ")
+                || core == "df -h /"
+                || core.starts_with("pwd > ")
+                || (core.starts_with("cd ") && core.contains(" && pwd"))
+                || core.starts_with("tar -czf ")
+                || core.starts_with("printf ")
+                || core.contains(" && tar -xf ")
+                || core.contains(" && unzip ")
+                || core.contains(" && python3 -m zipfile ")
+                || core.contains(" && dpkg-deb -x ")
+                || core.starts_with("ls -d -- ")
+                || core.contains(" && ls -d -- ")
+                || core.contains(" && mv -- ")
+                || core.contains(" && cp -r -- ")
+                || core.contains(" > ")
+            {
+                return Some(self.fake_exec_inner(core));
+            }
+            None
+        }
+    }
+
+    /// Paints a filled rectangle onto a frame (Go's `fill`).
+    pub(crate) fn fill_frame(img: &mut Frame, r: Rect, c: [u8; 4]) {
+        let x0 = r.x0.max(0);
+        let y0 = r.y0.max(0);
+        let x1 = r.x1.min(img.w as i32);
+        let y1 = r.y1.min(img.h as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.set(x, y, c);
+            }
+        }
+    }
+
+    impl FakeFsDesktop {
+        /// Runs one inner shell line of the fake terminal: the commands of the
+        /// terminal-command layer (the Go tests' `fakeExecInner`).
+        pub(crate) fn fake_exec_inner(&self, core: &str) -> (Vec<String>, i32) {
+            let unq = shell_unquote;
+            if let Some(body) = core.strip_prefix("echo ") {
+                if let Some(i) = body.find(" > ") {
+                    let text = body[..i].trim();
+                    let target = unq(body[i + 3..].trim());
+                    if let Err(e) = std::fs::write(&target, format!("{text}\n")) {
+                        return (vec![format!("bash: {e}")], 1);
+                    }
+                    return (Vec::new(), 0);
+                }
+                return (vec![body.to_string()], 0);
+            }
+            if core.starts_with("printf ") {
+                let re = RE_PRINTF_FAKE.get_or_init(|| {
+                    regex::Regex::new(r"^printf\s+'%s\\n'\s+(.+?)\s+>\s+(\S+)$").expect("valid regex")
+                });
+                let Some(caps) = re.captures(core) else {
+                    return (vec!["bash: syntax error".to_string()], 2);
+                };
+                let text = unq(&caps[1]);
+                let target = unq(&caps[2]);
+                if let Err(e) = std::fs::write(&target, format!("{text}\n")) {
+                    return (vec![format!("bash: {e}")], 1);
+                }
+                return (Vec::new(), 0);
+            }
+            if let Some(target) = core.strip_prefix("pwd > ") {
+                let target = unq(target);
+                let cwd = self.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+                if let Err(e) = std::fs::write(&target, format!("{cwd}\n")) {
+                    return (vec![format!("bash: {e}")], 1);
+                }
+                return (Vec::new(), 0);
+            }
+            if core == "pwd" {
+                return (vec![self.term.as_ref().map(|t| t.cwd.clone()).unwrap_or_default()], 0);
+            }
+            if core == "df -h /" {
+                return (
+                    vec![
+                        "Filesystem      Size  Used Avail Use% Mounted on".to_string(),
+                        "/dev/sda1        50G   12G   38G  25% /".to_string(),
+                    ],
+                    0,
+                );
+            }
+            if core.starts_with("cd ") && core.contains(" && pwd") {
+                let f = split_shell_fields(core);
+                if f.len() < 2 {
+                    return (vec!["bash: cd: missing operand".to_string()], 1);
+                }
+                let path = f[1].clone();
+                if !std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false) {
+                    return (vec![format!("bash: cd: {path}: No such file or directory")], 1);
+                }
+                return (vec![path], 0);
+            }
+            if let Some(rest) = core.strip_prefix("cat -- ") {
+                let p = unq(rest);
+                return match std::fs::read_to_string(&p) {
+                    Ok(b) => (split_lines(&b), 0),
+                    Err(_) => (vec![format!("cat: {p}: No such file or directory")], 1),
+                };
+            }
+            if core.starts_with("mv -- ") {
+                let f = split_shell_fields(core);
+                if f.len() < 4 {
+                    return (vec!["mv: missing operand".to_string()], 1);
+                }
+                return match std::fs::rename(&f[2], &f[3]) {
+                    Ok(()) => (Vec::new(), 0),
+                    Err(e) => (vec![format!("mv: {e}")], 1),
+                };
+            }
+            if core.contains(" && mv -- ") {
+                // mkdir -p -- DEST && mv -- SRC DEST
+                let (first, second) = core.split_once(" && ").unwrap_or((core, ""));
+                let dest = unq(first.trim().trim_start_matches("mkdir -p -- ").trim());
+                if let Err(e) = std::fs::create_dir_all(&dest) {
+                    return (vec![format!("mkdir: {e}")], 1);
+                }
+                let f = split_shell_fields(second);
+                if f.len() < 4 {
+                    return (vec!["mv: missing operand".to_string()], 1);
+                }
+                let target = Path::new(&dest).join(crate::terminalops::go_base_name(&f[2]));
+                return match std::fs::rename(&f[2], &target) {
+                    Ok(()) => (Vec::new(), 0),
+                    Err(e) => (vec![format!("mv: {e}")], 1),
+                };
+            }
+            if core.starts_with("cp -r -- ") {
+                let f = split_shell_fields(core); // cp -r -- SRC DST
+                if f.len() < 5 {
+                    return (vec!["cp: missing operand".to_string()], 1);
+                }
+                return match fake_copy(&f[3], &f[4]) {
+                    Ok(()) => (Vec::new(), 0),
+                    Err(e) => (vec![format!("cp: {e}")], 1),
+                };
+            }
+            if core.contains(" && cp -r -- ") {
+                let (first, second) = core.split_once(" && ").unwrap_or((core, ""));
+                let dest = unq(first.trim().trim_start_matches("mkdir -p -- ").trim());
+                if let Err(e) = std::fs::create_dir_all(&dest) {
+                    return (vec![format!("mkdir: {e}")], 1);
+                }
+                let f = split_shell_fields(second); // cp -r -- SRC DST
+                if f.len() < 4 {
+                    return (vec!["cp: missing operand".to_string()], 1);
+                }
+                return match fake_copy(&f[3], &dest) {
+                    Ok(()) => (Vec::new(), 0),
+                    Err(e) => (vec![format!("cp: {e}")], 1),
+                };
+            }
+            if core.starts_with("rm -rf -- ") || core.starts_with("rm -f -- ") {
+                let f = split_shell_fields(core);
+                let Some(p) = f.last() else {
+                    return (vec!["rm: missing operand".to_string()], 1);
+                };
+                return match remove_any(p) {
+                    Ok(()) => (Vec::new(), 0),
+                    Err(e) => (vec![format!("rm: {e}")], 1),
+                };
+            }
+            if core.starts_with("find ") {
+                return fake_find(core);
+            }
+            if let Some(rest) = core.strip_prefix("wc -l < ") {
+                let p = unq(rest);
+                return match std::fs::read_to_string(&p) {
+                    Ok(b) => {
+                        let n = split_lines(&b)
+                            .iter()
+                            .filter(|ln| !ln.trim().is_empty())
+                            .count();
+                        (vec![n.to_string()], 0)
+                    }
+                    Err(_) => (vec![format!("bash: {p}: No such file or directory")], 1),
+                };
+            }
+            if core.starts_with("grep -n -- ") {
+                let f = split_shell_fields(core);
+                if f.len() < 5 {
+                    return (vec!["grep: usage error".to_string()], 2);
+                }
+                let (word, path) = (&f[3], &f[4]);
+                let b = match std::fs::read_to_string(path) {
+                    Ok(b) => b,
+                    Err(_) => return (vec![format!("grep: {path}: No such file or directory")], 2),
+                };
+                for (i, ln) in split_lines(&b).iter().enumerate() {
+                    if ln.contains(word.as_str()) {
+                        return (vec![format!("{}:{}", i + 1, ln)], 0);
+                    }
+                }
+                return (Vec::new(), 1);
+            }
+            if let Some(rest) = core.strip_prefix("ls -d -- ") {
+                let p = unq(rest);
+                if std::fs::metadata(&p).is_err() {
+                    return (
+                        vec![format!("ls: cannot access '{p}': No such file or directory")],
+                        2,
+                    );
+                }
+                return (vec![p], 0);
+            }
+            if core.contains(" && ls -d -- ") {
+                let (first, _) = core.split_once(" && ").unwrap_or((core, ""));
+                let dest = unq(first.trim().trim_start_matches("mkdir -p -- ").trim());
+                if let Err(e) = std::fs::create_dir_all(&dest) {
+                    return (vec![format!("mkdir: cannot create directory: {e}")], 1);
+                }
+                return (vec![dest], 0);
+            }
+            if core.contains(" && tar -xf ") {
+                // mkdir -p -- DEST && tar -xf ARCHIVE -C DEST
+                let (first, second) = core.split_once(" && ").unwrap_or((core, ""));
+                let dest = unq(first.trim().trim_start_matches("mkdir -p -- ").trim());
+                let f = split_shell_fields(second); // tar -xf ARCHIVE -C DEST
+                if f.len() < 4 {
+                    return (vec!["tar: usage error".to_string()], 2);
+                }
+                let archive = &f[2];
+                let mut target = dest;
+                let mut i = 3;
+                while i + 1 < f.len() {
+                    if f[i] == "-C" {
+                        target = f[i + 1].clone();
+                    }
+                    i += 1;
+                }
+                return self.fake_unpack(archive, &target);
+            }
+            if core.contains(" && unzip ") {
+                let (first, second) = core.split_once(" && ").unwrap_or((core, ""));
+                let dest = unq(first.trim().trim_start_matches("mkdir -p -- ").trim());
+                let f = split_shell_fields(second); // unzip -o -q ARCHIVE -d DEST
+                let mut archive = String::new();
+                let mut target = dest;
+                let mut i = 1;
+                while i < f.len() {
+                    match f[i].as_str() {
+                        "-d" => {
+                            if i + 1 < f.len() {
+                                target = f[i + 1].clone();
+                            }
+                        }
+                        other => {
+                            if !other.starts_with('-') && archive.is_empty() {
+                                archive = other.to_string();
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                return self.fake_unpack(&archive, &target);
+            }
+            if core.contains(" && python3 -m zipfile ") {
+                // mkdir -p -- DEST && python3 -m zipfile -e ARCHIVE DEST
+                let (_, second) = core.split_once(" && ").unwrap_or((core, ""));
+                let f = split_shell_fields(second); // python3 -m zipfile -e ARCHIVE DEST
+                if f.len() < 6 {
+                    return (vec!["zipfile: usage error".to_string()], 2);
+                }
+                return self.fake_unpack(&f[4], &f[5]);
+            }
+            if core.contains(" && dpkg-deb -x ") {
+                let (first, second) = core.split_once(" && ").unwrap_or((core, ""));
+                let dest = unq(first.trim().trim_start_matches("mkdir -p -- ").trim());
+                let f = split_shell_fields(second); // dpkg-deb -x ARCHIVE DEST
+                if f.len() < 4 {
+                    return (vec!["dpkg-deb: usage error".to_string()], 2);
+                }
+                return self.fake_deb(&f[2], &f[3], &dest);
+            }
+            if core.starts_with("tar -czf ") {
+                let f = split_shell_fields(core);
+                if f.len() < 3 {
+                    return (vec!["tar: usage error".to_string()], 2);
+                }
+                return match std::fs::write(&f[2], b"tar") {
+                    Ok(()) => (Vec::new(), 0),
+                    Err(e) => (vec![format!("tar: {e}")], 1),
+                };
+            }
+            if core.contains(" > ") {
+                // echo TEXT > FILE and other simple redirections.
+                let (first, second) = core.split_once(" > ").unwrap_or((core, ""));
+                let target = unq(second.trim());
+                let mut text = first.trim().to_string();
+                text = text.trim_start_matches("echo ").to_string();
+                return match std::fs::write(&target, format!("{text}\n")) {
+                    Ok(()) => (Vec::new(), 0),
+                    Err(e) => (vec![format!("bash: {e}")], 1),
+                };
+            }
+            (vec![format!("bash: {core}: command not found")], 127)
+        }
+
+        /// Extracts a real archive into `dir`: the fake terminal runs the
+        /// commands with real tools when it can (`tar`/`unzip` on the host).
+        pub(crate) fn fake_unpack(&self, archive: &str, dir: &str) -> (Vec<String>, i32) {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                return (vec![format!("mkdir: {e}")], 1);
+            }
+            let low = archive.to_lowercase();
+            let status = if low.ends_with(".zip") || low.ends_with(".jar") {
+                std::process::Command::new("unzip")
+                    .args(["-o", "-q", archive, "-d", dir])
+                    .status()
+            } else {
+                std::process::Command::new("tar")
+                    .args(["-xf", archive, "-C", dir])
+                    .status()
+            };
+            match status {
+                Ok(s) if s.success() => (Vec::new(), 0),
+                Ok(_) => (vec![format!("unpack: {archive} failed")], 2),
+                Err(e) => (vec![format!("unpack: {e}")], 2),
+            }
+        }
+
+        /// `dpkg-deb -x` in the fake: the test registers the files a .deb
+        /// holds (`deb_files`) and they are written under `dir`.
+        pub(crate) fn fake_deb(&self, archive: &str, dir: &str, _dest: &str) -> (Vec<String>, i32) {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                return (vec![format!("mkdir: {e}")], 1);
+            }
+            let Some(files) = self.deb_files.get(archive) else {
+                return (
+                    vec![format!(
+                        "dpkg-deb: error: '{archive}' is not a Debian format archive"
+                    )],
+                    2,
+                );
+            };
+            for name in files {
+                let target = Path::new(dir).join(name);
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&target, b"deb\n");
+            }
+            (Vec::new(), 0)
+        }
+    }
+
+    static RE_PRINTF_FAKE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+    /// Removes a file or a directory tree (the fake `rm`).
+    fn remove_any(p: &str) -> std::io::Result<()> {
+        let meta = std::fs::symlink_metadata(p)?;
+        if meta.is_dir() {
+            std::fs::remove_dir_all(p)
+        } else {
+            std::fs::remove_file(p)
+        }
+    }
+
+    /// `cp -r -- SRC DST` in the fake: copies a file (or a folder's files).
+    pub(crate) fn fake_copy(src: &str, dst: &str) -> std::io::Result<()> {
+        let dst = match std::fs::metadata(dst) {
+            Ok(m) if m.is_dir() => format!("{dst}/{}", crate::terminalops::go_base_name(src)),
+            _ => dst.to_string(),
+        };
+        if std::fs::metadata(src).map(|m| m.is_dir()).unwrap_or(false) {
+            std::fs::create_dir_all(&dst)?;
+            for e in std::fs::read_dir(src)? {
+                let e = e?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                let s = Path::new(src).join(&name);
+                let d = Path::new(&dst).join(&name);
+                fake_copy(&s.to_string_lossy(), &d.to_string_lossy())?;
+            }
+            return Ok(());
+        }
+        let b = std::fs::read(src)?;
+        std::fs::write(&dst, b)
+    }
+
+    /// The shell fields of a line, keeping single-quoted pieces together
+    /// (`shellQuote`'s output) and unquoting them.
+    pub(crate) fn split_shell_fields(s: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut in_q = false;
+        for c in s.chars() {
+            match c {
+                '\'' if !in_q => in_q = true,
+                '\'' if in_q => in_q = false,
+                ' ' | '\t' if !in_q => {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                }
+                _ => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    /// The inverse of `shell_quote` for the simple names the tests use.
+    pub(crate) fn shell_unquote(s: &str) -> String {
+        let s = s.trim();
+        if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+            return s[1..s.len() - 1].replace("'\\''", "'");
+        }
+        s.to_string()
+    }
+
+    /// Splits a text file into lines (without the trailing newline).
+    pub(crate) fn split_lines(s: &str) -> Vec<String> {
+        let s = s.trim_end_matches('\n');
+        if s.is_empty() {
+            return Vec::new();
+        }
+        s.split('\n').map(|l| l.to_string()).collect()
+    }
+
+    /// The names in a folder, without dot files; `"(no directories)"` when
+    /// `dirs_only` and empty (Go's `fakeListDir`).
+    pub(crate) fn fake_list_dir(dir: &str, dirs_only: bool, trailing_slash: bool) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let is_dir = e.path().is_dir();
+            if dirs_only && !is_dir {
+                continue;
+            }
+            let mut n = name;
+            if trailing_slash && is_dir {
+                n.push('/');
+            }
+            out.push(n);
+        }
+        out.sort();
+        if out.is_empty() && dirs_only {
+            return vec!["(no directories)".to_string()];
+        }
+        out
+    }
+
+    /// What `ls -lah` prints for a folder: the long format, one entry per
+    /// line (permissions, links, owner, group, size, date, name).
+    pub(crate) fn fake_ls_long(dir: &str) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut out = vec!["total 12K".to_string()];
+        let mut names: Vec<(String, bool)> = entries
+            .flatten()
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
+            .filter(|(n, _)| !n.starts_with('.'))
+            .collect();
+        names.sort();
+        for (name, is_dir) in names {
+            let kind = if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" };
+            out.push(format!("{kind} 1 root root 1.0K Dec 31 10:00 {name}"));
+        }
+        out
+    }
+
+    /// Runs the `find` lines the terminal-command layer types.
+    pub(crate) fn fake_find(core: &str) -> (Vec<String>, i32) {
+        let f = split_shell_fields(core);
+        if f.len() < 2 {
+            return (vec!["find: usage error".to_string()], 2);
+        }
+        let dir = &f[1];
+        let mut name = String::new();
+        let mut i = 2;
+        while i < f.len() {
+            match f[i].as_str() {
+                "-maxdepth" => i += 1,
+                "-name" => {
+                    if i + 1 < f.len() {
+                        name = f[i + 1].clone();
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let want_count = core.contains("| wc -l");
+        if !std::fs::metadata(dir).map(|m| m.is_dir()).unwrap_or(false) {
+            return (vec![format!("find: '{dir}': No such file or directory")], 1);
+        }
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let mut found: Vec<String> = Vec::new();
+            for e in entries.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir() || n.starts_with('.') {
+                    continue;
+                }
+                if !name.is_empty() && !glob_match_simple(&name, &n) {
+                    continue;
+                }
+                found.push(Path::new(dir).join(&n).to_string_lossy().into_owned());
+            }
+            found.sort();
+            out.extend(found);
+        }
+        if want_count {
+            return (vec![out.len().to_string()], 0);
+        }
+        (out, 0)
+    }
+
+    /// A simple glob match for `*` and `?` (Go's `filepath.Match` subset the
+    /// fake `find` uses).
+    fn glob_match_simple(pattern: &str, name: &str) -> bool {
+        let p: Vec<char> = pattern.chars().collect();
+        let n: Vec<char> = name.chars().collect();
+        fn go(p: &[char], n: &[char]) -> bool {
+            match (p.first(), n.first()) {
+                (None, None) => true,
+                (Some('*'), _) => go(&p[1..], n) || (!n.is_empty() && go(p, &n[1..])),
+                (Some('?'), Some(_)) => go(&p[1..], &n[1..]),
+                (Some(a), Some(b)) if a == b => go(&p[1..], &n[1..]),
+                _ => false,
+            }
+        }
+        go(&p, &n)
+    }
+
+    /// Records the host reporting contract (Go's `fakeReporter`).
+    #[derive(Default)]
+    pub(crate) struct FakeReporter {
+        status: Mutex<String>,
+        message: Mutex<String>,
+        detail: Mutex<String>,
+    }
+
+    impl FakeReporter {
+        pub(crate) fn detail(&self) -> String {
+            self.detail.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+
+        pub(crate) fn status(&self) -> String {
+            self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+    }
+
+    impl Reporter for FakeReporter {
+        fn update_task_status(&self, _task_id: &str, status: &str, message: &str) {
+            *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.to_string();
+            *self.message.lock().unwrap_or_else(|e| e.into_inner()) = message.to_string();
+            if status == STATUS_COMPLETED || status == STATUS_BROKEN || status == STATUS_CANCELED {
+                *self.detail.lock().unwrap_or_else(|e| e.into_inner()) = message.to_string();
+            }
+        }
+
+        fn update_subtask(
+            &self,
+            _task_id: &str,
+            _subtask_id: i32,
+            _description: &str,
+            _is_active: bool,
+            _actions: Option<Vec<Map<String, Value>>>,
+        ) {
+        }
+
+        fn update_action(
+            &self,
+            _task_id: &str,
+            _subtask_id: i32,
+            _action_index: i32,
+            _action: Map<String, Value>,
+        ) {
+        }
+
+        fn emit(&self, _update_type: &str, _data: Value) {}
+        fn add_tokens(&self, _tokens: i64) {}
+        fn get_user_assist(&self, _task_id: &str) -> Option<String> {
+            None
+        }
+        fn cleanup_user_assist(&self, _task_id: &str) {}
+    }
+
+    /// The fake desktop's actuator (Go's `fakeFSActuator`).
+    pub(crate) struct FakeFsActuator {
+        pub d: Arc<Mutex<FakeFsDesktop>>,
+    }
+
+    impl Actuator for FakeFsActuator {
+        fn click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
+            let mut d = self.d.lock().unwrap_or_else(|e| e.into_inner());
+            d.clicks.push((x, y));
+            if let Some(fm) = d.fm.as_mut() {
+                if fm.rect.contains_point(x, y) {
+                    fm.selected = d.fm_entry_at(x, y);
+                }
+            }
+            if let Some(t) = d.term.as_mut() {
+                if t.dialog && fake_term_dialog_rect().contains_point(x, y) {
+                    t.dialog = false; // its Close button
+                }
+            }
+            Ok(())
+        }
+
+        fn double_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn right_click(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn move_to(&self, _ctx: &Ctx, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn type_text(&self, _ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+            let mut d = self.d.lock().unwrap_or_else(|e| e.into_inner());
+            d.typed.push(text.to_string());
+            // A TUI program reads keys as they are typed: only an ex command
+            // (":"…) or a search ("/"…) waits for Enter.
+            let in_tui = d
+                .term
+                .as_ref()
+                .map(|t| !t.tui.is_empty() && d.fm.is_none())
+                .unwrap_or(false);
+            if in_tui && !text.starts_with(':') && !text.starts_with('/') {
+                if !text.trim().is_empty() {
+                    d.tui_typed.push(text.to_string());
+                }
+                return Ok(());
+            }
+            d.pending.push_str(text);
+            if let Some(fm) = d.fm.as_mut() {
+                if fm.location || fm.create_open {
+                    fm.entry.push_str(text);
+                } else if fm.rename_open {
+                    fm.rename_entry.push_str(text);
+                }
+            }
+            Ok(())
+        }
+
+        fn tap_key(&self, _ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
+            let mut d = self.d.lock().unwrap_or_else(|e| e.into_inner());
+            let mut parts: Vec<String> = mods.map(|m| m.to_vec()).unwrap_or_default();
+            parts.push(key.to_string());
+            let k = parts.join("+");
+            d.keys.push(k.clone());
+            if let Some(t) = d.term.as_mut() {
+                if t.dialog && (k == "esc" || k == "escape") {
+                    t.dialog = false; // Escape dismisses the focused dialog
+                    return Ok(());
+                }
+            }
+            if d.fm.is_some() && k == "ctrl+a" && d.fm.as_ref().map(|f| f.rename_open).unwrap_or(false) {
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.rename_entry.clear(); // all selected: typing replaces it
+                }
+                return Ok(());
+            }
+            if d.fm.is_some() && k == "ctrl+l" {
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.location = true;
+                    fm.entry.clear();
+                }
+                return Ok(());
+            }
+            if d.fm.is_some() && k == "ctrl+shift+n" {
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.create_open = true;
+                    fm.entry.clear();
+                }
+                return Ok(());
+            }
+            let fm_ready = d
+                .fm
+                .as_ref()
+                .map(|f| !f.selected.is_empty() && !f.rename_open && !f.create_open && !f.location)
+                .unwrap_or(false);
+            if d.fm.is_some() && key == "f2" && fm_ready {
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.rename_open = true;
+                    fm.rename_from = fm.selected.clone();
+                    fm.rename_entry.clear();
+                }
+                return Ok(());
+            }
+            if d.fm.is_some() && key == "delete" && fm_ready {
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.delete_pending = true;
+                    fm.delete_name = fm.selected.clone();
+                }
+                return Ok(());
+            }
+            if d.fm.is_some() && key == "enter" && d.fm.as_ref().map(|f| f.rename_open).unwrap_or(false) {
+                d.pending.clear();
+                let (folder, from, to) = match d.fm.as_ref() {
+                    Some(fm) => (fm.folder.clone(), fm.rename_from.clone(), fm.rename_entry.clone()),
+                    None => (String::new(), String::new(), String::new()),
+                };
+                if !to.is_empty() && !from.is_empty() {
+                    let old_p = Path::new(&folder).join(&from);
+                    let new_p = Path::new(&folder).join(&to);
+                    if std::fs::symlink_metadata(&new_p).is_err() {
+                        let _ = std::fs::rename(&old_p, &new_p);
+                    }
+                }
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.rename_open = false;
+                    fm.rename_from.clear();
+                    fm.rename_entry.clear();
+                    fm.selected.clear();
+                }
+                return Ok(());
+            }
+            if d.fm.is_some() && key == "enter" && d.fm.as_ref().map(|f| f.delete_pending).unwrap_or(false) {
+                d.pending.clear();
+                let (folder, name) = match d.fm.as_ref() {
+                    Some(fm) => (fm.folder.clone(), fm.delete_name.clone()),
+                    None => (String::new(), String::new()),
+                };
+                if !name.is_empty() {
+                    let _ = std::fs::remove_dir_all(Path::new(&folder).join(&name))
+                        .or_else(|_| std::fs::remove_file(Path::new(&folder).join(&name)));
+                }
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.delete_pending = false;
+                    fm.delete_name.clear();
+                    fm.selected.clear();
+                }
+                return Ok(());
+            }
+            if d.fm.is_some() && key == "enter" && d.fm.as_ref().map(|f| f.location).unwrap_or(false) {
+                d.pending.clear();
+                let (path, frozen) = match d.fm.as_ref() {
+                    Some(fm) => (shell_unquote(&fm.entry), fm.frozen),
+                    None => (String::new(), false),
+                };
+                if !frozen {
+                    if std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false) {
+                        if let Some(fm) = d.fm.as_mut() {
+                            fm.folder = path;
+                        }
+                    }
+                }
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.location = false;
+                    fm.entry.clear();
+                }
+                return Ok(());
+            }
+            if d.fm.is_some() && key == "enter" && d.fm.as_ref().map(|f| f.create_open).unwrap_or(false) {
+                d.pending.clear();
+                let (folder, entry) = match d.fm.as_ref() {
+                    Some(fm) => (fm.folder.clone(), fm.entry.clone()),
+                    None => (String::new(), String::new()),
+                };
+                if !entry.is_empty() {
+                    let _ = std::fs::create_dir_all(Path::new(&folder).join(&entry));
+                }
+                if let Some(fm) = d.fm.as_mut() {
+                    fm.create_open = false;
+                    fm.entry.clear();
+                }
+                return Ok(());
+            }
+            let in_tui = d
+                .term
+                .as_ref()
+                .map(|t| !t.tui.is_empty())
+                .unwrap_or(false);
+            if in_tui && (key == "enter" || k == "esc") {
+                // A TUI program owns the terminal: keys go to it, not to a
+                // shell.
+                let text = d.pending.trim().to_string();
+                d.pending.clear();
+                if text.is_empty() && k == "esc" {
+                    return Ok(());
+                }
+                let mut quit = matches!(text.as_str(), ":q" | ":q!" | ":wq" | ":qa" | ":qa!" | ":wqa");
+                let tui = d.term.as_ref().map(|t| t.tui.clone()).unwrap_or_default();
+                if tui == "nano" {
+                    quit = false;
+                }
+                if tui == "htop" || tui == "btop" {
+                    quit = text == "q";
+                }
+                if quit {
+                    if let Some(t) = d.term.as_mut() {
+                        t.tui.clear();
+                        t.lines = vec![FakeFsDesktop::prompt_for(&t.cwd)];
+                    }
+                    return Ok(());
+                }
+                if let Some(t) = d.term.as_mut() {
+                    t.typed.push(text.clone());
+                }
+                d.tui_typed.push(text);
+                return Ok(());
+            }
+            let in_repl = d
+                .term
+                .as_ref()
+                .map(|t| t.repl && !d.pending.is_empty())
+                .unwrap_or(false);
+            if key == "enter" && in_repl {
+                // A Python REPL is running: what is typed is read by Python,
+                // not by the shell. "exit()" ends it and the shell prompt
+                // comes back; any other line is echoed behind the >>> prompt.
+                let line = std::mem::take(&mut d.pending);
+                let stuck = d.stuck_repl;
+                if let Some(t) = d.term.as_mut() {
+                    t.typed.push(line.clone());
+                    t.lines.push(format!(">>> {line}"));
+                    let trimmed = line.trim();
+                    if trimmed == "exit()" || trimmed == "quit()" {
+                        if !stuck {
+                            t.repl = false;
+                            let prompt = format!("user@host:{}", t.cwd);
+                            t.lines.push(format!("{prompt}$ "));
+                        } else {
+                            t.lines.push(">>> ".to_string());
+                        }
+                    } else {
+                        t.lines.push(">>> ".to_string());
+                    }
+                }
+                d.trim();
+                return Ok(());
+            }
+            if key == "enter" && !d.pending.is_empty() {
+                let line = std::mem::take(&mut d.pending);
+                if let Some(t) = d.term.as_mut() {
+                    t.typed.push(line.clone());
+                }
+                d.run_line(&line);
+                return Ok(());
+            }
+            if k == "esc" {
+                if let Some(fm) = d.fm.as_mut() {
+                    if fm.rename_open {
+                        fm.rename_open = false;
+                        fm.rename_from.clear();
+                        fm.rename_entry.clear();
+                    } else if fm.delete_pending {
+                        fm.delete_pending = false;
+                        fm.delete_name.clear();
+                    } else if !fm.location && !fm.create_open {
+                        fm.selected.clear(); // unselect all
+                    }
+                    fm.location = false;
+                    fm.create_open = false;
+                    fm.entry.clear();
+                }
+            }
+            Ok(())
+        }
+
+        fn scroll(&self, _ctx: &Ctx, _x: i32, _y: i32, _amount: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn drag_to(&self, _ctx: &Ctx, _x: i32, _y: i32, _to_x: i32, _to_y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn run(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            let mut d = self.d.lock().unwrap_or_else(|e| e.into_inner());
+            d.commands.push(command.to_string());
+            if d.fail_terminal_run {
+                anyhow::bail!("cannot run {command}");
+            }
+            if let Some(f) = &d.on_run_sync {
+                f(command, ctx)?;
+            }
+            // Opening the file manager or a terminal creates its window.
+            if d.fm.is_none()
+                && (command.contains("thunar")
+                    || command.contains("nautilus")
+                    || command.contains("dolphin"))
+            {
+                let mut folder = String::new();
+                for f in command.split_whitespace() {
+                    let f = shell_unquote(f);
+                    if std::fs::metadata(&f).map(|m| m.is_dir()).unwrap_or(false) {
+                        folder = f;
+                    }
+                }
+                if folder.is_empty() {
+                    folder = d.home_dir_or();
+                }
+                d.open_file_manager(&folder);
+                d.active_id = 1;
+            }
+            if command.contains("terminal") || command == "xterm" {
+                let new_term = d.new_terminal_on_run || d.term.is_none();
+                if new_term {
+                    let home = d.home_dir_or();
+                    d.open_terminal(&home);
+                }
+                d.active_id = 2;
+            }
+            Ok(())
+        }
+
+        fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
+            let mut d = self.d.lock().unwrap_or_else(|e| e.into_inner());
+            d.commands.push(command.to_string());
+            if let Some(f) = &d.on_run_sync {
+                return f(command, ctx);
+            }
+            if command.contains("wmctrl -i -a 0x2") || command.contains("windowactivate 2") {
+                d.active_id = 2;
+            }
+            if command.contains("wmctrl -i -a 0x1") || command.contains("windowactivate 1") {
+                d.active_id = 1;
+            }
+            if command.contains("-i -c 0x2") || command.contains("windowclose 2") {
+                d.term = None; // closed through the window manager
+            }
+            if let Some(rest) = command.strip_prefix("mkdir -p -- ") {
+                let target = shell_unquote(rest);
+                std::fs::create_dir_all(&target)?;
+            }
+            if let Some(rest) = command.strip_prefix("touch -- ") {
+                let target = shell_unquote(rest);
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .open(&target)?;
+            }
+            Ok(())
+        }
+
+        fn say(&self, _ctx: &Ctx, _text: &str, _seconds: i32, _x: i32, _y: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Builds a Runner on a fake desktop for one request (Go's
+    /// `fakeFSDesktop.runner`).
+    pub(crate) fn runner(
+        d: &Arc<Mutex<FakeFsDesktop>>,
+        s: &Arc<Space>,
+        request: &str,
+        prefer_terminal: bool,
+    ) -> (Runner, Arc<FakeReporter>) {
+        test_scale();
+        let rep = Arc::new(FakeReporter::default());
+        let d_act = Arc::clone(d);
+        let d_cap = Arc::clone(d);
+        let d_win = Arc::clone(d);
+        let deps = RunnerDeps {
+            space: Some(Arc::clone(s)),
+            task_id: "t-1".to_string(),
+            request: request.to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(Arc::new(FakeFsActuator { d: d_act })),
+            capture: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(Arc::new(d_cap.lock().unwrap_or_else(|e| e.into_inner()).screen()))
+            })),
+            windows: Some(Arc::new(move |_ctx: &Ctx| {
+                Ok(d_win.lock().unwrap_or_else(|e| e.into_inner()).windows_json())
+            })),
+            cursor: Some(Box::new(|| Some(Point::new(960, 540)))),
+            no_sentinel: true,
+            prefer_terminal,
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        };
+        (Runner::new(deps), rep)
+    }
+
+    /// Reports whether the episode's timeline has an event of `typ` about
+    /// `concept` (Go's `timelineHas`).
+    pub(crate) fn timeline_has(ep: &Episode, typ: &str, concept: &str) -> bool {
+        ep.timeline
+            .iter()
+            .any(|ev| ev.kind == typ && ev.concept == concept)
+    }
+}

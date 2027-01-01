@@ -680,7 +680,7 @@ mod tests {
         };
         digit(img, x0);
         digit(img, x0 + 11);
-        for (ya, yb) in [(7, 11), (17, 21)] {
+        for (ya, yb) in [(3, 7), (13, 17)] {
             for y in y0 + ya..y0 + yb {
                 for xx in x0 + 22..x0 + 25 {
                     img.set(xx, y, [c[0], c[1], c[2], 255]);

@@ -1713,6 +1713,103 @@ mod tests {
         }
     }
 
+    fn test_space() -> Arc<Space> {
+        Space::new_space_with(None, "", Config::default(), false).expect("seeded space")
+    }
+
+    fn package_manager() -> String {
+        pick_tool(&[
+            "apt-get".to_string(),
+            "apt".to_string(),
+            "dnf".to_string(),
+            "yum".to_string(),
+            "pacman".to_string(),
+            "zypper".to_string(),
+        ])
+    }
+
+    /// The generic program install way, filled in for the package manager on
+    /// this machine: apt-get without recommends, named package, non-interactive.
+    ///
+    /// Go: `TestFasterInstallCommand` (browser_install_test.go), fillCommand
+    /// half.
+    #[test]
+    fn fill_command_installs_a_program_with_the_package_manager() {
+        let tool = package_manager();
+        if tool.is_empty() {
+            return; // no package manager on this machine
+        }
+        let s = test_space();
+        let mut r = Runner::new(RunnerDeps { space: Some(s), no_sentinel: true, ..Default::default() });
+        let res = Resolution {
+            concept_id: "app.gimp".into(),
+            act_on: "app.gimp".into(),
+            action_id: "act.install".into(),
+            concept_name: "GIMP".into(),
+            ..Default::default()
+        };
+        let got = r.fill_command(&res, "{installer} install -y {name}").expect("fillCommand");
+        assert!(
+            got.contains(&tool) && got.contains("gimp"),
+            "fillCommand = {got:?}, want {tool} installing gimp"
+        );
+        if tool == "apt-get" || tool == "apt" {
+            assert!(
+                got.contains("--no-install-recommends") && got.contains("DEBIAN_FRONTEND=noninteractive"),
+                "fillCommand = {got:?}, want an apt install without recommends and non-interactive"
+            );
+        }
+        assert!(
+            got.matches("--no-install-recommends").count() <= 1,
+            "fillCommand = {got:?}: the flag was added twice"
+        );
+    }
+
+    /// The package named in an install command is the program's package (the
+    /// binary it is started with: galculator), not its display name
+    /// ("Calculator").
+    ///
+    /// Go: `TestInstallCommandNamesThePackage` (browser_install_test.go).
+    #[test]
+    fn install_command_names_the_package() {
+        if package_manager().is_empty() {
+            return; // no package manager on this machine
+        }
+        let s = test_space();
+        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), no_sentinel: true, ..Default::default() });
+        let mut n = 0;
+        for id in ["app.calculator", "app.system-monitor", "app.gimp", "app.vlc", "app.text-editor"] {
+            let Some(c) = s.graph().get(id) else { continue };
+            if !s.graph().is_a(id, "program") {
+                continue;
+            }
+            let pkg = launch_package(&mut r, id);
+            if pkg.is_empty() {
+                continue;
+            }
+            n += 1;
+            let res = Resolution {
+                concept_id: id.into(),
+                act_on: id.into(),
+                action_id: "act.install".into(),
+                concept_name: c.name.clone(),
+                ..Default::default()
+            };
+            let got = r.fill_command(&res, "{installer} install -y {name}").expect("fillCommand");
+            let t = got.trim();
+            let ok = t.ends_with(&format!(" {pkg}")) || t.ends_with(&format!(" '{pkg}'"));
+            assert!(
+                ok,
+                "fillCommand({id}) = {got:?}, want the package {pkg:?} at the end (not the display name {:?})",
+                c.name
+            );
+            if got.contains(&c.name) && c.name.to_lowercase() != pkg {
+                panic!("fillCommand({id}) = {got:?} names the display name {:?} instead of the package", c.name);
+            }
+        }
+        assert!(n > 0, "no program with an install way to check");
+    }
+
     /// A Chromium-family command gets the fresh-profile and (as root) the
     /// no-sandbox flags, once.
     ///

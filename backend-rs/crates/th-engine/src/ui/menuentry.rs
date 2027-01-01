@@ -1613,6 +1613,30 @@ mod tests {
         assert!(!tab_search_is_not_a_menu_entry(&g, &entry), "a named menu entry was refused as a menu entry");
     }
 
+    /// A KDE launcher popup in the window manager's list (an applet popup
+    /// transient for the panel) is an open menu surface: its layer is a menu
+    /// layer and `menu_rects_of` reports its rectangle.
+    ///
+    /// Go: `TestKDEPopupLauncherIsAMenuSurface` (kde_panel_test.go).
+    #[test]
+    fn kde_popup_launcher_is_a_menu_surface() {
+        let obs = Observation::new_with_pix(1, None, None, vec![Rgb::new(0, 0, 0); 1920 * 1080], 1920, 1080, false);
+        obs.set_windows(
+            r#"{"windows":[
+                {"id":1,"title":"plasmashell","class":"plasmashell","instance":"plasmashell","type":"desktop","x":0,"y":0,"width":1920,"height":1080,"stackRank":1},
+                {"id":2,"title":"plasmashell","class":"plasmashell","instance":"plasmashell","type":"dock","x":0,"y":1024,"width":1920,"height":56,"stackRank":4,"state":["_NET_WM_STATE_ABOVE"]},
+                {"id":3,"title":"plasmashell","class":"plasmashell","instance":"plasmashell","type":"_kde_net_wm_window_type_applet_popup","x":8,"y":523,"width":649,"height":501,"stackRank":5,"transientFor":2,"state":["_NET_WM_STATE_ABOVE"]}
+            ]}"#,
+        );
+        obs.set_cursor(960, 540, true);
+        let rects = menu_rects_of(&obs);
+        let want = Rect::new(8, 523, 657, 1024);
+        assert!(
+            rects.iter().any(|r| r.iou(&want) >= 0.8),
+            "menuRectsOf = {rects:?}, want the launcher popup {want:?}"
+        );
+    }
+
     /// The menu entry name comes from the request's own words when the params
     /// name nothing ("open multimedia" → "multimedia").
     ///

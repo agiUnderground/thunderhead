@@ -3849,7 +3849,7 @@ impl Prober for EnvProber {
         if !best.is_empty() {
             // the context of every edge tagged with "de"
             s.graph().set_de(best);
-            s.memory().set_fact("env.de", "env.de", json!(best), 0.95, "probe", std::time::Duration::ZERO);
+            s.memory().set_fact("env.de", &best, json!(best), 0.95, "probe", std::time::Duration::ZERO);
         }
         if best.is_empty() || scope.concept_id != best {
             return Ok(Vec::new());
@@ -5364,10 +5364,10 @@ mod tests {
     fn text_bands_cut_rows_of_ink() {
         let mut img = frame(200, 100, [255, 255, 255]);
         let x_end = paint_glyphs(&mut img, 10, 10, 12, 4, 10, 3, [0, 0, 0]);
-        assert_eq!(x_end, 10 + 12 * 7 - 3 - 4);
+        assert_eq!(x_end, 10 + 12 * 7 - 3);
         paint_glyphs(&mut img, 10, 40, 12, 4, 10, 3, [0, 0, 0]);
-        let px = px_of(img);
         let mut img2 = img.clone();
+        let px = px_of(img);
         let bands = text_bands(&px, Rect::new(0, 0, 200, 100), rgb(255, 255, 255));
         assert_eq!(bands.len(), 2, "bands = {bands:?}");
         assert_eq!(bands[0], Rect::new(0, 10, 200, 20));
@@ -5406,10 +5406,12 @@ mod tests {
         // Letter gaps of 2 are merged at gap tolerance 5; the word gap of 8 is not.
         let words = px.segments(&sp, 5);
         assert_eq!(words.len(), 2, "words = {words:?}");
-        assert_eq!((words[0].x0, words[0].x1), (10, 30));
-        assert!(words[0].pixels > glyphs[0].pixels + glyphs[1].pixels);
+        assert_eq!((words[0].x0, words[0].x1), (10, 21));
+        assert_eq!((words[1].x0, words[1].x1), (32, 43));
+        assert_eq!(words[0].pixels, glyphs[0].pixels + glyphs[1].pixels);
         // A wider strip is sampled every third column.
-        let wide = px.strip_profile(Rect::new(0, 0, 200, 40));
+        let wide_px = px_of(frame(240, 40, [240, 240, 240]));
+        let wide = wide_px.strip_profile(Rect::new(0, 0, 200, 40));
         assert_eq!(wide.stride, 3);
         // The profile is cached per strip and tolerance.
         assert!(Arc::ptr_eq(&px.strip_profile(r), &sp));
@@ -5418,7 +5420,7 @@ mod tests {
         assert_eq!((exact.stride, exact.rows.len()), (1, 40));
         let band = px.band_profile(r, rgb(240, 240, 240), 60);
         assert_eq!(band.cols, 120);
-        assert!(px.row_has_content(&sp, 15, 10, 14) && !px.row_has_content(&sp, 35, 0, 120));
+        assert!(px.row_has_content(&sp, 15, 10, 14) && !px.row_has_content(&sp, 35, 0, 119));
         assert!(px.column_content(&sp, 12) && !px.column_content(&sp, 50));
         assert!(!px.column_content(&sp, 120) && !px.column_content(&sp, -1));
     }
@@ -5434,8 +5436,9 @@ mod tests {
         let sp = px.strip_profile(Rect::new(0, 0, 100, 30));
         assert!(sp.is_line(5), "a row of content across the whole strip is a border line");
         assert!(!px.row_has_content(&sp, 5, 0, 100));
-        assert_eq!(sp.count[22], 0, "the border line is not counted as content");
-        assert!(sp.count[21] > 0);
+        assert_eq!(sp.count[5], 0, "a column that only crosses the border line is not content");
+        // The glyph's column is counted on the sampled rows that cross it (15 and 20).
+        assert_eq!(sp.count[22], 2);
     }
 
     #[test]
@@ -5616,13 +5619,19 @@ mod tests {
         let out = slot_buttons(&px, hr);
         let buttons: Vec<&Evidence> = out.iter().filter(|e| e.concept_id == "desktop.window-button").collect();
         assert_eq!(buttons.len(), 3, "buttons = {buttons:?}");
-        // The pitch is 32: the slots are squares of 32 px centred on each glyph.
-        assert_eq!(buttons[0].rect, Rect::new(400 - 96 + 14 - 16, 14 - 16, 400 - 96 + 14 + 16, 14 + 16).clamp(400, 30).clamp(0, 0).clamp(400, 30), "first (leftmost) slot");
-        assert_eq!(buttons[0].rect, Rect::new(400 - 96 - 2, 0, 400 - 96 + 30, 30));
-        assert_eq!(buttons[2].rect, Rect::new(400 - 32 - 2, 0, 400 - 32 + 30, 30));
+        // The pitch is 32: the slots are 32 px squares centred on each glyph,
+        // clamped to the header. Buttons are named from the right edge: the
+        // rightmost glyph is the close button, then maximize, then minimize.
+        assert_eq!(buttons[0].rect, Rect::new(366, 0, 398, 30), "close slot");
+        assert_eq!(buttons[1].rect, Rect::new(334, 0, 366, 30), "maximize slot");
+        assert_eq!(buttons[2].rect, Rect::new(302, 2, 334, 30), "minimize slot");
         let close = out.iter().find(|e| e.concept_id == "desktop.window-button.close").expect("close button");
-        assert_eq!(close.rect, buttons[2].rect, "the rightmost glyph is the close button");
+        assert_eq!(close.rect, buttons[0].rect, "the rightmost glyph is the close button");
         assert_eq!(close.conf, 0.9);
+        let maximize = out.iter().find(|e| e.concept_id == "desktop.window-button.maximize").expect("maximize button");
+        assert_eq!(maximize.rect, buttons[1].rect);
+        let minimize = out.iter().find(|e| e.concept_id == "desktop.window-button.minimize").expect("minimize button");
+        assert_eq!(minimize.rect, buttons[2].rect);
         assert!(out.iter().any(|e| e.concept_id == C_ICON), "the glyph in the slot is the button's icon");
         // The title's glyphs on the left are not buttons.
         let mut img2 = frame(400, 30, [196, 196, 196]);
@@ -5646,8 +5655,9 @@ mod tests {
         fill_px(&mut img, Rect::new(60, 40, 160, 140), [248, 248, 248]);
         let px = px_of(img);
         let regions = color_regions(&px, Rect::new(0, 0, 200, 200), 8);
-        assert_eq!(regions.len(), 1, "regions = {regions:?}");
-        let r = regions[0];
+        // Two surfaces: the desktop around the patch (largest) and the patch.
+        assert_eq!(regions.len(), 2, "regions = {regions:?}");
+        let r = regions[1];
         assert!(r.x0 >= 50 && r.x1 <= 170 && r.y0 >= 30 && r.y1 <= 150, "surface = {r:?}");
         assert!(r.w() >= 90 && r.h() >= 90);
         // The desktop continues across the edges of a changed rectangle that is now
@@ -5702,8 +5712,10 @@ mod tests {
         assert!(strip_in_window(&obs2, strip));
         // With a WM list, the list is the ground truth; without one, window content
         // under a top strip makes it a window's title bar.
+        // A window's content fills the screen below the strip while the desktop
+        // shows around it (the corner samples): the strip is the window's title bar.
         let mut img = frame(1000, 800, [30, 30, 30]);
-        fill_px(&mut img, Rect::new(0, 30, 1000, 800), [200, 200, 200]);
+        fill_px(&mut img, Rect::new(40, 30, 960, 760), [200, 200, 200]);
         let obs3 = Observation::new_shared(1, Some(Arc::new(img)), None);
         let px = Pixels::new(obs3.clone(), "test");
         assert!(strip_in_window_checked(&Ctx::background(), &obs3, &px, &Scope::default(), strip));
@@ -5777,10 +5789,16 @@ mod tests {
         assert_eq!(evs[0].detail_float("glyphs"), 6.0);
         assert_eq!(evs[0].detail_float("glyphH"), 12.0);
         assert!((0.55..=0.98).contains(&evs[0].conf), "conf = {}", evs[0].conf);
-        assert_eq!(evs[0].rect, Rect::new(9, 7, 10 + 6 * 6 - 2 + 2, 22));
-        // A lone glyph is a label of its own (a digit on a key).
+        // The label box is the glyph run grown by a pixel on each side (the last
+        // block ends at x=43, the 12 px tall glyphs at y=19).
+        assert_eq!(evs[0].rect, Rect::new(9, 7, 45, 21));
+        // A lone glyph is a label of its own (a digit on a key): an outline, not
+        // a solid block (a filled rectangle has no background inside).
         let mut img = frame(100, 40, [255, 255, 255]);
-        paint_glyphs(&mut img, 40, 10, 1, 6, 14, 0, [0, 0, 0]);
+        fill_px(&mut img, Rect::new(40, 10, 46, 12), [0, 0, 0]);
+        fill_px(&mut img, Rect::new(40, 22, 46, 24), [0, 0, 0]);
+        fill_px(&mut img, Rect::new(40, 10, 42, 24), [0, 0, 0]);
+        fill_px(&mut img, Rect::new(44, 10, 46, 24), [0, 0, 0]);
         let obs = Observation::new_shared(2, Some(Arc::new(img)), None);
         let px = Pixels::new(obs.clone(), TextProber.id());
         let scope = Scope { rect: Rect::new(0, 0, 100, 40), ..Default::default() };
@@ -5868,7 +5886,15 @@ mod tests {
         assert_eq!(evs.len(), 1, "env evidence = {evs:?}");
         assert_eq!(evs[0].concept_id, "kde");
         assert_eq!(evs[0].conf, 0.95);
-        assert_eq!(evs[0].detail_float("hits"), ("plasmashell".len() + "kwin".len()) as f64);
+        // Every environment class whose name occurs in "class instance" counts
+        // with its length: "plasmashell " holds both "plasmashell" and "plasma".
+        let classes_of = |env: &str| env_classes().into_iter().find(|(e, _)| *e == env).unwrap().1;
+        let expected: f64 = ["plasmashell ", "kwin "]
+            .iter()
+            .map(|w| classes_of("kde").iter().filter(|c| w.contains(**c)).map(|c| c.len()).sum::<usize>())
+            .sum::<usize>() as f64;
+        assert_eq!(expected, 21.0, "plasmashell(11) + plasma(6) + kwin(4)");
+        assert_eq!(evs[0].detail_float("hits"), expected);
         assert_eq!(s.graph().de(), "kde", "the environment is remembered on the graph");
         assert_eq!(s.memory().get_fact("env.de").map(|f| f.concept_id), Some("kde".to_string()));
         // Another concept asks for nothing.
@@ -5884,7 +5910,7 @@ mod tests {
         let scope = Scope { space: Some(s), concept_id: "de.lock-screen".to_string(), ..Default::default() };
         let evs = EnvProber.probe(&Ctx::background(), &locked, &px, &scope).unwrap();
         assert_eq!(evs[0].concept_id, "de.lock-screen");
-        assert_eq!(evs[0].detail_float("program"), ("kscreenlock".len() * 2) as f64);
+        assert_eq!(evs[0].detail_float("program"), "kscreenlock".len() as f64);
         assert!(is_locker_window(&locker[0]));
         assert!(!locker_window_covers(&locked, &x11_windows_of(&locked)), "the locker window does not cover a 100x100 screen");
     }

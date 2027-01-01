@@ -583,4 +583,60 @@ mod tests {
             );
         }
     }
+
+    /// "close all thunar instances" and friends ask for all windows of the
+    /// thing; a single window is named by a side, a size or the word "window".
+    ///
+    /// Go: `TestWantsAllWindows` (close_scoped_test.go); exercises
+    /// `wants_all_windows` (think.rs).
+    #[test]
+    fn wants_all_windows_cases() {
+        for r in [
+            "close all thunar instances",
+            "close all thunar windows",
+            "close every thunar window",
+            "minimize all thunar windows",
+            "close both terminal windows",
+        ] {
+            assert!(wants_all_windows(r), "{r:?} should ask for all windows");
+        }
+        for r in [
+            "close thunar",
+            "close the file manager",
+            "close the right terminal window",
+            "close the window",
+            "close 2 windows",
+        ] {
+            assert!(!wants_all_windows(r), "{r:?} should not ask for all windows");
+        }
+    }
+
+    /// A window is named for a program by its WM_CLASS, not by its title: a
+    /// browser page titled after Thunar is the browser's window.
+    ///
+    /// Go: `TestWindowNamesProgramUsesClassNotTitle` (close_scoped_test.go);
+    /// exercises `window_names_program` (think.rs).
+    #[test]
+    fn window_names_program_uses_class_not_title() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let r = Runner::new(RunnerDeps { space: Some(s), task_id: "t".into(), request: "x".into(), no_sentinel: true, ..Default::default() });
+        let win = |title: &str, class: &str, instance: &str| X11Window {
+            title: title.into(),
+            class: class.into(),
+            instance: instance.into(),
+            ..Default::default()
+        };
+        let cases = [
+            (win("Home - Thunar", "Thunar", "thunar"), "app.thunar", true),
+            // A browser page titled after Thunar is the browser's window.
+            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.thunar", false),
+            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.firefox", true),
+            // A window whose class names no program is still named by its title.
+            (win("Thunar", "", ""), "app.thunar", true),
+            (win("Terminal - root@host: ~", "xfce4-terminal", "xfce4-terminal"), "desktop.terminal", true),
+        ];
+        for (w, concept, want) in cases {
+            assert_eq!(r.window_names_program(&w, concept), want, "windowNamesProgram({:?}/{:?}, {concept})", w.title, w.class);
+        }
+    }
 }

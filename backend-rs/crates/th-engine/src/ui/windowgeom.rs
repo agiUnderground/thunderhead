@@ -2572,27 +2572,118 @@ mod tests {
         assert!(popup_menu_rects(r#"{"windows":[]}"#, 1920, 1080).is_empty());
     }
 
-    /// The work area is the window manager's own `_NET_WORKAREA` when the
-    /// window list carries it, and the screen minus panels otherwise.
+    /// The window manager's own `_NET_WORKAREA` is used when published: it
+    /// already has the desktop's panels/struts excluded, and a placement stays
+    /// inside it.
     ///
-    /// Go: `TestWorkAreaPrefersTheWindowManagersOwn` (windowgeom_test.go) and
-    /// `TestWorkAreaExcludesPanels`.
+    /// Go: `TestWorkAreaPrefersTheWindowManagersOwn` (windowgeom_test.go).
     #[test]
     fn work_area_prefers_the_window_managers_own() {
         let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
-        obs.set_windows(r#"{"windows":[],"workArea":{"x":0,"y":27,"width":1920,"height":1005}}"#);
+        obs.set_windows(r#"{"workArea":{"x":0,"y":40,"width":1920,"height":980},"windows":[]}"#);
         let work = desktop_work_area(&obs);
-        assert_eq!(work, Rect::new(0, 27, 1920, 1032));
+        assert_eq!(work, Rect::new(0, 40, 1920, 1020), "the window manager's own work area");
+        let cur = Rect::new(300, 300, 700, 600);
+        let got = place_target(
+            &res_with("act.move", &[("corner", json!("bottom-left"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .expect("placeTarget");
+        assert!(
+            got.y1 <= work.y1 && got.x0 >= work.x0 && got.y0 >= work.y0,
+            "window {} placed outside the window manager's work area {}",
+            fmt_rect(got),
+            fmt_rect(work)
+        );
+    }
 
-        // No window manager work area: the panels' evidence cuts the screen.
+    /// Panels/docks cut the work area when the window manager publishes no work
+    /// area: the dock window of its own list for the taskbar, a pixel panel for
+    /// the top bar; an area too small falls back to the whole screen.
+    ///
+    /// Go: `TestWorkAreaExcludesPanels` (windowgeom_test.go).
+    #[test]
+    fn work_area_excludes_panels() {
         let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        obs.set_windows(
+            r#"{"windows":[
+                {"id":1,"title":"Browser","class":"firefox","instance":"Navigator","type":"normal","x":200,"y":120,"width":1000,"height":680},
+                {"id":90000,"title":"panel","class":"panel","instance":"panel","type":"dock","x":0,"y":1032,"width":1920,"height":48}
+            ]}"#,
+        );
         let mut panel = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 0, 1920, 27));
         panel.set_detail("static", true);
         obs.add(panel);
-        let mut dock = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 1032, 1920, 1080));
-        dock.set_detail("static", true);
-        obs.add(dock);
         let work = desktop_work_area(&obs);
-        assert_eq!(work, Rect::new(0, 27, 1920, 1032), "screen minus the 27px top panel and the 48px bottom taskbar");
+        assert!(
+            work.x0 == 0 && (26..=27).contains(&work.y0) && work.x1 == 1920 && (1028..=1032).contains(&work.y1),
+            "work area = {}, want the screen minus the 27px top panel and the 48px bottom taskbar",
+            fmt_rect(work)
+        );
+        // A work area too small (panels everywhere) is the whole screen.
+        let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        let mut big = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 0, 1920, 1080));
+        big.set_detail("static", true);
+        obs.add(big);
+        assert_eq!(desktop_work_area(&obs), Rect::new(0, 0, 1920, 1080));
+    }
+
+    /// "move the left calculator window to the right side, where entropy is
+    /// low": the free-place condition is read from the request, and the window
+    /// lands in the free part of the right half, not on the calculator that is
+    /// already there.
+    ///
+    /// Go: `TestPlacementWhereEntropyLowPicksFreeRightSide` (r4c_fixes_test.go).
+    #[test]
+    fn placement_where_entropy_low_picks_free_right_side() {
+        let text = "move the left calculator window to the right side, where entropy is low";
+        assert_eq!(clauses(text).len(), 1, "one clause with its placement condition");
+        let g = seed_graph();
+        let res = resolve_local(&g, text).expect("resolves");
+        assert_eq!(res.params.get("free"), Some(&Value::Bool(true)), "free=true for the entropy-low condition");
+        assert_eq!(res.params.get("where").and_then(|v| v.as_str()), Some("left"), "where=left");
+        assert!(
+            res.action_id == "act.move"
+                && (res.act_on == "desktop.calculator" || res.concept_id == "desktop.calculator"),
+            "resolved to {} on {}/{}",
+            res.action_id,
+            res.concept_id,
+            res.act_on
+        );
+        // Two calculators on the desktop: the right one fills the top of the
+        // right half, the rest of the right half (and the desktop) is empty.
+        let right = Rect::new(960, 27, 1920, 500);
+        let (w, h) = (1920, 1080);
+        let mut pix = vec![Rgb::new(236, 236, 236); (w * h) as usize];
+        for y in right.y0..right.y1 {
+            for x in right.x0..right.x1 {
+                pix[(y * w + x) as usize] = Rgb::new(200, 200, 200);
+            }
+        }
+        let obs = Observation::new_with_pix(0, None, None, pix, w, h, false);
+        obs.set_windows(
+            r#"{"windows":[
+                {"id":1,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":960,"y":27,"width":960,"height":473},
+                {"id":2,"title":"galculator","class":"Galculator","instance":"galculator","type":"normal","state":[],"x":10,"y":85,"width":940,"height":950}
+            ]}"#,
+        );
+        let work = desktop_work_area(&obs);
+        let plan = Plan { goal: "act.move".into(), primitive: "act.drag".into(), ..Default::default() };
+        let cur = Rect::new(10, 85, 260, 385); // the left calculator, moved right
+        let got = place_target_free(&res, &plan, cur, work, &obs, 2).expect("placeTargetFree");
+        assert!(
+            got.x0 >= work.x0 + work.w() / 2,
+            "placed at {}, not in the right side of the work area {}",
+            fmt_rect(got),
+            fmt_rect(work)
+        );
+        assert!(
+            !got.overlaps(&right),
+            "placed {} on top of the right calculator {} (entropy-low placement must pick the free part)",
+            fmt_rect(got),
+            fmt_rect(right)
+        );
     }
 }

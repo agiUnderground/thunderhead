@@ -4755,6 +4755,7 @@ pub fn same_fuzzy_family(tok: &str, a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn p_str(res: &Resolution, key: &str) -> String {
         str_param(&res.params, key)
@@ -5177,5 +5178,156 @@ mod tests {
         assert_eq!(res.action_id, "act.switch-workspace", "{res:?}");
         let res = resolve_local(&g, "wait for 5 minutes").expect("resolves");
         assert!(res.action_id == "act.wait" && res.params.get("ms").and_then(|v| v.as_i64()) == Some(300_000), "{res:?}");
+    }
+
+    /// Window-placement requests resolve to their action, target and params, and
+    /// a way exists for each of them in the concept space.
+    ///
+    /// Go: `TestResolveWindowPlacementRequests` (windowgeom_test.go).
+    #[test]
+    fn resolve_window_placement_requests() {
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let g = s.graph();
+        let cases: Vec<(&str, &str, &str, Vec<(&str, serde_json::Value)>, bool)> = vec![
+            ("center window", "act.center", C_WINDOW, vec![("where", json!("center"))], true),
+            ("move to the bottom left", "act.move", "display", vec![("corner", json!("bottom-left"))], false),
+            ("tile windows side by side", "act.tile", C_WINDOW, vec![], true),
+            ("place the two windows side by side", "act.tile", C_WINDOW, vec![], true),
+            (
+                "move terminal to the left half and calculator to the right half",
+                "act.tile",
+                C_WINDOW,
+                vec![("left", json!("desktop.terminal")), ("right", json!("app.calculator"))],
+                true,
+            ),
+            (
+                "put the calculator next to the terminal",
+                "act.tile",
+                "app.calculator",
+                vec![("next-to", json!("desktop.terminal"))],
+                true,
+            ),
+            ("cover half of the calculator", "act.cover", "app.calculator", vec![("fraction", json!(0.5))], true),
+            (
+                "using its window cover half of the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![("fraction", json!(0.5))],
+                true,
+            ),
+            ("put its window over the calculator", "act.cover", "app.calculator", vec![], true),
+            (
+                "put the terminal window over the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![("with", json!("desktop.terminal"))],
+                true,
+            ),
+            (
+                "resize window to 100 by 100 pixels",
+                "act.resize",
+                C_WINDOW,
+                vec![("width", json!(100)), ("height", json!(100))],
+                true,
+            ),
+            (
+                "maximize terminal window vertically",
+                "act.maximize",
+                "desktop.terminal",
+                vec![("axis", json!("vertical"))],
+                true,
+            ),
+            (
+                "maximize terminal window horizontally",
+                "act.maximize",
+                "desktop.terminal",
+                vec![("axis", json!("horizontal"))],
+                true,
+            ),
+            ("maximize horizontally", "act.maximize", C_WINDOW, vec![("axis", json!("horizontal"))], true),
+        ];
+        for (request, action, concept, params, check_plan) in &cases {
+            let Some(res) = resolve_local(g, request) else {
+                panic!("{request:?} -> nil");
+            };
+            assert_eq!(res.action_id, *action, "{request:?} action");
+            if !concept.is_empty() {
+                assert_eq!(res.concept_id, *concept, "{request:?} concept");
+            }
+            for (k, want) in params {
+                let got = res.params.get(*k).cloned().unwrap_or(serde_json::Value::Null);
+                assert_eq!(got.to_string(), want.to_string(), "{request:?}: param {k}");
+            }
+            if *check_plan {
+                assert!(
+                    !s.plans(&res.action_id, &res.act_on).is_empty(),
+                    "{request:?}: no way ({} on {}) in the concept space",
+                    res.action_id,
+                    res.act_on
+                );
+            }
+        }
+    }
+
+    /// "using its window" in a second clause is the thing the first clause
+    /// named, and the clause then resolves to covering the calculator with it.
+    ///
+    /// Go: `TestCompleteItsWindowClause` (windowgeom_test.go).
+    #[test]
+    fn complete_its_window_clause() {
+        let got = replace_its_window("using its window cover half of the calculator", "terminal");
+        assert_eq!(got, "using terminal window cover half of the calculator");
+        let g = seed_graph();
+        let res = resolve_local(&g, &got).expect("resolves");
+        assert!(
+            res.action_id == "act.cover" && res.concept_id == "app.calculator",
+            "resolved {res:?}, want cover of the calculator"
+        );
+        assert_eq!(p_str(&res, "with"), "desktop.terminal", "cover source");
+    }
+
+    /// A count is not a key ("open two instances of calc" is two calculators,
+    /// not the 2 button), and a key is opened by nothing: the key is the target
+    /// only when it is named as a key ("the 4 button") and the request acts on
+    /// it.
+    ///
+    /// Go: `TestCountWordsAreNotKeys` (r3ah_fixes_test.go).
+    #[test]
+    fn count_words_are_not_keys() {
+        let g = seed_graph();
+        for text in [
+            "open two instances of calc",
+            "open three calculators and tile them",
+            "open two instances of the calculator and place them side by side",
+            "close two calculator windows",
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} did not resolve");
+            };
+            assert!(
+                g.is_a(&res.concept_id, "program"),
+                "{text:?} resolved to {} (actOn {}); want the calculator program",
+                res.concept_id,
+                res.act_on
+            );
+        }
+        for (text, want) in [
+            ("click the 4 button on the calculator", "desktop.button-digit-4"),
+            ("press the sqrt key on the calculator", "desktop.button-op-sqrt"),
+            ("click the AC button of the calculator", "desktop.button-op-"),
+            ("click the 4 button", "desktop.button-digit-4"),
+            ("press the 7 button on the calculator", "desktop.button-digit-7"),
+            ("click the 4 key on the calculator", "desktop.button-digit-4"),
+        ] {
+            let Some(res) = resolve_local(&g, text) else {
+                panic!("{text:?} did not resolve");
+            };
+            let ok = res.act_on == want
+                || res.concept_id == want
+                || (want.ends_with('-') && res.act_on.starts_with(want));
+            assert!(ok, "{text:?} resolved to {} (actOn {}); want the key {want}", res.concept_id, res.act_on);
+        }
+        let res = resolve_local(&g, "click the 4 button").expect("resolves");
+        assert_eq!(res.act_on, "desktop.button-digit-4", "click the 4 button");
     }
 }
