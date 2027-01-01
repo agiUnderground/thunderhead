@@ -1371,6 +1371,39 @@ func (r *Runner) showMinimized(ctx context.Context, conceptID, name string) (boo
 	if obs == nil {
 		return false, ""
 	}
+	// A minimized window on another workspace is brought back through the
+	// window manager: wmctrl -i -a / xdotool windowactivate de-iconifies it
+	// and switches to its workspace, while the panel's task list and Alt+Tab
+	// only hold the windows of the current workspace ("open firefox" called
+	// from workspace 2 with Firefox minimized on workspace 1).
+	if mins := r.minimizedWindows(obs, conceptID, ""); len(mins) > 0 {
+		cur, _ := x11Desktops(obs)
+		for _, w := range mins {
+			via := fmt.Sprintf("brought back through the window manager (wmctrl -i -a 0x%x)", w.ID)
+			where := ""
+			if w.Desktop >= 0 && cur >= 0 && w.Desktop != cur {
+				where = fmt.Sprintf(" on workspace %d (now on workspace %d)", w.Desktop+1, cur+1)
+			}
+			r.event("act", conceptID, "x11.windows", fmt.Sprintf("the %s is minimized%s: %s", name, where, via))
+			_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowactivate %d 2>/dev/null || xdotool windowmap %d 2>/dev/null", w.ID, w.ID, w.ID))
+			deadline := scaledDeadline(4 * time.Second)
+			for time.Now().Before(deadline) && ctx.Err() == nil {
+				sleepCtx(ctx, 250*time.Millisecond)
+				o := r.observe(ctx, false)
+				if o == nil {
+					break
+				}
+				for _, v := range x11WindowsOf(o) {
+					if !v.app() || v.Minimized {
+						continue
+					}
+					if conceptID == "" || conceptID == "program" || r.windowNamesProgram(v, conceptID) {
+						return true, via
+					}
+				}
+			}
+		}
+	}
 	via := ""
 	if entry := panelEntry(obs, conceptID); entry != nil {
 		cx, cy := entry.Rect.Center()
@@ -3410,6 +3443,22 @@ func (r *Runner) installProgram(ctx context.Context, res *Resolution, actOn stri
 		}
 	}
 	ways, notes := r.installWays(actOn, res)
+	// A program the concept space has no install way of its own for is not
+	// guessed by its name ("apt install docker"/"apt install container"):
+	// the web is searched for its official site and its documented install
+	// steps are followed instead.
+	specific := ways[:0]
+	for _, w := range ways {
+		if genericInstallGuess(w) {
+			r.event("plan", actOn, "", fmt.Sprintf("skipped the generic package guess %q: the program's own documented install way is looked up instead", w))
+			continue
+		}
+		specific = append(specific, w)
+	}
+	ways = specific
+	if len(ways) == 0 {
+		return r.installFromDocs(ctx, res, actOn, notes)
+	}
 	for _, raw := range ways {
 		cmd, err := r.fillCommand(res, raw)
 		if err != nil {
@@ -3606,6 +3655,8 @@ func behindTheScenes(request string) bool {
 		"in the background", "in background", "behind the scenes", "without a terminal", "no terminal",
 		"without showing", "without opening", "silently", "no windows", "no gui", "headless",
 		"directly", "as fast as possible", "efficiently", "without any ui",
+		"maximally effective", "maximally effectively", "most effective", "most effectively",
+		"as effectively as possible", "as efficiently as possible", "most efficient", "most efficiently",
 	} {
 		if strings.Contains(l, s) {
 			return true
@@ -4759,4 +4810,32 @@ func saysExcept(request string) bool {
 		}
 	}
 	return false
+}
+
+// packageUpdateStep updates the system's packages in a visible terminal (the
+// human observer filter: a person opens a terminal for it). It reports
+// handled=false when there is no terminal to open (a synthetic desktop) or no
+// command is known, so the usual way runs.
+func (r *Runner) packageUpdateStep(ctx context.Context, res *Resolution, actOn string) (bool, error) {
+	if r.deps.Windows == nil || r.deps.Actuator == nil || ctx.Err() != nil {
+		return false, nil
+	}
+	cmds := r.commandsFor(res, Plan{Command: true})
+	var usable []string
+	for _, c := range cmds {
+		if c != "" && !strings.Contains(c, "{") {
+			usable = append(usable, c)
+		}
+	}
+	if len(usable) == 0 {
+		return false, nil
+	}
+	cmd := usable[0]
+	defer r.closeVisibleTerminal(ctx)
+	r.event("plan", actOn, "", "the package update is done in a visible terminal: "+cmd)
+	r.subtask(3, fmt.Sprintf("Update the packages in a terminal: %s", cmd), true, nil)
+	if err := r.runInstall(ctx, cmd, "updating the packages", nil); err != nil {
+		return true, r.fail(ctx, fmt.Sprintf("%s: the package update in the terminal failed: %v", r.ep.Request, err))
+	}
+	return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: ran %s in a terminal", r.ep.Request, cmd))
 }

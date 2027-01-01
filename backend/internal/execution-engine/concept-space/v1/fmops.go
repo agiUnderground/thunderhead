@@ -331,6 +331,7 @@ func (r *Runner) fmNearbyFolders(dir string) []string {
 			add(p)
 		}
 	}
+	add(desktopFolderPath())
 	add(homeDir())
 	return out
 }

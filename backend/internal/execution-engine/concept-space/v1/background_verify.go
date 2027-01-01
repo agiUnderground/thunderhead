@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // desktopVisibleIn reports whether any of the desktop surface shows on the
@@ -195,4 +196,89 @@ func (r *Runner) rememberBackgroundColor(hex string) {
 		Cause: "observed", Source: "setting", Confidence: 0.85,
 		Reason: "desktop background color set: " + hex,
 	})
+}
+
+
+// ---- Uncovering the desktop for a background change ------------------------
+//
+// "change background to red" while windows cover the desktop cannot be
+// verified from the pixels — and a setting that reads back the color is not
+// proof the desktop shows it (the command may have written a property the
+// wallpaper does not use). A person first minimizes the windows lying over
+// the desktop (show desktop), then sets the color and sees it. So the
+// covering windows are minimized before the background command runs, the
+// color is verified on the desktop's own pixels afterwards, and the windows
+// are shown again when the task ends.
+
+// coveringWindowIDs lists the application windows on screen now (the current
+// workspace's, not minimized, in the way of the desktop).
+func coveringWindowIDs(obs *Observation) []uint32 {
+	var out []uint32
+	if obs == nil {
+		return nil
+	}
+	cur, _ := x11Desktops(obs)
+	for _, w := range x11WindowsOf(obs) {
+		if !w.app() || w.Minimized || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if cur >= 0 && w.Desktop >= 0 && w.Desktop != cur {
+			continue
+		}
+		out = append(out, w.ID)
+	}
+	return out
+}
+
+// uncoverDesktopForBackground minimizes the windows covering the desktop
+// before a background color command runs, so the change can be seen and
+// verified on the screen itself. The window ids are kept to show them again
+// when the task ends.
+func (r *Runner) uncoverDesktopForBackground(ctx context.Context) {
+	if r == nil || r.deps.Actuator == nil || r.deps.Windows == nil || ctx.Err() != nil {
+		return
+	}
+	obs := r.observe(ctx, false)
+	if obs == nil {
+		return
+	}
+	ids := coveringWindowIDs(obs)
+	if len(ids) == 0 {
+		return
+	}
+	r.event("act", "desktop", "x11.windows", fmt.Sprintf("the desktop is covered by %d window(s): minimize them first so the background change can be seen and verified", len(ids)))
+	r.subtask(3, fmt.Sprintf("Uncover the desktop: minimize %d window(s) covering it", len(ids)), true, nil)
+	for _, id := range ids {
+		_ = r.deps.Actuator.RunSync(ctx, fmt.Sprintf("xdotool windowminimize %d 2>/dev/null || wmctrl -i -r 0x%x -b add,hidden 2>/dev/null", id, id))
+		r.bgHidden = append(r.bgHidden, id)
+	}
+	// Wait a moment for the windows to be gone and the desktop to show.
+	deadline := time.Now().Add(scaledDur(2 * time.Second))
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		sleepCtx(ctx, 150*time.Millisecond)
+		if o := r.observe(ctx, false); o == nil || desktopVisibleIn(o) || screenCoveredShare(o) < 0.2 {
+			break
+		}
+	}
+}
+
+// restoreBackgroundWindows shows again the windows minimized to change the
+// background, as a person brings their windows back after changing it.
+func (r *Runner) restoreBackgroundWindows(ctx context.Context) {
+	if r == nil || len(r.bgHidden) == 0 {
+		return
+	}
+	act := r.raw
+	if act == nil {
+		act = r.deps.Actuator
+	}
+	ids := r.bgHidden
+	r.bgHidden = nil
+	if act == nil || ctx.Err() != nil {
+		return
+	}
+	for _, id := range ids {
+		_ = act.RunSync(ctx, fmt.Sprintf("wmctrl -i -a 0x%x 2>/dev/null || xdotool windowmap %d 2>/dev/null || xdotool windowactivate %d 2>/dev/null", id, id, id))
+	}
+	r.event("act", "desktop", "x11.windows", fmt.Sprintf("the %d window(s) minimized to change the background are shown again", len(ids)))
 }

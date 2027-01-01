@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -53,8 +54,8 @@ func (r *Runner) protectPrivacy(ctx context.Context, actOn string) {
 	}
 	key := "privacy:" + actOn
 	if f, ok := r.s.Memory().GetFact(key); ok {
-		if done, _ := f.Value.(bool); done {
-			return // already hardened
+		if done, _ := f.Value.(bool); done && privacyPolicyPresent(actOn) {
+			return // already hardened (the policy file is in place)
 		}
 	}
 	name := actOn
@@ -88,9 +89,55 @@ func (r *Runner) protectPrivacy(ctx context.Context, actOn string) {
 			r.subtask(3, fmt.Sprintf("Privacy of %s could not be set: %v", name, err), false, nil)
 			return
 		}
-		r.s.Memory().SetFact(key, actOn, true, 0.95, "action", 0)
-		r.event("met", actOn, "privacy", fmt.Sprintf("privacy: telemetry and AI features of the %s are off", name))
-		r.subtask(3, fmt.Sprintf("Privacy protected: telemetry and AI features of %s are off", name), false, nil)
+		// The policy file written must read back from where the program looks
+		// for it: a command that ran is not proof the AI/telemetry settings
+		// are in place.
+		if file, ok := policyWritten(cmd); ok {
+			r.s.Memory().SetFact(key, actOn, true, 0.95, "action", 0)
+			r.event("met", actOn, "privacy", fmt.Sprintf("privacy: %s holds the policy turning off %s of the %s", file, strings.Join(collects, ", "), name))
+			r.subtask(3, fmt.Sprintf("Privacy protected: telemetry and AI features of %s are off (policy %s verified)", name, file), false, nil)
+		} else {
+			r.event("judge", actOn, "privacy", fmt.Sprintf("the policy command ran but no policy file could be read back for the %s: privacy is not confirmed", name))
+			r.subtask(3, fmt.Sprintf("Privacy of %s could not be verified", name), false, nil)
+		}
 		return
 	}
+}
+
+
+// privacyPolicyPresent reports whether one of the policy files the privacy
+// ways write is on disk.
+func privacyPolicyPresent(actOn string) bool {
+	for _, p := range []string{
+		"/etc/chromium/policies/managed/thunderhead-privacy.json",
+		"/etc/opt/chrome/policies/managed/thunderhead-privacy.json",
+		"/opt/firefox/distribution/policies.json",
+		"/etc/firefox/policies/policies.json",
+	} {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// policyWritten reads back the policy file the command installed (the files
+// under /etc or /opt it names, never the staged temporary file) and reports
+// the one that holds the AI/telemetry settings.
+func policyWritten(cmd string) (string, bool) {
+	for _, f := range strings.Fields(cmd) {
+		f = strings.Trim(f, `"'`)
+		if !strings.HasSuffix(f, ".json") || strings.HasPrefix(filepath.Base(f), "thunderhead-policy-") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		s := string(b)
+		if strings.Contains(s, `"GenAiDefaultSettings":2`) || strings.Contains(s, `"AIControls"`) {
+			return f, true
+		}
+	}
+	return "", false
 }
