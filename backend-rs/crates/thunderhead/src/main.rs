@@ -14,6 +14,12 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    // Install the parsed flags before anything reads them: the bind address
+    // (`-ip`, `-port`), the X display (`-display`) and the CLI overrides are
+    // read back from the config's CLI state (`th_config::bind_ip()`, …), as
+    // Go's `flag` globals are (start.sh passes `-ip=${BIND_IP:-}`, which is
+    // empty in the container so the server must listen on all interfaces).
+    th_config::set_cli_args(args.clone());
     eprintln!("Thunderhead backend {}", buildinfo::string());
 
     // Load the optional config file and merge CLI flags.
@@ -63,12 +69,28 @@ async fn main() {
     let whisper = state.whisper_manager();
     std::thread::spawn(move || whisper.warmup());
 
-    let addr = format!("{}:{}", th_config::bind_ip(), th_config::bind_port());
+    let addr = join_host_port(&th_config::bind_ip(), th_config::bind_port());
     eprintln!("Server running on http://{addr}");
     if let Err(e) = serve(&addr, Arc::clone(&state)).await {
         eprintln!("Server error: {e}");
         std::process::exit(1);
     }
+}
+
+/// Go's `net.JoinHostPort(ip, port)`: an empty `-ip` (what start.sh passes
+/// when `BIND_IP` is unset: `-ip=`) means every interface, `0.0.0.0`, and an
+/// IPv6 literal is bracketed. Rust's `TcpListener::bind(":8080")` cannot parse
+/// Go's bare `":8080"` form (it fails the name lookup with "Name or service
+/// not known"), so the host part is spelled out here.
+fn join_host_port(ip: &str, port: u16) -> String {
+    let ip = ip.trim();
+    if ip.is_empty() {
+        return format!("0.0.0.0:{port}");
+    }
+    if ip.contains(':') && !ip.starts_with('[') {
+        return format!("[{ip}]:{port}");
+    }
+    format!("{ip}:{port}")
 }
 
 /// Rename the pre-rename database (and its -wal/-shm files) to the new name

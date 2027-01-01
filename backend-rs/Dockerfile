@@ -24,10 +24,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     build-essential \
     cmake
 
-# Rust toolchain (rustup: stable — the host builds with rustc 1.100).
+# Rust toolchain: pinned to the rustc the port is built and tested with.
+# (1.101.0 segfaults in rustc_privacy::NamePrivacyVisitor::visit_expr while
+# compiling the `syn` proc-macro crate — a rustc recursion crash, not ours.)
 RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout 8 \
       https://sh.rustup.rs -o /tmp/rustup-init.sh \
-    && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable \
+    && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.100.0 \
     && rm /tmp/rustup-init.sh
 ENV PATH=/root/.cargo/bin:$PATH
 
