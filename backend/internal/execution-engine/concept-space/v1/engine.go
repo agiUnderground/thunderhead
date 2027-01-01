@@ -3487,8 +3487,18 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 				// do, the best match first — never just the best-looking box.
 				if n := r.instanceTextMatch(inst); n > 0 {
 					matched = true
-					if textPick == nil || n > textPickScore || (n == textPickScore && better(inst, textPick)) {
-						textPick, textPickScore = inst, n
+					// The candidate whose own reading names what was asked for
+					// ("which-2.23.tar.gz") beats one that merely shares words
+					// with it ("which-2.16.tar.gz": which + 2 + tar — the reader
+					// misread "tar.gz" on the 2.23 row as "t''r-M" and its
+					// "23" was never counted): counting words can tie them, and
+					// the tie went to the topmost row.
+					score := n
+					if r.phraseMatch(inst) {
+						score += 1000
+					}
+					if textPick == nil || score > textPickScore || (score == textPickScore && better(inst, textPick)) {
+						textPick, textPickScore = inst, score
 					}
 				}
 			}
