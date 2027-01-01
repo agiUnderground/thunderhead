@@ -134,7 +134,7 @@ impl Prober for CalculatorPartsProber {
                         ("static", Value::Bool(true)),
                         ("shape", Value::String("rectangle".into())),
                         ("shapeConf", serde_json::json!(0.7)),
-                        ("contentRect", rect_details(&mb)),
+                        ("contentRect", rect_details(mb)),
                         (
                             "note",
                             Value::String("a row of menu names under the window's header".into()),
@@ -309,7 +309,7 @@ impl Prober for CalculatorPartsProber {
                     ("static", Value::Bool(true)),
                     ("shape", Value::String("rectangle".into())),
                     ("shapeConf", serde_json::json!(0.7)),
-                    ("contentRect", rect_details(&pad_box)),
+                    ("contentRect", rect_details(pad_box)),
                     (
                         "note",
                         Value::String("the calculator's part below its display: the keys".into()),
@@ -323,7 +323,7 @@ impl Prober for CalculatorPartsProber {
                 ("static", Value::Bool(true)),
                 ("shape", Value::String("rectangle".into())),
                 ("shapeConf", serde_json::json!(0.8)),
-                ("contentRect", rect_details(&box_)),
+                ("contentRect", rect_details(box_)),
                 ("note", Value::String(note)),
                 ("via", Value::String("desktop.calculator".into())),
             ]);
@@ -335,17 +335,12 @@ impl Prober for CalculatorPartsProber {
 }
 
 /// A details map from key/value pairs.
-pub(crate) fn detail_map(pairs: Vec<(&str, Value)>) -> std::collections::HashMap<String, Value> {
+fn detail_map(pairs: Vec<(&str, Value)>) -> std::collections::HashMap<String, Value> {
     let mut m = std::collections::HashMap::new();
     for (k, v) in pairs {
         m.insert(k.to_string(), v);
     }
     m
-}
-
-/// A rectangle as the JSON `contentRect` detail.
-pub(crate) fn rect_details(r: &Rect) -> Value {
-    serde_json::json!({"x0": r.x0, "y0": r.y0, "x1": r.x1, "y1": r.y1})
 }
 
 /// Counts the menu names a label's text holds (the usual menu bar words of a
@@ -465,7 +460,7 @@ mod tests {
         assert_eq!(m.get("static").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(m.len(), 2);
         assert_eq!(
-            rect_details(&Rect::new(10, 20, 30, 40)),
+            rect_details(Rect::new(10, 20, 30, 40)),
             serde_json::json!({"x0": 10, "y0": 20, "x1": 30, "y1": 40})
         );
     }

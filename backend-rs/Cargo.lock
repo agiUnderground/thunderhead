@@ -1877,6 +1877,7 @@ dependencies = [
  "image",
  "rand 0.10.5",
  "regex",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

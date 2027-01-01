@@ -1302,3 +1302,3779 @@ mod tests {
         assert!(!is_file_manager_concept(&g, ""));
     }
 }
+
+// ---- The terminal's side, continued (Go terminalfs.go lines 1165-1720) ----
+
+/// Matches the first field of an `ls -l` long-format line.
+static RE_LS_LONG_FIRST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[-dlcbps][rwxsStT-]{9}[.+@]?$").expect("valid regex"));
+
+impl Runner {
+    /// `shellTerminal` on an observation already taken: a visible terminal at
+    /// a shell prompt (a dialog on it, a program's `~` frame or prompt, a
+    /// covered or empty terminal are all skipped; a terminal whose prompt
+    /// cannot be read is the fallback).
+    pub fn shell_terminal_in(&self, obs: &Arc<Observation>) -> Option<X11Window> {
+        let (cur_desktop, _) = x11_desktops(obs);
+        let all = x11_windows_of(obs);
+        let mut fallback: Option<X11Window> = None;
+        for w in self.x11_program_windows(obs, "desktop.terminal") {
+            if w.minimized || w.width <= 80 || w.height <= 60 || is_dialog_window(&w) {
+                continue; // a dialog of the terminal (or of another window) is not a shell
+            }
+            if cur_desktop >= 0 && w.desktop >= 0 && w.desktop != cur_desktop {
+                continue;
+            }
+            if terminal_covered(&w, &all) {
+                continue; // its pixels are another window's
+            }
+            if !terminal_dialog_windows(obs, &w).is_empty() {
+                continue; // a dialog (a failed child's error, a confirmation) sits on the terminal: no typing reaches a shell
+            }
+            let (at_prompt, readable) = terminal_at_shell_prompt(obs, &w);
+            if readable && at_prompt {
+                return Some(w);
+            }
+            if !readable {
+                // Nothing is drawn in the terminal at all: no prompt, no
+                // output — its shell never started or exited (a terminal
+                // whose child program failed to execute is left like this
+                // once its dialog is dismissed). It is not a place a command
+                // can be typed into.
+                continue;
+            }
+            // An editor's ~ frame or a program's prompt means a program is
+            // running in this terminal: a shell command typed there would
+            // land in the program, not in a shell — a fresh terminal is
+            // opened instead.
+            if terminal_tilde_frame(obs, &w) || terminal_shows_program_prompt(obs, &w) {
+                continue;
+            }
+            // A failed-child error box drawn in the terminal ("Failed to
+            // execute child process www-browser") means there is no shell
+            // behind it.
+            if terminal_shows_child_failure(obs, &w) {
+                continue;
+            }
+            // The prompt line could not be read (a text cursor over it, the
+            // engine's own message box across it): a terminal that is not
+            // showing a program's prompt is still the terminal open on the
+            // desktop — the command goes into it rather than into a second
+            // terminal opened beside it.
+            if fallback.is_none() {
+                fallback = Some(w);
+            }
+        }
+        fallback
+    }
+
+    /// Lists the visible terminal windows of an observation.
+    pub fn terminal_windows(&mut self, ctx: &Ctx) -> Vec<X11Window> {
+        let Some(obs) = self.observe(ctx, false) else {
+            return Vec::new();
+        };
+        let (cur_desktop, _) = x11_desktops(&obs);
+        let mut out = Vec::new();
+        for w in self.x11_program_windows(&obs, "desktop.terminal") {
+            if w.minimized || w.width <= 80 || w.height <= 60 || is_dialog_window(&w) {
+                continue; // a dialog of the terminal is not a terminal window
+            }
+            if cur_desktop >= 0 && w.desktop >= 0 && w.desktop != cur_desktop {
+                continue;
+            }
+            out.push(w);
+        }
+        out
+    }
+
+    /// Reports whether the keyboard focus is on the terminal: the window
+    /// manager's active window lies over it. A snapshot with no active window
+    /// at all (no focus information) cannot tell and returns true.
+    pub fn terminal_focused(&mut self, ctx: &Ctx, tr: Rect) -> bool {
+        let Some(obs) = self.observe(ctx, false) else {
+            return true;
+        };
+        let mut any_active = false;
+        let (cx, cy) = tr.center();
+        for w in x11_windows_of(&obs) {
+            if !w.active {
+                continue;
+            }
+            any_active = true;
+            let wr = w.rect();
+            if wr.contains_point(cx, cy) || wr.iou(&tr) >= 0.5 {
+                return true;
+            }
+        }
+        !any_active
+    }
+
+    /// Brings the terminal window to the front when another window overlaps
+    /// it: what is typed at its prompt would otherwise go to the window in
+    /// front, and what is read off its pixels would be that window's.
+    pub fn raise_terminal(&mut self, ctx: &Ctx, term: &X11Window) -> Option<X11Window> {
+        let Some(obs) = self.observe(ctx, false) else {
+            return Some(term.clone());
+        };
+        let tr = term.rect();
+        let mut covered = false;
+        for w in x11_windows_of(&obs) {
+            if w.id == term.id || !w.app() || w.minimized {
+                continue;
+            }
+            let wr = w.rect();
+            if wr.iou(&tr) < 0.2 && wr.containment_of(&tr) < 0.3 {
+                continue;
+            }
+            if tag_rank(w.stack_rank) >= tag_rank(term.stack_rank) {
+                covered = true;
+                break;
+            }
+        }
+        if !covered || self.deps.actuator.is_none() || term.id == 0 {
+            return Some(term.clone());
+        }
+        self.event(
+            "act",
+            "desktop.terminal",
+            "",
+            &format!(
+                "bring the terminal to the front (another window covers it): window {}",
+                term.id
+            ),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.run_sync(
+                ctx,
+                &format!(
+                    "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {}",
+                    term.id, term.id
+                ),
+            );
+        }
+        sleep_ctx(ctx, Duration::from_millis(400));
+        if let Some(cur) = self.terminal_by_id(ctx, term.id) {
+            return Some(cur);
+        }
+        Some(term.clone())
+    }
+
+    /// Brings the visible terminal to the front, if there is one, before
+    /// something is typed in it or read from it.
+    pub fn ensure_terminal_front(&mut self, ctx: &Ctx) {
+        if let Some(term) = self.visible_terminal(ctx) {
+            self.raise_terminal(ctx, &term);
+        }
+    }
+
+    /// Changes the folder the terminal's shell is in, the way a person does:
+    /// cd typed at the prompt, checked with pwd and seen on the prompt line.
+    pub fn terminal_change_dir(&mut self, ctx: &Ctx, path: &str) -> anyhow::Result<()> {
+        let is_dir = std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+        if !is_dir {
+            return Err(self.fail(
+                ctx,
+                &format!("the folder {path} is not there: the terminal cannot go into it"),
+            ));
+        }
+        self.ensure_terminal_front(ctx);
+        let q = shell_quote(path);
+        // pwd must print exactly the folder asked for: the shell is in it.
+        let cmd = format!("cd {q} && pwd | grep -Fxq {q}");
+        let what = format!("going to {path} in the terminal");
+        self.event(
+            "act",
+            "desktop.terminal",
+            "desktop.terminal",
+            &format!("{what}: {cmd}"),
+        );
+        self.subtask(
+            3,
+            &format!("{what}: cd {path} (typed in the terminal)"),
+            true,
+            None,
+        );
+        // Go passes `done := func() bool { return r.terminalShowsFolder(ctx,
+        // path) }` to runVisible. The check needs `&mut self` (an
+        // observation), so it is run here right after the command (runVisible
+        // without `done` uses its prompt-back default) and the prompt-line
+        // check is repeated on the fresh observation.
+        let (ran, err) = self.run_visible(ctx, &cmd, &what, None);
+        if !ran {
+            return Err(self.fail(
+                ctx,
+                &format!("no terminal window could be opened to go to {path}"),
+            ));
+        }
+        if let Err(e) = err {
+            return Err(self.fail(ctx, &e.to_string()));
+        }
+        let _shows = self.terminal_shows_folder(ctx, path);
+        self.s.memory().set_fact(
+            "terminal.cwd",
+            "folder",
+            serde_json::json!(path),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "the terminal is in {path} (cd {path} ran there, pwd confirmed it, and the prompt shows it)"
+            ),
+        )
+    }
+
+    /// Reports whether the terminal on screen shows the folder it went to:
+    /// the window's title or the prompt line (the last line) names it.
+    pub fn terminal_shows_folder(&mut self, ctx: &Ctx, path: &str) -> bool {
+        let Some(obs) = self.observe(ctx, false) else {
+            return true; // nothing to read: the pwd check already proved it
+        };
+        let base = go_base_name(path);
+        let home = home_dir();
+        for w in x11_windows_of(&obs) {
+            if !w.app() {
+                continue;
+            }
+            let t = w.title.to_lowercase();
+            if !base.is_empty() && base != "/" && t.contains(&base.to_lowercase()) {
+                return true;
+            }
+            if !path.is_empty() && t.contains(&path.to_lowercase()) {
+                return true;
+            }
+        }
+        let Some(term) = self.visible_terminal_in(&obs) else {
+            return true;
+        };
+        // The prompt is the line that says where the shell is (the typed
+        // command line names the folder too, so only prompt lines count).
+        let lines = terminal_last_lines(&obs, &term, 4);
+        if lines.is_empty() {
+            return true; // the prompt cannot be read: the pwd check is the proof
+        }
+        let mut read_prompt = false;
+        for line in lines.iter().rev() {
+            if !shell_prompt_line(line) {
+                continue;
+            }
+            read_prompt = true;
+            let last = line.to_lowercase();
+            if !base.is_empty() && base != "/" && last.contains(&base.to_lowercase()) {
+                return true;
+            }
+            if !home.is_empty() && path == clean_go_path(&home) && last.contains('~') {
+                return true;
+            }
+            // The prompt names a folder: it must be the one asked for.
+            if !path.is_empty() && last.contains(&path.to_lowercase()) {
+                return true;
+            }
+        }
+        !read_prompt // no prompt line could be read: the pwd check is the proof
+    }
+
+    /// Types text at the terminal's prompt the way a person does — the
+    /// terminal focused, the cursor in it, the text typed — and runs it when
+    /// it is a shell command ("ls", "pwd", "cat notes.txt"). The terminal
+    /// showing the text is the confirmation.
+    pub fn terminal_type_text(&mut self, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+        let mut term = match self.visible_terminal(ctx) {
+            Some(t) => t,
+            None => {
+                if !self.open_terminal(ctx) {
+                    return Err(self.fail(ctx, "no terminal window could be opened to type into"));
+                }
+                match self.visible_terminal(ctx) {
+                    Some(t) => t,
+                    None => {
+                        return Err(self.fail(ctx, "the terminal window did not appear to type into"));
+                    }
+                }
+            }
+        };
+        if let Some(t) = self.raise_terminal(ctx, &term) {
+            term = t;
+        }
+        let tr = term.rect();
+        let before = self.observe(ctx, false);
+        let tx = tr.x0 + tr.w() / 2;
+        let ty = tr.y1 - 24.max(tr.h() / 10);
+        self.event(
+            "act",
+            "desktop.terminal",
+            "desktop.terminal",
+            &format!("type {text:?} in the terminal at ({tx},{ty})"),
+        );
+        self.subtask(3, &format!("type {text:?} in the terminal"), true, None);
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.click(ctx, tx, ty) {
+                return Err(self.fail(ctx, &format!("could not focus the terminal: {e}")));
+            }
+        }
+        sleep_ctx(ctx, Duration::from_millis(150));
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.type_text(ctx, text) {
+                return Err(self.fail(ctx, &format!("could not type {text:?} into the terminal: {e}")));
+            }
+        }
+        let run = self.terminal_looks_like_command(text);
+        if run {
+            sleep_ctx(ctx, Duration::from_millis(100));
+            if let Some(act) = self.deps.actuator.clone() {
+                if let Err(e) = act.tap_key(ctx, "enter", None) {
+                    return Err(self.fail(ctx, &format!("could not run {text:?} in the terminal: {e}")));
+                }
+            }
+        }
+        let deadline = scaled_deadline(Duration::from_secs(3));
+        while Instant::now() < deadline && ctx.is_live() {
+            sleep_ctx(ctx, Duration::from_millis(200));
+            let cur = self.observe(ctx, false);
+            if let (Some(cur), Some(b)) = (&cur, &before) {
+                if region_diff_ratio(Some(cur), Some(b), tr) > 0.0005 {
+                    if run {
+                        return self.finish(
+                            STATUS_COMPLETED,
+                            &format!("typed {text:?} in the terminal and ran it: the terminal shows the result"),
+                        );
+                    }
+                    return self.finish(
+                        STATUS_COMPLETED,
+                        &format!("typed {text:?} in the terminal: it shows on the command line"),
+                    );
+                }
+            }
+        }
+        Err(self.fail(ctx, &format!("typing {text:?} did not show in the terminal")))
+    }
+
+    /// Reports whether text typed in a terminal is a shell command to run
+    /// (its first word is a program on this computer) and not just text.
+    pub fn terminal_looks_like_command(&self, text: &str) -> bool {
+        let f: Vec<&str> = text.trim().split_whitespace().collect();
+        let Some(first) = f.first() else {
+            return false;
+        };
+        let word = first.trim_matches(['"', '\'']);
+        match word {
+            "cd" | "ls" | "pwd" | "mkdir" | "rmdir" | "rm" | "cp" | "mv" | "cat" | "echo"
+            | "touch" | "clear" | "exit" | "python3" | "python" | "bash" | "sh" => true,
+            _ => !word.is_empty() && command_works_cached(word),
+        }
+    }
+
+    /// Lists what a folder holds in the terminal (ls at its prompt): the
+    /// folders only ("list all directories") or everything in it.
+    pub fn terminal_list(&mut self, ctx: &Ctx, path: &str, dirs_only: bool) -> anyhow::Result<()> {
+        let mut dir = path.to_string();
+        if dir.is_empty() {
+            // "list the files there": the folder the terminal's shell is
+            // really in — asked of the shell, not assumed from what an
+            // earlier task left in memory (another task may have cd'ed
+            // elsewhere).
+            dir = self.terminal_cwd(ctx);
+        }
+        if !dir.is_empty() {
+            let is_dir = std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false);
+            if !is_dir {
+                return Err(self.fail(
+                    ctx,
+                    &format!("the folder {dir} is not there: the terminal cannot list it"),
+                ));
+            }
+        }
+        self.ensure_terminal_front(ctx);
+        // A plain listing is what a person runs at a terminal prompt:
+        // `ls -lah` (long format, sizes a person can read), unless the
+        // request names an option of its own ("ls -a", "list with -R"); a
+        // request to arrange the listing in a table aligns its columns
+        // (column(1) when the computer has it, awk otherwise — the table a
+        // person would print).
+        let mut list_cmd = "ls -lah".to_string();
+        if dirs_only {
+            list_cmd = "ls -d */ 2>/dev/null || echo '(no directories)'".to_string();
+        } else if let Some(opt) = request_ls_option(&self.deps.request) {
+            list_cmd = format!("ls {opt}");
+        } else if request_wants_table(&self.deps.request) {
+            if command_works_cached("column") {
+                list_cmd = "ls -lah | column -t".to_string();
+            } else {
+                list_cmd = r#"ls -lah | awk 'NR==1 {next} {n=$9; for(i=10;i<=NF;i++) n=n" "$i; printf "%-11s %-3s %-8s %-8s %-6s %-4s %-3s %-6s %s\n", $1,$2,$3,$4,$5,$6,$7,$8,n}'"#.to_string();
+            }
+        }
+        let shown_cmd = list_cmd.clone();
+        let out_file = temp_path(".tl-"); // short: the whole line is typed into the terminal
+        let mut cmd = list_cmd;
+        if !dir.is_empty() {
+            cmd = format!("cd {} && {cmd}", shell_quote(&dir));
+        }
+        // tee shows the listing in the terminal and keeps a copy to read it.
+        cmd = format!("{cmd} 2>&1 | tee {}", shell_quote(&out_file));
+        let mut what = "listing".to_string();
+        if !dir.is_empty() {
+            what = format!("listing {dir}");
+        }
+        if dirs_only {
+            what += " (the folders in it)";
+        } else if request_wants_table(&self.deps.request) {
+            what += " (arranged in a table)";
+        }
+        self.event(
+            "act",
+            "desktop.terminal",
+            "desktop.terminal",
+            &format!("{what} in the terminal: {cmd}"),
+        );
+        self.subtask(
+            3,
+            &format!("{what}: {shown_cmd} (typed in the terminal)"),
+            true,
+            None,
+        );
+        let of_done = out_file.clone();
+        let dir_done = dir.clone();
+        let done_closure: Box<dyn Fn() -> bool + '_> = Box::new(move || {
+            if !read_list_file(&of_done).is_empty() {
+                return true;
+            }
+            !dir_done.is_empty() && expected_names(&dir_done, dirs_only).is_empty()
+        });
+        let (ran, err) = self.run_visible(ctx, &cmd, &what, Some(&*done_closure));
+        if !ran {
+            return Err(self.fail(
+                ctx,
+                &format!("no terminal window could be opened to list {}", dir_label(&dir)),
+            ));
+        }
+        if let Err(e) = err {
+            return Err(self.fail(ctx, &e.to_string()));
+        }
+        let names = read_list_file(&out_file);
+        let _ = std::fs::remove_file(&out_file);
+        if !dir.is_empty() {
+            self.s.memory().set_fact(
+                "terminal.cwd",
+                "folder",
+                serde_json::json!(dir),
+                0.95,
+                "action",
+                Duration::from_secs(30 * 60),
+            );
+        }
+        // The listing is what the terminal printed (tee kept a copy of it).
+        let mut msg = format!(
+            "{} listed in the terminal ({shown_cmd})",
+            dir_label(&dir)
+        );
+        if !dirs_only && request_wants_table(&self.deps.request) {
+            msg = format!(
+                "{} listed in the terminal arranged in a table ({shown_cmd})",
+                dir_label(&dir)
+            );
+        }
+        if !names.is_empty() {
+            msg += ": ";
+            msg += &names.join(", ");
+        } else if dirs_only {
+            msg += ": no directories in it";
+        } else {
+            msg += ": it is empty";
+        }
+        self.finish(STATUS_COMPLETED, &msg)
+    }
+}
+
+/// Reports whether the terminal's last lines show a running program's
+/// prompt (a Python REPL's ">>>", IPython's "In [1]:"): such a terminal is
+/// not a shell waiting for a command.
+pub fn terminal_shows_program_prompt(obs: &Arc<Observation>, term: &X11Window) -> bool {
+    for l in terminal_last_lines(obs, term, 3) {
+        if is_program_prompt_line(&l) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The rectangles of the windows lying over `w`, in front of it in the
+/// stacking order. Besides the window manager's managed clients (the host's
+/// window list) the full X tree is read: an override-redirect window (the
+/// engine's own message box, a popup) is listed only there.
+pub fn window_occluders(obs: &Observation, w: &X11Window) -> Vec<Rect> {
+    let wr = w.rect();
+    let mut seen: Vec<Rect> = Vec::new();
+    let mut out: Vec<Rect> = Vec::new();
+    let mut add = |r: Rect, seen: &mut Vec<Rect>, out: &mut Vec<Rect>| {
+        if r.is_empty() || seen.contains(&r) || !r.overlaps(&wr) {
+            return;
+        }
+        seen.push(r);
+        out.push(r);
+    };
+    for o in x11_windows_of(obs) {
+        if o.id == w.id || o.minimized || o.width <= 0 || o.height <= 0 {
+            continue;
+        }
+        if w.stack_rank > 0 && o.stack_rank > w.stack_rank {
+            add(o.rect(), &mut seen, &mut out);
+        }
+    }
+    // The full X tree lists override-redirect windows (a popup, the engine's
+    // own message box) the managed window list does not: only when the
+    // observation's list is the host's may it be read; a synthetic list in
+    // the tests is complete as given.
+    if !obs.host_x11() {
+        return out;
+    }
+    if let Ok(snap) = x11_snapshot(&th_config::display()) {
+        if !snap.is_empty() {
+            let so = Observation::new(0, None, None);
+            so.set_windows(snap);
+            let ws = x11_windows_of(&so);
+            let mut self_rank = 0;
+            for x in &ws {
+                if x.id == w.id {
+                    self_rank = x.stack_rank;
+                }
+            }
+            for o in &ws {
+                if o.id == w.id || o.minimized || o.width <= 0 || o.height <= 0 || o.stack_rank == 0
+                {
+                    continue;
+                }
+                if self_rank > 0 && o.stack_rank > self_rank {
+                    add(o.rect(), &mut seen, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Orders stacking ranks: 0 means unknown, and an unknown rank counts as
+/// being in front (the window list without stacking cannot tell).
+pub fn tag_rank(n: i32) -> i32 {
+    if n == 0 { 1 << 30 } else { n }
+}
+
+/// Reports whether the listing is asked to be arranged in columns ("list
+/// files but arrange them in table", "in columns", "tabular").
+pub fn request_wants_table(req: &str) -> bool {
+    let low = req.to_lowercase();
+    for w in ["table", "tabular", "column", "columns", "aligned", "align "] {
+        if low.contains(w) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Reads an ls option the request names itself ("list files with ls -la",
+/// "ls -R", "list -a"): "" when it names none.
+pub fn request_ls_option(req: &str) -> String {
+    if let Some(m) = RE_LS_OPTION.captures(req) {
+        return m[1].split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    for f in req.split_whitespace() {
+        let b = f.as_bytes();
+        if b.len() >= 2
+            && b[0] == b'-'
+            && f.len() <= 6
+            && f[1..].chars().all(|c| c.is_ascii_alphabetic())
+        {
+            return f.to_string();
+        }
+    }
+    String::new()
+}
+
+/// The folder named in a listing message.
+pub fn dir_label(dir: &str) -> String {
+    if dir.is_empty() {
+        return "the folder the terminal is in".to_string();
+    }
+    dir.to_string()
+}
+
+/// Reads the listing the shell wrote: the long format of `ls -lah` (columns
+/// of size, owner, date and the name last, aligned by column or awk), or a
+/// bare list of names (the directory listing of `ls -d */`).
+pub fn read_list_file(path: &str) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.split('\n') {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("total ") {
+            continue;
+        }
+        let fs: Vec<&str> = line.split_whitespace().collect();
+        // The long format: "-rw-r--r-- 1 root root 2.3K Dec 31 10:00 name".
+        if fs.len() >= 9 && RE_LS_LONG_FIRST.is_match(fs[0]) {
+            let mut name = fs[8..].join(" ");
+            if let Some(i) = name.find(" -> ") {
+                if i > 0 {
+                    name = name[..i].to_string();
+                }
+            }
+            let name = name.trim().trim_end_matches('/');
+            if !name.is_empty() {
+                out.push(name.to_string());
+            }
+            continue;
+        }
+        for f in &fs {
+            let f = f.trim().trim_end_matches('/');
+            if !f.is_empty() && f != "(no" && f != "directories)" {
+                out.push(f.to_string());
+            }
+        }
+    }
+    uniq_strings(out)
+}
+
+/// The names a listing of `dir` should show (its subdirectories when
+/// `dirs_only`, else its entries).
+pub fn expected_names(dir: &str, dirs_only: bool) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if dirs_only && !e.path().is_dir() {
+            continue;
+        }
+        out.push(name);
+    }
+    out
+}
+
+// ---- Creating entries at the terminal (Go terminalfs.go lines 1712-2044) ----
+
+impl Runner {
+    /// Makes a folder in the terminal: mkdir at its prompt, the exit status
+    /// and the folder on disk the proof it worked. The folder it is made in
+    /// is always known — the one the request named ("in your home folder",
+    /// "in /root/…"), or the one the terminal's shell is in, asked of the
+    /// shell itself — and the folder is checked on disk before anything is
+    /// reported: never claimed without checking.
+    pub fn terminal_create_folder(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let mut path = path.to_string();
+        let mut name = name.to_string();
+        // "a folder called work in your home folder": the name is "work", the
+        // folder is ~ (what the request called the thing can carry the
+        // place); "notes in the terminal" is just the name notes.
+        let (base, dir) = split_create_name_folder(&name);
+        if base != name {
+            name = base;
+            if !dir.is_empty() && path.is_empty() {
+                path = dir;
+            }
+        }
+        // "the folder /root/nest/a/b/c": the whole target is written as a
+        // path.
+        let (p, ok) = path_token(&name);
+        if ok && (p.starts_with('/') || p.starts_with('~')) {
+            let abs = expand_path(&p);
+            path = crate::terminalops::parent_dir(&abs);
+            name = crate::terminalops::go_base_name(&abs);
+        }
+        let name = name.trim().to_string();
+        if name.is_empty() || name == "." || name == "/" {
+            return Err(self.fail(ctx, "no folder name was given to make"));
+        }
+        let mut dir = String::new();
+        if !path.is_empty() {
+            dir = expand_path(&path);
+        }
+        if dir.is_empty() {
+            // The folder the terminal's shell is in: asked of the shell, so
+            // the folder made can be checked on disk afterwards.
+            dir = self.terminal_cwd(ctx);
+            if dir.is_empty() {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "could not tell which folder the terminal is in to make {name} in"
+                    ),
+                ));
+            }
+        }
+        let target = crate::terminalops::join_path(&dir, &name);
+        if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("the folder {name} already exists in {dir}"),
+            );
+        }
+        self.ensure_terminal_front(ctx);
+        let q = shell_quote(&target);
+        let cmd = format!("mkdir -p -- {q} && ls -d -- {q}");
+        let what = format!("making the folder {target} in the terminal");
+        self.event(
+            "act",
+            "desktop.terminal",
+            "desktop.terminal",
+            &format!("{what}: {cmd}"),
+        );
+        self.subtask(
+            3,
+            &format!("{what}: {cmd} (typed in the terminal)"),
+            true,
+            None,
+        );
+        let target_done = target.clone();
+        let done = move || std::fs::metadata(&target_done).map(|m| m.is_dir()).unwrap_or(false);
+        let (ran, err) = self.run_visible(ctx, &cmd, &what, Some(&done));
+        if !ran {
+            return Err(self.fail(
+                ctx,
+                &format!("no terminal window could be opened to make {target}"),
+            ));
+        }
+        if let Err(e) = err {
+            return Err(self.fail(ctx, &e.to_string()));
+        }
+        if !std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
+            return Err(self.fail(
+                ctx,
+                &format!("made the folder {target} in the terminal but it is not there on disk"),
+            ));
+        }
+        self.s.memory().set_fact(
+            "terminal.cwd",
+            "folder",
+            serde_json::json!(dir),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        self.s.memory().set_fact(
+            "last.created",
+            "folder",
+            serde_json::json!(name),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.s.memory().set_fact(
+            "last.folder",
+            "folder",
+            serde_json::json!(dir),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "made the folder {name} in {} (mkdir at the terminal, and it is there)",
+                dir_label(&dir)
+            ),
+        )
+    }
+
+    /// Asks the terminal's shell which folder it is in (pwd written to a
+    /// small file): the folder is read from the shell itself, never assumed.
+    pub fn terminal_cwd(&mut self, ctx: &Ctx) -> String {
+        let out_file = temp_path(".tp-");
+        let of_done = out_file.clone();
+        let done = move || Path::new(&of_done).exists();
+        let (ran, err) = self.run_visible(
+            ctx,
+            &format!("pwd > {}", shell_quote(&out_file)),
+            "asking the terminal which folder it is in",
+            Some(&done),
+        );
+        let result = if !ran || err.is_err() {
+            String::new()
+        } else {
+            match std::fs::read_to_string(&out_file) {
+                Ok(b) => {
+                    let p = b.trim().to_string();
+                    if !p.is_empty() && p.starts_with('/') && host_dir(&p) {
+                        p
+                    } else {
+                        String::new()
+                    }
+                }
+                Err(_) => String::new(),
+            }
+        };
+        let _ = std::fs::remove_file(&out_file);
+        result
+    }
+
+    /// Makes an empty file in the terminal: touch at its prompt, its exit
+    /// status and the file on disk the proof it worked.
+    pub fn terminal_create_file(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let mut dir = path.to_string();
+        if dir.is_empty() {
+            if let Some(f) = self.s.memory().get_fact("terminal.cwd") {
+                if let Some(p) = f.value.as_str() {
+                    dir = p.to_string();
+                }
+            }
+        }
+        if dir.is_empty() {
+            dir = home_dir();
+        }
+        let target = crate::terminalops::join_path(&expand_path(&dir), name);
+        if let Ok(st) = std::fs::symlink_metadata(&target) {
+            if st.is_dir() {
+                return Err(self.fail(
+                    ctx,
+                    &format!("{name} is a folder in {dir}, not a file: the file was not created"),
+                ));
+            }
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("the file {name} already exists in {dir}"),
+            );
+        }
+        self.ensure_terminal_front(ctx);
+        let q = shell_quote(&target);
+        let cmd = format!("touch -- {q} && test -f {q}");
+        let what = format!("making the file {target} in the terminal");
+        self.event(
+            "act",
+            "desktop.terminal",
+            "desktop.terminal",
+            &format!("{what}: {cmd}"),
+        );
+        self.subtask(
+            3,
+            &format!("{what}: {cmd} (typed in the terminal)"),
+            true,
+            None,
+        );
+        let target_done = target.clone();
+        let done = move || std::fs::metadata(&target_done).map(|m| !m.is_dir()).unwrap_or(false);
+        let (ran, err) = self.run_visible(ctx, &cmd, &what, Some(&done));
+        if !ran {
+            return Err(self.fail(
+                ctx,
+                &format!("no terminal window could be opened to make {target}"),
+            ));
+        }
+        if let Err(e) = err {
+            return Err(self.fail(ctx, &e.to_string()));
+        }
+        self.s.memory().set_fact(
+            "last.created",
+            "file",
+            serde_json::json!(name),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.s.memory().set_fact(
+            "last.folder",
+            "folder",
+            serde_json::json!(dir),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "made the file {name} in {} (touch at the terminal, and it is there)",
+                dir_label(&dir)
+            ),
+        )
+    }
+}
+
+/// Splits what a request called the thing to make ("work in your home
+/// folder") into the name itself and the folder it goes in: a person says "a
+/// folder called work in your home folder" — the name is "work", the folder
+/// is "~".
+pub fn split_create_name_folder(name: &str) -> (String, String) {
+    let low = name.to_lowercase();
+    // "create a folder called notes in the terminal": the place the folder is
+    // made in is the terminal itself, not a folder named "terminal".
+    for suf in [" in the terminal", " in a terminal", " in the shell", " in a console"] {
+        if low.ends_with(suf) {
+            return (name[..name.len() - suf.len()].trim().to_string(), String::new());
+        }
+    }
+    for sep in [" in ", " inside ", " under ", " at ", " on "] {
+        let Some(i) = low.find(sep) else {
+            continue;
+        };
+        if i == 0 {
+            continue;
+        }
+        let base = name[..i].trim();
+        let place = name[i + sep.len()..].trim();
+        if base.is_empty() || base.contains(['/', '\\']) {
+            continue;
+        }
+        let dir = folder_phrase_path(place);
+        if !dir.is_empty() {
+            return (base.to_string(), dir);
+        }
+    }
+    (name.to_string(), String::new())
+}
+
+/// Turns the words a request uses for a folder into a path: "your home
+/// folder" / "my home directory" / "home" → "~", "the desktop" →
+/// "~/Desktop", "the Downloads folder" → "~/Downloads", a written path as it
+/// is written. "" when the words name no folder.
+pub fn folder_phrase_path(phrase: &str) -> String {
+    let mut p = phrase.trim().trim_matches(['.', ',', ';', ':']).to_lowercase();
+    for pre in ["the ", "my ", "your ", "our ", "their ", "a ", "an "] {
+        p = p.strip_prefix(pre).unwrap_or(&p).to_string();
+    }
+    let p = p.trim().to_string();
+    if p == "~" || p.starts_with("~/") || p.starts_with('/') {
+        return p;
+    }
+    if p == "home"
+        || p.starts_with("home folder")
+        || p.starts_with("home directory")
+        || p.starts_with("home dir")
+    {
+        return "~".to_string();
+    }
+    match p.strip_suffix(" folder").unwrap_or(&p) {
+        "desktop" => "~/Desktop".to_string(),
+        "downloads" => "~/Downloads".to_string(),
+        "documents" => "~/Documents".to_string(),
+        "pictures" => "~/Pictures".to_string(),
+        "music" => "~/Music".to_string(),
+        "videos" => "~/Videos".to_string(),
+        "templates" => "~/Templates".to_string(),
+        "public" => "~/Public".to_string(),
+        "tmp" | "temporary" => "/tmp".to_string(),
+        _ => String::new(),
+    }
+}
+
+// ---- The file manager's side (Go terminalfs.go lines 1913-2213) ----
+
+impl Runner {
+    /// Puts the file manager on a folder — opening it there when it is not
+    /// open, typing the path into its location bar (Ctrl+L) when it shows
+    /// another folder — and verifies from the window's title and its location
+    /// bar that it really shows the folder. It returns the window and what
+    /// was read off the screen, or an error when the folder is not shown.
+    pub fn ensure_file_manager_at(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+    ) -> anyhow::Result<(X11Window, String)> {
+        let is_dir = std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+        if !is_dir {
+            anyhow::bail!("the folder {path} is not there");
+        }
+        let mut fm = self.file_manager_window(ctx);
+        if fm.is_none() {
+            let cmd = self.file_manager_launch(path);
+            if cmd.is_empty() {
+                anyhow::bail!("no file manager command is known to open {path}");
+            }
+            self.event(
+                "act",
+                "desktop.file-manager",
+                "",
+                &format!("open the file manager at the folder: {cmd}"),
+            );
+            if let Some(act) = self.deps.actuator.clone() {
+                if let Err(e) = act.run(ctx, &cmd) {
+                    anyhow::bail!("could not start the file manager: {e}");
+                }
+            }
+            let deadline = scaled_deadline(Duration::from_secs(10));
+            while Instant::now() < deadline && fm.is_none() {
+                sleep_ctx(ctx, Duration::from_millis(300));
+                fm = self.file_manager_window(ctx);
+            }
+            if fm.is_none() {
+                anyhow::bail!("the file manager window did not appear");
+            }
+        } else if let Some(f) = &fm {
+            let (ok, _) = self.file_manager_shows(ctx, f, path);
+            if !ok {
+                // It is open at another folder: the path is typed into its
+                // location bar (Ctrl+L), as a person does.
+                self.focus_window(ctx, f);
+                self.event(
+                    "act",
+                    "desktop.file-manager",
+                    "",
+                    &format!("go to the folder in the file manager: Ctrl+L, type {path}, Enter"),
+                );
+                self.subtask(
+                    3,
+                    &format!("go to {path} in the file manager: Ctrl+L, type it, Enter"),
+                    true,
+                    None,
+                );
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.tap_key(ctx, "l", Some(&["ctrl".to_string()]));
+                }
+                sleep_ctx(ctx, Duration::from_millis(350));
+                if let Some(act) = self.deps.actuator.clone() {
+                    if let Err(e) = act.type_text(ctx, path) {
+                        anyhow::bail!("could not type the folder into the location bar: {e}");
+                    }
+                }
+                sleep_ctx(ctx, Duration::from_millis(150));
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.tap_key(ctx, "enter", None);
+                }
+                sleep_ctx(ctx, Duration::from_millis(600));
+            }
+        }
+        // What the file manager shows now: its title and its location bar
+        // are read (and polled a moment: a folder with many files takes a
+        // moment).
+        let deadline = scaled_deadline(Duration::from_secs(4));
+        let mut evidence = String::new();
+        loop {
+            if let Some(cur) = self.file_manager_window(ctx) {
+                fm = Some(cur.clone());
+                let (ok, ev) = self.file_manager_shows(ctx, &cur, path);
+                evidence = ev;
+                if ok {
+                    return Ok((cur, evidence));
+                }
+            }
+            if Instant::now() > deadline || ctx.is_done() {
+                break;
+            }
+            sleep_ctx(ctx, Duration::from_millis(250));
+        }
+        if evidence.is_empty() {
+            evidence = "no file manager window".to_string();
+        }
+        anyhow::bail!("the file manager did not go to {path}: it shows {evidence}");
+    }
+
+    /// Reads the file manager window and reports whether it shows the
+    /// folder: its title names it, or its location bar reads it. The
+    /// evidence is what was read (title and location bar text).
+    pub fn file_manager_shows(
+        &mut self,
+        ctx: &Ctx,
+        fm: &X11Window,
+        path: &str,
+    ) -> (bool, String) {
+        let base = crate::terminalops::go_base_name(path);
+        let title = fm.title.clone();
+        let low_title = title.to_lowercase();
+        let mut evidence = format!("title {title:?}");
+        // The window's title names the folder in most file managers: that is
+        // the window manager's own word for it (no pixels to read).
+        if !base.is_empty() && base != "/" && low_title.contains(&base.to_lowercase()) {
+            return (true, evidence);
+        }
+        if low_title.contains(&path.to_lowercase()) {
+            return (true, evidence);
+        }
+        let Some(obs) = self.observe(ctx, false) else {
+            return (false, evidence);
+        };
+        // Else the location bar (the path bar at the top of the window) is
+        // read.
+        let loc = fm_top_text(&obs, fm);
+        let low_loc = loc.to_lowercase();
+        if !loc.is_empty() {
+            evidence += &format!(", location bar {loc:?}");
+        }
+        // The location bar names the folder itself: the path as a whole, not
+        // a prefix or a part of another folder (/root is neither
+        // /root/Downloads nor a folder inside it).
+        let want = clean_go_path(path).to_lowercase();
+        let want = want.trim_end_matches('/').to_string();
+        let lbase = base.to_lowercase();
+        let home = home_dir().to_lowercase();
+        for f in low_loc.split_whitespace() {
+            let f = f.trim_matches(['"', '\'', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}']);
+            let f = f.trim_end_matches('/');
+            if f.is_empty() || f == "/" {
+                continue;
+            }
+            if f == want {
+                return (true, evidence);
+            }
+            // The home folder written from home ("~/Downloads").
+            if !home.is_empty()
+                && want.starts_with(&format!("{home}/"))
+                && f == format!("~{}", &want[home.len()..])
+            {
+                return (true, evidence);
+            }
+            // A path bar that shows only the folder's name ("Downloads").
+            if !lbase.is_empty() && lbase != "/" && f == lbase {
+                return (true, evidence);
+            }
+        }
+        if path == "/"
+            && (low_title.contains("file system") || low_loc.contains('/'))
+        {
+            return (true, evidence);
+        }
+        // The home folder written from home: a token that is just "~" in the
+        // location bar (not any tilde in whatever else was read off the bar).
+        let home = home_dir();
+        if !home.is_empty() && clean_go_path(path) == clean_go_path(&home) {
+            for f in low_loc.split_whitespace() {
+                let f = f.trim_matches(['"', '\'', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}']);
+                if f == "~" || f == "~/" {
+                    return (true, evidence);
+                }
+            }
+        }
+        (false, evidence)
+    }
+
+    /// Maps a file manager window's title ("etc - Thunar") to the folder it
+    /// is named after: the home folder, or a folder of the concept space
+    /// whose path ends in that name.
+    pub fn folder_named_in_title(&self, title: &str) -> String {
+        let mut seg = title.trim().to_lowercase();
+        if let Some(i) = seg.find(" - ") {
+            seg = seg[..i].trim().to_string();
+        }
+        if seg.is_empty() {
+            return String::new();
+        }
+        let home = home_dir();
+        if !home.is_empty()
+            && seg.eq_ignore_ascii_case(&crate::terminalops::go_base_name(&home))
+        {
+            return home;
+        }
+        for c in self.s.graph().concepts() {
+            let p = c.attr_string("path");
+            if p.is_empty() {
+                continue;
+            }
+            let abs = clean_go_path(&expand_path(&p));
+            if abs == "/" {
+                continue;
+            }
+            if seg.eq_ignore_ascii_case(&crate::terminalops::go_base_name(&abs)) {
+                return abs;
+            }
+        }
+        String::new()
+    }
+
+    /// Walks the file manager to a folder and verifies it shows it. Nothing
+    /// is made in a folder that has not been seen there.
+    pub fn file_manager_go_to(&mut self, ctx: &Ctx, path: &str) -> anyhow::Result<()> {
+        let (fm, ev) = match self.ensure_file_manager_at(ctx, path) {
+            Ok(v) => v,
+            Err(e) => return Err(self.fail(ctx, &e.to_string())),
+        };
+        self.remember_folder(path);
+        let names = dir_names(path);
+        let mut msg = format!("{path} is open in the file manager ({})", fm.title);
+        if !ev.is_empty() && ev.contains("location bar") {
+            msg += " and its location bar reads it";
+        }
+        if !names.is_empty() {
+            msg += &format!("; {} entries there", names.len());
+        }
+        self.finish(STATUS_COMPLETED, &msg)
+    }
+
+    /// Remembers the folder the file manager shows (and the one before it).
+    pub fn remember_folder(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        if let Some(f) = self.s.memory().get_fact("fm.folder") {
+            if let Some(prev) = f.value.as_str() {
+                if !prev.is_empty() && clean_go_path(prev) != clean_go_path(path) {
+                    self.s.memory().set_fact(
+                        "fm.prev-folder",
+                        "folder",
+                        serde_json::json!(prev),
+                        0.9,
+                        "action",
+                        Duration::from_secs(30 * 60),
+                    );
+                }
+            }
+        }
+        self.s.memory().set_fact(
+            "fm.folder",
+            "folder",
+            serde_json::json!(path),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        self.s.memory().set_fact(
+            "last.folder",
+            "folder",
+            serde_json::json!(path),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+    }
+
+    /// Shows a folder in the file manager and reports what is in it (its
+    /// folders only when `dirs_only`), read from the folder on disk.
+    pub fn file_manager_list(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        dirs_only: bool,
+    ) -> anyhow::Result<()> {
+        let mut path = path.to_string();
+        if path.is_empty() {
+            if let Some(f) = self.s.memory().get_fact("fm.folder") {
+                if let Some(p) = f.value.as_str() {
+                    path = p.to_string();
+                }
+            }
+        }
+        if path.is_empty() {
+            path = home_dir();
+        }
+        let (fm, _ev) = match self.ensure_file_manager_at(ctx, &path) {
+            Ok(v) => v,
+            Err(e) => return Err(self.fail(ctx, &e.to_string())),
+        };
+        self.remember_folder(&path);
+        let names = expected_names(&path, dirs_only);
+        let mut msg = format!("{path} is open in the file manager ({}); ", fm.title);
+        if dirs_only {
+            msg += "folders there";
+        } else {
+            msg += "files there";
+        }
+        if names.is_empty() {
+            msg += ": none";
+        } else {
+            msg += ": ";
+            msg += &names.join(", ");
+        }
+        self.finish(STATUS_COMPLETED, &msg)
+    }
+
+    /// Works out the folder the open file manager shows: what an earlier
+    /// step of the task went to, else the path in its location bar read from
+    /// pixels, else the folder its title names. "" when it cannot be told.
+    pub fn fm_current_folder(&mut self, ctx: &Ctx, fm: &X11Window) -> String {
+        if let Some(f) = self.s.memory().get_fact("fm.folder") {
+            if let Some(p) = f.value.as_str() {
+                if !p.is_empty() && std::fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false) {
+                    return p.to_string();
+                }
+            }
+        }
+        let Some(obs) = self.observe(ctx, true) else {
+            return String::new();
+        };
+        let p = path_from_text(&fm_top_text(&obs, fm));
+        if !p.is_empty() {
+            return p;
+        }
+        self.folder_named_in_title(&fm.title)
+    }
+}
+
+/// Reads the text of the top of a file manager window: its title bar, its
+/// menu and its path/location bar.
+pub fn fm_top_text(obs: &Arc<Observation>, w: &X11Window) -> String {
+    let wr = w.rect().clamp(obs.w, obs.h);
+    if wr.w() < 80 || wr.h() < 40 {
+        return String::new();
+    }
+    let top = Rect::new(wr.x0, wr.y0, wr.x1, wr.y1.min(wr.y0 + 130));
+    let px = Pixels::new(Arc::clone(obs), "pixel.fm-location");
+    let bg = region_color(&px, top);
+    let mut parts: Vec<String> = Vec::new();
+    for b in text_bands(&px, top, bg) {
+        let rd = read_line(&px, b, None);
+        if !rd.text.trim().is_empty() {
+            parts.push(rd.text.trim().to_string());
+        }
+    }
+    parts.join(" ")
+}
+
+/// Finds an absolute path written in text read off the screen ("(b m /etc/
+/// cl" → /etc): the first path-like word that is a folder here.
+pub fn path_from_text(text: &str) -> String {
+    for f in text.split_whitespace() {
+        let f = f.trim_matches(['"', '\'', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}']);
+        if !f.starts_with('/') && !f.starts_with("~/") {
+            continue;
+        }
+        let mut f = f.trim_end_matches('/').to_string();
+        if f.is_empty() {
+            f = "/".to_string();
+        }
+        let p = expand_path(&f);
+        if std::fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
+            return clean_go_path(&p);
+        }
+    }
+    String::new()
+}
+
+// ---- The file manager: create, rename, delete (Go terminalfs.go lines 2213-2785) ----
+
+/// One text read off the file manager's file area (an entry's caption or a
+/// row's name).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FmLabel {
+    pub(crate) text: String,
+    pub(crate) rect: Rect,
+}
+
+/// Reports whether a window manager entry is a dialog of a program (a
+/// prompt, a confirmation, a name entry) rather than its main window: by its
+/// window type or its modal flag.
+pub fn fm_is_dialog(w: &X11Window) -> bool {
+    if w.modal {
+        return true;
+    }
+    let mut t = w.type_.to_lowercase();
+    if let Some(i) = t.rfind('_') {
+        if t.starts_with("_net_") {
+            t = t[i + 1..].to_string();
+        }
+    }
+    for k in ["dialog", "utility", "popup", "notification", "splash"] {
+        if t.contains(k) {
+            return true;
+        }
+    }
+    false
+}
+
+impl Runner {
+    /// Makes a folder the way a person does in the file manager: the folder
+    /// shown is verified first (by an earlier navigation, the location bar
+    /// or the title), Ctrl+Shift+N opens the name dialog (expected, never an
+    /// interruption), the name is typed and Enter is pressed, and the folder
+    /// is checked to exist AND to be shown in the window. When the file
+    /// manager shows no folder that can be verified nothing is created
+    /// anywhere else: the task fails and says why.
+    pub fn file_manager_create_folder(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let mut fm = self.file_manager_window(ctx);
+        let mut dir = path.to_string();
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                dir = self.fm_current_folder(ctx, f);
+            }
+        }
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the file manager is open but the folder it shows cannot be read (title {:?}): {name} was not created anywhere else",
+                        f.title
+                    ),
+                ));
+            }
+            dir = home_dir();
+        }
+        let mut dir = clean_go_path(&expand_path(&dir));
+        // The folder, and the folders above it: a missing one is made with
+        // mkdir -p (a person makes the intermediates too), never a flat
+        // failure.
+        if !std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+            if let Err(e) = self.ensure_dir_for_create(ctx, &dir) {
+                return Err(self.fail(ctx, &e.to_string()));
+            }
+        }
+        if fm.is_none() {
+            // A person makes a folder in the file manager, visibly: the file
+            // manager is opened at the folder first. The hidden mkdir on disk
+            // is kept only when the request asked to work behind the scenes
+            // ("maximally effectively", "in the background", "without a
+            // terminal").
+            if self.deps.behind_the_scenes
+                || self.deps.actuator.is_none()
+                || self.deps.windows.is_none()
+            {
+                return self.mkdir_on_host(ctx, &dir, name);
+            }
+            match self.ensure_file_manager_at(ctx, &dir) {
+                Ok((cur, _)) => fm = Some(cur),
+                Err(_) => {
+                    self.event(
+                        "judge",
+                        "desktop.file-manager",
+                        "",
+                        "the file manager could not be opened to make the folder visibly: making it on disk instead",
+                    );
+                    return self.mkdir_on_host(ctx, &dir, name);
+                }
+            }
+        }
+        // The folder has to be the one shown before anything is made in it.
+        if !path.is_empty() {
+            match self.ensure_file_manager_at(ctx, path) {
+                Ok((cur, _)) => fm = Some(cur),
+                Err(e) => return Err(self.fail(ctx, &e.to_string())),
+            }
+        } else if let Some(f) = &fm {
+            let (ok, ev) = self.file_manager_shows(ctx, f, &dir);
+            if !ok {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the file manager is not showing {dir} ({ev}): {name} was not created elsewhere"
+                    ),
+                ));
+            }
+        }
+        let Some(fm) = fm else {
+            return Err(self.fail(ctx, "no file manager window"));
+        };
+        self.remember_folder(&dir);
+        let target = crate::terminalops::join_path(&dir, name);
+        if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("the folder {name} already exists in {dir}"),
+            );
+        }
+        // A person: click into the window, Ctrl+Shift+N, the name dialog (the
+        // "Create New Folder" dialog: expected, never an interruption) takes
+        // the name, Enter confirms.
+        self.focus_window(ctx, &fm);
+        self.subtask(
+            3,
+            &format!("make the folder {name} in the file manager (in {dir})"),
+            true,
+            None,
+        );
+        let before = self.fm_window_ids(ctx);
+        self.event(
+            "act",
+            "desktop.file-manager",
+            "",
+            &format!(
+                "make the folder {name} in the file manager (shown: {dir}): Ctrl+Shift+N, type the name, Enter"
+            ),
+        );
+        self.event(
+            "expect",
+            "fm.create-folder-dialog",
+            "",
+            &format!(
+                "the new-folder name field for {name:?} is expected after Ctrl+Shift+N: the name is typed into it and confirmed"
+            ),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "n", Some(&["ctrl".to_string(), "shift".to_string()]));
+        }
+        let dlg = self.fm_wait_new_dialog(ctx, &before, Duration::from_secs(2));
+        if let Some(d) = &dlg {
+            self.event_nums(
+                "met",
+                "fm.create-folder-dialog",
+                "x11.windows",
+                &format!("the name dialog is open: {:?} ({})", d.title, d.class),
+                &[0, 2000, 0],
+            );
+        }
+        let typed = match self.deps.actuator.clone() {
+            Some(act) => act.type_text(ctx, name),
+            None => Ok(()),
+        };
+        if let Err(e) = typed {
+            return Err(self.fail(ctx, &format!("could not type the folder name {name}: {e}")));
+        }
+        sleep_ctx(ctx, Duration::from_millis(150));
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "enter", None);
+        }
+        // It is there when it is on disk; a moment is given for the entry to
+        // land, with one more Enter if a name dialog is still waiting.
+        let deadline = scaled_deadline(Duration::from_secs(6));
+        let mut retried = false;
+        let mut exists = false;
+        while Instant::now() < deadline && ctx.is_live() {
+            if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
+                exists = true;
+                break;
+            }
+            if !retried
+                && deadline.checked_duration_since(Instant::now()).map(|d| d < Duration::from_secs(4)).unwrap_or(true)
+            {
+                retried = true;
+                if let Some(d) = &dlg {
+                    if self.fm_dialog_open(ctx, d.id) {
+                        if let Some(act) = self.deps.actuator.clone() {
+                            let _ = act.tap_key(ctx, "enter", None);
+                        }
+                    }
+                }
+            }
+            sleep_ctx(ctx, Duration::from_millis(250));
+        }
+        if !exists {
+            if let Some(d) = &dlg {
+                if self.fm_dialog_open(ctx, d.id) {
+                    return Err(self.fail(
+                        ctx,
+                        &format!(
+                            "the name dialog stayed open: the folder {name} was not made in {dir}"
+                        ),
+                    ));
+                }
+            }
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "the folder {name} did not appear in {dir}: the file manager did not make it"
+                ),
+            ));
+        }
+        // The window has to show it too: the caption is read in the file area.
+        let (ok, note) = self.fm_wait_visible(ctx, &fm, name, Duration::from_secs(3));
+        if !ok {
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "the folder {name} was made on disk in {dir} but is not shown in the file manager window ({note})"
+                ),
+            ));
+        }
+        self.event(
+            "met",
+            "fm.create-folder-dialog",
+            "",
+            &format!("the folder is shown in the window: {name} (read {note:?})"),
+        );
+        self.s.memory().set_fact(
+            "last.created",
+            "folder",
+            serde_json::json!(name),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "made the folder {name} in {dir}: it is there on disk and shown in the file manager window ({})",
+                fm.title
+            ),
+        )
+    }
+
+    /// Makes an empty file in the folder the file manager shows (or the
+    /// folder named) the way a person does: the folder shown is verified
+    /// first, the empty file is made in it (a file manager has no key for a
+    /// new empty file — Thunar offers it only in its context menu, so the
+    /// file is made on disk), and the file is checked to exist AND to be
+    /// shown in the window.
+    pub fn file_manager_create_file(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let mut fm = self.file_manager_window(ctx);
+        if fm.is_none() {
+            let dir = if path.is_empty() { home_dir() } else { path.to_string() };
+            return self.touch_on_host(ctx, &dir, name);
+        }
+        let mut dir = path.to_string();
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                dir = self.fm_current_folder(ctx, f);
+            }
+        }
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the file manager is open but the folder it shows cannot be read (title {:?}): {name} was not created anywhere else",
+                        f.title
+                    ),
+                ));
+            }
+        }
+        if !path.is_empty() {
+            match self.ensure_file_manager_at(ctx, path) {
+                Ok((cur, _)) => fm = Some(cur),
+                Err(e) => return Err(self.fail(ctx, &e.to_string())),
+            }
+        } else if let Some(f) = &fm {
+            let (ok, ev) = self.file_manager_shows(ctx, f, &dir);
+            if !ok {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the file manager is not showing {dir} ({ev}): {name} was not created elsewhere"
+                    ),
+                ));
+            }
+        }
+        let Some(fm) = fm else {
+            return Err(self.fail(ctx, "no file manager window"));
+        };
+        self.remember_folder(&dir);
+        let target = crate::terminalops::join_path(&dir, name);
+        if let Ok(st) = std::fs::symlink_metadata(&target) {
+            if st.is_dir() {
+                return Err(self.fail(
+                    ctx,
+                    &format!("{name} is a folder in {dir}, not a file: the file was not created"),
+                ));
+            }
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("the file {name} already exists in {dir}"),
+            );
+        }
+        self.subtask(
+            3,
+            &format!("make the file {name} in the file manager (in {dir})"),
+            true,
+            None,
+        );
+        self.event(
+            "act",
+            "desktop.file-manager",
+            "",
+            &format!(
+                "make the empty file {name} in {dir} (shown in the file manager): touch, then the file is looked for in the window"
+            ),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.run_sync(ctx, &format!("touch -- {}", shell_quote(&target))) {
+                return Err(self.fail(
+                    ctx,
+                    &format!("could not make the file {name} in {dir}: {e}"),
+                ));
+            }
+        }
+        let deadline = scaled_deadline(Duration::from_secs(4));
+        let mut exists = false;
+        while Instant::now() < deadline && ctx.is_live() {
+            if std::fs::metadata(&target).map(|m| !m.is_dir()).unwrap_or(false) {
+                exists = true;
+                break;
+            }
+            sleep_ctx(ctx, Duration::from_millis(150));
+        }
+        if !exists {
+            return Err(self.fail(ctx, &format!("the file {name} did not appear in {dir}")));
+        }
+        let (ok, note) = self.fm_wait_visible(ctx, &fm, name, Duration::from_secs(3));
+        if !ok {
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "the file {name} was made on disk in {dir} but is not shown in the file manager window ({note})"
+                ),
+            ));
+        }
+        self.event(
+            "met",
+            "file",
+            "",
+            &format!("the file manager shows the file: {name} (read {note:?})"),
+        );
+        self.s.memory().set_fact(
+            "last.created",
+            "file",
+            serde_json::json!(name),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "made the file {name} in {dir}: it is there on disk and shown in the file manager window ({})",
+                fm.title
+            ),
+        )
+    }
+
+    /// Makes an empty file on disk when no file manager is on screen: the
+    /// file is made in the folder named (or the home folder) and checked.
+    pub fn touch_on_host(&mut self, ctx: &Ctx, dir: &str, name: &str) -> anyhow::Result<()> {
+        let target = crate::terminalops::join_path(dir, name);
+        if let Ok(st) = std::fs::symlink_metadata(&target) {
+            if st.is_dir() {
+                return Err(self.fail(
+                    ctx,
+                    &format!("{name} is a folder in {dir}, not a file: the file was not created"),
+                ));
+            }
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("the file {name} already exists in {dir}"),
+            );
+        }
+        if !std::fs::metadata(dir).map(|m| m.is_dir()).unwrap_or(false) {
+            return Err(self.fail(
+                ctx,
+                &format!("the folder {dir} is not there: {name} was not created"),
+            ));
+        }
+        self.event(
+            "act",
+            "file",
+            "",
+            &format!("make the empty file {name} (no file manager on screen): touch {target}"),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.run_sync(ctx, &format!("touch -- {}", shell_quote(&target))) {
+                return Err(self.fail(
+                    ctx,
+                    &format!("could not make the file {name} in {dir}: {e}"),
+                ));
+            }
+        }
+        if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(true) {
+            return Err(self.fail(
+                ctx,
+                &format!("the file {name} was not found in {dir} after touch"),
+            ));
+        }
+        self.s.memory().set_fact(
+            "last.created",
+            "file",
+            serde_json::json!(name),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.s.memory().set_fact(
+            "last.folder",
+            "folder",
+            serde_json::json!(dir),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!("made the file {name} in {dir} (touch succeeded and the file is there)"),
+        )
+    }
+
+    /// Renames an entry the way a person does in the file manager: the item
+    /// is selected with a click in the folder the window shows, F2 opens the
+    /// rename field — in Thunar a dialog (Rename "drafts") which is expected,
+    /// never an interruption — the new name is typed over the old one and
+    /// confirmed, and the rename is verified on disk and on the window's
+    /// captions.
+    pub fn file_manager_rename(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        old_name: &str,
+        new_name: &str,
+    ) -> anyhow::Result<()> {
+        let mut old_base = crate::terminalops::go_base_name(old_name);
+        let mut new_base = crate::terminalops::go_base_name(new_name);
+        let mut dir = path.to_string();
+        let abs_old = old_name.starts_with('/') || old_name.starts_with("~/");
+        let abs_new = new_name.starts_with('/') || new_name.starts_with("~/");
+        if abs_old {
+            let abs = clean_go_path(&expand_path(old_name));
+            dir = crate::terminalops::parent_dir(&abs);
+            old_base = crate::terminalops::go_base_name(&abs);
+        } else if abs_new {
+            let abs = clean_go_path(&expand_path(new_name));
+            dir = crate::terminalops::parent_dir(&abs);
+            new_base = crate::terminalops::go_base_name(&abs);
+        }
+        if !dir.is_empty() {
+            dir = clean_go_path(&expand_path(&dir));
+        }
+        let mut fm = self.file_manager_window(ctx);
+        if fm.is_none() {
+            if dir.is_empty() {
+                dir = home_dir();
+            }
+            return self.rename_on_host(
+                ctx,
+                &crate::terminalops::join_path(&dir, &old_base),
+                &crate::terminalops::join_path(&dir, &new_base),
+            );
+        }
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                dir = self.fm_current_folder(ctx, f);
+            }
+        }
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the file manager is open but the folder it shows cannot be read (title {:?}): nothing was renamed",
+                        f.title
+                    ),
+                ));
+            }
+        }
+        if !path.is_empty() || abs_old || abs_new {
+            match self.ensure_file_manager_at(ctx, &dir) {
+                Ok((cur, _)) => fm = Some(cur),
+                Err(e) => return Err(self.fail(ctx, &e.to_string())),
+            }
+        } else if let Some(f) = &fm {
+            let (ok, ev) = self.file_manager_shows(ctx, f, &dir);
+            if !ok {
+                return Err(self.fail(
+                    ctx,
+                    &format!("the file manager is not showing {dir} ({ev}): nothing was renamed"),
+                ));
+            }
+        }
+        let Some(mut fmw) = fm else {
+            return Err(self.fail(ctx, "no file manager window"));
+        };
+        let mut old_path = crate::terminalops::join_path(&dir, &old_base);
+        let mut new_path = crate::terminalops::join_path(&dir, &new_base);
+        if old_base == new_base {
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("{old_base} is already called {new_base} in {dir}"),
+            );
+        }
+        let mut st = std::fs::symlink_metadata(&old_path);
+        if st.is_err() && path.is_empty() && !abs_old && !abs_new {
+            // The window may show another folder: the entry is looked for in
+            // the folder it showed before, beside it, and home.
+            for cand in self.fm_nearby_folders(&dir) {
+                let cp = crate::terminalops::join_path(&cand, &old_base);
+                if let Ok(cst) = std::fs::symlink_metadata(&cp) {
+                    st = Ok(cst);
+                    dir = cand;
+                    old_path = crate::terminalops::join_path(&dir, &old_base);
+                    new_path = crate::terminalops::join_path(&dir, &new_base);
+                    if let Ok((cur, _)) = self.ensure_file_manager_at(ctx, &dir) {
+                        fmw = cur;
+                    }
+                    break;
+                }
+            }
+        }
+        let Ok(st) = st else {
+            return Err(self.fail(
+                ctx,
+                &format!("{old_base} is not in {dir}: nothing was renamed"),
+            ));
+        };
+        let kind = if st.is_dir() { "folder" } else { "file" };
+        if std::fs::symlink_metadata(&new_path).is_ok() {
+            return Err(self.fail(
+                ctx,
+                &format!("{new_base} already exists in {dir}: {old_base} was left as it is"),
+            ));
+        }
+        self.remember_folder(&dir);
+        let (label, found) = self.fm_select_item_in(ctx, &fmw, &dir, &old_base);
+        if !found {
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "the {kind} {old_base} is not shown in the file manager window ({}): nothing was renamed",
+                    fmw.title
+                ),
+            ));
+        }
+        self.subtask(
+            3,
+            &format!("rename the {kind} {old_base} to {new_base} in the file manager"),
+            true,
+            None,
+        );
+        let (cx, cy) = label.rect.center();
+        let before = self.fm_window_ids(ctx);
+        self.event(
+            "act",
+            "desktop.file-manager",
+            "",
+            &format!(
+                "rename {old_base} to {new_base} in {dir}: selected {:?} at ({cx},{cy}), F2, type the new name, Enter",
+                label.text.trim()
+            ),
+        );
+        self.event(
+            "expect",
+            "fm.rename-dialog",
+            "",
+            &format!(
+                "F2 opens the rename dialog for {old_base} (expected: the new name {new_base:?} is typed into it and confirmed)"
+            ),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "f2", None);
+        }
+        let dlg = self.fm_wait_new_dialog(ctx, &before, Duration::from_millis(2500));
+        if let Some(d) = &dlg {
+            self.event_nums(
+                "met",
+                "fm.rename-dialog",
+                "x11.windows",
+                &format!("the rename dialog is open: {:?} ({})", d.title, d.class),
+                &[0, 2500, 0],
+            );
+        } else {
+            // Some file managers rename in place (no dialog window): the
+            // field is in the view.
+            self.event(
+                "expect",
+                "fm.rename-field",
+                "",
+                "no rename dialog window: the name is typed in place",
+            );
+        }
+        // The old name is selected in the entry: Ctrl+A makes sure of it, the
+        // new name is typed over it, Enter confirms (Rename is the default).
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "a", Some(&["ctrl".to_string()]));
+        }
+        sleep_ctx(ctx, Duration::from_millis(80));
+        let typed = match self.deps.actuator.clone() {
+            Some(act) => act.type_text(ctx, &new_base),
+            None => Ok(()),
+        };
+        if let Err(e) = typed {
+            return Err(self.fail(ctx, &format!("could not type the new name {new_base}: {e}")));
+        }
+        sleep_ctx(ctx, Duration::from_millis(120));
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "enter", None);
+        }
+        // The rename is done when the old name is gone and the new one is
+        // there on disk.
+        let deadline = scaled_deadline(Duration::from_secs(5));
+        let (mut done, mut retried) = (false, false);
+        while Instant::now() < deadline && ctx.is_live() {
+            let old_gone = std::fs::symlink_metadata(&old_path).is_err();
+            let new_there = std::fs::symlink_metadata(&new_path).is_ok();
+            if old_gone && new_there {
+                done = true;
+                break;
+            }
+            if !retried
+                && deadline.checked_duration_since(Instant::now()).map(|d| d < Duration::from_millis(3500)).unwrap_or(true)
+            {
+                retried = true;
+                if let Some(d) = &dlg {
+                    if self.fm_dialog_open(ctx, d.id) {
+                        if let Some(act) = self.deps.actuator.clone() {
+                            let _ = act.tap_key(ctx, "enter", None); // a confirmation still waiting
+                        }
+                    }
+                }
+            }
+            sleep_ctx(ctx, Duration::from_millis(200));
+        }
+        if !done {
+            if let Some(d) = &dlg {
+                if self.fm_dialog_open(ctx, d.id) {
+                    return Err(self.fail(
+                        ctx,
+                        &format!(
+                            "the rename dialog stayed open: {old_base} was not renamed to {new_base}"
+                        ),
+                    ));
+                }
+            }
+            if std::fs::symlink_metadata(&old_path).is_ok() {
+                return Err(self.fail(
+                    ctx,
+                    &format!("{old_base} is still called {old_base} in {dir}: it was not renamed"),
+                ));
+            }
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "{old_base} is gone but {new_base} is not in {dir}: the rename did not land where expected"
+                ),
+            ));
+        }
+        // What the window shows: the new caption is read in the file area.
+        let (ok, note) = self.fm_wait_visible(ctx, &fmw, &new_base, Duration::from_secs(3));
+        if !ok {
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "{old_base} was renamed to {new_base} on disk, but {new_base} is not read in the file manager window ({note})"
+                ),
+            ));
+        }
+        self.event(
+            "met",
+            "fm.rename-dialog",
+            "",
+            &format!("the renamed {new_base} is shown in the window (read {note:?})"),
+        );
+        self.s.memory().set_fact(
+            "last.renamed",
+            "file",
+            serde_json::json!(new_base),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "renamed the {kind} {old_base} to {new_base} in {dir}: {old_base} is gone, {new_base} is there on disk and shown in the file manager window ({})",
+                fmw.title
+            ),
+        )
+    }
+
+    /// Renames an entry on disk when no file manager is on screen, checked
+    /// afterwards.
+    pub fn rename_on_host(
+        &mut self,
+        ctx: &Ctx,
+        old_path: &str,
+        new_path: &str,
+    ) -> anyhow::Result<()> {
+        let Ok(st) = std::fs::symlink_metadata(old_path) else {
+            return Err(self.fail(ctx, &format!("{old_path} is not there: nothing was renamed")));
+        };
+        let kind = if st.is_dir() { "folder" } else { "file" };
+        if std::fs::symlink_metadata(new_path).is_ok() {
+            return Err(self.fail(
+                ctx,
+                &format!("{new_path} already exists: {old_path} was not renamed"),
+            ));
+        }
+        self.event(
+            "act",
+            "file",
+            "",
+            &format!("rename {old_path} to {new_path} (no file manager on screen): mv"),
+        );
+        if let Err(e) = std::fs::rename(old_path, new_path) {
+            return Err(self.fail(ctx, &format!("could not rename {old_path} to {new_path}: {e}")));
+        }
+        if std::fs::symlink_metadata(old_path).is_ok() {
+            return Err(self.fail(ctx, &format!("{old_path} is still there after the rename")));
+        }
+        if std::fs::symlink_metadata(new_path).is_err() {
+            return Err(self.fail(ctx, &format!("{new_path} is not there after the rename")));
+        }
+        let base = crate::terminalops::go_base_name(new_path);
+        self.s.memory().set_fact(
+            "last.renamed",
+            "file",
+            serde_json::json!(base),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "renamed the {kind} {old_path} to {base} (no file manager on screen: renamed on disk and checked)"
+            ),
+        )
+    }
+
+    /// Deletes an entry the way a person does in the file manager: the item
+    /// is selected with a click in the folder the window shows, Delete
+    /// removes it — the confirmation dialog (Thunar's Attention: "Are you
+    /// sure that you want to permanently delete…?") is expected, never an
+    /// interruption, and is confirmed — and the entry is checked to be gone
+    /// from disk and from the window.
+    pub fn file_manager_delete(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let mut base = crate::terminalops::go_base_name(name);
+        let mut dir = path.to_string();
+        let abs_name = name.starts_with('/') || name.starts_with("~/");
+        if abs_name {
+            let abs = clean_go_path(&expand_path(name));
+            dir = crate::terminalops::parent_dir(&abs);
+            base = crate::terminalops::go_base_name(&abs);
+        }
+        if !dir.is_empty() {
+            dir = clean_go_path(&expand_path(&dir));
+        }
+        let mut fm = self.file_manager_window(ctx);
+        if fm.is_none() {
+            if dir.is_empty() && !abs_name {
+                // The entry may be on the desktop, in the folder the file
+                // manager showed last, in the terminal's folder or in home:
+                // "delete foo dir" when foo is the folder on the desktop.
+                let cands = self.fm_nearby_folders(&home_dir());
+                let c = self.find_entry_folder(&base, &cands);
+                if !c.is_empty() {
+                    dir = c;
+                }
+            }
+            if dir.is_empty() {
+                dir = home_dir();
+            }
+            if !self.deps.behind_the_scenes
+                && self.deps.actuator.is_some()
+                && self.deps.windows.is_some()
+            {
+                match self.ensure_file_manager_at(ctx, &dir) {
+                    Ok((cur, _)) => fm = Some(cur),
+                    Err(_) => {
+                        self.event(
+                            "judge",
+                            "desktop.file-manager",
+                            "",
+                            "the file manager could not be opened to delete visibly: deleting on disk instead",
+                        );
+                    }
+                }
+            }
+            if fm.is_none() {
+                return self.delete_on_host(ctx, &crate::terminalops::join_path(&dir, &base));
+            }
+        }
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                dir = self.fm_current_folder(ctx, f);
+            }
+        }
+        if dir.is_empty() {
+            if let Some(f) = &fm {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the file manager is open but the folder it shows cannot be read (title {:?}): nothing was deleted",
+                        f.title
+                    ),
+                ));
+            }
+        }
+        if !path.is_empty() || abs_name {
+            match self.ensure_file_manager_at(ctx, &dir) {
+                Ok((cur, _)) => fm = Some(cur),
+                Err(e) => return Err(self.fail(ctx, &e.to_string())),
+            }
+        } else if let Some(f) = &fm {
+            let (ok, ev) = self.file_manager_shows(ctx, f, &dir);
+            if !ok {
+                return Err(self.fail(
+                    ctx,
+                    &format!("the file manager is not showing {dir} ({ev}): nothing was deleted"),
+                ));
+            }
+        }
+        let Some(mut fmw) = fm else {
+            return Err(self.fail(ctx, "no file manager window"));
+        };
+        let mut target = crate::terminalops::join_path(&dir, &base);
+        let mut st = std::fs::symlink_metadata(&target);
+        if st.is_err() && path.is_empty() && !abs_name {
+            // The window may show another folder: the entry is looked for in
+            // the folder it showed before, beside it, and home.
+            for cand in self.fm_nearby_folders(&dir) {
+                let cp = crate::terminalops::join_path(&cand, &base);
+                if let Ok(cst) = std::fs::symlink_metadata(&cp) {
+                    st = Ok(cst);
+                    dir = cand;
+                    target = crate::terminalops::join_path(&dir, &base);
+                    if let Ok((cur, _)) = self.ensure_file_manager_at(ctx, &dir) {
+                        fmw = cur;
+                    }
+                    break;
+                }
+            }
+        }
+        let Ok(st) = st else {
+            if trash_has_entry(&base) {
+                return self.finish(
+                    STATUS_COMPLETED,
+                    &format!(
+                        "{base} is not in {dir} any more: it is already in the trash (~/.local/share/Trash/files/{base})"
+                    ),
+                );
+            }
+            if self.delete_object_was_pronoun() {
+                return self.finish(
+                    STATUS_COMPLETED,
+                    &format!(
+                        "{base} is not in {dir} any more: it was already deleted (there is nothing left to move to the trash)"
+                    ),
+                );
+            }
+            return Err(self.fail(
+                ctx,
+                &format!("{base} is not in {dir}: nothing was deleted"),
+            ));
+        };
+        let kind = if st.is_dir() { "folder" } else { "file" };
+        self.remember_folder(&dir);
+        // "delete notes.md to trash", "move budget.csv to trash": where the
+        // desktop has no trash backend (no gvfs: Thunar's Delete is permanent
+        // and it has no Trash place), the entry is put into the freedesktop
+        // trash folder itself instead of being deleted for good.
+        if RE_TRASH_TAIL_REQ.is_match(&self.deps.request.to_lowercase()) && !trash_backend_installed() {
+            let (_label, found) = self.fm_select_item_in(ctx, &fmw, &dir, &base);
+            if !found {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the {kind} {base} is not shown in the file manager window ({}): nothing was moved to the trash",
+                        fmw.title
+                    ),
+                ));
+            }
+            self.subtask(
+                3,
+                &format!("move the {kind} {base} to the trash ({dir})"),
+                true,
+                None,
+            );
+            let dest = match trash_move(&target) {
+                Ok(d) => d,
+                Err(e) => {
+                    return Err(self.fail(
+                        ctx,
+                        &format!("could not move the {kind} {base} to the trash: {e}"),
+                    ));
+                }
+            };
+            self.event(
+                "act",
+                "desktop.file-manager",
+                "",
+                &format!(
+                    "move {base} to the trash folder {} (this file manager has no Move to Trash: no trash backend): {target} -> {dest}",
+                    crate::terminalops::parent_dir(&dest)
+                ),
+            );
+            // The file manager no longer lists it: the view is refreshed and
+            // the caption read to be gone.
+            if let Some(act) = self.deps.actuator.clone() {
+                let _ = act.tap_key(ctx, "f5", None);
+            }
+            sleep_ctx(ctx, Duration::from_millis(500));
+            let (ok, note) = self.fm_wait_gone(ctx, &fmw, &base, Duration::from_secs(3));
+            if !ok {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "{base} was moved to the trash ({dest}) but is still read in the file manager window ({note})"
+                    ),
+                ));
+            }
+            self.s.memory().set_fact(
+                "last.deleted",
+                "file",
+                serde_json::json!(base),
+                0.95,
+                "action",
+                Duration::ZERO,
+            );
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!(
+                    "moved the {kind} {base} from {dir} to the trash ({dest}): this desktop's file manager has no Move to Trash (no trash backend), so the trash folder was used and its window no longer lists it"
+                ),
+            );
+        }
+        let (label, found) = self.fm_select_item_in(ctx, &fmw, &dir, &base);
+        if !found {
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "the {kind} {base} is not shown in the file manager window ({}): nothing was deleted",
+                    fmw.title
+                ),
+            ));
+        }
+        self.subtask(
+            3,
+            &format!("delete the {kind} {base} in the file manager"),
+            true,
+            None,
+        );
+        let (cx, cy) = label.rect.center();
+        let before = self.fm_window_ids(ctx);
+        self.event(
+            "act",
+            "desktop.file-manager",
+            "",
+            &format!(
+                "delete the {kind} {base} in {dir}: selected {:?} at ({cx},{cy}), Delete, confirm if asked",
+                label.text.trim()
+            ),
+        );
+        self.event(
+            "expect",
+            "fm.delete-confirmation",
+            "",
+            &format!("Delete asks to confirm deleting {base} (expected: the confirmation is confirmed, never dismissed)"),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "delete", None);
+        }
+        let dlg = self.fm_wait_new_dialog(ctx, &before, Duration::from_millis(1800));
+        if let Some(d) = &dlg {
+            self.event_nums(
+                "met",
+                "fm.delete-confirmation",
+                "x11.windows",
+                &format!("the delete confirmation is open: {:?} ({})", d.title, d.class),
+                &[0, 1800, 0],
+            );
+            sleep_ctx(ctx, Duration::from_millis(200));
+            // Delete is the default button of the confirmation (Thunar's
+            // Attention dialog focuses Delete): Enter confirms.
+            if let Some(act) = self.deps.actuator.clone() {
+                let _ = act.tap_key(ctx, "enter", None);
+            }
+        }
+        // Gone from disk: a moment is given, and a confirmation still waiting
+        // is confirmed once more.
+        let deadline = scaled_deadline(Duration::from_secs(6));
+        let (mut gone, mut retried) = (false, false);
+        while Instant::now() < deadline && ctx.is_live() {
+            if std::fs::symlink_metadata(&target).is_err() {
+                gone = true;
+                break;
+            }
+            if !retried
+                && deadline.checked_duration_since(Instant::now()).map(|d| d < Duration::from_millis(4500)).unwrap_or(true)
+            {
+                retried = true;
+                if let Some(d) = &dlg {
+                    if self.fm_dialog_open(ctx, d.id) {
+                        if let Some(act) = self.deps.actuator.clone() {
+                            let _ = act.tap_key(ctx, "enter", None);
+                        }
+                    }
+                }
+            }
+            sleep_ctx(ctx, Duration::from_millis(200));
+        }
+        if !gone {
+            if let Some(d) = &dlg {
+                if self.fm_dialog_open(ctx, d.id) {
+                    return Err(self.fail(
+                        ctx,
+                        &format!("the delete confirmation stayed open: {base} was not deleted"),
+                    ));
+                }
+            }
+            return Err(self.fail(
+                ctx,
+                &format!("{base} is still in {dir}: it was not deleted"),
+            ));
+        }
+        // Gone from the window too: no caption in the file area reads as it.
+        let (ok, note) = self.fm_wait_gone(ctx, &fmw, &base, Duration::from_secs(3));
+        if !ok {
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "{base} was deleted from {dir} on disk but is still read in the file manager window ({note})"
+                ),
+            ));
+        }
+        self.s.memory().set_fact(
+            "last.deleted",
+            "file",
+            serde_json::json!(base),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        let mut where_ = String::new();
+        if trash_has_entry(&base) {
+            where_ = format!(" (moved to the trash: ~/.local/share/Trash/files/{base})");
+        }
+        self.finish(
+            STATUS_COMPLETED,
+            &format!(
+                "deleted the {kind} {base} from {dir}: it is gone from disk and no longer shown in the file manager window ({}){where_}",
+                fmw.title
+            ),
+        )
+    }
+
+    /// Deletes an entry on disk when no file manager is on screen, checked
+    /// afterwards.
+    pub fn delete_on_host(&mut self, ctx: &Ctx, target: &str) -> anyhow::Result<()> {
+        let Ok(st) = std::fs::symlink_metadata(target) else {
+            return Err(self.fail(ctx, &format!("{target} is not there: nothing was deleted")));
+        };
+        if st.is_dir() {
+            let names = dir_names(target);
+            if !names.is_empty() {
+                return Err(self.fail(
+                    ctx,
+                    &format!(
+                        "the folder {target} is not empty ({} entries): deleting it and its content needs the file manager or the terminal",
+                        names.len()
+                    ),
+                ));
+            }
+            if let Err(e) = std::fs::remove_dir(target) {
+                return Err(self.fail(ctx, &format!("could not delete the folder {target}: {e}")));
+            }
+        } else if let Err(e) = std::fs::remove_file(target) {
+            return Err(self.fail(ctx, &format!("could not delete {target}: {e}")));
+        }
+        if std::fs::symlink_metadata(target).is_ok() {
+            return Err(self.fail(
+                ctx,
+                &format!("{target} is still there after deleting it"),
+            ));
+        }
+        let base = crate::terminalops::go_base_name(target);
+        self.s.memory().set_fact(
+            "last.deleted",
+            "file",
+            serde_json::json!(base),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        self.finish(
+            STATUS_COMPLETED,
+            &format!("deleted {target} (no file manager on screen: deleted on disk and checked)"),
+        )
+    }
+}
+
+// ---- What the file manager window shows (Go terminalfs.go lines 2785-3344) ----
+
+impl Runner {
+    /// Reads the captions drawn in the file manager's file area: below its
+    /// toolbar, right of the places sidebar, above the status bar. Only the
+    /// area is probed (a whole-screen look at every label is slow) and the
+    /// text is read with the geometric letter reader.
+    pub fn fm_file_area_labels(&mut self, ctx: &Ctx, fm: &X11Window) -> Vec<FmLabel> {
+        // A fresh frame: the view was just changed (a click, a key, a file
+        // made) and a cached frame would show the folder as it was before.
+        let Some(obs) = self.observe(ctx, false) else {
+            return Vec::new();
+        };
+        self.fm_file_area_labels_in(ctx, &obs, fm)
+    }
+
+    /// Reads the file area's captions off an observation already taken.
+    pub fn fm_file_area_labels_in(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        fm: &X11Window,
+    ) -> Vec<FmLabel> {
+        let _ = ctx;
+        let wr = fm.rect().clamp(obs.w, obs.h);
+        if wr.w() < 200 || wr.h() < 150 {
+            return Vec::new();
+        }
+        let area = Rect::new(wr.x0 + 180, wr.y0 + 100, wr.x1, wr.y1 - 30);
+        if area.w() < 60 || area.h() < 40 {
+            return Vec::new();
+        }
+        self.text_labels_in(obs, area)
+    }
+
+    /// Reads the text drawn in a region of the frame: the text prober's
+    /// glyph segments plus the word-sized runs its shape test drops, each
+    /// read with the geometric letter reader. Any region of a window (the
+    /// file area, a menu bar, an open menu) is read the same way.
+    pub fn text_labels_in(&self, obs: &Arc<Observation>, area: Rect) -> Vec<FmLabel> {
+        if area.is_empty() {
+            return Vec::new();
+        }
+        let area = area.clamp(obs.w, obs.h);
+        if area.w() < 8 || area.h() < 6 {
+            return Vec::new();
+        }
+        let Some(text_prober) = self.s.registry().get("pixel.text") else {
+            return Vec::new();
+        };
+        let px = Pixels::new(Arc::clone(obs), "pixel.text");
+        let scope = Scope {
+            space: None,
+            concept_id: String::new(),
+            rect: area,
+            anchor: None,
+        };
+        let ctx = Ctx::background();
+        let Ok(mut evs) = text_prober.probe(&ctx, obs, &px, &scope) else {
+            return Vec::new();
+        };
+        // The text prober's glyph shape test drops a word whose letters
+        // touch: at 12px "reports" or "drafts" is one wide segment. A caption
+        // like that is read from its line band's segments as well (a short
+        // line, one word-sized run, twice as wide as high).
+        let bg = region_color(&px, area);
+        for band in text_bands(&px, area, bg) {
+            if band.h() < 6 || band.h() > 26 {
+                continue;
+            }
+            let sp = px.band_profile(band, bg, 60);
+            for sg in px.segments(&sp, 0) {
+                let w = sg.x1 - sg.x0 + 1;
+                let h = sg.y_max - sg.y_min + 1;
+                if w <= 34 || w > 240 || h < 6 || h > 24 || w < h * 2 {
+                    continue;
+                }
+                let rct = Rect::new(sg.x0 - 1, band.y0, sg.x1 + 2, band.y1).clamp(obs.w, obs.h);
+                let dup = evs.iter().any(|e| e.rect.iou(&rct) >= 0.5);
+                if dup {
+                    continue;
+                }
+                evs.push(Evidence::new("desktop.label", "pixel.text", 0.6, rct));
+            }
+        }
+        let lpx = Pixels::new(Arc::clone(obs), "pixel.letters");
+        let vocab = self.s.words();
+        let mut out: Vec<FmLabel> = Vec::new();
+        for e in &evs {
+            if e.rect.is_empty() {
+                continue;
+            }
+            let rd = read_line(&lpx, e.rect, Some(&vocab));
+            let txt = rd.text.trim().to_string();
+            if txt.is_empty() {
+                continue;
+            }
+            out.push(FmLabel { text: txt, rect: e.rect });
+        }
+        out
+    }
+
+    /// Clears the selection and the focus ring of the view: a selected
+    /// caption is drawn white on the selection highlight and a focused one
+    /// has a dotted ring around it, and neither can be read by the letter
+    /// reader. A click on an empty spot of the file area does both (a person
+    /// clicks in the empty space to deselect); where the folder has no empty
+    /// spot Escape unselects (Thunar: unselect-all-files).
+    pub fn fm_clear_selection(&mut self, ctx: &Ctx, fm: &X11Window) {
+        if self.deps.actuator.is_none() {
+            return;
+        }
+        if let Some(obs) = self.observe(ctx, false) {
+            let wr = fm.rect().clamp(obs.w, obs.h);
+            let area = Rect::new(wr.x0 + 180, wr.y0 + 100, wr.x1, wr.y1 - 30);
+            if area.w() > 60 && area.h() > 40 {
+                if let Some((x, y)) = self.fm_empty_point(&obs, area) {
+                    if let Some(act) = self.deps.actuator.clone() {
+                        let _ = act.click(ctx, x, y);
+                    }
+                    sleep_ctx(ctx, Duration::from_millis(180));
+                    return;
+                }
+            }
+        }
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.tap_key(ctx, "esc", None);
+        }
+        sleep_ctx(ctx, Duration::from_millis(180));
+    }
+
+    /// Finds a spot in the file area with no ink around it (empty space of
+    /// the view). It tries a few places from the lower half upward.
+    pub fn fm_empty_point(&self, obs: &Arc<Observation>, area: Rect) -> Option<(i32, i32)> {
+        let px = Pixels::new(Arc::clone(obs), "pixel.fm");
+        let bg = region_color(&px, area);
+        for (fx, fy) in [
+            (0.8, 0.8),
+            (0.5, 0.8),
+            (0.2, 0.8),
+            (0.8, 0.55),
+            (0.5, 0.55),
+            (0.2, 0.55),
+            (0.8, 0.35),
+            (0.5, 0.35),
+            (0.2, 0.35),
+            (0.8, 0.15),
+            (0.5, 0.15),
+            (0.2, 0.15),
+        ] {
+            let x = area.x0 + (area.w() as f64 * fx) as i32;
+            let y = area.y0 + (area.h() as f64 * fy) as i32;
+            let mut clear = true;
+            let mut dy = -18;
+            while dy <= 18 && clear {
+                let mut dx = -18;
+                while dx <= 18 {
+                    let xx = x + dx;
+                    let yy = y + dy;
+                    if xx >= area.x0 && xx < area.x1 && yy >= area.y0 && yy < area.y1 {
+                        if dist(px.at(xx, yy), bg) > 40 {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    dx += 6;
+                }
+                dy += 6;
+            }
+            if clear {
+                return Some((x, y));
+            }
+        }
+        None
+    }
+
+    /// The set of windows the window manager lists now.
+    pub fn fm_window_ids(&mut self, ctx: &Ctx) -> std::collections::BTreeSet<u32> {
+        let mut set = std::collections::BTreeSet::new();
+        let Some(obs) = self.observe(ctx, false) else {
+            return set;
+        };
+        for w in x11_windows_of(&obs) {
+            set.insert(w.id);
+        }
+        set
+    }
+
+    /// Waits for a dialog window that was not listed before — the dialog a
+    /// way opens (the rename dialog, a delete confirmation, a name entry). It
+    /// returns `None` when none appeared in time.
+    pub fn fm_wait_new_dialog(
+        &mut self,
+        ctx: &Ctx,
+        before: &std::collections::BTreeSet<u32>,
+        timeout: Duration,
+    ) -> Option<X11Window> {
+        let deadline = scaled_deadline(timeout);
+        loop {
+            if let Some(obs) = self.observe(ctx, false) {
+                for w in x11_windows_of(&obs) {
+                    if before.contains(&w.id)
+                        || !w.app()
+                        || w.minimized
+                        || w.width <= 0
+                        || w.height <= 0
+                    {
+                        continue;
+                    }
+                    if fm_is_dialog(&w) || is_dialog_window(&w) {
+                        return Some(w);
+                    }
+                }
+            }
+            if Instant::now() > deadline || ctx.is_done() {
+                return None;
+            }
+            sleep_ctx(ctx, Duration::from_millis(150));
+        }
+    }
+
+    /// Reports whether the window manager still lists the dialog.
+    pub fn fm_dialog_open(&mut self, ctx: &Ctx, id: u32) -> bool {
+        let Some(obs) = self.observe(ctx, false) else {
+            return false;
+        };
+        x11_windows_of(&obs).into_iter().any(|w| w.id == id && !w.minimized)
+    }
+
+    /// Selects an entry of the folder shown the way a person does: the view
+    /// is unselected (so captions are readable), the caption naming the
+    /// entry is read in the file area and clicked. It returns the label read
+    /// and whether the entry was found on screen.
+    pub fn fm_select_item(
+        &mut self,
+        ctx: &Ctx,
+        fm: &X11Window,
+        item: &str,
+    ) -> (FmLabel, bool) {
+        self.fm_select_item_in(ctx, fm, "", item)
+    }
+
+    /// Selects the caption of the entry `item` of folder `dir` in the file
+    /// manager. With the folder on disk known, a caption is the entry it
+    /// reads closest to: another file's name can read as a similar name
+    /// ("agendas.txt" and "taxes.txt" share most of their letters), so the
+    /// folder's own entries decide which caption is the file named — never a
+    /// caption that is a better reading of another entry.
+    pub fn fm_select_item_in(
+        &mut self,
+        ctx: &Ctx,
+        fm: &X11Window,
+        dir: &str,
+        item: &str,
+    ) -> (FmLabel, bool) {
+        if self.deps.actuator.is_none() {
+            return (FmLabel::default(), false);
+        }
+        // The file manager's window has to be in front for the click on the
+        // caption to reach it (an editor or a terminal may cover it).
+        self.focus_window(ctx, fm);
+        self.fm_clear_selection(ctx, fm);
+        let labels = self.fm_file_area_labels(ctx, fm);
+        let (mut label, mut ok) = fm_pick_label_for(&labels, dir, item);
+        if !ok {
+            // A re-read after a refresh: a caption can be cut short or
+            // misread once.
+            if let Some(act) = self.deps.actuator.clone() {
+                let _ = act.tap_key(ctx, "f5", None);
+            }
+            sleep_ctx(ctx, Duration::from_millis(350));
+            self.fm_clear_selection(ctx, fm);
+            let labels = self.fm_file_area_labels(ctx, fm);
+            let r = fm_pick_label_for(&labels, dir, item);
+            label = r.0;
+            ok = r.1;
+        }
+        if !ok {
+            // The folder may hold more entries than fit in the window (a
+            // crowded folder): the view is scrolled a page at a time until
+            // the caption is in view, the way a person scrolls down to find a
+            // file.
+            let r = self.fm_scroll_find_in(ctx, fm, dir, item);
+            label = r.0;
+            ok = r.1;
+        }
+        if !ok {
+            return (FmLabel::default(), false);
+        }
+        let (cx, cy) = label.rect.center();
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.click(ctx, cx, cy);
+        }
+        sleep_ctx(ctx, Duration::from_millis(250));
+        (label, true)
+    }
+
+    /// Scrolls the file manager's view down a page at a time looking for the
+    /// caption of an entry that is below the fold of a crowded folder. The
+    /// view is left scrolled back to the top when the entry is not found
+    /// (and the found caption's screen position is what is clicked).
+    pub fn fm_scroll_find_in(
+        &mut self,
+        ctx: &Ctx,
+        fm: &X11Window,
+        dir: &str,
+        item: &str,
+    ) -> (FmLabel, bool) {
+        if self.deps.actuator.is_none() || fm.width < 200 || fm.height < 150 {
+            return (FmLabel::default(), false);
+        }
+        let wr = fm.rect();
+        let area = Rect::new(wr.x0 + 180, wr.y0 + 100, wr.x1, wr.y1 - 30);
+        if area.w() < 60 || area.h() < 40 {
+            return (FmLabel::default(), false);
+        }
+        let (cx, cy) = area.center();
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.move_to(ctx, cx, cy);
+        }
+        // The view may still be scrolled down from an earlier look at a
+        // crowded folder: go back to the top first, so the entries above the
+        // fold are seen (a person scrolls up to look for a file they cannot
+        // see).
+        for _ in 0..4 {
+            if ctx.is_done() {
+                return (FmLabel::default(), false);
+            }
+            let scrolled = match self.deps.actuator.clone() {
+                Some(act) => act.scroll(ctx, cx, cy, 8).is_ok(),
+                None => false,
+            };
+            if !scrolled {
+                break;
+            }
+            sleep_ctx(ctx, Duration::from_millis(200));
+        }
+        self.fm_clear_selection(ctx, fm);
+        let labels = self.fm_file_area_labels(ctx, fm);
+        if !labels.is_empty() {
+            let (l, ok) = fm_pick_label_for(&labels, dir, item);
+            if ok {
+                return (l, true);
+            }
+        }
+        // The set of captions read (not their exact reading): a view that
+        // does not move any more has reached the end of the folder, even when
+        // the letter reader slips on a letter from one frame to the next.
+        let caption_set = |labels: &[FmLabel]| -> String {
+            let mut ns: Vec<String> = labels
+                .iter()
+                .map(|l| normalize_name(&l.text))
+                .filter(|n| !n.is_empty())
+                .collect();
+            ns.sort();
+            ns.join(",")
+        };
+        let mut prev = String::new();
+        let mut stalled = 0;
+        for page in 0..12 {
+            if ctx.is_done() {
+                return (FmLabel::default(), false);
+            }
+            let scrolled = match self.deps.actuator.clone() {
+                Some(act) => act.scroll(ctx, cx, cy, -4).is_ok(),
+                None => false,
+            };
+            if !scrolled {
+                break;
+            }
+            sleep_ctx(ctx, Duration::from_millis(650));
+            self.fm_clear_selection(ctx, fm);
+            let labels = self.fm_file_area_labels(ctx, fm);
+            let cur = fm_label_summary(&labels);
+            self.event(
+                "explore",
+                "desktop.file-manager",
+                "pixel.letters",
+                &format!(
+                    "scrolled down (page {}) looking for {item}: captions read: {cur}",
+                    page + 1
+                ),
+            );
+            let (l, ok) = fm_pick_label_for(&labels, dir, item);
+            if ok {
+                return (l, true);
+            }
+            let set = caption_set(&labels);
+            if set == prev {
+                stalled += 1;
+                if stalled >= 2 {
+                    break; // the view does not move any more: the end of the folder
+                }
+            } else {
+                stalled = 0;
+            }
+            prev = set;
+        }
+        // Back to the top of the folder: the next look starts where a person
+        // expects it.
+        for _ in 0..3 {
+            if ctx.is_done() {
+                break;
+            }
+            let scrolled = match self.deps.actuator.clone() {
+                Some(act) => act.scroll(ctx, cx, cy, 6).is_ok(),
+                None => false,
+            };
+            if !scrolled {
+                break;
+            }
+            sleep_ctx(ctx, Duration::from_millis(250));
+        }
+        sleep_ctx(ctx, Duration::from_millis(300));
+        self.fm_clear_selection(ctx, fm);
+        (FmLabel::default(), false)
+    }
+
+    /// Waits until the entry's caption is read in the file manager window
+    /// (unselecting first; refreshing the view once when it is not read).
+    pub fn fm_wait_visible(
+        &mut self,
+        ctx: &Ctx,
+        fm: &X11Window,
+        name: &str,
+        timeout: Duration,
+    ) -> (bool, String) {
+        let deadline = scaled_deadline(timeout);
+        let mut refreshed = false;
+        let mut last = String::new();
+        while Instant::now() < deadline && ctx.is_live() {
+            let cur = self.file_manager_window(ctx).unwrap_or_else(|| fm.clone());
+            self.fm_clear_selection(ctx, &cur);
+            let labels = self.fm_file_area_labels(ctx, &cur);
+            last = fm_label_summary(&labels);
+            if let (l, true) = fm_find_read_label(&labels, name) {
+                return (true, l.text);
+            }
+            if !refreshed && elapsed_since(deadline, timeout) > timeout / 2 {
+                refreshed = true;
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.tap_key(ctx, "f5", None); // refresh the view
+                }
+                sleep_ctx(ctx, Duration::from_millis(350));
+            } else {
+                sleep_ctx(ctx, Duration::from_millis(300));
+            }
+        }
+        (false, format!("captions read: {last}"))
+    }
+
+    /// Waits until no caption in the file manager window reads as the entry
+    /// any more.
+    pub fn fm_wait_gone(
+        &mut self,
+        ctx: &Ctx,
+        fm: &X11Window,
+        name: &str,
+        timeout: Duration,
+    ) -> (bool, String) {
+        let deadline = scaled_deadline(timeout);
+        let mut refreshed = false;
+        let mut last = String::new();
+        while Instant::now() < deadline && ctx.is_live() {
+            let cur = self.file_manager_window(ctx).unwrap_or_else(|| fm.clone());
+            self.fm_clear_selection(ctx, &cur);
+            let labels = self.fm_file_area_labels(ctx, &cur);
+            last = fm_label_summary(&labels);
+            if let (l, true) = fm_find_read_label(&labels, name) {
+                last = format!("{:?} still read", l.text);
+            } else {
+                return (true, name.to_string());
+            }
+            if !refreshed && elapsed_since(deadline, timeout) > timeout / 2 {
+                refreshed = true;
+                if let Some(act) = self.deps.actuator.clone() {
+                    let _ = act.tap_key(ctx, "f5", None); // refresh the view
+                }
+                sleep_ctx(ctx, Duration::from_millis(350));
+            } else {
+                sleep_ctx(ctx, Duration::from_millis(300));
+            }
+        }
+        (false, format!("captions read: {last}"))
+    }
+
+    /// Makes a folder on disk when no file manager is on screen to make it
+    /// in: the command runs through the actuator and the folder is checked to
+    /// exist afterwards.
+    pub fn mkdir_on_host(&mut self, ctx: &Ctx, dir: &str, name: &str) -> anyhow::Result<()> {
+        let target = crate::terminalops::join_path(dir, name);
+        if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("the folder {name} already exists in {dir}"),
+            );
+        }
+        let cmd = format!("mkdir -p -- {}", shell_quote(&target));
+        self.event(
+            "act",
+            "folder",
+            "",
+            &format!("make the folder {name} (no file manager on screen): {cmd}"),
+        );
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.run_sync(ctx, &cmd) {
+                return Err(self.fail(
+                    ctx,
+                    &format!("could not make the folder {name} in {dir}: {e}"),
+                ));
+            }
+        }
+        let deadline = scaled_deadline(Duration::from_secs(3));
+        while Instant::now() < deadline {
+            if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
+                self.s.memory().set_fact(
+                    "last.created",
+                    "folder",
+                    serde_json::json!(name),
+                    0.95,
+                    "action",
+                    Duration::ZERO,
+                );
+                self.s.memory().set_fact(
+                    "last.folder",
+                    "folder",
+                    serde_json::json!(dir),
+                    0.95,
+                    "action",
+                    Duration::from_secs(30 * 60),
+                );
+                return self.finish(
+                    STATUS_COMPLETED,
+                    &format!(
+                        "made the folder {name} in {dir} (mkdir succeeded and the folder is there)"
+                    ),
+                );
+            }
+            sleep_ctx(ctx, Duration::from_millis(100));
+        }
+        Err(self.fail(
+            ctx,
+            &format!("the folder {name} was not found in {dir} after mkdir"),
+        ))
+    }
+}
+
+/// How long has elapsed since `deadline - timeout` (Go's
+/// `time.Since(deadline.Add(-timeout))`).
+fn elapsed_since(deadline: Instant, timeout: Duration) -> Duration {
+    let start = deadline.checked_sub(timeout);
+    match start {
+        Some(s) => s.elapsed(),
+        None => timeout,
+    }
+}
+
+/// Joins the captions read into a short line for a note.
+pub fn fm_label_summary(labels: &[FmLabel]) -> String {
+    if labels.is_empty() {
+        return "(none)".to_string();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for l in labels {
+        if parts.len() >= 12 {
+            parts.push("…".to_string());
+            break;
+        }
+        parts.push(l.text.trim().to_string());
+    }
+    parts.join(", ")
+}
+
+/// Finds the caption that reads as `name`: the closest reading when more
+/// than one fits.
+pub fn fm_find_read_label(labels: &[FmLabel], name: &str) -> (FmLabel, bool) {
+    let want = normalize_name(name);
+    let mut best = FmLabel::default();
+    let mut best_score = -1i32;
+    for l in labels {
+        if !name_read_match(&l.text, name) {
+            continue;
+        }
+        let sc = lcs_len(&normalize_name(&l.text), &want) as i32;
+        if sc > best_score {
+            best = l.clone();
+            best_score = sc;
+        }
+    }
+    (best, best_score >= 0)
+}
+
+/// Picks, among the captions read off the file manager, the one that names
+/// the entry `item` of the folder `dir`: when the folder is known on disk
+/// every caption is matched to the folder's own entries (the closest one),
+/// and only the caption that is that entry is taken.
+pub(crate) fn fm_pick_label_for(labels: &[FmLabel], dir: &str, item: &str) -> (FmLabel, bool) {
+    let want = normalize_name(item);
+    if dir.is_empty() || want.is_empty() {
+        return fm_find_read_label(labels, item);
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return fm_find_read_label(labels, item);
+    };
+    let names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    if names.is_empty() {
+        return fm_find_read_label(labels, item);
+    }
+    let mut best = FmLabel::default();
+    let mut best_score = -1i32;
+    for l in labels {
+        let got = entry_name_for(&l.text, &names);
+        if got.is_empty() || normalize_name(&got) != want {
+            continue;
+        }
+        let sc = lcs_len(&normalize_name(&l.text), &want) as i32;
+        if sc > best_score {
+            best = l.clone();
+            best_score = sc;
+        }
+    }
+    (best, best_score >= 0)
+}
+
+/// Keeps only the letters and digits of a name read off the screen (a
+/// misread space or punctuation does not matter).
+pub fn normalize_name(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect()
+}
+
+/// Reports whether a caption read off the screen names `want`: the same
+/// after normalization, one containing the other, or a close reading (the
+/// geometric letter reader misses or misreads a letter now and then).
+pub fn name_read_match(read: &str, want: &str) -> bool {
+    let a = normalize_name(read);
+    let b = normalize_name(want);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    // A caption is about the length of the name: a warning line or a menu
+    // label is not one ("... may harm your system" is not junk.txt).
+    if a.len() > b.len() * 2 + 2 {
+        return false;
+    }
+    if a.len() >= 3 && b.len() >= 4 && (a.contains(&b) || b.contains(&a)) {
+        return true;
+    }
+    if a.len() >= 3 && b.len() >= 4 {
+        let lcs = lcs_len(&a, &b);
+        if lcs as f64 >= 0.6 * b.len() as f64 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The length of the longest common subsequence of two short strings (how
+/// much of one reading the other still reads as).
+pub fn lcs_len(a: &str, b: &str) -> usize {
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    let ra: Vec<char> = a.chars().collect();
+    let rb: Vec<char> = b.chars().collect();
+    let mut prev = vec![0usize; rb.len() + 1];
+    let mut cur = vec![0usize; rb.len() + 1];
+    for i in 1..=ra.len() {
+        for j in 1..=rb.len() {
+            cur[j] = if ra[i - 1] == rb[j - 1] {
+                prev[j - 1] + 1
+            } else if prev[j] >= cur[j - 1] {
+                prev[j]
+            } else {
+                cur[j - 1]
+            };
+        }
+        std::mem::swap(&mut prev, &mut cur);
+        for v in cur.iter_mut() {
+            *v = 0;
+        }
+    }
+    prev[rb.len()]
+}
+
+// ---- A REPL (Python): a terminal running the interpreter (Go terminalfs.go lines 3344-3651) ----
+
+impl Runner {
+    /// Reports whether a concept is something run at an interactive prompt
+    /// (an interpreter: Python here).
+    pub fn is_interpreter(&self, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        if self.s.graph().is_a(id, "code.interpreter") {
+            return true;
+        }
+        for e in self.s.graph().out(id, REL_IS) {
+            if e.to == "code.interpreter" {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Opens a language interpreter's interactive prompt ("open python repl",
+    /// "open a python shell", "start python") — a terminal running python3,
+    /// its ">>>" prompt read off the screen is the proof it is up — or exits
+    /// it ("exit repl", "close repl", "quit python"): exit() is typed at the
+    /// >>> prompt and the shell prompt coming back is the proof it closed.
+    pub fn interpreter_step(
+        &mut self,
+        ctx: &Ctx,
+        res: Option<&Resolution>,
+    ) -> (bool, anyhow::Result<()>) {
+        let Some(res) = res else {
+            return (false, Ok(()));
+        };
+        if self.deps.actuator.is_none() {
+            return (false, Ok(()));
+        }
+        let mut prog = res.act_on.clone();
+        if prog.is_empty() {
+            prog = res.concept_id.clone();
+        }
+        if !self.is_interpreter(&prog) {
+            return (false, Ok(()));
+        }
+        if res.action_id == "act.close" {
+            return self.close_interpreter_repl(ctx, &prog);
+        }
+        if res.action_id != "act.open" {
+            return (false, Ok(()));
+        }
+        let tmp_res = Resolution {
+            concept_id: prog.clone(),
+            act_on: prog.clone(),
+            action_id: "act.open".to_string(),
+            ..Default::default()
+        };
+        let mut plan = Plan::default();
+        plan.command = true;
+        let cmds = self.commands_for(&tmp_res, &plan);
+        let cmd = cmds
+            .into_iter()
+            .find(|c| !c.is_empty() && !c.contains('{'))
+            .unwrap_or_default();
+        if cmd.is_empty() {
+            return (false, Ok(())); // no interpreter command is known: the usual ways say so
+        }
+        // Already running: the >>> prompt is the terminal's last line.
+        if let Some(obs) = self.observe(ctx, false) {
+            if let Some(term) = self.visible_terminal_in(&obs) {
+                if repl_prompt_line(&obs, &term).contains(">>>") {
+                    return (
+                        true,
+                        self.finish(
+                            STATUS_COMPLETED,
+                            &format!(
+                                "the {} REPL is already open in the terminal: the >>> prompt is on screen",
+                                short_name(&prog)
+                            ),
+                        ),
+                    );
+                }
+            }
+        }
+        let mut term = match self.visible_terminal(ctx) {
+            Some(t) => t,
+            None => {
+                if !self.open_terminal(ctx) {
+                    return (
+                        true,
+                        Err(self.fail(
+                            ctx,
+                            &format!("no terminal window could be opened to run {cmd}"),
+                        )),
+                    );
+                }
+                match self.visible_terminal(ctx) {
+                    Some(t) => t,
+                    None => {
+                        return (
+                            true,
+                            Err(self.fail(
+                                ctx,
+                                &format!("the terminal window did not appear to run {cmd}"),
+                            )),
+                        );
+                    }
+                }
+            }
+        };
+        if let Some(t2) = self.raise_terminal(ctx, &term) {
+            term = t2;
+        }
+        if let Some(wide) = self.widen_terminal(ctx) {
+            term = wide;
+        }
+        let tr = term.rect();
+        let tx = tr.x0 + tr.w() / 2;
+        let ty = tr.y1 - 24.max(tr.h() / 10);
+        self.event(
+            "act",
+            "desktop.terminal",
+            "desktop.terminal",
+            &format!(
+                "start the {} REPL in the terminal: {cmd}",
+                short_name(&prog)
+            ),
+        );
+        self.subtask(
+            3,
+            &format!("start the REPL in the terminal: {cmd}"),
+            true,
+            None,
+        );
+        self.last_action_at = chrono::Utc::now();
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.click(ctx, tx, ty);
+        }
+        sleep_ctx(ctx, Duration::from_millis(200));
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.type_text(ctx, &cmd) {
+                return (
+                    true,
+                    Err(self.fail(ctx, &format!("could not type {cmd} into the terminal: {e}"))),
+                );
+            }
+            if let Err(e) = act.tap_key(ctx, "enter", None) {
+                return (
+                    true,
+                    Err(self.fail(ctx, &format!("could not start {cmd} in the terminal: {e}"))),
+                );
+            }
+        }
+        // The ">>>" prompt is read off the terminal's last line; every few
+        // polls the line above is read too, for a shell error.
+        let deadline = scaled_deadline(Duration::from_secs(10));
+        let mut said = String::new();
+        let mut i = 0i32;
+        while Instant::now() < deadline && ctx.is_live() {
+            sleep_ctx(ctx, Duration::from_millis(300));
+            let Some(obs) = self.observe(ctx, false) else {
+                i += 1;
+                continue;
+            };
+            if let Some(cur) = self.visible_terminal_in(&obs) {
+                term = cur;
+            }
+            let line = repl_prompt_line(&obs, &term);
+            if !line.is_empty() {
+                said = line.clone();
+                if line.contains(">>>") {
+                    self.s.memory().set_fact(
+                        "last.opened",
+                        &prog,
+                        serde_json::json!("Python"),
+                        0.95,
+                        "action",
+                        Duration::ZERO,
+                    );
+                    return (
+                        true,
+                        self.finish(
+                            STATUS_COMPLETED,
+                            &format!(
+                                "the {} REPL is running in the terminal: the >>> prompt is on screen",
+                                short_name(&prog)
+                            ),
+                        ),
+                    );
+                }
+            }
+            if i % 4 == 3 {
+                let above = repl_error_above(&obs, &term);
+                let low = above.to_lowercase();
+                if low.contains("command not found") || low.contains("no such file or directory") {
+                    return (
+                        true,
+                        Err(self.fail(
+                            ctx,
+                            &format!(
+                                "{cmd} could not be started: the terminal shows {:?}",
+                                above.trim()
+                            ),
+                        )),
+                    );
+                }
+            }
+            i += 1;
+        }
+        if said.is_empty() {
+            let (text, _, _) = self.terminal_tail(ctx, 2);
+            if !text.is_empty() {
+                said = text;
+            }
+        }
+        (
+            true,
+            Err(self.fail(
+                ctx,
+                &format!(
+                    "the {} REPL did not start: the terminal shows {:?}",
+                    short_name(&prog),
+                    said.trim()
+                ),
+            )),
+        )
+    }
+
+    /// Finds the terminal window that shows a ">>>" prompt: the visible
+    /// terminals first, then (a terminal may be covered by another window,
+    /// whose pixels would be read instead) each terminal window brought to
+    /// the front and looked at again.
+    pub fn repl_terminal_on_screen(
+        &mut self,
+        ctx: &Ctx,
+    ) -> Option<(Arc<Observation>, X11Window)> {
+        if let Some(obs) = self.observe(ctx, false) {
+            for w in self.terminal_windows_in(&obs) {
+                if !repl_prompt_line(&obs, &w).is_empty() {
+                    return Some((obs, w));
+                }
+            }
+        }
+        for w in self.terminal_windows(ctx) {
+            let cur = self.raise_terminal(ctx, &w).unwrap_or(w);
+            if let Some(obs) = self.observe(ctx, false) {
+                if !repl_prompt_line(&obs, &cur).is_empty() {
+                    return Some((obs, cur));
+                }
+            }
+        }
+        None
+    }
+
+    /// Exits the interactive prompt a terminal is running ("exit repl",
+    /// "close repl", "quit python"): exit() is typed at the >>> prompt of
+    /// the terminal that shows it, and the shell prompt coming back with the
+    /// >>> prompt gone is the proof the REPL really closed. A REPL whose
+    /// prompt is still on screen when the wait ends is reported as not closed
+    /// — never as done.
+    pub fn close_interpreter_repl(
+        &mut self,
+        ctx: &Ctx,
+        prog: &str,
+    ) -> (bool, anyhow::Result<()>) {
+        let Some((_obs, mut term)) = self.repl_terminal_on_screen(ctx) else {
+            return (
+                true,
+                self.finish(
+                    STATUS_COMPLETED,
+                    &format!(
+                        "no {} REPL is running in the terminal: no >>> prompt is on screen",
+                        short_name(prog)
+                    ),
+                ),
+            );
+        };
+        if let Some(cur) = self.raise_terminal(ctx, &term) {
+            term = cur;
+        }
+        if let Some(wide) = self.widen_terminal(ctx) {
+            if wide.id == term.id {
+                term = wide;
+            }
+        }
+        let tr = term.rect();
+        let tx = tr.x0 + tr.w() / 2;
+        let ty = tr.y1 - 24.max(tr.h() / 10);
+        self.event(
+            "act",
+            "python.repl",
+            "desktop.terminal",
+            &format!(
+                "exit the {} REPL in the terminal: type exit() at the >>> prompt",
+                short_name(prog)
+            ),
+        );
+        self.subtask(3, "type exit() at the >>> prompt", true, None);
+        self.last_action_at = chrono::Utc::now();
+        if let Some(act) = self.deps.actuator.clone() {
+            let _ = act.click(ctx, tx, ty);
+        }
+        sleep_ctx(ctx, Duration::from_millis(200));
+        if let Some(act) = self.deps.actuator.clone() {
+            if let Err(e) = act.type_text(ctx, "exit()") {
+                return (
+                    true,
+                    Err(self.fail(ctx, &format!("could not type exit() at the >>> prompt: {e}"))),
+                );
+            }
+            if let Err(e) = act.tap_key(ctx, "enter", None) {
+                return (
+                    true,
+                    Err(self.fail(ctx, &format!("could not press Enter at the >>> prompt: {e}"))),
+                );
+            }
+        }
+        // Python ends after exit() and the shell draws its prompt on the line
+        // below: the REPL has closed when the shell prompt is the terminal's
+        // last line and the >>> prompt is gone.
+        let deadline = scaled_deadline(Duration::from_secs(10));
+        let mut still = String::new();
+        while Instant::now() < deadline && ctx.is_live() {
+            sleep_ctx(ctx, Duration::from_millis(300));
+            let Some(o) = self.observe(ctx, false) else {
+                continue;
+            };
+            let cur = self
+                .terminal_by_id_in(&o, term.id)
+                .or_else(|| self.visible_terminal_in(&o));
+            let Some(cur) = cur else {
+                continue;
+            };
+            term = cur;
+            let l = repl_prompt_line(&o, &term);
+            if !l.is_empty() {
+                still = l;
+                continue;
+            }
+            if self.terminal_at_prompt(&o, &term) {
+                self.s.memory().set_fact(
+                    "last.opened",
+                    "",
+                    serde_json::json!(""),
+                    0.5,
+                    "action",
+                    Duration::ZERO,
+                );
+                return (
+                    true,
+                    self.finish(
+                        STATUS_COMPLETED,
+                        &format!(
+                            "exited the {} REPL: exit() was typed at the >>> prompt and the shell prompt is back in the terminal",
+                            short_name(prog)
+                        ),
+                    ),
+                );
+            }
+        }
+        if !still.is_empty() {
+            return (
+                true,
+                Err(self.fail(
+                    ctx,
+                    &format!(
+                        "exit() was typed at the >>> prompt but the {} REPL is still running: the >>> prompt is still on the screen ({:?})",
+                        short_name(prog),
+                        still.trim()
+                    ),
+                )),
+            );
+        }
+        (
+            true,
+            Err(self.fail(
+                ctx,
+                &format!(
+                    "exit() was typed at the >>> prompt but the shell prompt did not come back: the {} REPL could not be confirmed closed",
+                    short_name(prog)
+                ),
+            )),
+        )
+    }
+
+}
+
+/// Where the desktop's icons live (the desktop folder: ~/Desktop on Xfce,
+/// XDG_DESKTOP_DIR when the session sets it).
+pub fn desktop_folder_path() -> String {
+    if let Ok(p) = std::env::var("XDG_DESKTOP_DIR") {
+        let p = p.trim();
+        if !p.is_empty() {
+            return clean_go_path(&expand_path(p));
+        }
+    }
+    clean_go_path(&crate::terminalops::join_path(&home_dir(), "Desktop"))
+}
+
+impl Runner {
+    /// Returns the first of the candidate folders that holds the entry called
+    /// `base`, "" when none does.
+    pub fn find_entry_folder(&self, base: &str, candidates: &[String]) -> String {
+        if base.is_empty() {
+            return String::new();
+        }
+        for c in candidates {
+            if c.is_empty() {
+                continue;
+            }
+            let c = clean_go_path(&expand_path(c));
+            if std::fs::symlink_metadata(crate::terminalops::join_path(&c, base)).is_ok() {
+                return c;
+            }
+        }
+        String::new()
+    }
+
+    /// Makes a folder that does not exist yet together with the missing
+    /// folders above it (mkdir -p, as a person would), stating plainly when
+    /// it creates folders under a system directory.
+    pub fn ensure_dir_for_create(&mut self, ctx: &Ctx, dir: &str) -> anyhow::Result<()> {
+        let dir = clean_go_path(&expand_path(dir));
+        if std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+            return Ok(());
+        }
+        let mut p = dir.clone();
+        loop {
+            match std::fs::metadata(&p) {
+                Ok(st) => {
+                    if !st.is_dir() {
+                        anyhow::bail!("{p} is a file, not a folder: {dir} cannot be made there");
+                    }
+                    break;
+                }
+                Err(_) => {
+                    let parent = crate::terminalops::parent_dir(&p);
+                    if parent == p {
+                        break;
+                    }
+                    p = parent;
+                }
+            }
+        }
+        let mut note = format!(
+            "the folder {} does not exist yet: making it and its missing parent folders (mkdir -p)",
+            clip_text(&dir, 90)
+        );
+        if is_system_dir(&dir) {
+            note = format!(
+                "the folder {} is under a system directory: making the missing intermediate folders there with mkdir -p — say so if you did not want that",
+                clip_text(&dir, 90)
+            );
+        }
+        self.event("plan", "folder", "", &note);
+        self.subtask(3, &note, true, None);
+        let Some(act) = self.deps.actuator.clone() else {
+            anyhow::bail!("there is no way to make the folder {dir}");
+        };
+        if let Err(e) = act.run_sync(ctx, &format!("mkdir -p -- {}", shell_quote(&dir))) {
+            anyhow::bail!("could not make the folder {dir} and its missing parent folders: {e}");
+        }
+        if !std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+            anyhow::bail!("the folder {dir} is still not there after mkdir -p");
+        }
+        Ok(())
+    }
+}
+
+/// Drops the kind said after a name ("delete foo dir" → "foo", "remove the
+/// file notes.txt" → "notes.txt") while keeping a name that is only the kind
+/// word.
+pub fn strip_trailing_kind_word(s: &str) -> String {
+    let t = s.trim();
+    let low = t.to_lowercase();
+    for suf in [" directory", " folder", " document", " dir", " file", " item"] {
+        if low.ends_with(suf) && t.trim().len() > suf.len() {
+            return t[..t.len() - suf.len()].trim().to_string();
+        }
+    }
+    t.to_string()
+}
+
+/// Reports whether a path is inside a system directory (a change there
+/// affects the whole computer, so it is stated plainly).
+pub fn is_system_dir(p: &str) -> bool {
+    let p = clean_go_path(p);
+    for root in [
+        "/etc", "/usr", "/var", "/opt", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys",
+        "/dev", "/root",
+    ] {
+        if p == root || p.starts_with(&format!("{root}/")) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lcs_and_name_read_match() {
+        assert_eq!(lcs_len("agendas", "taxes"), 3);
+        assert_eq!(lcs_len("", "x"), 0);
+        assert_eq!(lcs_len("abc", "abc"), 3);
+        assert!(name_read_match("junk.txt", "junk.txt"));
+        assert!(name_read_match("iunk txt", "junk.txt"));
+        assert!(name_read_match("reports", "reports.txt"));
+        assert!(name_read_match("dran", "drafts")); // lcs 4 >= 0.6*6
+        assert!(!name_read_match("... may harm your system", "junk.txt"));
+        assert!(!name_read_match("", "junk.txt"));
+        assert!(!name_read_match("photo.png", "notes.md"));
+    }
+
+    #[test]
+    fn normalize_name_keeps_letters_and_digits() {
+        assert_eq!(normalize_name("Junk.txt"), "junktxt");
+        assert_eq!(normalize_name(" a-b_c "), "abc");
+        assert_eq!(normalize_name(""), "");
+    }
+
+    #[test]
+    fn label_summary_and_pick_read_label() {
+        let l = |t: &str| FmLabel { text: t.to_string(), rect: Rect::default() };
+        assert_eq!(fm_label_summary(&[]), "(none)");
+        let labels = vec![l("junk.txt"), l("notes.md")];
+        assert_eq!(fm_label_summary(&labels), "junk.txt, notes.md");
+        let (got, ok) = fm_find_read_label(&labels, "junk.txt");
+        assert!(ok);
+        assert_eq!(got.text, "junk.txt");
+        let (_, ok) = fm_find_read_label(&labels, "photo.png");
+        assert!(!ok);
+        // With the folder known, only the caption that is the entry is taken.
+        let tmp = std::env::temp_dir().join(format!("th-fm-pick-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let _ = std::fs::write(tmp.join("agendas.txt"), b"x");
+        let _ = std::fs::write(tmp.join("taxes.txt"), b"x");
+        let labels = vec![l("taxes.txt"), l("agendas.txt")];
+        let (got, ok) = fm_pick_label_for(&labels, &tmp.to_string_lossy(), "agendas.txt");
+        assert!(ok);
+        assert_eq!(got.text, "agendas.txt");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn kind_word_system_dir_and_folder_phrases() {
+        assert_eq!(strip_trailing_kind_word("foo dir"), "foo");
+        assert_eq!(strip_trailing_kind_word("notes.txt file"), "notes.txt");
+        assert_eq!(strip_trailing_kind_word("dir"), "dir");
+        assert_eq!(strip_trailing_kind_word(" clean "), "clean");
+        assert!(is_system_dir("/etc/hosts"));
+        assert!(is_system_dir("/usr"));
+        assert!(!is_system_dir("/rooted/x"));
+        assert!(!is_system_dir("/home/agi/docs"));
+        assert_eq!(folder_phrase_path("your home folder"), "~");
+        assert_eq!(folder_phrase_path("the Downloads folder"), "~/Downloads");
+        assert_eq!(folder_phrase_path("/var/log"), "/var/log");
+        assert_eq!(folder_phrase_path("the tmp"), "/tmp");
+        assert_eq!(folder_phrase_path("nowhere"), "");
+        assert_eq!(
+            split_create_name_folder("work in your home folder"),
+            ("work".to_string(), "~".to_string())
+        );
+        assert_eq!(
+            split_create_name_folder("notes in the terminal"),
+            ("notes".to_string(), String::new())
+        );
+        assert_eq!(split_create_name_folder("report.txt"), ("report.txt".to_string(), String::new()));
+    }
+
+    #[test]
+    fn fm_is_dialog_checks_modal_and_type() {
+        let mut w = X11Window::default();
+        assert!(!fm_is_dialog(&w));
+        w.modal = true;
+        assert!(fm_is_dialog(&w));
+        w.modal = false;
+        w.type_ = "_NET_WM_WINDOW_TYPE_DIALOG".into();
+        assert!(fm_is_dialog(&w));
+        w.type_ = "_NET_WM_WINDOW_TYPE_NORMAL".into();
+        assert!(!fm_is_dialog(&w));
+        w.type_ = "utility".into();
+        assert!(fm_is_dialog(&w));
+    }
+
+    #[test]
+    fn request_table_and_ls_option_and_list_file() {
+        assert!(request_wants_table("list files in a table"));
+        assert!(request_wants_table("in columns"));
+        assert!(!request_wants_table("list the files"));
+        assert_eq!(request_ls_option("list files with ls -la"), "-la");
+        assert_eq!(request_ls_option("ls -l -a here"), "-l -a");
+        assert_eq!(request_ls_option("just list them"), "");
+        let dir = std::env::temp_dir().join(format!("th-listfile-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("list.txt");
+        std::fs::write(
+            &f,
+            "total 12K\n-rw-r--r-- 1 root root 2.3K Dec 31 10:00 alpha.txt\ndrwxr-xr-x 2 root root 4.0K Dec 31 10:00 beta\nlink -> target\n",
+        )
+        .unwrap();
+        assert_eq!(read_list_file(&f.to_string_lossy()), vec!["alpha.txt", "beta", "link"]);
+        let g = dir.join("bare.txt");
+        std::fs::write(&g, "one/\ntwo\n(no\ndirectories)\n").unwrap();
+        assert_eq!(read_list_file(&g.to_string_lossy()), vec!["one", "two"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

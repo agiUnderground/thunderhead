@@ -18,6 +18,7 @@ image.workspace = true
 ab_glyph.workspace = true
 rusqlite.workspace = true
 x11rb.workspace = true
+reqwest.workspace = true
 th-core.workspace = true
 th-config.workspace = true
 th-llm.workspace = true

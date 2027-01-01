@@ -2784,7 +2784,7 @@ fn read_line_key_for(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Option<R
     let cl = line.clamp(w, h);
     let mut k = ReadLineKey {
         rect: cl,
-        digits: px.digits,
+        digits: px.digits.get(),
         digits_only: px.digits_only,
         vocab: vocab_hash(vocab),
         pixels: 0,
@@ -2846,7 +2846,7 @@ pub(crate) fn read_line_uncached(px: &Pixels, line: Rect, vocab: Option<&Vocab>)
     let li = new_line_ink(px, grown, bg);
     let line = expand_line(&li, line);
     let m = measure_line(&li, line);
-    let mut lr = LineReader::new(px, &li, m, bg, px.digits);
+    let mut lr = LineReader::new(px, &li, m, bg, px.digits.get());
     let segs = segment_ink(&li, line, m);
     let mut segs_boxes: Vec<Rect> = Vec::with_capacity(segs.len());
     for sg in segs {
@@ -2860,7 +2860,7 @@ pub(crate) fn read_line_uncached(px: &Pixels, line: Rect, vocab: Option<&Vocab>)
     for boxes in lr.alternatives(&segs_boxes) {
         let items = lr.items(&boxes);
         let (mut text, mut score) = read_words(&items, m, vocab);
-        if px.digits {
+        if px.digits.get() {
             // No word correction where digits are expected: a key's label is
             // its glyphs as read (the vocabulary would turn an "8" into a word).
             let mut raw: Vec<char> = Vec::with_capacity(items.len());

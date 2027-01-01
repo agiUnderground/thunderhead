@@ -202,7 +202,7 @@ pub fn grid_entropy(grid: &[f64]) -> f64 {
 }
 
 /// The most common color (quantized) of an area.
-pub(crate) fn dominant_color(img: &Observation, r: Rect, step: i32) -> Rgb {
+pub fn dominant_color(img: &Observation, r: Rect, step: i32) -> Rgb {
     dominant_color_pix(&img.pix, img.w, img.h, r, step)
 }
 

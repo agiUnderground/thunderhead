@@ -15,6 +15,10 @@
 //! close button cancels the close it asks about.
 
 use crate::*;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+use chrono::Utc;
 
 /// One button caption read on a dialog (its rectangle is the caption's own).
 /// Go: `dialogAnswer` (savedialog.go).

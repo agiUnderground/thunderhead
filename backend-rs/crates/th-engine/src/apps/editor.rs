@@ -842,7 +842,9 @@ impl Runner {
 
     /// Lists the text editor's visible windows on the current desktop
     /// (dialogs excluded).
-    fn editor_windows_in(&self, obs: &Observation) -> Vec<X11Window> {
+    /// The editor windows on screen (the windows whose program is a text
+    /// editor, per the graph). Also used by the saved/unsaved answer.
+    pub fn editor_windows_in(&self, obs: &Observation) -> Vec<X11Window> {
         let (cur_desktop, _) = x11_desktops(obs);
         let mut out = Vec::new();
         for w in self.x11_program_windows(obs, "desktop.text-editor") {

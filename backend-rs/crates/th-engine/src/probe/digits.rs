@@ -58,7 +58,7 @@ pub(crate) fn pixels_reader(
     digits_only: bool,
 ) -> Pixels {
     let mut px = Pixels::new(obs.clone(), prober);
-    px.digits = digits;
+    px.set_digits(digits);
     px.digits_only = digits_only;
     px
 }

@@ -19,6 +19,9 @@
 //! drag — anything that failed although its way is a confident one.
 
 use crate::*;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Something on the screen that stands between an action and the window it
 /// aims at: `kind` is `"menu"`, `"popup"` or `"dialog"`.

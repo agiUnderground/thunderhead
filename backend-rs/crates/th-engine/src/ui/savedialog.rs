@@ -18,6 +18,10 @@
 //! Cancel the window is still there and the dialog is not.
 
 use crate::*;
+use chrono::Utc;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Normalises a button caption for matching: lower case, without mnemonics
 /// (&Save, _Save), punctuation or extra spaces.

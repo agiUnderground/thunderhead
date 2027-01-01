@@ -89,8 +89,8 @@ impl Prober for DesktopDeltaProber {
             {
                 continue;
             }
-            if ctx.is_done() {
-                return Ok(out);
+            if let Some(err) = ctx.err() {
+                return Err(anyhow::anyhow!("{err:?}"));
             }
             // Flood the cluster on the cell grid.
             let mut queue = vec![start as i32];
