@@ -400,24 +400,83 @@ func installPlansFromBlocks(blocks []docsBlock, name string) []installPlan {
 	return out
 }
 
-// documentedInstallPages fetches a documentation page and, when it prints no
-// install command, the install links it names (the per-system install page —
-// Ubuntu, Debian, Linux — or a generic install page) and the well-known
-// documentation paths on the same host (Docker's docs.docker.com/engine/install/).
-func documentedInstallPages(ctx context.Context, docsURL string) []string {
+// installPlansFromPageLinks follows the install links printed on a docs page
+// to the per-system install page (Ubuntu, Debian, Linux) or a generic install
+// page and returns the plans it documents.
+func installPlansFromPageLinks(ctx context.Context, docsURL, page, name string) []installPlan {
+	base, err := url.Parse(docsURL)
+	if err != nil || base.Host == "" {
+		return nil
+	}
+	fam := hostDistroFamily()
+	want := []string{"linux"}
+	switch fam {
+	case "debian":
+		want = []string{"ubuntu", "debian", "linux"}
+	case "fedora":
+		want = []string{"fedora", "rhel", "centos", "linux"}
+	}
+	links := reHTMLLink.FindAllStringSubmatch(page, -1)
+	sameDomain := func(u *url.URL) bool {
+		return u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") &&
+			registrableDomain(strings.ToLower(u.Host)) == registrableDomain(strings.ToLower(base.Host))
+	}
+	try := func(u *url.URL) []installPlan {
+		if sub, err := wikiGET(ctx, u.String()); err == nil {
+			return installPlansFromBlocks(docsBlocks(string(sub)), name)
+		}
+		return nil
+	}
+	// 1. the page for this computer's distribution family.
+	for _, w := range want {
+		for _, m := range links {
+			u, err := base.Parse(linkHref(m))
+			if err != nil || !sameDomain(u) {
+				continue
+			}
+			hay := strings.ToLower(u.Path + " " + linkText(m))
+			if strings.Contains(hay, w) && strings.Contains(hay, "install") {
+				if plans := try(u); len(plans) > 0 {
+					return plans
+				}
+			}
+		}
+	}
+	// 2. a generic install page ("Install Docker Engine", /engine/install/).
+	for _, m := range links {
+		u, err := base.Parse(linkHref(m))
+		if err != nil || !sameDomain(u) {
+			continue
+		}
+		hay := strings.ToLower(u.Path + " " + linkText(m))
+		if strings.Contains(hay, "install") {
+			if plans := try(u); len(plans) > 0 {
+				return plans
+			}
+		}
+	}
+	return nil
+}
+
+// documentedInstallPlans reads the install documentation of a program and
+// returns the ways the pages document, in order of preference: the page
+// itself, then the well-known documentation paths on the same host (Docker's
+// docs.docker.com/engine/install/), then the install links it prints (the
+// per-system install page). The first page that documents an install of the
+// program wins — a landing page with code samples of its own (docker run
+// hello-world) is not an install command and is skipped.
+func documentedInstallPlans(ctx context.Context, docsURL, name string) []installPlan {
 	raw, err := wikiGET(ctx, docsURL)
 	if err != nil {
 		return nil
 	}
 	page := string(raw)
-	if len(docsBlocks(page)) > 0 {
-		return []string{page}
+	if plans := installPlansFromBlocks(docsBlocks(page), name); len(plans) > 0 {
+		return plans
 	}
-	pages := []string{}
-	base, berr := url.Parse(docsURL)
-	if berr == nil && base.Host != "" {
+	if u, err := url.Parse(docsURL); err == nil && u.Host != "" {
 		for _, p := range []string{"/engine/install/", "/install/", "/installation/", "/get-started/", "/docs/install/"} {
-			c := *base
+			c := *u
 			c.Path = p
 			c.RawQuery, c.Fragment = "", ""
 			if c.String() == docsURL {
@@ -427,65 +486,15 @@ func documentedInstallPages(ctx context.Context, docsURL string) []string {
 			if err != nil {
 				continue
 			}
-			if len(docsBlocks(string(sub))) > 0 {
-				pages = append(pages, string(sub))
+			if plans := installPlansFromBlocks(docsBlocks(string(sub)), name); len(plans) > 0 {
+				return plans
+			}
+			if plans := installPlansFromPageLinks(ctx, c.String(), string(sub), name); len(plans) > 0 {
+				return plans
 			}
 		}
 	}
-	if len(pages) > 0 {
-		return pages
-	}
-	// Follow the install links printed on the page: the page for this
-	// computer's distribution family first, then a generic install page.
-	if berr == nil && base.Host != "" {
-		links := reHTMLLink.FindAllStringSubmatch(page, -1)
-		fam := hostDistroFamily()
-		want := []string{"linux"}
-		switch fam {
-		case "debian":
-			want = []string{"ubuntu", "debian", "linux"}
-		case "fedora":
-			want = []string{"fedora", "rhel", "centos", "linux"}
-		}
-		for _, w := range want {
-			for _, m := range links {
-				u, err := base.Parse(linkHref(m))
-				if err != nil || u.Host == "" || registrableDomain(strings.ToLower(u.Host)) != registrableDomain(strings.ToLower(base.Host)) {
-					continue
-				}
-				hay := strings.ToLower(u.Path + " " + linkText(m))
-				if strings.Contains(hay, w) && strings.Contains(hay, "install") {
-					if sub, err := wikiGET(ctx, u.String()); err == nil && len(docsBlocks(string(sub))) > 0 {
-						pages = append(pages, string(sub))
-					}
-				}
-			}
-		}
-		for _, m := range links {
-			u, err := base.Parse(linkHref(m))
-			if err != nil || u.Host == "" || registrableDomain(strings.ToLower(u.Host)) != registrableDomain(strings.ToLower(base.Host)) {
-				continue
-			}
-			hay := strings.ToLower(u.Path + " " + linkText(m))
-			if strings.Contains(hay, "install") {
-				if sub, err := wikiGET(ctx, u.String()); err == nil && len(docsBlocks(string(sub))) > 0 {
-					pages = append(pages, string(sub))
-				}
-			}
-		}
-	}
-	return pages
-}
-
-// documentedInstallPlans reads the install documentation of a program and
-// returns the ways the pages document, in order of preference.
-func documentedInstallPlans(ctx context.Context, docsURL, name string) []installPlan {
-	for _, page := range documentedInstallPages(ctx, docsURL) {
-		if plans := installPlansFromBlocks(docsBlocks(page), name); len(plans) > 0 {
-			return plans
-		}
-	}
-	return nil
+	return installPlansFromPageLinks(ctx, docsURL, page, name)
 }
 
 // documentedInstallCommands reads a documentation page for the shell
