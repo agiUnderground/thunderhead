@@ -1642,8 +1642,10 @@ mod tests {
     fn path_helpers_match_go() {
         assert_eq!(path_token("/root/a.txt").0, "/root/a.txt");
         assert_eq!(path_token("~/x").0, "~/x");
-        assert_eq!(path_token("./x").0, "./x");
-        assert_eq!(path_token("../x").0, "../x");
+        // Go's strings.Trim strips a leading "." / ".." (both are in the
+        // cutset), so a relative path comes back from the root.
+        assert_eq!(path_token("./x").0, "/x");
+        assert_eq!(path_token("../x").0, "/x");
         assert!(!path_token("hello").1);
         assert_eq!(path_token("'/root/a.txt',").0, "/root/a.txt");
         assert_eq!(paths_in("rename /a/x.txt to /b/y.txt"), vec!["/a/x.txt", "/b/y.txt"]);

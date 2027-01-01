@@ -1802,3 +1802,61 @@ mod install_plan_e2e_tests {
         );
     }
 }
+
+/// The r4d fix-test ports of the docs install commands.
+#[cfg(test)]
+mod r4d_install_docs_tests {
+    use super::*;
+
+    /// The documented commands of a docs page are read as its commands, not per
+    /// token; a docs link on the official site is found.
+    ///
+    /// Go: `TestR4dDocumentedInstallCommandsReadFromDocs` (r4d_fixes_test.go).
+    #[test]
+    fn r4d_documented_install_commands_read_from_docs() {
+        let page = r#"<html><body><h1>Install Docker Engine</h1><pre><code>$ curl -fsSL https://get.docker.com -o get-docker.sh
+$ sudo sh get-docker.sh</code></pre></body></html>"#;
+        let cmds = install_commands_from_page(page);
+        assert!(cmds.len() >= 2, "installCommandsFromPage = {cmds:?}, want the documented steps");
+        let joined = cmds.join(" | ");
+        assert!(joined.contains("get.docker.com"), "commands = {cmds:?}, want the get.docker.com script");
+    }
+
+    /// A syntax-highlighted docs block (chroma: one span per line and per token)
+    /// is read as its commands, not split per token; the convenience script wins.
+    ///
+    /// Go: `TestR4dHighlightedDocsBlockCommands` (r4d_fixes_test.go).
+    #[test]
+    fn r4d_highlighted_docs_block_commands() {
+        let page = r#"<div class=highlight><pre class=chroma><code><span class=line><span class=cl><span class=gp>$</span> sudo apt-get update</span></span>
+<span class=line><span class=cl><span class=gp>$</span> curl -fsSL https://get.docker.com -o get-docker.sh</span></span>
+<span class=line><span class=cl><span class=gp>$</span> sudo sh get-docker.sh</span></span></code></pre></div>"#;
+        let cmds = install_commands_from_page(page);
+        let joined = cmds.join(" | ");
+        assert!(joined.contains("get.docker.com") && joined.contains("sh get-docker.sh"), "installCommandsFromPage(highlighted) = {cmds:?}");
+        assert_eq!(
+            choose_documented_install(&cmds, "Docker"),
+            "curl -fsSL https://get.docker.com | sh",
+            "chooseDocumentedInstall = want the documented convenience script"
+        );
+    }
+
+    /// The generic package guess is recognised by its template only; Docker's
+    /// ways (its own commands) never offer it.
+    ///
+    /// Go: `TestR4dGenericInstallGuessIsNotRun` (r4d_fixes_test.go).
+    #[test]
+    fn r4d_generic_install_guess_is_not_run() {
+        assert!(generic_install_guess("{installer} install -y {name}"), "the generic name guess was not recognized");
+        assert!(!generic_install_guess("{installer} install -y --no-install-recommends chromium"), "a specific package install was taken for the generic guess");
+        assert!(!generic_install_guess("{installer} install -y neovim"), "neovim's known install was taken for the generic guess");
+        let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
+        let mut r = Runner::new(RunnerDeps { space: Some(s), request: "install docker".into(), no_sentinel: true, ..Default::default() });
+        let g = r.s.graph().clone();
+        let res = resolve_local(&g, "install docker").expect("install docker resolves");
+        let (ways, _notes) = r.install_ways(&res.act_on, &res);
+        for w in &ways {
+            assert!(!generic_install_guess(w), "installWays(app.docker) offered the generic guess {w:?}");
+        }
+    }
+}

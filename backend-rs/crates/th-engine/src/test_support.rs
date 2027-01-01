@@ -415,6 +415,110 @@ pub fn draw_page_text(
     Rect::new(x, y, x + width.ceil() as i32, y + ascent + 4)
 }
 
+/// The regular sans font the page-rendering tests draw with (Go's
+/// `widePageFont`: DejaVuSans, else LiberationSans-Regular, else the bold
+/// sans font the crash-page tests use). `None` when none is installed.
+pub fn wide_page_font() -> Option<Vec<u8>> {
+    for p in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ] {
+        if let Some(raw) = font_file(p)
+            && !raw.is_empty()
+        {
+            return Some(raw);
+        }
+    }
+    crash_page_test_font()
+}
+
+/// Draws `text` at (`x`, `y`) with the given font bytes the way Go's
+/// `drawPageText` does: `y` is the top of the line, the baseline sits one
+/// ascent below it, the ink is `color`, and the box around the line is
+/// returned.
+pub fn draw_page_text_font(
+    img: &mut Frame,
+    raw: &[u8],
+    text: &str,
+    size: f32,
+    color: [u8; 4],
+    x: i32,
+    y: i32,
+) -> Rect {
+    let Ok(font) = FontArc::try_from_vec(raw.to_vec()) else {
+        return Rect::default();
+    };
+    let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    let height = {
+        let h = font.height_unscaled();
+        if h > 0.0 { h } else { 1.0 }
+    };
+    let scale = PxScale::from(size * height / em);
+    let scaled = font.as_scaled(scale);
+    let ascent = scaled.ascent().ceil() as i32;
+    let width: f32 = text
+        .chars()
+        .map(|c| scaled.h_advance(font.glyph_id(c)))
+        .sum();
+    draw_text_at_with(img, &font, scale, text, x, y + ascent, color);
+    Rect::new(x, y, x + width.ceil() as i32, y + ascent + 4)
+}
+
+/// Draws `text` with an already parsed font (the shared body of
+/// [`draw_text_at`] and [`draw_page_text_font`]).
+fn draw_text_at_with(
+    img: &mut Frame,
+    font: &FontArc,
+    scale: PxScale,
+    text: &str,
+    x: i32,
+    baseline: i32,
+    color: [u8; 4],
+) {
+    let scaled = font.as_scaled(scale);
+    let mut pen_x = x as f32;
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if let Some(p) = prev {
+            pen_x += scaled.kern(font.glyph_id(p), font.glyph_id(c));
+        }
+        let id = font.glyph_id(c);
+        if id.0 != 0 {
+            let glyph = id.with_scale_and_position(scale, point(pen_x, baseline as f32));
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                let (bx, by) = (bounds.min.x as i32, bounds.min.y as i32);
+                outlined.draw(|gx, gy, coverage| {
+                    let px = bx + gx as i32;
+                    let py = by + gy as i32;
+                    if !img.contains(px, py) {
+                        return;
+                    }
+                    let a = coverage.clamp(0.0, 1.0);
+                    let dst = img.at(px, py);
+                    let mix = |s: u8, d: u8| -> u8 {
+                        (s as f32 * a + d as f32 * (1.0 - a))
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                    img.set(
+                        px,
+                        py,
+                        [
+                            mix(color[0], dst[0]),
+                            mix(color[1], dst[1]),
+                            mix(color[2], dst[2]),
+                            255,
+                        ],
+                    );
+                });
+            }
+            pen_x += scaled.h_advance(id);
+        }
+        prev = Some(c);
+    }
+}
+
 /// The font's bytes, or `None` when the machine has no such font (Go's
 /// `fontFile(t, path)` skips the test then; the ported tests return early).
 pub fn font_file(path: &str) -> Option<Vec<u8>> {

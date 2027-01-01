@@ -3282,9 +3282,12 @@ mod tests {
         let obs = s.new_observation(Some(Arc::new(img)), &layer_test_x11(&[bottom, top]), Point::new(0, 0), true, Duration::ZERO);
         let mut e = Evidence::new("web.page.button", "pixel.page-text", 0.84, Rect::new(863, 546, 926, 572));
         e.set_detail("text", json!("amd64"));
-        let btn = obs.add(e);
+        obs.add(e);
         let lm = obs.refresh_layers(Some(&s));
         let top_layer = layer_by_window(&lm, 11);
+        // Evidence is immutable in Rust: annotation clone-replaces it in the
+        // observation, so read the annotated copy back (Go keeps the pointer).
+        let btn = obs.evidence("web.page.button").into_iter().next().expect("page button evidence");
         let lid = btn.detail_string("layerId");
         if lid != top_layer.id {
             panic!(

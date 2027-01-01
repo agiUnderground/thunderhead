@@ -40,7 +40,7 @@ pub fn safe_probe(p: &dyn Prober, ctx: &Ctx, obs: &Arc<Observation>, px: &Pixels
         Ok(r) => r,
         Err(payload) => {
             PROBER_PANIC_COUNT.fetch_add(1, Ordering::SeqCst);
-            let detail = panic_message(&payload);
+            let detail = panic_message(payload.as_ref());
             logf(format!("self-heal: prober {} panicked and was recovered: {detail}", p.id()));
             Err(anyhow::anyhow!("prober {} recovered from panic: {detail}", p.id()))
         }

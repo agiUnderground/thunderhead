@@ -2458,17 +2458,10 @@ mod tests {
 mod browserstrip_e2e_tests {
     use super::*;
     use crate::test_support::{
-        FakeActuator, FakeReporter, FrameSource, draw_page_text, fill, frame_capture,
-        new_synth_screen, new_test_space,
+        FakeActuator, FakeReporter, FrameSource, crash_page_test_font, draw_page_text,
+        draw_page_text_font, fill, frame_capture, new_synth_screen, new_test_space,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    const CHROMIUM_WIN: Rect = Rect {
-        x0: 0,
-        y0: 27,
-        x1: 1920,
-        y1: 1080,
-    };
 
     fn chromium_x11(title: &str, active: bool) -> String {
         format!(
@@ -2482,6 +2475,16 @@ mod browserstrip_e2e_tests {
     /// with a favicon, a title and a close mark, the new-tab "+" at the end,
     /// and a toolbar under it (Go: `chromiumStripScreen`).
     fn chromium_strip_screen(tabs: &[&str], active: usize, url: &str) -> (Frame, Vec<Rect>) {
+        // Go draws the strip with `crashPageTestFont` (a sans font); the
+        // embedded JetBrains Mono is the fallback when none is installed.
+        let raw = crash_page_test_font();
+        let draw =
+            |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
+                match &raw {
+                    Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+                    None => draw_page_text(img, text, size, color, x, y),
+                }
+            };
         let mut img = new_synth_screen(1920, 1080).with_panel().img;
         fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
         // The strip: its top edge a shade darker, the rest tinted.
@@ -2503,7 +2506,7 @@ mod browserstrip_e2e_tests {
                 Rect::new(x + 57, 45, x + 67, 53),
                 [0x8a, 0x8a, 0x8a, 255],
             );
-            let r = draw_page_text(&mut img, name, 13.0, [0x20, 0x20, 0x20, 255], x + 82, 40);
+            let r = draw(&mut img, name, 13.0, [0x20, 0x20, 0x20, 255], x + 82, 40);
             rects.push(r);
             // the close mark (an ×) at the right end of the tab
             let mark = [0x50, 0x50, 0x50, 255];
@@ -2544,14 +2547,14 @@ mod browserstrip_e2e_tests {
             Rect::new(120, 73, 1834, 108),
             [241, 243, 244, 255],
         );
-        draw_page_text(&mut img, url, 14.0, [0x20, 0x20, 0x20, 255], 160, 82);
+        draw(&mut img, url, 14.0, [0x20, 0x20, 0x20, 255], 160, 82);
         fill(
             &mut img,
             Rect::new(1850, 78, 1872, 100),
             [0x30, 0x90, 0xd8, 255],
         );
         // the page
-        draw_page_text(
+        draw(
             &mut img,
             "Example Domain",
             20.0,
@@ -2804,7 +2807,7 @@ mod browserstrip_e2e_tests {
             max_time: Duration::from_secs(8),
             ..Default::default()
         });
-        r.run(&Ctx::background()).expect("switch tab");
+        let _ = r.run(&Ctx::background()); // a failed task is reported, not an Err in Go
         assert_ne!(
             rep.status(),
             STATUS_COMPLETED,
@@ -3140,7 +3143,7 @@ mod browserstrip_e2e_tests {
             max_time: Duration::from_secs(8),
             ..Default::default()
         });
-        r2.run(&Ctx::background()).expect("reopen the closed tab");
+        let _ = r2.run(&Ctx::background()); // a failed task is reported, not an Err in Go
         assert_ne!(
             rep2.status(),
             STATUS_COMPLETED,
@@ -3362,7 +3365,7 @@ mod browserstrip_e2e_tests {
             max_time: Duration::from_secs(8),
             ..Default::default()
         });
-        r2.run(&Ctx::background()).expect("right click on the tab");
+        let _ = r2.run(&Ctx::background()); // a failed task is reported, not an Err in Go
         assert_ne!(
             rep2.status(),
             STATUS_COMPLETED,

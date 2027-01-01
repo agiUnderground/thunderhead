@@ -2004,4 +2004,49 @@ mod tests {
         assert!(chromium_family("chromium-browser --new-window"));
         assert!(!chromium_family("firefox"));
     }
+
+    /// Changing the desktop background's color on Xfce tries the command that
+    /// creates the connected monitor's backdrop first (Go
+    /// `TestBackgroundColorTriesConnectedMonitorCommandFirst`).
+    #[test]
+    fn background_color_tries_connected_monitor_command_first() {
+        struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for (n, v) in &self.0 {
+                    match v {
+                        Some(v) => unsafe { std::env::set_var(n, v) },
+                        None => unsafe { std::env::remove_var(n) },
+                    }
+                }
+            }
+        }
+        let mut saved = Vec::new();
+        for (n, v) in [("XDG_CURRENT_DESKTOP", "XFCE"), ("DESKTOP_SESSION", ""), ("XDG_SESSION_DESKTOP", "")] {
+            saved.push((n, std::env::var_os(n)));
+            unsafe { std::env::set_var(n, v) };
+        }
+        let _guard = EnvGuard(saved);
+        let s = crate::test_support::new_test_space();
+        let mut r = Runner::new(RunnerDeps { space: Some(s.clone()), request: "change the desktop background color to pink".into(), ..Default::default() });
+        let res = resolve_local(s.graph(), "change the desktop background color to pink").expect("did not resolve");
+        let all = s.plans(&res.action_id, &res.concept_id);
+        let plans = r.usable_plans(&all, &res, &res.act_on);
+        for p in &plans {
+            if p.primitive != "act.run" || !p.command {
+                continue;
+            }
+            let cmds = r.commands_for(&res, p);
+            if cmds.is_empty() {
+                continue;
+            }
+            assert!(
+                cmds[0].contains("mon=$(xrandr"),
+                "first background command = {:?}, want the connected monitor variant",
+                clip_text(&cmds[0], 120)
+            );
+            return;
+        }
+        panic!("no background command way");
+    }
 }

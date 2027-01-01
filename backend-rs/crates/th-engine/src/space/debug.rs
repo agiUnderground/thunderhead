@@ -2083,3 +2083,141 @@ const FACE7X13_MASK: [u8; 7488] = [
     0x00, 0xff, 0xff, 0xff, 0x00, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
     0x00, 0xff, 0xff, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::new_test_space;
+
+    /// Investigation: every action is a step the operator lets go or denies; a
+    /// verdict is adopted like a verified outcome and tunables persist (Go
+    /// `TestStepModeVerdictAndTunables`).
+    #[test]
+    fn step_mode_verdict_and_tunables() {
+        let s = new_test_space();
+        let st = s.step().clone();
+        assert!(!st.enabled() && st.view().is_none(), "step mode must be off by default");
+        st.set(true);
+        // A waiting step pauses the engine; the view shows where, and denying
+        // it reports false.
+        let st2 = st.clone();
+        let waiter = std::thread::spawn(move || st2.wait(&Ctx::background(), "action", "click (1,2)"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(v) = st.view() {
+                if v.paused {
+                    break;
+                }
+            }
+            if std::time::Instant::now() > deadline {
+                panic!("engine never paused at the step");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let v = st.view().expect("step view");
+        assert!(v.paused && v.kind == "action" && v.at == "click (1,2)", "step view = {:?}", v);
+        assert!(st.release(true), "release while paused must succeed"); // deny
+        assert!(!waiter.join().expect("waiter"), "a denied step must report false");
+        assert!(!st.release(false), "nothing was waiting");
+
+        // Verdict on the target's recognition: its relation is reinforced,
+        // durably. (The Go test's stepping-actuator part is not ported: the
+        // Rust engine has no stepping actuator wrapper.)
+        let edge = s.graph().edges()[0].clone();
+        s.set_current_episode(Some(Arc::new(Episode {
+            target: Some(Box::new(Resolution {
+                concept_id: C_WINDOW.into(),
+                concept_name: "window".into(),
+                ..Default::default()
+            })),
+            chain: vec![Arc::new(ChainItem {
+                edge_id: edge.id.clone(),
+                evidence: vec![Arc::new(Evidence::new(C_WINDOW, "pixel.regions", 0.9, Rect::default()))],
+                ..Default::default()
+            })],
+            ..Default::default()
+        })));
+        s.apply_verdict(0, true, "that is the window").expect("apply_verdict");
+        let successes = s.lock_state().learned.get(&edge.id).map(|l| l.successes).unwrap_or(0.0);
+        assert_eq!(successes, 1.0, "verdict not learned");
+        let verdict = s.memory().snapshot().timeline.iter().any(|ev| ev.kind == "verdict");
+        assert!(verdict, "verdict not on the world timeline");
+        assert!(s.apply_verdict(7, false, "").is_err(), "unknown attempt must be refused");
+
+        // Tunables apply and persist.
+        let tu = Tunables {
+            identify_threshold: 0.7,
+            hard_threshold: 0.6,
+            max_anchors: 5,
+            entropy_spike: 0.05,
+            env_learn_rate: 0.3,
+            visual_only: false,
+        };
+        s.set_tunables(tu).expect("set_tunables");
+        let got = s.tunables();
+        assert!(
+            got == tu && s.config().identify_threshold == 0.7 && s.config().max_anchors == 5,
+            "tunables = {:?} (config {:?})",
+            got,
+            s.config()
+        );
+        let bad = Tunables { identify_threshold: 2.0, ..tu };
+        assert!(s.set_tunables(bad).is_err(), "out-of-range tunables must be refused");
+    }
+
+    /// The overlay the session stream shows must render with evidence and
+    /// recorded pixel reads present (Go `TestOverlayRenders`).
+    #[test]
+    fn overlay_renders() {
+        let s = new_test_space();
+        let img = crate::test_support::new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(400, 200, 1200, 800))
+            .img;
+        s.set_record_pixels(true);
+        let obs = s.new_observation(Some(Arc::new(img)), "", Point::default(), false, Duration::ZERO);
+        let _ = s.ensure_evidence(&Ctx::background(), &obs, C_WINDOW, 0);
+        let _ = s.new_evaluator(&obs).evaluate(&Ctx::background(), C_WINDOW, 8);
+        s.set_record_pixels(false);
+        // A recognized object at the top-left corner: its tag must stay inside.
+        s.set_current_episode(Some(Arc::new(Episode {
+            on_screen: vec![Arc::new(Instance {
+                id: "i1".into(),
+                concept_id: C_WINDOW.into(),
+                concept_name: "window".into(),
+                rect: Rect::new(0, 0, 600, 400),
+                posterior: 0.92,
+                identified: true,
+                ..Default::default()
+            })],
+            ..Default::default()
+        })));
+        let data = s.overlay(true).expect("overlay");
+        assert!(data.len() >= 1000, "overlay bytes = {}", data.len());
+        let v = s.debug();
+        assert!(
+            !v.probers.is_empty() && v.pixels > 0,
+            "debug view should list probers and recorded pixels: {:?}",
+            v
+        );
+    }
+
+    /// The overlays sit on the fresh base when one is given (Go
+    /// `TestOverlayImageOnUsesFreshBase`).
+    #[test]
+    fn overlay_image_on_uses_fresh_base() {
+        let s = new_test_space();
+        // The observation is black; the live base is a light gray screen.
+        let black = crate::test_support::new_synth_screen(1920, 1080).img;
+        s.new_observation(Some(Arc::new(black)), "", Point::default(), false, Duration::ZERO);
+        let base = Frame::filled(1920, 1080, [200, 210, 220, 255]);
+        let out = s.overlay_image_on(Some(&base), false).expect("overlay on base");
+        // Nothing was found on the black observation, so the corner is the base.
+        let c = out.at(1919, 1079);
+        assert!(c[0] == 200 && c[1] == 210 && c[2] == 220, "overlay should sit on the fresh base, got {:?}", c);
+        // No base keeps the observation's own frame.
+        let own = s.overlay_image_on(None, false).expect("overlay on own frame");
+        let c = own.at(1919, 1079);
+        assert!(c[0] == 0 && c[1] == 0 && c[2] == 0, "nil base should use the observation frame, got {:?}", c);
+    }
+}

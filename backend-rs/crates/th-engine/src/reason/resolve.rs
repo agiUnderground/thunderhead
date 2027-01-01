@@ -8486,3 +8486,168 @@ mod r4a_scroll_tests {
         }
     }
 }
+
+/// Wave-5 fix-test ports of the resolver (r5h, r3i, r3n, r5c, r5b).
+#[cfg(test)]
+mod wave5_tests {
+    use super::*;
+
+    /// "save/discard and close the editor" is one step; two unrelated tasks still split.
+    ///
+    /// Go: `TestR5hSaveAndCloseIsOneClause` (r5h_fixes_test.go).
+    #[test]
+    fn r5h_save_and_close_is_one_clause() {
+        for req in [
+            "discard the changes and close the editor",
+            "save and close the editor",
+            "save the file then quit",
+            "close the editor without saving",
+        ] {
+            let got = clauses(req);
+            assert_eq!(got.len(), 1, "Clauses({req:?}) = {got:?}, want one step");
+        }
+        let got = clauses("open the editor and close the terminal");
+        assert_eq!(got.len(), 2, "two unrelated tasks still split: {got:?}");
+    }
+
+    /// "maximize the active window" names the window in use, not the input-focus
+    /// state and not background settings.
+    ///
+    /// Go: `TestActiveWindowResolvesToDesktopWindow` (r3i_fixes_test.go).
+    #[test]
+    fn active_window_resolves_to_desktop_window() {
+        let g = seed_graph();
+        for text in [
+            "maximize the active window",
+            "maximize the current window",
+            "maximize the focused window",
+            "maximize the foreground window",
+            "minimize the active window",
+            "close the active window",
+            "restore the active window",
+        ] {
+            let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} did not resolve"));
+            assert!(
+                res.concept_id == C_WINDOW && res.act_on == C_WINDOW,
+                "{text:?} -> concept={} actOn={}, want {C_WINDOW}",
+                res.concept_id,
+                res.act_on
+            );
+            assert_eq!(
+                res.params.get("window").and_then(|v| v.as_str()),
+                Some("active"),
+                "{text:?} params={:?}, want window=active",
+                res.params
+            );
+        }
+        let res = resolve_local(&g, "maximize the active window").expect("resolves");
+        assert_eq!(res.action_id, "act.maximize");
+        // A named program still wins ("maximize the terminal").
+        let res = resolve_local(&g, "maximize the terminal").expect("resolves");
+        assert_eq!(res.concept_id, "desktop.terminal");
+    }
+
+    /// "open a terminal and a text editor" is two steps, each opening its program.
+    ///
+    /// Go: `TestOpenTwoProgramsInOneRequest` (r3n_fixes_test.go).
+    #[test]
+    fn open_two_programs_in_one_request() {
+        let g = seed_graph();
+        let cls = clauses("open a terminal and a text editor");
+        assert_eq!(
+            cls,
+            vec!["open a terminal", "open a text editor"],
+            "clauses = {cls:?}, want two steps"
+        );
+        let rc = ResolveContext { whole: "open a terminal and a text editor".into(), ..Default::default() };
+        for (i, want) in ["desktop.terminal", "desktop.text-editor"].iter().enumerate() {
+            let res = resolve_local_ctx(&g, &cls[i], &rc).unwrap_or_else(|| panic!("clause {} -> nil", cls[i]));
+            assert!(
+                res.action_id == "act.open" && res.act_on == *want,
+                "clause {:?} -> {res:?}, want act.open on {want}",
+                cls[i]
+            );
+        }
+        for (text, want) in [
+            ("open a terminal and type ls", vec!["open a terminal", "type ls"]),
+            ("open a terminal and a python shell", vec!["open a terminal", "open a python shell"]),
+            ("close the terminal and the file manager", vec!["close the terminal", "close the file manager"]),
+            ("open the file manager and create a folder here", vec!["open the file manager", "create a folder here"]),
+        ] {
+            let got = clauses(text);
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+
+    /// Site addresses: IP hosts and host:port are websites, not localhost or versions.
+    ///
+    /// Go: `TestR5cSiteDomainIPAndHostPort` (r5c_fixes_test.go).
+    #[test]
+    fn r5c_site_domain_ip_and_host_port() {
+        for (text, domain, url, ok) in [
+            ("go to http://127.0.0.1:8001/", "127.0.0.1:8001", "http://127.0.0.1:8001/", true),
+            ("go to http://192.168.1.10:8080/x", "192.168.1.10:8080", "http://192.168.1.10:8080/x", true),
+            ("open http://127.0.0.1:8001/page.html", "127.0.0.1:8001", "http://127.0.0.1:8001/page.html", true),
+            ("go to 127.0.0.1:8001", "127.0.0.1:8001", "127.0.0.1:8001", true),
+            ("go to 192.168.1.10", "192.168.1.10", "192.168.1.10", true),
+            ("go to localhost:8001", "localhost:8001", "localhost:8001", true),
+            ("go to example.com:8080/x", "example.com:8080", "example.com:8080/x", true),
+            ("go to http://r4a.test:8001/", "r4a.test:8001", "http://r4a.test:8001/", true),
+            ("go to kernel.org", "kernel.org", "kernel.org", true),
+            // Not addresses: a time, a version, a file name, a three-part version.
+            ("meet at 10:30", "", "", false),
+            ("version 6.1.197", "", "", false),
+            ("version 1.2.3", "", "", false),
+            ("save notes.md", "", "", false),
+        ] {
+            let got = site_domain_in(text);
+            let want = if ok { Some((domain.to_string(), url.to_string())) } else { None };
+            assert_eq!(got, want, "siteDomainIn({text:?})");
+        }
+        let g = seed_graph();
+        let res = resolve_local(&g, "go to http://127.0.0.1:8001/").expect("resolves");
+        assert!(
+            res.concept_id == "web.site" && res.action_id == "act.open" && res.act_on == "web.site",
+            "resolved {res:?}, want web.site / act.open"
+        );
+        assert_eq!(str_param(&res.params, "domain"), "127.0.0.1:8001");
+        assert_eq!(str_param(&res.params, "url"), "http://127.0.0.1:8001/");
+        let res = resolve_local(&g, "go to http://192.168.1.10:8080/x").expect("resolves");
+        assert_eq!(str_param(&res.params, "domain"), "192.168.1.10:8080");
+        let res = resolve_local(&g, "go to localhost:8001").expect("resolves");
+        assert_eq!(str_param(&res.params, "domain"), "localhost:8001");
+    }
+
+    /// A follow-up that names its own entry ("hover over settings", "open system"
+    /// after a menu) is not completed from the previous request; a pronoun is.
+    ///
+    /// Go: `TestR5bMenuFollowupsKeepEntryNames` (r5b_menu_fixes_test.go).
+    #[test]
+    fn r5b_menu_followups_keep_entry_names() {
+        let g = seed_graph();
+        let menu_prevs = [
+            "open the applications menu",
+            "open applications menu->settings",
+            "open the applications menu and click settings",
+        ];
+        for prev in std::iter::once("open settings").chain(menu_prevs.iter().copied()) {
+            for req in ["hover over settings", "hover over system", "hover over multimedia"] {
+                assert!(
+                    complete_followup(&g, req, prev).is_none(),
+                    "follow-up {req:?} after {prev:?} was read as a completion: a hover names the thing hovered"
+                );
+            }
+        }
+        for prev in menu_prevs {
+            for req in ["open system", "open multimedia"] {
+                assert!(
+                    complete_followup(&g, req, prev).is_none(),
+                    "follow-up {req:?} after {prev:?} was read as a completion: an entry of the open menu names itself"
+                );
+            }
+        }
+        // A pronoun still takes the previous subject.
+        let eff = complete_followup(&g, "hover over it", "open settings").expect("hover over it completed");
+        assert!(eff.to_lowercase().contains("settings"), "hover over it -> {eff:?}, want the previous subject");
+    }
+}

@@ -3994,6 +3994,7 @@ mod windowgeom_suite_tests {
         ] {
             let rv = res("act.move", &[("corner", json!(corner))]);
             match place_target(&rv, &Plan::default(), cur, work) {
+                // Go: `if err != nil && got == cur { continue }`
                 Err(_) => continue,
                 Ok(got) => assert!(
                     got.x0 >= work.x0
@@ -4002,7 +4003,6 @@ mod windowgeom_suite_tests {
                         && got.y1 <= work.y1,
                     "corner {corner} put the window at {got:?}, outside the work area {work:?}"
                 ),
-                Err(e) => panic!("{corner}: {e}"),
             }
         }
     }

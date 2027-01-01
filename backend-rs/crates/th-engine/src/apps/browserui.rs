@@ -4722,7 +4722,10 @@ mod browserchrome_tests {
 #[cfg(test)]
 mod search_results_tests {
     use super::*;
-    use crate::test_support::{draw_page_text, fill, new_synth_screen, new_test_space, probe};
+    use crate::test_support::{
+        draw_page_text, draw_page_text_font, fill, new_synth_screen, new_test_space, probe,
+        wide_page_font,
+    };
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
@@ -4809,6 +4812,14 @@ mod search_results_tests {
     #[test]
     fn page_links_are_read_below_the_plain_text_header() {
         let mut img = new_synth_screen(1920, 1080).img;
+        let raw = wide_page_font();
+        let draw =
+            |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
+                match &raw {
+                    Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+                    None => draw_page_text(img, text, size, color, x, y),
+                }
+            };
         fill(
             &mut img,
             Rect::new(0, 100, 1920, 1080),
@@ -4816,7 +4827,7 @@ mod search_results_tests {
         );
         // The header: more rows of plain text than the plain-row budget.
         for i in 0..PAGE_ROW_BUDGET + 4 {
-            draw_page_text(
+            let _ = draw(
                 &mut img,
                 "search box tab banner",
                 11.0,
@@ -4826,7 +4837,7 @@ mod search_results_tests {
             );
         }
         // Far below it, a result's title written in the link colour.
-        let title_rect = draw_page_text(
+        let title_rect = draw(
             &mut img,
             "VLC media player",
             24.0,
@@ -4836,7 +4847,7 @@ mod search_results_tests {
         );
         // And a paragraph of body text below the title (not a link row).
         for i in 0..3 {
-            draw_page_text(
+            let _ = draw(
                 &mut img,
                 "a paragraph of the page about the player",
                 12.0,
@@ -4905,9 +4916,17 @@ mod search_results_tests {
     #[test]
     fn focused_address_pill_reads_the_site() {
         let mut img = new_synth_screen(1920, 1080).img;
+        let raw = wide_page_font();
+        let draw =
+            |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
+                match &raw {
+                    Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+                    None => draw_page_text(img, text, size, color, x, y),
+                }
+            };
         fill(&mut img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
         fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]); // the tab strip
-        draw_page_text(
+        let _ = draw(
             &mut img,
             "what is vlc at DuckDuckGo",
             12.0,
@@ -4915,13 +4934,13 @@ mod search_results_tests {
             72,
             39,
         );
-        draw_page_text(&mut img, "New Tab", 12.0, [40, 40, 40, 255], 420, 39);
+        let _ = draw(&mut img, "New Tab", 12.0, [40, 40, 40, 255], 420, 39);
         fill(
             &mut img,
             Rect::new(135, 73, 1821, 108),
             [237, 242, 250, 255],
         ); // the focused pill
-        draw_page_text(&mut img, "duckduckgo.com", 12.0, [32, 33, 36, 255], 170, 78);
+        let _ = draw(&mut img, "duckduckgo.com", 12.0, [32, 33, 36, 255], 170, 78);
         let s = new_test_space();
         let wr = Rect::new(0, 27, 1920, 1080);
         let wj = browser_x11_json(
@@ -5140,6 +5159,41 @@ mod site_match_fix_tests {
                 "siteShownMatches({shown:?}, {want:?})"
             );
         }
+    }
+
+    /// Go `TestButtonAroundFindsAFilledButton` (webpage_test.go): a filled box
+    /// of one colour with a word on it is a page button; the same word on the
+    /// page's paper is not.
+    #[test]
+    fn button_around_finds_a_filled_button() {
+        let mut img = Frame::filled(800, 600, [255, 255, 255, 255]);
+        let fill = |img: &mut Frame, r: Rect, c: [u8; 3]| {
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    img.set(x, y, [c[0], c[1], c[2], 255]);
+                }
+            }
+        };
+        fill(&mut img, Rect::new(200, 200, 300, 230), [250, 204, 46]); // gold button
+        fill(&mut img, Rect::new(220, 208, 280, 222), [160, 30, 30]); // its red label
+        let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
+        let px = Pixels::new(obs, "test");
+        let page = Rect::new(0, 0, 800, 600);
+        let bg = Rgb::new(255, 255, 255);
+        let Some((box_, _)) = button_around(&px, Rect::new(220, 208, 280, 222), bg, page) else {
+            panic!("the filled box around the word was not recognized as a button");
+        };
+        assert!(
+            (box_.x0 - 200).abs() <= 2
+                && (box_.x1 - 300).abs() <= 2
+                && (box_.y0 - 200).abs() <= 2
+                && (box_.y1 - 230).abs() <= 2,
+            "button box = {box_:?}, want about (200, 200, 300, 230)"
+        );
+        assert!(
+            button_around(&px, Rect::new(100, 100, 160, 120), bg, page).is_none(),
+            "a word on the page's paper was taken for a button"
+        );
     }
 }
 
@@ -5966,8 +6020,8 @@ mod page_buttons_tests {
     use super::*;
     use crate::test_support::FrameSource;
     use crate::test_support::{
-        FakeActuator, FakeReporter, draw_page_text, fill, frame_capture, new_synth_screen,
-        new_test_space, probe,
+        FakeActuator, FakeReporter, draw_page_text, draw_page_text_font, fill, frame_capture,
+        new_synth_screen, new_test_space, probe, wide_page_font,
     };
     use std::time::Duration;
 
@@ -5984,6 +6038,16 @@ mod page_buttons_tests {
     /// Draws a browser window with a tab strip of real-text tab labels and an
     /// address bar (Go: `paintBrowserScreen`).
     fn paint_browser_screen(tabs: &[&str], title: &str, url: &str) -> Frame {
+        // Go draws the page with `widePageFont` (a regular sans font); the
+        // embedded JetBrains Mono is the fallback when none is installed.
+        let raw = wide_page_font();
+        let draw =
+            |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
+                match &raw {
+                    Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+                    None => draw_page_text(img, text, size, color, x, y),
+                }
+            };
         let mut img = new_synth_screen(1920, 1080).img;
         let win = Rect::new(200, 100, 1700, 900);
         fill(&mut img, win, [0xf2, 0xf2, 0xf2, 255]);
@@ -6002,9 +6066,9 @@ mod page_buttons_tests {
         );
         let mut x = win.x0 + 24;
         for name in tabs {
-            let r = draw_page_text(&mut img, name, 16.0, [20, 20, 20, 255], x, win.y0 + 36);
+            let r = draw(&mut img, name, 16.0, [20, 20, 20, 255], x, win.y0 + 36);
             x = r.x1 + 70;
-            let _ = draw_page_text(&mut img, "x", 12.0, [20, 20, 20, 255], x, win.y0 + 40);
+            let _ = draw(&mut img, "x", 12.0, [20, 20, 20, 255], x, win.y0 + 40);
             x += 90;
         }
         let _ = draw_page_text(
@@ -6038,7 +6102,14 @@ mod page_buttons_tests {
         let mut x = 480;
         for (text, w) in [("amd64", 62), ("aarch64", 74), ("other", 56)] {
             fill(&mut img, Rect::new(x, 420, x + w, 446), gold);
-            let _ = draw_page_text(&mut img, text, 14.0, label, x + 8, 424);
+            match wide_page_font() {
+                Some(r) => {
+                    let _ = draw_page_text_font(&mut img, &r, text, 14.0, label, x + 8, 424);
+                }
+                None => {
+                    let _ = draw_page_text(&mut img, text, 14.0, label, x + 8, 424);
+                }
+            }
             boxes.push(Rect::new(x, 420, x + w, 446));
             x += w + 6;
         }

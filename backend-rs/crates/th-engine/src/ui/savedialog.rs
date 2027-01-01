@@ -728,3 +728,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod r5h_savedialog_tests {
+    use super::*;
+
+    /// Go `TestR5hSaveDialogChoice` (r5h_fixes_test.go): how an editor's
+    /// "Save changes?" dialog is answered follows the request.
+    #[test]
+    fn r5h_save_dialog_choice() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("close the text editor", "*Untitled 1 - Mousepad", "cancel"),
+            ("close the window", "*Unsaved Document 1 - gedit", "cancel"),
+            ("close the editor", "*notes.txt - Mousepad", "save"),
+            ("close the editor", "*~/todo.md - Mousepad", "save"),
+            ("discard the changes and close", "*Untitled 1 - Mousepad", "discard"),
+            ("close the editor without saving", "*notes.txt - Mousepad", "discard"),
+            ("don't save, just close it", "*Untitled 1 - Mousepad", "discard"),
+            ("save and close the editor", "*Untitled 1 - Mousepad", "save"),
+            ("save the file and close the editor", "*notes.txt - Mousepad", "save"),
+        ];
+        for (request, title, want) in cases {
+            assert_eq!(save_dialog_choice(request, title), *want, "saveDialogChoice({request:?}, {title:?})");
+        }
+        assert!(editor_title_has_name("*notes.txt - Mousepad"));
+        assert!(!editor_title_has_name("*Untitled 1 - Mousepad"));
+        assert!(!editor_title_has_name("Unsaved Document 3 - gedit"));
+        assert!(!editor_title_has_name("Untitled - Mousepad"));
+    }
+}

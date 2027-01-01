@@ -234,6 +234,8 @@ pub struct Runner {
     pub(crate) ctx: Option<Ctx>,
     pub(crate) fs_step_res: Option<Resolution>,
     pub(crate) fs_step_wins_before: Vec<u32>,
+    /// The dialog guard looks at most every 1.5 s (read by the dialog guard).
+    #[allow(dead_code)]
     pub(crate) last_dialog_check: DateTime<Utc>,
     pub(crate) save_dialog_note: String,
     pub(crate) last_save_choice: String,
@@ -259,6 +261,8 @@ pub struct Runner {
     pub(crate) raw: Option<Arc<dyn Actuator>>,
     pub(crate) produced: HashMap<String, bool>,
     pub(crate) reached: HashMap<String, bool>,
+    /// Memo of `programKindNames` (the window manager's names of a concept's programs).
+    #[allow(dead_code)]
     pub(crate) kind_names: HashMap<String, Vec<String>>,
     pub(crate) plan: Plan,
     pub(crate) category_tried: HashMap<Rect, bool>,
@@ -1653,7 +1657,9 @@ pub(crate) fn mouse_to(x: i32, y: i32) -> bool {
     true
 }
 
-/// The input library's own motion (the fallback after a warp).
+/// The input library's own motion (the fallback after a warp; the X11 layer
+/// does its own retries).
+#[allow(dead_code)]
 pub(crate) fn mouse_to_library(x: i32, y: i32) {
     let disp = th_config::display();
     let _ = th_x11::move_to(&disp, x, y);
@@ -1661,6 +1667,7 @@ pub(crate) fn mouse_to_library(x: i32, y: i32) {
 }
 
 /// Releases a stuck left button.
+#[allow(dead_code)]
 pub(crate) fn robotgo_toggle_up() -> anyhow::Result<()> {
     th_x11::toggle(&th_config::display(), "left", "up").map_err(|e| anyhow::anyhow!("{e}"))
 }
@@ -2582,14 +2589,14 @@ impl Runner {
                     }
                 }
             }
-            "act.reopen-tab" => {
-                if self.s.graph().is_a(&act_on, "desktop.web-browser")
-                    || act_on == "desktop.web-browser"
-                {
+            "act.reopen-closed-tab" => {
+                // Go engine.go: `case "act.reopen-closed-tab"`: the browser's
+                // own way (Ctrl+Shift+T), the strip read again afterwards.
+                if self.s.graph().is_a(&act_on, "browser.tab") || act_on == "browser.tab" {
                     return self.reopen_browser_tab(ctx, &res);
                 }
             }
-            "act.new-window" => {
+            "act.open-in-new-window" => {
                 if act_on == "display"
                     || act_on.is_empty()
                     || act_on == "desktop.web-browser"
@@ -3152,7 +3159,7 @@ impl Runner {
                         },
                     );
                 }
-                let mut cmds = self.commands_for(&res, &plan);
+                let cmds = self.commands_for(&res, &plan);
                 if plan.primitive == "act.run" && cmds.is_empty() {
                     let desc = self.describe_plan(&plan);
                     self.event(
@@ -3173,7 +3180,7 @@ impl Runner {
                     if timed_out() {
                         break;
                     }
-                    let mut inst: Option<Arc<Instance>> = None;
+                    let mut inst: Option<Arc<Instance>>;
                     let mut rep: Option<Arc<Instance>> = None;
                     attempt += 1;
                     if plan.primitive == "act.run" && (n as usize) < cmds.len() {
@@ -3650,7 +3657,7 @@ impl Runner {
         return Err(self.fail(
             ctx,
             &format!("{goal} did not succeed: {}", uniq_strings(notes).join("; ")),
-        ))
+        ));
     }
 }
 
@@ -11570,7 +11577,7 @@ mod tests {
         let s = crate::test_support::new_test_space();
         let e = s
             .graph()
-            .out("act.open", REL_AFFORDS)
+            .in_("act.open", REL_AFFORDS)
             .into_iter()
             .next()
             .expect("the seed has an act.open edge");

@@ -79,27 +79,36 @@ mod tests {
         let prefs = doc["policies"]["Preferences"]
             .as_object()
             .expect("policies.Preferences is an object");
-        for name in [
-            "browser.crashReports.unsubmittedCheck.enabled",
-            "browser.crashReports.unsubmittedCheck.autoSubmit2",
-            "browser.tabs.crashReporting.sendReport",
-            "browser.tabs.crashReporting.includeURL",
-            "dom.ipc.reportProcessHangs",
-            "dom.reporting.crash.enabled",
-            "security.ssl.errorReporting.enabled",
-        ] {
-            let pref = prefs.get(name).unwrap_or_else(|| panic!("{name} missing"));
-            assert_eq!(pref["Value"], json!(false), "{name} must be false");
-            assert_eq!(pref["Status"], json!("locked"), "{name} must be locked");
+        let want: &[(&str, bool)] = &[
+            ("browser.crashReports.unsubmittedCheck.enabled", false),
+            ("browser.crashReports.unsubmittedCheck.autoSubmit2", false),
+            ("browser.crashReports.requestedNeverShowAgain", true),
+            ("browser.crashReports.onDemand", false),
+            ("browser.tabs.crashReporting.sendReport", false),
+            ("browser.tabs.crashReporting.includeURL", false),
+            ("dom.ipc.reportProcessHangs", false),
+            ("dom.reporting.crash.enabled", false),
+            ("security.ssl.errorReporting.enabled", false),
+        ];
+        for (name, value) in want {
+            let pref = prefs.get(*name).unwrap_or_else(|| panic!("{name} missing from the Firefox policy"));
+            assert_eq!(pref["Value"], json!(value), "{name} = {}, want {}", pref["Value"], value);
+            assert_eq!(pref["Status"], json!("locked"), "{name} status = {}, want locked", pref["Status"]);
         }
-        assert_eq!(
-            prefs["browser.crashReports.requestedNeverShowAgain"]["Value"],
-            json!(true)
-        );
-        assert_eq!(
-            prefs["browser.crashReports.onDemand"]["Value"],
-            json!(false)
-        );
+        // Firefox's Preferences policy refuses prefs outside these prefixes (and
+        // refuses security prefs outside its own allowlist); a refused pref is a
+        // policy error in about:policies and never takes effect.
+        let allowed = ["browser.", "datareporting.policy.", "dom.", "extensions.", "network."];
+        for name in prefs.keys() {
+            if name.starts_with("security.") {
+                assert_eq!(name, "security.ssl.errorReporting.enabled", "{name} is not in Firefox's Preferences policy allowlist");
+                continue;
+            }
+            assert!(
+                allowed.iter().any(|p| name.starts_with(p)),
+                "{name} is outside Firefox's Preferences policy prefixes"
+            );
+        }
     }
 
     /// The Chromium policy is one JSON document that turns telemetry and the

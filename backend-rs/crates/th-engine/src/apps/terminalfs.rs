@@ -4982,7 +4982,10 @@ mod tests_fm_helpers {
         assert!(name_read_match("junk.txt", "junk.txt"));
         assert!(name_read_match("iunk txt", "junk.txt"));
         assert!(name_read_match("reports", "reports.txt"));
-        assert!(name_read_match("dran", "drafts")); // lcs 4 >= 0.6*6
+        // "dran" shares three letters (d, r, a) of the six in "drafts": below
+        // the 0.6 share Go requires.
+        assert!(!name_read_match("dran", "drafts"));
+        assert!(name_read_match("drafs", "drafts")); // lcs 5 >= 0.6*6
         assert!(!name_read_match("... may harm your system", "junk.txt"));
         assert!(!name_read_match("", "junk.txt"));
         assert!(!name_read_match("photo.png", "notes.md"));
@@ -5072,7 +5075,7 @@ mod tests_fm_helpers {
         let f = dir.join("list.txt");
         std::fs::write(
             &f,
-            "total 12K\n-rw-r--r-- 1 root root 2.3K Dec 31 10:00 alpha.txt\ndrwxr-xr-x 2 root root 4.0K Dec 31 10:00 beta\nlink -> target\n",
+            "total 12K\n-rw-r--r-- 1 root root 2.3K Dec 31 10:00 alpha.txt\ndrwxr-xr-x 2 root root 4.0K Dec 31 10:00 beta\nlrwxrwxrwx 1 root root 4 Dec 31 10:00 link -> target\n",
         )
         .unwrap();
         assert_eq!(read_list_file(&f.to_string_lossy()), vec!["alpha.txt", "beta", "link"]);
@@ -5243,10 +5246,16 @@ pub(crate) mod test_harness {
 
     use crate::*;
 
-    /// Applies the tests' wait scale (Go's package init: `waitScale = 0.25`,
-    /// overridden by `TH_TEST_TIME_SCALE`).
+    /// Applies the tests' wait scale. Go's suite scales every wait down to
+    /// 0.25 because a compiled test reads a terminal line at once; a debug
+    /// build of the reader takes about a second per line, so the fake
+    /// desktop's polling loops (`interpreter_step` reads the screen every
+    /// 300 ms until a 10 s deadline) would get only a couple of polls. The
+    /// fake desktop answers at once, so the waits are only ever waited out on
+    /// the paths that must fail — real time is still a few seconds.
     pub(crate) fn test_scale() {
         crate::test_support::init_test_scale();
+        set_wait_scale(1.0);
     }
 
     // The shared test helpers live once in `crate::test_support` (the fake
@@ -5941,6 +5950,22 @@ pub(crate) mod test_harness {
     impl FakeFsDesktop {
         /// Runs one inner shell line of the fake terminal: the commands of the
         /// terminal-command layer (the Go tests' `fakeExecInner`).
+        /// Go's `os.WriteFile`/`os.OpenFile` error text: `open <path>: <errno>`
+        /// (Linux errno strings are lower case: "is a directory", ...).
+        fn go_open_error(target: &str, e: &std::io::Error) -> String {
+            let msg = match e.raw_os_error() {
+                Some(2) => "no such file or directory".to_string(),
+                Some(13) => "permission denied".to_string(),
+                Some(17) => "file exists".to_string(),
+                Some(20) => "not a directory".to_string(),
+                Some(21) => "is a directory".to_string(),
+                Some(28) => "no space left on device".to_string(),
+                Some(30) => "read-only file system".to_string(),
+                _ => e.to_string(),
+            };
+            format!("open {target}: {msg}")
+        }
+
         pub(crate) fn fake_exec_inner(&self, core: &str) -> (Vec<String>, i32) {
             let unq = shell_unquote;
             if let Some(body) = core.strip_prefix("echo ") {
@@ -5948,7 +5973,7 @@ pub(crate) mod test_harness {
                     let text = body[..i].trim();
                     let target = unq(body[i + 3..].trim());
                     if let Err(e) = std::fs::write(&target, format!("{text}\n")) {
-                        return (vec![format!("bash: {e}")], 1);
+                        return (vec![format!("bash: {}", FakeFsDesktop::go_open_error(&target, &e))], 1);
                     }
                     return (Vec::new(), 0);
                 }
@@ -5964,7 +5989,7 @@ pub(crate) mod test_harness {
                 let text = unq(&caps[1]);
                 let target = unq(&caps[2]);
                 if let Err(e) = std::fs::write(&target, format!("{text}\n")) {
-                    return (vec![format!("bash: {e}")], 1);
+                    return (vec![format!("bash: {}", FakeFsDesktop::go_open_error(&target, &e))], 1);
                 }
                 return (Vec::new(), 0);
             }
@@ -6198,7 +6223,10 @@ pub(crate) mod test_harness {
                 text = text.trim_start_matches("echo ").to_string();
                 return match std::fs::write(&target, format!("{text}\n")) {
                     Ok(()) => (Vec::new(), 0),
-                    Err(e) => (vec![format!("bash: {e}")], 1),
+                    Err(e) => (
+                        vec![format!("bash: {}", FakeFsDesktop::go_open_error(&target, &e))],
+                        1,
+                    ),
                 };
             }
             (vec![format!("bash: {core}: command not found")], 127)
@@ -7868,5 +7896,30 @@ mod r3i_terminalfs_tests {
         ] {
             assert!(!shell_prompt_line(line), "shellPromptLine({line:?}) = true, want false");
         }
+    }
+}
+
+#[cfg(test)]
+mod r4d_terminalfs_tests {
+    use super::*;
+
+    /// Go `TestR4dDeleteNameStripsKindWord` (r4d_fixes_test.go): a kind word
+    /// said after the name is the kind of thing, not part of its name.
+    #[test]
+    fn r4d_delete_name_strips_kind_word() {
+        let s = crate::test_support::new_test_space();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "delete foo dir".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(r.delete_name(&Resolution::default()), "foo", "deleteName(delete foo dir)");
+        let r2 = Runner::new(RunnerDeps {
+            space: Some(s),
+            request: "remove the folder bar".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(r2.delete_name(&Resolution::default()), "bar", "deleteName(remove the folder bar)");
+        assert_eq!(strip_trailing_kind_word("dir"), "dir", "stripTrailingKindWord(dir)");
     }
 }

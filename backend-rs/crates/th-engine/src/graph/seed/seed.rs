@@ -2160,26 +2160,150 @@ mod tests {
     }
 
     /// The browser and the web are in the concept space as a connected
-    /// hierarchy (Go `TestBrowserAndWebConcepts`).
+    /// hierarchy: parts, kinds, what acts on what, and what each action brings
+    /// about (Go `TestBrowserAndWebConcepts`).
     #[test]
     fn browser_and_web_concepts() {
         let g = seeded();
-        let has_edge = |from: &str, rel: &str, to: &str| {
-            g.out(from, rel).iter().any(|e| e.to == to)
-        };
+        for id in [
+            "browser.window", "browser.chrome", "browser.viewport", "browser.tab-bar", "browser.tab",
+            "browser.tab-close", "browser.tab-new-button", "browser.tab-loading", "browser.tab-crashed",
+            "browser.crash-page", "browser.crash-reload-button", "browser.tab-unresponsive",
+            "browser.nav-toolbar", "browser.back-button", "browser.forward-button", "browser.reload-button",
+            "browser.url-bar", "browser.url-field", "browser.url-security-indicator", "browser.url-star",
+            "browser.url-suggestions", "browser.search-bar", "browser.menu-button", "browser.app-menu",
+            "browser.tab-menu", "browser.page-menu", "browser.bookmarks-bar", "browser.find-bar",
+            "browser.settings", "browser.settings.privacy", "browser.setting.default-search",
+            "browser.internal-page", "browser.page.preferences", "browser.error-page",
+            "browser.certificate-warning", "browser.devtools", "browser.scroll", "browser.scrollbar",
+            "web.url", "web.domain", "web.tld", "web.url-path", "web.url-query", "web.url-fragment",
+            "web.page", "web.page.header", "web.page.nav", "web.page.content", "web.page.link",
+            "web.page.html", "web.error-page", "web.error.not-found", "web.error.connection-failed",
+            "web.state.loading", "web.state.loaded", "web.state.failed", "web.state.crashed",
+            "net.scheme", "net.scheme.https", "net.scheme.http", "net.scheme.about", "net.scheme.chrome",
+            "net.http-method", "net.method.get", "net.method.post", "net.header", "net.body",
+            "net.status.200", "net.status.404", "net.status.500", "net.redirect", "net.tls",
+            "net.tls-handshake", "net.dns-query", "net.tcp-connection", "net.port.443",
+            "net.user-agent", "net.session", "net.origin", "net.exchange",
+        ] {
+            assert!(g.get(id).is_some(), "concept {id:?} missing");
+        }
+        let has_edge = |from: &str, rel: &str, to: &str| g.out(from, rel).iter().any(|e| e.to == to);
         for (from, rel, to) in [
             ("browser.window", REL_IS_A, C_WINDOW),
-            ("browser.viewport", REL_SHOWS, "web-page"),
+            ("browser.tab", REL_IS_A, "desktop.tab"),
+            ("browser.url-bar", REL_IS_A, "desktop.address-bar"),
             ("browser.url-bar", REL_HAS_PART, "browser.url-field"),
+            ("browser.url-bar", REL_SHOWS, "net.url"),
+            ("browser.viewport", REL_SHOWS, "web-page"),
+            ("browser.tab-bar", REL_HAS_PART, "browser.tab"),
+            ("browser.tab", REL_HAS_PART, "browser.tab-close"),
+            ("browser.tab-crashed", REL_IS_A, "web.state.failed"),
+            ("browser.crash-page", REL_HAS_PART, "browser.crash-reload-button"),
+            ("browser.menu-button", REL_EXPECT, "browser.app-menu"),
+            ("browser.app-menu", REL_IS_A, C_MENU),
+            ("browser.url-bar", REL_EXPECT, "web-page"),
+            ("browser.scroll", REL_IS_A, "act.scroll"),
+            ("browser.viewport", REL_AFFORDS, "browser.scroll"),
+            ("desktop.web-browser", REL_IS_A, "net.client"),
             ("desktop.web-browser", REL_SHOWS, "web-page"),
+            ("web.url", REL_IS_A, "net.url"),
+            ("web.url", REL_HAS_PART, "net.scheme"),
+            ("web.url", REL_HAS_PART, "web.domain"),
             ("web.page", REL_IS_A, "web.document"),
+            ("web.page", REL_HAS_PART, "web.page.content"),
+            ("web.page.link", REL_AFFORDS, "act.click"),
+            ("web.error.not-found", REL_REQUIRES, "net.status.404"),
             ("net.scheme.https", REL_REQUIRES, "net.tls"),
+            ("net.https", REL_REQUIRES, "net.tls"),
+            ("net.http", REL_REQUIRES, "net.tcp-connection"),
+            ("net.request", REL_HAS_PART, "net.http-method"),
+            ("net.response", REL_HAS_PART, "net.status-code"),
             ("net.client", REL_CAUSES, "net.request"),
             ("net.server", REL_CAUSES, "net.response"),
             ("net.exchange", REL_HAS_PART, "net.request"),
+            ("net.exchange", REL_HAS_PART, "net.response"),
         ] {
             assert!(has_edge(from, rel, to), "missing edge {from} -{rel}-> {to}");
         }
+        // Browser requests resolve to the browser concepts.
+        for (text, concept, action) in [
+            ("open browser settings", "browser.settings", "act.open"),
+            ("open browser", "desktop.web-browser", "act.open"),
+            ("type in the url bar", "desktop.address-bar", "act.type"),
+        ] {
+            let res = resolve_local(&g, text);
+            assert!(
+                res.as_ref().map(|r| r.concept_id == concept && r.action_id == action).unwrap_or(false),
+                "{text:?} → {res:?}, want {concept}/{action}"
+            );
+        }
+        // Requirements of a visual browser concept are ordered by probability.
+        let reqs = g.requirements("browser.url-bar");
+        assert!(!reqs.is_empty(), "browser.url-bar has no requirements");
+        for i in 1..reqs.len() {
+            assert!(reqs[i].p <= reqs[i - 1].p, "requirements not ordered by probability");
+        }
+    }
+
+    /// Fixes for the bugs the corpus exposed: an action alias must not steal the
+    /// start of an object's name, a wait has a duration and not a digit key,
+    /// and a shift named with pixels is not a side to jump to (Go
+    /// `TestResolverFixesFromTheCorpus`).
+    #[test]
+    fn resolver_fixes_from_the_corpus() {
+        let g = seeded();
+        let res = resolve_local(&g, "change the desktop background to red").expect("desktop background change");
+        assert!(
+            res.concept_id == "desktop.wallpaper"
+                && res.action_id == "act.set"
+                && res.params.get("value").and_then(|v| v.as_str()) == Some("color.red"),
+            "desktop background change → {:?}",
+            res
+        );
+        let res = resolve_local(&g, "wait for 5 minutes").expect("wait 5 minutes");
+        assert!(
+            res.action_id == "act.wait"
+                && res.concept_id == "display"
+                && res.params.get("ms").and_then(|v| v.as_i64()) == Some(300000),
+            "wait 5 minutes → {:?}",
+            res
+        );
+        let res = resolve_local(&g, "move the window to the left on 300 pixels").expect("move 300 pixels");
+        assert!(
+            res.action_id == "act.move" && res.params.get("dx").and_then(|v| v.as_i64()) == Some(-300),
+            "move 300 pixels → {:?}",
+            res
+        );
+        // A bare side is a place, not a shift.
+        let res = resolve_local(&g, "move the terminal window to the left").expect("move to the left");
+        assert!(
+            res.params.get("corner").and_then(|v| v.as_str()) == Some("left-center")
+                && res.params.get("dx").is_none(),
+            "move to the left → {:?}",
+            res
+        );
+        // A misspelling one slip away from a known word is read as that word.
+        for (text, concept, action) in [
+            ("open a mneu", C_MENU, "act.open"),
+            ("close temirnal window", "desktop.terminal", "act.close"),
+            ("open file manger", "desktop.file-manager", "act.open"),
+            ("chnage workspace", "fn.switch-workspace", "act.switch-workspace"),
+        ] {
+            let res = resolve_local(&g, text).unwrap_or_else(|| panic!("typo {text:?} → nil, want {concept}/{action}"));
+            assert_eq!(res.action_id, action, "typo {text:?} → {res:?}, want {action}");
+        }
+        // Unknown words are not turned into something else.
+        let res = resolve_local(&g, "open the blah").expect("unknown word mangled");
+        assert_eq!(res.concept_id, "display", "unknown word mangled: {:?}", res);
+        let res = resolve_local(&g, "change workspace").expect("change workspace");
+        assert_eq!(res.action_id, "act.switch-workspace", "change workspace → {:?}", res);
+        let res = resolve_local(&g, "open a menu").expect("open a menu");
+        assert!(
+            res.concept_id == C_MENU && res.action_id == "act.open",
+            "open a menu → {:?}",
+            res
+        );
     }
 
     /// The file manager seed wires the functions to their ways and the file

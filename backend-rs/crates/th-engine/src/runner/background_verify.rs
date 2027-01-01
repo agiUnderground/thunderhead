@@ -435,7 +435,7 @@ mod tests {
             r#"{"desktop":0,"windows":[
                 {"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":400,"height":300,"desktop":0},
                 {"id":2,"title":"Other","class":"x","type":"normal","x":0,"y":0,"width":400,"height":300,"desktop":1},
-                {"id":3,"title":"Min","class":"x","type":"normal","x":0,"y":0,"width":400,"height":300,"desktop":0,"minimized":true}]}"#,
+                {"id":3,"title":"Min","class":"x","type":"normal","x":0,"y":0,"width":400,"height":300,"desktop":0,"visible":false}]}"#,
         );
         assert_eq!(covering_window_ids(&obs), vec![1]);
     }

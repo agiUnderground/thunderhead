@@ -609,22 +609,249 @@ pub fn must_atoi(s: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
+    fn browser_on_screen_tabs() -> ResolveContext {
+        ResolveContext {
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "browser.tab"
+                        | "browser.tab-bar"
+                        | "browser.tab-new-button"
+                        | "desktop.web-browser"
+                        | "browser.window"
+                        | "web.page"
+                        | "web.site"
+                )
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn label_ev(r: Rect, text: &str) -> Arc<Evidence> {
+        let mut e = Evidence::new(C_LABEL, "pixel.text", 0.9, r);
+        e.set_detail("text", text);
+        Arc::new(e)
+    }
+
+    fn header_ev(prober: &str, r: Rect) -> Arc<Evidence> {
+        Arc::new(Evidence::new("desktop.window-header", prober, 0.85, r))
+    }
+
+    /// Requests about the browser's tabs resolve to the browser's tab strip
+    /// with the tab named kept as the selector (its title or its place), the
+    /// other tabs as "others", the closed tab's reopening and the new window as
+    /// the browser's own ways — and a request that says "tab" is never a page
+    /// link (Go `TestTabRequestsResolveToTheStrip`).
     #[test]
-    fn tab_selector_reads_title_and_place() {
-        assert_eq!(tab_selector("switch to the tab with wikipedia"), ("wikipedia".to_string(), String::new()));
-        assert_eq!(
-            tab_selector("close the tab with example.com"),
-            ("example.com".to_string(), String::new())
+    fn tab_requests_resolve_to_the_strip() {
+        let g = crate::seed_graph();
+        let rc = browser_on_screen_tabs();
+        struct Want {
+            req: &'static str,
+            action: &'static str,
+            target: &'static str,
+            params: &'static [(&'static str, &'static str)],
+        }
+        let cases = [
+            Want { req: "switch to the tab with wikipedia", action: "act.click", target: "browser.tab", params: &[("select", "wikipedia")] },
+            Want { req: "switch to the wikipedia tab", action: "act.click", target: "browser.tab", params: &[("select", "wikipedia")] },
+            Want { req: "show the python.org tab", action: "act.click", target: "browser.tab", params: &[("select", "python.org")] },
+            Want { req: "go to the next tab", action: "act.click", target: "browser.tab", params: &[("tabPos", "next")] },
+            Want { req: "go to the previous tab", action: "act.click", target: "browser.tab", params: &[("tabPos", "previous")] },
+            Want { req: "click on the tab with wikipedia", action: "act.click", target: "browser.tab", params: &[("select", "wikipedia")] },
+            Want { req: "right click on the tab with wikipedia", action: "act.right-click", target: "browser.tab", params: &[("select", "wikipedia")] },
+            Want { req: "close the tab with kernel", action: "act.close-tab", target: "browser.tab", params: &[("select", "kernel")] },
+            Want { req: "close the wikipedia tab", action: "act.close-tab", target: "browser.tab", params: &[("select", "wikipedia")] },
+            Want { req: "close the active tab", action: "act.close-tab", target: "browser.tab", params: &[("tabPos", "active")] },
+            Want { req: "close the last tab", action: "act.close-tab", target: "browser.tab", params: &[("tabPos", "last")] },
+            Want { req: "close the first tab", action: "act.close-tab", target: "browser.tab", params: &[("tabPos", "first")] },
+            Want { req: "close the second tab", action: "act.close-tab", target: "browser.tab", params: &[("tabPos", "nth:2")] },
+            Want { req: "reopen the closed tab", action: "act.reopen-closed-tab", target: "browser.tab", params: &[] },
+            Want { req: "close all tabs except the active one", action: "act.close-tab", target: "browser.tab", params: &[("others", "true")] },
+            Want { req: "close other tabs", action: "act.close-tab", target: "browser.tab", params: &[("others", "true")] },
+            Want { req: "close the other tabs but keep this one", action: "act.close-tab", target: "browser.tab", params: &[("others", "true")] },
+            Want { req: "close the previous three tabs", action: "act.close-tab", target: "browser.tab", params: &[("count", "3"), ("previous", "true")] },
+            Want { req: "close three tabs", action: "act.close-tab", target: "browser.tab", params: &[("count", "3")] },
+        ];
+        for c in &cases {
+            let Some(res) = resolve_local_ctx(&g, c.req, &rc) else {
+                panic!("{:?} -> nil", c.req);
+            };
+            assert_eq!(res.action_id, c.action, "{:?} -> action {} ({}), want {} ({})", c.req, res.action_id, res.reason, c.action, res.reason);
+            assert!(
+                res.concept_id == c.target || g.is_a(&res.concept_id, c.target),
+                "{:?} -> target {}, want {}",
+                c.req,
+                res.concept_id,
+                c.target
+            );
+            for (k, v) in c.params {
+                let got = res.params.get(*k);
+                if *v == "true" {
+                    assert_eq!(got, Some(&Value::Bool(true)), "{:?} -> params[{}] = {:?}, want {:?} (all: {:?})", c.req, k, got, v, res.params);
+                } else if let Ok(n) = v.parse::<i64>() {
+                    assert_eq!(got.and_then(|x| x.as_i64()), Some(n), "{:?} -> params[{}] = {:?}, want {:?} (all: {:?})", c.req, k, got, v, res.params);
+                } else {
+                    assert_eq!(got.and_then(|x| x.as_str()), Some(*v), "{:?} -> params[{}] = {:?}, want {:?} (all: {:?})", c.req, k, got, v, res.params);
+                }
+            }
+            for k in ["select", "tabPos", "others", "count", "previous"] {
+                if !c.params.iter().any(|(pk, _)| *pk == k) {
+                    assert!(res.params.get(k).is_none(), "{:?} -> params[{}] = {:?}, want it unset (all: {:?})", c.req, k, res.params.get(k), res.params);
+                }
+            }
+        }
+        // "click About" (no "tab" in it) is still the page's link.
+        let res = resolve_local_ctx(&g, "click About", &rc).expect("click About");
+        assert!(
+            res.concept_id.contains("link") && res.params.get("select").and_then(|v| v.as_str()) == Some("about"),
+            "click About -> {:?}, want the page link picked by its word",
+            res
         );
-        assert_eq!(tab_selector("close the last tab"), (String::new(), "last".to_string()));
-        assert_eq!(tab_selector("close the second tab"), (String::new(), "nth:2".to_string()));
-        assert_eq!(tab_selector("switch to the next tab"), (String::new(), "next".to_string()));
-        assert_eq!(tab_selector("close the active tab"), (String::new(), "active".to_string()));
-        // "close three tabs" is a count, not a place nor a title.
-        assert_eq!(tab_selector("close three tabs"), (String::new(), String::new()));
-        assert_eq!(tab_selector("close the three tabs"), (String::new(), String::new()));
-        assert_eq!(tab_selector("close the previous tab"), (String::new(), "previous".to_string()));
+        // "open a new tab" stays the browser's new-tab way.
+        let res = resolve_local_ctx(&g, "open a new tab", &rc).expect("open a new tab");
+        assert_eq!(res.action_id, "act.new-tab", "open a new tab -> {:?}, want act.new-tab", res);
+        // "open a new tab and go to example.com" opens the site (the new tab is
+        // part of that way).
+        let res = resolve_local_ctx(&g, "open a new tab and go to example.com", &rc).expect("open a new tab and go to example.com");
+        assert_eq!(res.concept_id, "web.site", "open a new tab and go to example.com -> {:?}, want the website", res);
+        // Without a browser on screen, "close the tab" is the generic tab and
+        // "switch to the tab with wikipedia" does not become a browser tab.
+        if let Some(res) = resolve_local_ctx(&g, "switch to the tab with wikipedia", &ResolveContext::default()) {
+            assert!(
+                !(res.action_id == "act.click" && res.params.get("select").and_then(|v| v.as_str()) == Some("wikipedia") && res.concept_id == "browser.tab"),
+                "no browser on screen: {:?}",
+                res
+            );
+        }
+    }
+
+    /// Questions about the tabs are a "tabs" question read from the strip
+    /// (Go `TestTabQuestions`).
+    #[test]
+    fn tab_questions() {
+        for (text, kind, active, count, not_a_tab_q) in [
+            ("which tab is active?", "tabs", true, false, false),
+            ("what is the active tab?", "tabs", true, false, false),
+            ("which tab is shown?", "tabs", true, false, false),
+            ("what tabs are open?", "tabs", false, false, false),
+            ("how many tabs are open?", "tabs", false, true, false),
+            ("what's on the screen?", "what", false, false, true),
+            ("what windows are open?", "count", false, false, true),
+        ] {
+            let Some(q) = parse_question(text, "browser.tab", "browser tab") else {
+                panic!("{:?} -> nil", text);
+            };
+            assert_eq!(q.kind, kind, "{:?} -> kind {}, want {}", text, q.kind, kind);
+            if !not_a_tab_q {
+                assert!(
+                    q.active == active && q.count == count,
+                    "{:?} -> active={} count={}, want {}/{}",
+                    text,
+                    q.active,
+                    q.count,
+                    active,
+                    count
+                );
+            }
+        }
+    }
+
+    /// The tab a request names: its title words, and its place on the strip
+    /// (Go `TestTabSelector`).
+    #[test]
+    fn tab_selector() {
+        for (text, sel, pos) in [
+            ("switch to the tab with wikipedia", "wikipedia", ""),
+            ("close the tab with kernel", "kernel", ""),
+            ("close the tab showing python.org", "python.org", ""),
+            ("switch to the tab called Example Domain", "example domain", ""),
+            ("close the last tab", "", "last"),
+            ("close the first tab", "", "first"),
+            ("close the third tab", "", "nth:3"),
+            ("close the active tab", "", "active"),
+            ("close the current tab", "", "active"),
+            ("go to the next tab", "", "next"),
+            ("go to the previous tab", "", "previous"),
+            ("close the previous three tabs", "", "previous"),
+            ("close three tabs", "", ""),
+            ("close all tabs except the active one", "", "active"),
+            ("close other tabs", "", ""),
+        ] {
+            let (s, p) = crate::tab_selector(text);
+            assert_eq!((s.as_str(), p.as_str()), (sel, pos), "tab_selector({:?}) = ({:?}, {:?})", text, s, p);
+        }
+    }
+
+    /// The header band a maximized Chromium window has is its tab strip, not a
+    /// title bar: the tabs are read from it even when the toolbar row under it
+    /// carries two labels of its own (Go
+    /// `TestBrowserChromeRowsKeepsTheStripInsideTheHeaderBand`).
+    #[test]
+    fn browser_chrome_rows_keeps_the_strip_inside_the_header_band() {
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let labels = vec![
+            label_ev(Rect::new(11, 39, 128, 55), "7-% (0 New Tab"),
+            label_ev(Rect::new(252, 39, 422, 55), "x @) Example Domain"),
+            label_ev(Rect::new(490, 39, 660, 55), "x @) Example Domain"),
+            label_ev(Rect::new(728, 39, 898, 55), "x @) Example Domain"),
+            label_ev(Rect::new(966, 39, 1136, 55), "x @) Example Domain"),
+            label_ev(Rect::new(1204, 39, 1374, 55), "m, \" ~.'~"),
+            label_ev(Rect::new(72, 41, 128, 53), "New Tab"),
+            label_ev(Rect::new(310, 41, 422, 56), "Example Domain"),
+            label_ev(Rect::new(1024, 41, 1136, 56), "Example Domain"),
+            label_ev(Rect::new(1262, 42, 1374, 54), "Example Domain"),
+            label_ev(Rect::new(253, 43, 261, 51), "×"),
+            label_ev(Rect::new(1205, 43, 1213, 51), "x"),
+            label_ev(Rect::new(1478, 43, 1486, 51), "+"),
+            label_ev(Rect::new(16, 77, 246, 98), ""),
+            label_ev(Rect::new(1757, 77, 1900, 98), ""),
+        ];
+        let headers = vec![
+            header_ev("pixel.header", Rect::new(0, 27, 1920, 47)),
+            header_ev("x11.windows", Rect::new(0, 27, 1920, 61)),
+        ];
+        let own = |r: Rect| wr.contains_rect(&r);
+        let read_text = |r: Rect| -> String {
+            labels
+                .iter()
+                .find(|l| l.rect == r)
+                .map(|l| l.detail_string("text"))
+                .unwrap_or_default()
+        };
+        let (_, tabs, _, new_tab) = browser_chrome_rows(&labels, &headers, wr, Some(&own), Some(&read_text));
+        let got: Vec<String> = tabs.iter().map(|tb| format!("{:?} {:?}", tb.rect, tb.detail_string("text"))).collect();
+        assert_eq!(tabs.len(), 6, "tabs = {} ({}), want 6 (the strip inside the header band)", tabs.len(), got.join(" ; "));
+        assert!(!new_tab.is_empty() && new_tab.x0 >= 1470, "new-tab button = {:?}, want the + at ~1478", new_tab);
+        // The active tab's garbled line is replaced by the better reading of
+        // the same extent.
+        let mut active = String::new();
+        for tb in &tabs {
+            if tb.rect.x0 >= 1200 && tb.rect.x0 < 1300 {
+                active = tb.detail_string("text");
+            }
+        }
+        assert!(active.eq_ignore_ascii_case("Example Domain"), "the active tab reads {:?}, want the better reading", active);
+        // A window-manager title bar (a centered title alone) still gives the
+        // strip to the row under it.
+        let labels2 = vec![
+            label_ev(Rect::new(880, 105, 1020, 121), "Wikipedia - Falkon"),
+            label_ev(Rect::new(224, 136, 340, 152), "Example Domain"),
+            label_ev(Rect::new(400, 136, 510, 152), "Wikipedia"),
+            label_ev(Rect::new(360, 140, 368, 148), "x"),
+        ];
+        let wr2 = Rect::new(200, 100, 1700, 900);
+        let headers2 = vec![header_ev("x11.windows", Rect::new(200, 100, 1700, 134))];
+        let own2 = |r: Rect| wr2.contains_rect(&r);
+        let empty = |_: Rect| String::new();
+        let (_, tabs2, _, _) = browser_chrome_rows(&labels2, &headers2, wr2, Some(&own2), Some(&empty));
+        assert!(
+            tabs2.len() == 2 && tabs2[0].rect.y0 >= 130,
+            "under a title bar the strip is the row below it: {:?}",
+            tabs2.iter().map(|e| e.rect).collect::<Vec<_>>()
+        );
     }
 
     #[test]

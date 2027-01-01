@@ -2834,7 +2834,7 @@ impl Runner {
             );
             return self.finish(STATUS_COMPLETED, &format!("launched {} ({})", name, cmd));
         }
-        Err(        self.fail(
+        Err(self.fail(
             ctx,
             &format!(
                 "started {} ({}), but no window appeared within 4s",
@@ -3419,7 +3419,11 @@ impl Runner {
     /// Finds the panel clock and confirms it is on a real panel: the clock
     /// whose text was read as a time (pixel.panel-clock), or a clock instance
     /// lying on a full-width panel along a screen edge.
-    pub fn panel_clock_on_panel(&mut self, ctx: &Ctx, obs: &Arc<Observation>) -> Option<Arc<Instance>> {
+    pub fn panel_clock_on_panel(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+    ) -> Option<Arc<Instance>> {
         // The clock's own prober is run here: on a frame that did not change
         // the concepts are kept and their probers are not run again, and the
         // clock's text may have been unreadable on the frame that did.
@@ -5171,7 +5175,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             }
             sleep_ctx(ctx, Duration::from_millis(150));
         }
-        Err(        self.fail(
+        Err(self.fail(
             ctx,
             "did not succeed: the screen did not change to another workspace",
         ))
@@ -7537,6 +7541,226 @@ mod clock_tests {
             rep.detail().contains("current time:"),
             "detail = {:?}",
             rep.detail()
+        );
+    }
+}
+
+/// Go: think_test.go — realism/confirmation gates, tool substitution and the
+/// working-memory world timeline.
+#[cfg(test)]
+mod think_test_suite {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn synth_runner(
+        s: &Arc<Space>,
+        request: &str,
+        rep: &Arc<FakeReporter>,
+        act: &Arc<FakeActuator>,
+    ) -> Runner {
+        Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".into(),
+            request: request.into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(Arc::new(|_ctx: &Ctx| {
+                Ok(Arc::new(new_synth_screen(1920, 1080).img))
+            })),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            ..Default::default()
+        })
+    }
+
+    /// Something that does not exist cannot be shown on a desktop: the request
+    /// is refused from the concept space itself
+    /// (Go: TestRealismRefusesTheImpossible).
+    #[test]
+    fn realism_refuses_the_impossible() {
+        let s = new_test_space();
+        let rep = FakeReporter::new();
+        let act = FakeActuator::new();
+        let mut r = synth_runner(&s, "show me a real dinosaur", &rep, &act);
+        let _ = r.run(&Ctx::background());
+        assert!(
+            !rep.status().is_empty() && rep.detail().contains("does not exist"),
+            "status = {:?} ({:?}), want a refusal from the concept space",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            act.clicks().is_empty() && act.keys().is_empty() && act.commands().is_empty(),
+            "acted on an impossible request"
+        );
+    }
+
+    /// A critical action is not done on a bare request
+    /// (Go: TestCriticalNeedsConfirmation).
+    #[test]
+    fn critical_needs_confirmation() {
+        let s = new_test_space();
+        let rep = FakeReporter::new();
+        let act = FakeActuator::new();
+        let mut r = synth_runner(&s, "shut down the computer", &rep, &act);
+        let _ = r.run(&Ctx::background());
+        assert!(
+            rep.detail().contains("critical") && rep.detail().contains("confirmation"),
+            "a critical request was not refused with a reason: {:?}",
+            rep.detail()
+        );
+        assert!(confirmed("yes, shut down the computer for sure"));
+        assert!(!confirmed("shut down the computer"));
+    }
+
+    /// Tool substitution in a command template (Go: TestToolSubstitution).
+    #[test]
+    fn tool_substitution() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s),
+            task_id: "t".into(),
+            request: "download".into(),
+            reporter: Some(FakeReporter::new()),
+            actuator: Some(FakeActuator::new()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let cmd = r.fill_command(&Resolution::default(), "{downloader} -L -o {file} {url}");
+        match cmd {
+            Ok(c) => assert!(c.contains("-L"), "downloader substitution failed: {c:?}"),
+            Err(e) => panic!("downloader substitution failed: {e}"),
+        }
+        match r.fill_command(&Resolution::default(), "{installer} install -y {name}") {
+            Ok(_) => {}
+            Err(e) => assert!(
+                e.to_string().contains("package manager"),
+                "installer substitution: {e}"
+            ),
+        }
+        assert_eq!(
+            pick_tool(&["no-such-tool-xyz".to_string()]),
+            "",
+            "an absent tool was picked"
+        );
+    }
+
+    /// Working memory and the world timeline (Go: TestConceptMemoryAndWorldTimeline).
+    #[test]
+    fn concept_memory_and_world_timeline() {
+        let g = seed_graph();
+        let mem = ConceptMemory::new();
+        let t0 = Utc::now();
+
+        // Frame 1: window appears.
+        let w1 = Arc::new(Instance {
+            id: "i1".into(),
+            concept_id: C_WINDOW.into(),
+            concept_name: "window".into(),
+            rect: Rect::new(100, 100, 700, 500),
+            posterior: 0.92,
+            identified: true,
+            ..Default::default()
+        });
+        mem.sync_observation(t0, &[w1], &g);
+        let got = mem.present(C_WINDOW, &g);
+        assert!(
+            got.len() == 1 && got[0].state == "present",
+            "present after appear = {got:?}"
+        );
+
+        // Action recorded, then window moves.
+        let act_seq = mem.record_action(C_WINDOW, "window", "drag window");
+        let w1_moved = Arc::new(Instance {
+            id: "i2".into(),
+            concept_id: C_WINDOW.into(),
+            concept_name: "window".into(),
+            rect: Rect::new(220, 150, 820, 550),
+            posterior: 0.91,
+            identified: true,
+            ..Default::default()
+        });
+        mem.sync_observation(t0 + chrono::Duration::seconds(1), &[w1_moved], &g);
+
+        // Frame 3: window disappears.
+        mem.sync_observation(t0 + chrono::Duration::seconds(2), &[], &g);
+        assert!(
+            mem.present(C_WINDOW, &g).is_empty(),
+            "expected 0 present after close"
+        );
+        let rem = mem.remembered(C_WINDOW, &g).expect("remembered");
+        assert_eq!(rem.state, "gone", "remembered = {rem:?}");
+
+        // Facts and snapshot.
+        mem.set_fact(
+            "installed:spotify",
+            "program",
+            serde_json::json!(false),
+            1.0,
+            "probe",
+            Duration::from_secs(60),
+        );
+        let f = mem.get_fact("installed:spotify").expect("fact");
+        assert_eq!(f.value, serde_json::json!(false));
+        let snap = mem.snapshot();
+        assert!(
+            snap.timeline.len() >= 4,
+            "timeline too short: {:?}",
+            snap.timeline
+        );
+        let found = snap
+            .timeline
+            .iter()
+            .any(|ev| ev.kind == "moved" && ev.cause_seq == act_seq);
+        assert!(
+            found,
+            "expected causally-linked move event (causeSeq={act_seq}), got {:?}",
+            snap.timeline
+        );
+    }
+
+    /// A run is bracketed on the world timeline by task-start / task-end
+    /// (Go: TestRunBracketsWorldTimeline).
+    #[test]
+    fn run_brackets_world_timeline() {
+        let s = new_test_space();
+        let rep = FakeReporter::new();
+        let act = FakeActuator::new();
+        let mut r = synth_runner(&s, "launch definitelynotinstalledxyz999", &rep, &act);
+        let _ = r.run(&Ctx::background());
+        assert!(
+            rep.detail().contains("not installed"),
+            "expected the fast uninstalled-app refusal, got status={:?} detail={:?}",
+            rep.status(),
+            rep.detail()
+        );
+        let tl = s.memory().snapshot().timeline;
+        assert!(
+            tl.len() >= 2,
+            "world timeline should hold the task boundaries, got {tl:?}"
+        );
+        assert!(
+            tl[0].kind == "task-start" && tl[0].summary.contains("definitelynotinstalledxyz999"),
+            "timeline should open with task-start naming the request, got {:?}",
+            tl[0]
+        );
+        let last = tl.last().expect("task-end");
+        assert!(
+            last.kind == "task-end"
+                && last.summary.starts_with(&format!("{}:", rep.status()))
+                && last.duration_ms >= 0,
+            "timeline should end with task-end carrying status and duration (status {:?}), got {last:?}",
+            rep.status()
+        );
+        // What the panel reads: the snapshot carries the memory.
+        let snap = s.snapshot(None);
+        assert!(
+            snap.memory.as_ref().is_some_and(|m| !m.timeline.is_empty()),
+            "snapshot must expose working memory and its timeline"
         );
     }
 }

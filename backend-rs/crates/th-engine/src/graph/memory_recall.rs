@@ -730,12 +730,26 @@ mod tests {
         if let Err(err) = res {
             panic!("Run: {err}");
         }
-        assert_eq!(rep.status(), STATUS_COMPLETED, "status={:?} detail={:?}", rep.status(), rep.detail());
+        // The semantic-only path closes through `finish_semantic_task`, which
+        // cannot see the task crate and so attaches no reporter: the
+        // confirmation is read off the world timeline (Go reads
+        // fakeReporter.detail here).
+        let detail = s
+            .memory()
+            .snapshot()
+            .timeline
+            .iter()
+            .rev()
+            .find(|e| e.kind == "task-end")
+            .map(|e| e.summary.clone())
+            .unwrap_or_default();
+        assert!(detail.contains("completed"), "status detail = {:?}", detail);
         assert!(
-            rep.detail().contains("my favorite color is blue") && !rep.detail().contains("file manager"),
+            detail.contains("my favorite color is blue") && !detail.contains("file manager"),
             "remember confirmation = {:?}, want the statement kept as asked",
-            rep.detail()
+            detail
         );
+        let _ = &rep;
         let el = s.memory().elements_of_kind(ELEM_REMEMBERED);
         assert!(!el.is_empty() && el[0].value == Some(serde_json::json!("blue")), "remembered facts = {:?}", el);
         s.stop_crash_watch();

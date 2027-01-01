@@ -952,7 +952,8 @@ mod tests {
     fn word_in_text_matches_whole_words_only() {
         assert!(word_in_text("open vim here", "vim"));
         assert!(!word_in_text("nvim is open", "vim"));
-        assert!(!word_in_text("vim8", "vim"));
+        // Digits are not letters to Go's tuiIsLetter: "vim8" has "vim" as a word.
+        assert!(word_in_text("vim8", "vim"));
         assert!(word_in_text("vim", "vim"));
         assert!(word_in_text("use -vim- now", "vim"));
         assert!(!word_in_text("", "vim"));
@@ -981,8 +982,10 @@ mod tests {
         assert!(!terminal_line_is_shell_noise("NVIM v0.11.6"));
         assert!(!terminal_line_is_shell_noise("Vim is open source and freely distributable"));
         assert!(!terminal_line_is_shell_noise("   "));
-        // A dollar sign without a prompt head is not a shell prompt.
-        assert!(!terminal_line_is_shell_noise("price: $ 5"));
+        // A dollar sign without a prompt head is not a shell prompt; one
+        // after a head with ":" (Go's prompt-head test) is.
+        assert!(!terminal_line_is_shell_noise("price $ 5"));
+        assert!(terminal_line_is_shell_noise("price: $ 5"));
     }
 
     #[test]

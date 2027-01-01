@@ -494,7 +494,10 @@ mod wd2_terminalops_tests {
     /// Go: `TestExtractAndCompressOps` (wd2_fixes_test.go).
     #[test]
     fn extract_and_compress_ops() {
-        let dir = temp_dir("extract");
+        // Not "extract" in the tag: the temp path is part of the request, and
+        // the word "extract" in it is the unpack verb (Go's t.TempDir path is
+        // one long word).
+        let dir = temp_dir("arch");
         let archive = dir.join("logs.tar.gz");
         std::fs::write(&archive, b"x").expect("write");
         let dst = dir.join("drafts");

@@ -7452,4 +7452,30 @@ mod kde_panel_tests {
             menu.rect
         );
     }
+
+}
+
+#[cfg(test)]
+mod probe_menu_tests {
+    use super::*;
+
+    /// The menu prober on the synthesised applications menu (the frame a
+    /// click on the applications button brings up): the opened menu is found
+    /// by the change from the frame before it.
+    #[test]
+    fn menu_prober_finds_the_open_applications_menu() {
+        use crate::test_support::new_synth_screen;
+        let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
+        let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().with_menu().img;
+        let o1 = Observation::new_shared(1, Some(Arc::new(before)), None);
+        let o2 = Observation::new_shared(2, Some(Arc::new(after)), Some(o1));
+        let px = Pixels::new(o2.clone(), MenuProber.id());
+        let evs = MenuProber.probe(&Ctx::background(), &o2, &px, &Scope::default()).unwrap();
+        let menu = evs
+            .iter()
+            .find(|e| e.concept_id == "desktop.menu")
+            .unwrap_or_else(|| panic!("no menu found: {evs:?}"));
+        assert!(menu.rect.w() >= 400 && menu.rect.h() >= 400, "menu rect = {:?}", menu.rect);
+        assert!(menu.conf >= 0.9, "menu conf = {}", menu.conf);
+    }
 }

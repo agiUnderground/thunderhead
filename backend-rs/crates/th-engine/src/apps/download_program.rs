@@ -2049,14 +2049,18 @@ mod download_helpers_tests {
             new_download_file(&d, &before, "gimp"),
             dir.join("gimp_3.2_amd64.deb")
         );
-        // A package already in Downloads is still found by its name.
-        assert_eq!(
-            existing_package_file(&d, "gimp"),
-            dir.join("gimp_3.2_amd64.deb")
-        );
+        // A package already in Downloads is still found by its name (in a
+        // folder without a ".part" in progress: that suffix is only filtered
+        // by `new_download_file`, as in Go).
         assert_eq!(
             find_package_file(&d, &DownloadBaseline::new(), "gimp"),
             dir.join("gimp_3.2_amd64.deb")
+        );
+        let clean = TempDir::new("dl-existing");
+        std::fs::write(clean.join("gimp_3.2_amd64.deb"), b"deb").expect("write");
+        assert_eq!(
+            existing_package_file(&clean.str(), "gimp"),
+            clean.join("gimp_3.2_amd64.deb")
         );
     }
 

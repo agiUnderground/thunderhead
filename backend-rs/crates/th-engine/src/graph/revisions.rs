@@ -1549,15 +1549,6 @@ mod tests {
         }
     }
 
-    fn meta_data(cause: &str, source: &str, data: &[(&str, serde_json::Value)]) -> RevisionMeta {
-        RevisionMeta {
-            cause: cause.into(),
-            source: source.into(),
-            data: Some(data.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()),
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn concept_versioning_firefox() {
         use crate::test_support::new_test_space;

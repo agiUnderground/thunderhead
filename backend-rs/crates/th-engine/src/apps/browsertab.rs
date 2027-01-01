@@ -782,8 +782,8 @@ mod tests {
 mod browsertab_tests {
     use super::*;
     use crate::test_support::{
-        FakeActuator, FakeReporter, FrameSource, draw_page_text, fill, frame_capture,
-        new_synth_screen, new_test_space,
+        FakeActuator, FakeReporter, FrameSource, crash_page_test_font, draw_page_text,
+        draw_page_text_font, fill, frame_capture, new_synth_screen, new_test_space,
     };
     use std::time::Duration;
 
@@ -801,6 +801,16 @@ mod browsertab_tests {
     /// labels (the letter reader reads them) and a toolbar with the address
     /// bar (Go: `paintBrowserScreen`).
     fn paint_browser_screen(tabs: &[&str], title: &str, url: &str) -> Frame {
+        // Go draws the screen with `crashPageTestFont` (a sans font); the
+        // embedded JetBrains Mono is the fallback when none is installed.
+        let raw = crash_page_test_font();
+        let draw = |img: &mut Frame, text: &str, size: f32, x: i32, y: i32| -> Rect {
+            let color = [20, 20, 20, 255];
+            match &raw {
+                Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+                None => draw_page_text(img, text, size, color, x, y),
+            }
+        };
         let mut img = new_synth_screen(1920, 1080).img;
         let win = Rect::new(200, 100, 1700, 900);
         fill(&mut img, win, [0xf2, 0xf2, 0xf2, 255]);
@@ -819,9 +829,9 @@ mod browsertab_tests {
         );
         let mut x = win.x0 + 24;
         for name in tabs {
-            let r = draw_page_text(&mut img, name, 16.0, [20, 20, 20, 255], x, win.y0 + 36);
+            let r = draw(&mut img, name, 16.0, x, win.y0 + 36);
             x = r.x1 + 70;
-            draw_page_text(&mut img, "x", 12.0, [20, 20, 20, 255], x, win.y0 + 40);
+            draw(&mut img, "x", 12.0, x, win.y0 + 40);
             x += 90;
         }
         draw_page_text(
@@ -1079,7 +1089,7 @@ mod browsertab_tests {
             max_time: Duration::from_secs(6),
             ..Default::default()
         });
-        r.run(&Ctx::background()).expect("close the tab");
+        let _ = r.run(&Ctx::background()); // a failed task is reported, not an Err in Go
         assert_ne!(
             rep.status(),
             STATUS_COMPLETED,
@@ -1202,7 +1212,7 @@ mod browsertab_tests {
             retry_delay: Duration::from_millis(1),
             ..Default::default()
         });
-        r.run(&Ctx::background()).expect("close browser tab");
+        let _ = r.run(&Ctx::background()); // a failed task is reported, not an Err in Go
         assert_ne!(
             rep.status(),
             STATUS_COMPLETED,
