@@ -153,8 +153,6 @@ func TestR4hMoveWorkspaceMovesAllProgramWindows(t *testing.T) {
 	}
 }
 
-var _ = context.Background
-
 // "what time is it?" reads the panel clock (not the system time): the clock's
 // own prober is run for the frame even when the kept concepts did not include
 // it — the panel clock is not a salient concept, so it is never probed by the
