@@ -812,11 +812,13 @@ func (c *dockerClient) create(src *containerInspect, net *networkInspect, name, 
 }
 
 // templateEnv returns the template's environment minus the credentials for
-// this controller, so a disposable container cannot create more containers.
+// this controller (so a disposable container cannot create more containers)
+// and the Telegram bot token (the bot is the owner's private control channel:
+// a disposable copy has its own empty database and must not poll it).
 func templateEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, e := range env {
-		if strings.HasPrefix(e, "CONTROLLER_") {
+		if strings.HasPrefix(e, "CONTROLLER_") || strings.HasPrefix(e, "TELEGRAM_BOT_TOKEN=") {
 			continue
 		}
 		out = append(out, e)
@@ -862,6 +864,9 @@ func copyEnv(env []string) []string {
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
 		kept = append(kept, k+"="+set[k])
 	}
+	// Marks the copy as a disposable container: the app must not start the
+	// owner's Telegram bot from here (the seed config may carry its token).
+	kept = append(kept, "THUNDERHEAD_DISPOSABLE=1")
 	return kept
 }
 

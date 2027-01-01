@@ -66,6 +66,50 @@ The container can be configured using the following environment variables:
 - `PORT`: The port to listen on (default: `8080`)
 - `DISPLAY`: The X11 display (default: `:2` in Docker Compose, `:1` standalone)
 
+### Video transport (HTTP / WebRTC)
+
+The session video stream can travel over two transports, picked in the Connection panel
+next to the Full | Delta mode toggle — `http[n] | webrtc[n]` shows the measured latency of
+each (milliseconds):
+
+- **http** (default): full frames (`/screenshot`) or tile deltas over the `/ws/video`
+  WebSocket. Works through any TCP port forward (including `ssh -L`).
+- **webrtc**: the same frames/deltas over a WebRTC data channel (unreliable, unordered,
+  `maxRetransmits: 0`), negotiated on `/ws/webrtc` (offer/answer/trickle over the same
+  HTTP port). Frames are dropped, never queued, when the channel backs up. The session
+  falls back to http automatically if the data channel cannot be established.
+
+WebRTC needs one UDP port that the browser can reach: the backend picks an ephemeral
+UDP port per session and advertises the container's own address as the ICE candidate
+(`webrtc-rs` has no fixed-port/UDP-mux option yet). On a Linux Docker host the browser
+reaches the container IP directly, so it works out of the box; behind an SSH tunnel or
+any other TCP-only forward, use the http transport. No TURN/STUN server is used and
+the data channel is not encrypted beyond DTLS-SRTP (same policy as the rest of the
+stream: tunnel it if it leaves the machine).
+
+### Telegram bot integration
+
+Connect a private Telegram bot to drive Thunderhead from Telegram (workspaces,
+inventory, concepts, tasks in a session, screenshots):
+
+1. Create a bot with @BotFather and copy its token.
+2. Put the token in the environment as `TELEGRAM_BOT_TOKEN` (a `.env` file next to
+   `docker-compose.yml` is read by compose and passed into the backend container), or
+   in the `telegram` block of `config.json`:
+   ```json
+   "telegram": { "enabled": true, "token": "123456:ABC...", "allowedUserIds": [] }
+   ```
+3. Restart the stack (`docker compose up -d`) and send `/start` to the bot from your
+   Telegram account. The first user to message the bot becomes its owner (the id is
+   stored in `~/.local/state/thunderhead/telegram-owner`); leave `allowedUserIds` empty
+   to keep the single-owner binding, or list ids to allow more accounts.
+4. The bot menu: Home, Workspaces (open/create), Inventory (sessions/containers),
+   Concepts, plus `/status`, `/screenshot` and plain messages sent as tasks to the
+   selected session.
+
+Settings → **Integrations** shows whether the bot is configured/running and its
+username.
+
 ### Persistent Storage & Config File
 
 Docker Compose mounts the host's XDG base directories into the backend container (the container runs as root, so inside it they are `/root/.config/thunderhead`, `/root/.local/share/thunderhead`, `/root/.local/state/thunderhead`, `/root/.cache/thunderhead`):

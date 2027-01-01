@@ -108,10 +108,10 @@ func TestSeedPathFollowsTemplateConfigPath(t *testing.T) {
 }
 
 func TestTemplateEnvDropsControllerCredentials(t *testing.T) {
-	env := []string{"PATH=/bin", "CONTROLLER_TOKEN=secret", "CONTROLLER_URL=http://x", "API_KEY=k"}
+	env := []string{"PATH=/bin", "CONTROLLER_TOKEN=secret", "CONTROLLER_URL=http://x", "API_KEY=k", "TELEGRAM_BOT_TOKEN=123:abc"}
 	got := templateEnv(env)
 	if strings.Join(got, "|") != "PATH=/bin|API_KEY=k" {
-		t.Fatalf("controller credentials leaked: %v", got)
+		t.Fatalf("credentials leaked: %v", got)
 	}
 }
 
@@ -245,6 +245,7 @@ func TestCopyEnvPointsXDGIntoThePrivateDataVolume(t *testing.T) {
 	for _, want := range []string{
 		"XDG_CONFIG_HOME=/data/config", "XDG_DATA_HOME=/data/share",
 		"XDG_STATE_HOME=/data/state", "XDG_CACHE_HOME=/data/cache", "PATH=/bin",
+		"THUNDERHEAD_DISPOSABLE=1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("copyEnv missing %q: %v", want, got)
