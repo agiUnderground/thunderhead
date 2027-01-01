@@ -1098,10 +1098,15 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 		explicitHalf := strings.Contains(low, "left half") || strings.Contains(low, "right half") ||
 			strings.Contains(low, "top half") || strings.Contains(low, "bottom half") || strings.Contains(low, "quarter")
 		ws := r.tileableProgramWindows(obs, programAct)
-		if len(ws) == 0 && r.raw != nil && count >= 2 {
-			n := count
+		// "open two calculators side by side" with one already on screen: the
+		// missing instance(s) are opened first so the two can be tiled — one
+		// window on the left half with its partner never opened is not two
+		// calculators side by side.
+		if len(ws) < count && r.raw != nil && count >= 2 && !explicitHalf {
+			have := len(ws)
+			n := count - have
 			if cmd := r.launchCommandFor(programAct); cmd != "" {
-				r.event("act", programAct, "", fmt.Sprintf("no window of it is on screen: opening %d instance(s) to place them side by side with: %s", n, cmd))
+				r.event("act", programAct, "", fmt.Sprintf("opening %d instance(s) to place them side by side (have %d of %d): %s", n, have, count, cmd))
 				for i := 0; i < n; i++ {
 					if ctx.Err() != nil {
 						return r.cancel(ctx)
@@ -1111,7 +1116,7 @@ func (r *Runner) tileWindows(ctx context.Context, res *Resolution, actOn string)
 					}
 					deadline := scaledDeadline(8 * time.Second)
 					for time.Now().Before(deadline) {
-						if o := r.observe(ctx, false); o != nil && len(r.tileableProgramWindows(o, programAct)) >= i+1 {
+						if o := r.observe(ctx, false); o != nil && len(r.tileableProgramWindows(o, programAct)) >= have+i+1 {
 							break
 						}
 						sleepCtx(ctx, 250*time.Millisecond)

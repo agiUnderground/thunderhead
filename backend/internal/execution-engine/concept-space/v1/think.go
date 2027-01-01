@@ -288,6 +288,19 @@ func inScreenRegion(r Rect, where string, screen Rect) bool {
 	return true
 }
 
+// saveDialogSuffix says in a close report how a "Save changes?" dialog was
+// answered before the window closed (saved / discarded; "" for an ordinary
+// close confirmation).
+func saveDialogSuffix(r *Runner) string {
+	switch {
+	case r.savedBeforeClose:
+		return " (its unsaved changes were saved first)"
+	case r.discardedBeforeClose:
+		return " (its unsaved changes were discarded, as asked)"
+	}
+	return ""
+}
+
 func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, minimize bool, others bool) error {
 	var deadline time.Time
 	if r.deps.MaxTime > 0 {
@@ -362,13 +375,16 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 					d.title, clipText(d.text, 120), clipText(d.caption, 30)))
 				if r.confirmCloseDialog(ctx, d, cid) {
 					closed++
-					report = append(report, fmt.Sprintf("the %q close dialog was confirmed and the window closed", d.title))
+					report = append(report, fmt.Sprintf("the %q close dialog was confirmed and the window closed%s", d.title, saveDialogSuffix(r)))
 					if next := r.observe(ctx, true); next != nil {
 						obs = next
 					}
 					if count > 0 && closed >= count {
 						break
 					}
+				} else if r.saveDialogNote != "" {
+					// a "Save changes?" dialog on an untitled document: Cancel was clicked, nothing is lost
+					return r.fail(ctx, r.saveDialogNote)
 				}
 			}
 		}
@@ -718,8 +734,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						t.ConceptName, d.title, clipText(d.text, 120), clipText(d.caption, 30)))
 					if r.confirmCloseDialog(ctx, d, tid) {
 						closed++
-						report = append(report, fmt.Sprintf("%s at (%d,%d) closed after confirming its %q dialog", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title))
+						report = append(report, fmt.Sprintf("%s at (%d,%d) closed after answering its %q dialog%s", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title, saveDialogSuffix(r)))
 						done = true
+					} else if r.saveDialogNote != "" {
+						return r.fail(ctx, r.saveDialogNote)
 					}
 				}
 			}
@@ -921,8 +939,10 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 						}
 						if r.confirmCloseDialog(ctx, d, tid) {
 							closed++
-							report = append(report, fmt.Sprintf("%s at (%d,%d) closed after confirming its %q dialog", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title))
+							report = append(report, fmt.Sprintf("%s at (%d,%d) closed after answering its %q dialog%s", t.ConceptName, t.Rect.X0, t.Rect.Y0, d.title, saveDialogSuffix(r)))
 							done = true
+						} else if r.saveDialogNote != "" {
+							return r.fail(ctx, r.saveDialogNote)
 						}
 					}
 				}
@@ -988,8 +1008,21 @@ func (r *Runner) closeWindows(ctx context.Context, res *Resolution, count int, m
 			return r.fail(ctx, fmt.Sprintf("did not succeed: %d window(s) still open (%s)", left, notes))
 		}
 	}
+	if len(report) == 0 && closed == 0 && programID != "" {
+		// Nothing of the program is open: there is nothing to close, and the
+		// program is not opened just to be closed — said plainly, not as a
+		// failure.
+		r.event("judge", res.ConceptID, "", fmt.Sprintf("nothing to %s — no %s is on screen", res.ActionName, res.ConceptName))
+		return r.finish("completed", fmt.Sprintf("%s: nothing to close — no %s is on screen", epRequest(r), res.ConceptName))
+	}
 	if len(report) == 0 {
 		report = append(report, "nothing was open")
+	}
+	if closed > 0 {
+		// Every window of the program ("close the calculator" with two
+		// calculator windows open): the count is said, so the reply is not a
+		// list that leaves the reader to count it.
+		return r.finish("completed", fmt.Sprintf("%s: %s %d window(s) (%s)", epRequest(r), verb, closed, strings.Join(report, "; ")))
 	}
 	return r.finish("completed", fmt.Sprintf("%s: %s", epRequest(r), strings.Join(report, "; ")))
 }
@@ -4047,13 +4080,38 @@ func (r *Runner) runVisibleAttempt(ctx context.Context, cmd, what string, done f
 	// exit status on the same line is what the wait reads. A space goes
 	// first: the first key after the click can be lost while the window is
 	// still taking the focus, and a lost space does no harm.
-	line := fmt.Sprintf("%s; echo $? > %s", cmd, marker)
 	sleepCtx(ctx, 150*time.Millisecond)
-	if err := r.deps.Actuator.TypeText(ctx, " "+line); err != nil {
-		return true, err
-	}
-	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
-		return true, err
+	if strings.Contains(cmd, "\n") {
+		// A documented multi-line step (a here-document writing a repository
+		// file: "tee file <<EOF … EOF"): each line is typed and entered in
+		// turn at the prompt — the shell reads the here-document line by line
+		// — and the exit status is echoed once the last line has run (the
+		// marker must come after the here-document's terminator, never on its
+		// line: "EOF; echo …" would not end the here-document).
+		for _, ln := range strings.Split(cmd, "\n") {
+			if err := r.deps.Actuator.TypeText(ctx, " "+ln); err != nil {
+				return true, err
+			}
+			if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+				return true, err
+			}
+			sleepCtx(ctx, 80*time.Millisecond)
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+		if err := r.deps.Actuator.TypeText(ctx, " echo $? > "+marker); err != nil {
+			return true, err
+		}
+		if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+			return true, err
+		}
+	} else {
+		line := fmt.Sprintf("%s; echo $? > %s", cmd, marker)
+		if err := r.deps.Actuator.TypeText(ctx, " "+line); err != nil {
+			return true, err
+		}
+		if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+			return true, err
+		}
 	}
 	// A shell echoes the command at once. A terminal whose screen has not
 	// changed at all after a few seconds has no working shell behind it (its

@@ -31,3 +31,14 @@
   `TH_TEST_TIME_SCALE` overrides it) and the tests' in-memory spaces skip writing the seeded catalog
   to the throwaway SQLite store (`openTestSpace`); a test that needs the real timings/persistence can
   set `TH_TEST_TIME_SCALE=1` or call `Open` directly.
+
+# Commits
+
+- Every commit that lands on `master` (author **and** committer) must be `agi <agi@localhost>` — the repo
+  owner. Never set `--author`, never set `user.name` / `user.email` to an agent name, a model name or a
+  tool name (no `r5b`, `deepseek`, `Codex`, `T3 Code`, …), neither in the worktree config nor with
+  `git -c user.*`. The worktree already inherits `~/.gitconfig` (`agi <agi@localhost>`); just commit.
+- If a commit was made with another identity, fix it before handing the branch over, e.g.
+  `git commit --amend --reset-author --no-edit` (last commit) or
+  `git rebase --exec 'git commit --amend --reset-author --no-edit' <base>`.
+- Keep commit subjects descriptive; no agent-id prefixes in merge commits either.

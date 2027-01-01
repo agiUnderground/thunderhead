@@ -304,6 +304,14 @@ func verbCommandLine(text string) string {
 	if !shellVerbPrograms[w] {
 		return ""
 	}
+	// "find and replace draft with final", "replace all occurrences of X
+	// with Y": that is the text editor's own Find and Replace, never the
+	// `find` program with "and replace draft with final" as its arguments
+	// (typed at a terminal prompt it found nothing and the file was left
+	// unchanged — the editor is where the request belongs).
+	if _, _, ok := findReplaceRequest(t); ok {
+		return ""
+	}
 	// "unzip it", "unpack the downloaded archive", "extract the archive": an
 	// unpacking request with no archive named on the command line is the
 	// archive step's job (it finds the archive in Downloads and runs the

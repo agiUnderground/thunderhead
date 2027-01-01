@@ -2645,6 +2645,45 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 	return n*100 + direct*10
 }
 
+// anchorWordsMatched reports whether every digit-bearing selector word (the
+// version, "7") is on the candidate: matched as a whole word as the reader
+// read it, or by the digit anchor (the selector's digits in order inside a
+// word of the same length — "Dismiss for 7 days" with letters misread). A
+// candidate whose digits are other digits ("hello-2.10" for "hello-2.12") is
+// a different version and is never clicked in the named one's place.
+func (r *Runner) anchorWordsMatched(inst *Instance) bool {
+	sel := r.selectorWords()
+	if inst == nil || inst.Anchor == nil || len(sel) == 0 {
+		return false
+	}
+	hay := readerNorm(inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
+	hw := strings.Fields(hay)
+	if len(hw) == 0 {
+		return false
+	}
+	anch := anchoredTokens(sel, hw)
+	for i, w := range sel {
+		if !hasDigit(w) {
+			continue
+		}
+		if anch[i] {
+			continue
+		}
+		want := readerNorm(w)
+		found := false
+		for _, h := range hw {
+			if h == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 // phraseMatch reports whether the instance's own text reads the selector's
 // words in order as one phrase ("hello-2.12.tar.gz"): the exact item named,
 // not merely some of its words.
@@ -2674,7 +2713,68 @@ func (r *Runner) phraseMatch(inst *Instance) bool {
 	}
 	if cut > 0 && cut < len(sel) {
 		rest := readerNorm(strings.Join(sel[cut:], " "))
-		return rest != "" && strings.Contains(hay, rest)
+		if rest != "" && strings.Contains(hay, rest) {
+			return true
+		}
+		// The reader mangles the words of a link drawn over an underline
+		// ("which-2.23.tar.gz" read as "wmhich-2-23-t''r-M", the tarball's
+		// "tar.gz" coming apart letter by letter) while the version's digits
+		// are read right. A link whose own reading carries every digit word
+		// of the name, as whole words in order, and one of its words is the
+		// selector's word (read right or a letter or two off) is that item:
+		// another version carries other digits (which-2.25 is not 2.23).
+		own := readerNorm(inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
+		if anchoredNameMatch(sel[cut:], own) {
+			return true
+		}
+	}
+	return false
+}
+
+// anchoredNameMatch reports whether the link's own reading (its words, as
+// the letter reader read them) carries the name a versioned selector gives:
+// every digit word of the name is a whole word of the reading, in order, and
+// at least one of the name's own words (four letters or more) is among the
+// reading's words — the same word or one the reader got a letter or two
+// wrong ("wmhich" for "which"). Other versions ("which-2.25", "hello-2.12.3")
+// carry other digits and never match.
+func anchoredNameMatch(selRest []string, own string) bool {
+	words := strings.Fields(own)
+	if len(words) == 0 {
+		return false
+	}
+	digits, j := 0, 0
+	for _, s := range selRest {
+		w := readerNorm(s)
+		if !allDigits(w) {
+			continue
+		}
+		digits++
+		found := false
+		for ; j < len(words); j++ {
+			if words[j] == w {
+				found = true
+				j++
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	if digits == 0 {
+		return false
+	}
+	for _, s := range selRest {
+		w := readerNorm(s)
+		if allDigits(w) || len([]rune(w)) < 4 || actionWords_[strings.ToLower(s)] {
+			continue
+		}
+		for _, h := range words {
+			if h == w || wordReadAs(w, h) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -2698,7 +2798,13 @@ func (r *Runner) scrollPageDown(ctx context.Context, obs *Observation) bool {
 	}
 	cx := w.X + w.Width/2
 	cy := w.Y + w.Height*3/4 // in the page area, below the toolbar
-	if err := r.deps.Actuator.Scroll(ctx, cx, cy, 6); err != nil {
+	// Scroll's amount is positive UP and negative DOWN (the wheel convention
+	// the rest of the engine uses: act.scroll sends -3 for "scroll down",
+	// the file manager -4 down and +8 back to the top): +6 here scrolled a
+	// page already at the top further up — nothing moved — so a link below
+	// the fold ("which-2.23.tar.gz" 13 rows down ftp.gnu.org/gnu/which/)
+	// was never reached.
+	if err := r.deps.Actuator.Scroll(ctx, cx, cy, -6); err != nil {
 		return false
 	}
 	r.event("act", "web.page", "", fmt.Sprintf("scrolled the page of %q down to look for the named link below the fold", w.Title))

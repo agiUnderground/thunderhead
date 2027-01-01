@@ -945,6 +945,16 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	}
 	inAction := func(i int) bool { return actionAt >= 0 && i >= actionAt && i < actionAt+len(actionPhrase) }
 
+	// "discard the changes and close the editor", "close it without saving",
+	// "save and close the editor": the request is a close whose words carry
+	// the answer to the editor's "Save changes?" dialog — never "set" because
+	// of the word "changes".
+	if actionID != "act.close" && containsAnyToken(tokens, "close", "closing", "quit", "exit") &&
+		(containsAnyToken(tokens, "discard", "saving", "save") || containsAnyToken(tokens, "discard")) {
+		if c, ok := g.Get("act.close"); ok {
+			actionID, actionName = "act.close", c.Name
+		}
+	}
 	// "close the other window" closes one window (the other one), not "close
 	// all other windows": a singular noun after "the other" names an instance.
 	if actionID == "act.close-others" {

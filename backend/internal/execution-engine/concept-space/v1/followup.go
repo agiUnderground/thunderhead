@@ -19,15 +19,24 @@ func previousSubjectIsMenu(g *Graph, previous string) bool {
 	if len(clauses) == 0 {
 		return false
 	}
-	res := ResolveLocal(g, clauses[len(clauses)-1])
-	if res == nil {
-		return false
+	// Any clause naming a menu counts: "open applications menu->settings"
+	// and "open the applications menu and click settings" navigated a menu,
+	// so a follow-up naming an entry ("open system", "open multimedia",
+	// "hover over system") is about that menu's entry, never "... settings".
+	for i := len(clauses) - 1; i >= 0; i-- {
+		res := ResolveLocal(g, clauses[i])
+		if res == nil {
+			continue
+		}
+		if menuSubject(g, res.ConceptID) {
+			return true
+		}
+		name := strings.ToLower(strings.TrimSpace(res.ConceptName))
+		if name == "menu" || name == "submenu" || strings.HasSuffix(name, " menu") {
+			return true
+		}
 	}
-	if menuSubject(g, res.ConceptID) {
-		return true
-	}
-	name := strings.ToLower(strings.TrimSpace(res.ConceptName))
-	return name == "menu" || name == "submenu" || strings.HasSuffix(name, " menu")
+	return false
 }
 
 // menuSubject reports whether a concept id is a menu (the applications menu, the
@@ -87,6 +96,13 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	// tab", "move the tab to the right") names its own object — the strip —
 	// so the previous request's subject is never appended to it.
 	if requestNamesOwnTab(request) {
+		return request, false
+	}
+	// A hover names the thing the pointer rests on ("hover over settings",
+	// "hover over system", "point at the icon"): never a missing subject to
+	// fill from the previous request — "hover over system" after a settings
+	// task is not "hover over system settings".
+	if requestIsHover(request) {
 		return request, false
 	}
 	subject, where := previousSubject(g, previous)
@@ -187,6 +203,34 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 // reOwnFileName matches a word that is a file name with an extension
 // ("report.txt", "notes.md", "script.sh", "hello-2.12.1.tar.gz").
 var reOwnFileName = regexp.MustCompile(`^[A-Za-z0-9_~-][A-Za-z0-9_.~-]*\.[A-Za-z][A-Za-z0-9]{0,5}$`)
+
+// requestIsHover reports whether a request hovers a thing it names itself
+// ("hover over settings", "point at the icon", "move the pointer onto it"):
+// the thing hovered is the object of the request, not a missing subject.
+// A bare "hover" (no object) still takes the previous subject; a pronoun
+// ("hover over it") is completed with it as usual.
+func requestIsHover(request string) bool {
+	if pronounRe.MatchString(request) {
+		return false
+	}
+	toks := Tokenize(strings.ToLower(request))
+	sawVerb := false
+	for _, w := range toks {
+		if w == "hover" || w == "hovering" || w == "point" {
+			sawVerb = true
+			continue
+		}
+		if !sawVerb {
+			continue
+		}
+		switch w {
+		case "over", "at", "on", "onto", "upon", "to", "into", "the", "a", "an", "mouse", "pointer", "cursor", "please":
+			continue
+		}
+		return true // a named thing follows the hover verb
+	}
+	return false
+}
 
 // requestNamesOwnTab reports whether a request is about the browser's tabs
 // ("tab"/"tabs"): a tab request names its own object (the strip), so it is
@@ -370,6 +414,9 @@ func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 		return request, false
 	}
 	if requestNamesOwnTab(request) {
+		return request, false
+	}
+	if requestIsHover(request) {
 		return request, false
 	}
 	own := ResolveLocal(g, request)

@@ -1130,6 +1130,10 @@ type Runner struct {
 	fsStepRes              *Resolution     // the file-system step running now (finish records its effect)
 	fsStepWinsBefore       []uint32        // application windows before that step
 	lastDialogCheck        time.Time       // the dialog guard looks at most every 1.5 s
+	saveDialogNote         string          // why a close stopped at a "Save changes?" dialog (untitled: not closed, nothing discarded)
+	lastSaveChoice         string          // how the last "Save changes?" dialog was answered: save / discard / cancel
+	savedBeforeClose       bool            // the document was saved before its window closed
+	discardedBeforeClose   bool            // the changes were discarded (as asked) before the window closed
 	hostX11                bool            // the window list is the real X display's (tests give a complete fake one)
 	hostActuator           bool            // the actuator drives the real desktop (tests give a fake one)
 	lastActionAt           time.Time       // the engine's last action (screen changes right after it are expected)
@@ -3491,8 +3495,18 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 				// do, the best match first — never just the best-looking box.
 				if n := r.instanceTextMatch(inst); n > 0 {
 					matched = true
-					if textPick == nil || n > textPickScore || (n == textPickScore && better(inst, textPick)) {
-						textPick, textPickScore = inst, n
+					// The candidate whose own reading names what was asked for
+					// ("which-2.23.tar.gz") beats one that merely shares words
+					// with it ("which-2.16.tar.gz": which + 2 + tar — the reader
+					// misread "tar.gz" on the 2.23 row as "t''r-M" and its
+					// "23" was never counted): counting words can tie them, and
+					// the tie went to the topmost row.
+					score := n
+					if r.phraseMatch(inst) {
+						score += 1000
+					}
+					if textPick == nil || score > textPickScore || (score == textPickScore && better(inst, textPick)) {
+						textPick, textPickScore = inst, score
 					}
 				}
 			}
@@ -3544,9 +3558,13 @@ func (r *Runner) recognize(ctx context.Context, conceptID string) *Instance {
 					continue
 				}
 			}
-			if textPick != nil && !r.phraseMatch(textPick) && containsPageAnchor(sel) {
+			if textPick != nil && !r.phraseMatch(textPick) && containsPageAnchor(sel) && !r.anchorWordsMatched(textPick) {
 				// The named version is not among the links on the page: the
 				// nearest one (another version) is not clicked in its place.
+				// The digits are what decide: a candidate whose anchor digits
+				// are the selector's ("Dismiss for 7 days" with letters the
+				// letter reader misread, "7" the anchor) is the named thing
+				// and is clicked; another version ("2.10" for "2.12") is not.
 				r.selectorMiss = fmt.Sprintf("no %s matching %q on the page: a visible link with other words was not taken for it", shortName(conceptID), strings.Join(sel, " "))
 				r.event("recognize", conceptID, "", r.selectorMiss)
 				return nil
@@ -5351,7 +5369,18 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		prevLook := prevFrame
 		prevFrame = obs
 		if lastEval != nil && hint == lastEvalHint && obs.HasSamePixels(lastEval) && !minMsCrossed(pending, lastEvalElapsed, elapsed) && !settling(pending) {
-			continue // the frame did not change: the answer cannot either — unless what was waited for is the change to stop (a page that finished loading)
+			// The frame did not change: the answer cannot either — unless what
+			// was waited for is the change to stop (a page that finished
+			// loading). A menu's confirmation is a sequential test over
+			// random samples of the frame, so an unchanged frame is probed
+			// once more a second later: one unlucky look must not leave the
+			// menu unconfirmed for the whole window.
+			if menuExpectationPending(pending) && elapsed-lastEvalElapsed >= time.Second {
+				obs.Rerun("pixel.menu")
+				obs.Rerun("pixel.popup")
+			} else {
+				continue
+			}
 		}
 		// Something the plan did not open may have appeared while waiting: an
 		// error dialog, a confirmation prompt, a notification. It is recognized
@@ -6096,6 +6125,18 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 					continue
 				}
 				candidates := ev.Evaluate(ctx, e.ConceptID, r.s.config.MaxAnchors)
+				// A menu the window manager's client list omits (the
+				// applications menu and its submenus are override-redirect
+				// popups) is still there in the X server's own window tree:
+				// its rectangle confirms the menu when the pixel probers did
+				// not confirm it on this frame.
+				if r.s.graph.IsA(e.ConceptID, CMenu) && !e.Gone {
+					for _, mr := range x11PopupMenus(obs) {
+						candidates = append(candidates, &Instance{ID: fmt.Sprintf("x11menu-%d-%d", mr.X0, mr.Y0), ConceptID: e.ConceptID, ConceptName: e.ConceptName,
+							Rect: mr, Posterior: 0.95, Identified: true, EvaluatedAt: time.Now(),
+							Anchor: &Evidence{ConceptID: e.ConceptID, ProberID: "x11.windows", Conf: 0.95, Rect: mr, At: time.Now(), Details: map[string]any{"popup": true, "from": "window-tree"}}})
+					}
+				}
 				// What a way brings on screen (a program's window, a run dialog)
 				// is new: windows that existed before the action do not count.
 				// What an action brings on screen is new: a window it opened, a menu
@@ -6175,6 +6216,18 @@ func (r *Runner) verify(ctx context.Context, res *Resolution, exps []*Expectatio
 		}
 		lastEval, lastEvalHint, lastEvalElapsed = obs, hint, elapsed
 	}
+}
+
+// menuExpectationPending reports whether any pending expectation is about a
+// menu surface (the applications menu, a submenu): its confirmation is a
+// sequential test of changed pixels, worth repeating on an unchanged frame.
+func menuExpectationPending(exps []*ExpectationState) bool {
+	for _, e := range exps {
+		if e != nil && (e.ConceptID == CMenu || e.ConceptID == "desktop.applications-menu") {
+			return true
+		}
+	}
+	return false
 }
 
 // minMsCrossed reports whether any pending expectation's MinMs gate came due
@@ -7498,10 +7551,21 @@ func waitLabel(ms int) string {
 
 // closeWindowCount reports whether an act.close / act.minimize request is
 // handled by the window-closing path (a window or one program's windows) and
-// how many: 0 means every window of the program ("close all thunar
-// instances", "close every thunar window", "minimize all firefox windows"),
-// 1 one ("close thunar", "close the terminal window"), n from "close N
-// windows". ok is false for actions that are not about a window or program.
+// how many: 0 means every window of the program, 1 one window, n from
+// "close N windows". ok is false for actions that are not about a window or
+// program.
+//
+// The rule for a request that names only a program ("close the calculator",
+// "close the terminal", "minimize firefox") is: every window of that program.
+// The program is what the person wants gone — two calculator windows open and
+// "close the calculator" leaving one behind is not what was asked. The same
+// holds for every program (two terminals and "close the terminal" closes both
+// terminals, as "close the file manager" closes every file-manager window).
+// A request that singles out one window still closes just that one: a side or
+// a size ("close the right calculator", "close the bigger terminal window",
+// "the left one"), the word "window" ("close the calculator window"), "one"
+// ("close one calculator"), or a count ("close 2 calculators", handled by the
+// caller). "all"/"every"/"each"/"both" spell the rule out and mean the same.
 func (r *Runner) closeWindowCount(res *Resolution, actOn string) (int, bool) {
 	if actOn == CWindow {
 		return 1, true
@@ -7512,7 +7576,38 @@ func (r *Runner) closeWindowCount(res *Resolution, actOn string) (int, bool) {
 	if res != nil && wantsAllWindows(r.deps.Request) {
 		return 0, true
 	}
-	return 1, true
+	if res != nil {
+		if w, _ := res.Params["where"].(string); w != "" {
+			return 1, true // "close the right calculator"
+		}
+		if s, _ := res.Params["size"].(string); s != "" {
+			return 1, true // "close the bigger terminal window"
+		}
+	}
+	if singlesOutOneWindow(r.deps.Request) {
+		return 1, true
+	}
+	return 0, true
+}
+
+// singlesOutOneWindow reports whether the request names one window of its
+// program rather than the program: a side or a size ("the right calculator",
+// "the bigger terminal"), the word "window" ("close the calculator window"),
+// or "one" ("close one calculator"). A bare program name ("close the
+// calculator") is not one window: it is the program (see closeWindowCount).
+func singlesOutOneWindow(request string) bool {
+	low := strings.ToLower(request)
+	toks := Tokenize(low)
+	for _, t := range toks {
+		switch t {
+		case "window", "one", "this", "that", "active", "focused", "current":
+			return true
+		}
+	}
+	if locationOf(toks) != "" {
+		return true
+	}
+	return windowSizeWord(low) != ""
 }
 
 // removingGoal reports whether the goal takes something away (closing or
