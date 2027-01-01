@@ -185,7 +185,7 @@ pub async fn concept_space_teach_import_handler(method: Method) -> Response {
     if dir.is_empty() {
         return write_json_error(StatusCode::CONFLICT, "no samples directory configured");
     }
-    match s.graph().import_samples(&dir) {
+    match s.import_samples(&dir) {
         Ok(n) => {
             let _ = s.flush();
             json_ok(&json!({ "result": "imported", "patterns": n, "dir": dir }))
@@ -533,6 +533,7 @@ pub async fn concept_space_revisions_handler(
     let mut query = th_engine::RevisionQuery {
         scope: scope.clone(),
         entity: entity.clone(),
+        entity_prefix: String::new(),
         kind: get("kind"),
         cause: get("cause"),
         source: get("source"),

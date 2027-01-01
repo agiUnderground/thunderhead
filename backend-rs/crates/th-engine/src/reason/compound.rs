@@ -14,21 +14,27 @@ use regex::Regex;
 
 fn re_cond_prefix() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^\s*(if|when|whenever|unless)\s+(.+)$").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^\s*(if|when|whenever|unless)\s+(.+)$").expect("valid regex")
+    })
 }
 
 /// Splits the rest of a conditional clause into the condition and the step to
 /// do ("if the terminal is open, close it" / "... then close it").
 fn re_cond_split() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^(.+?)\s*(?:,\s*|\s+\bthen\b\s+)(.+)$").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(.+?)\s*(?:,\s*|\s+\bthen\b\s+)(.+)$").expect("valid regex")
+    })
 }
 
 /// Finds a condition at the end of a clause ("close the terminal if it is
 /// open").
 fn re_cond_suffix() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^(.+?)\s+\b(if|when|whenever|unless)\s+(.+)$").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(.+?)\s+\b(if|when|whenever|unless)\s+(.+)$").expect("valid regex")
+    })
 }
 
 /// Reads a state of a program or window: "no terminal is open", "the terminal
@@ -51,9 +57,15 @@ pub fn cond_state_of(cond: &str) -> (String, bool, bool) {
     let g1 = m.get(1).map(|x| x.as_str().trim()).unwrap_or("");
     let g3 = m.get(3).map(|x| x.as_str().trim()).unwrap_or("");
     let neg = !g1.is_empty() || !g3.is_empty();
-    let state = m.get(4).map(|x| x.as_str().trim().to_lowercase()).unwrap_or_default();
+    let state = m
+        .get(4)
+        .map(|x| x.as_str().trim().to_lowercase())
+        .unwrap_or_default();
     let open_state = state != "closed";
-    let subject = m.get(2).map(|x| x.as_str().trim().to_string()).unwrap_or_default();
+    let subject = m
+        .get(2)
+        .map(|x| x.as_str().trim().to_string())
+        .unwrap_or_default();
     (subject, open_state != neg, true)
 }
 
@@ -79,14 +91,23 @@ pub fn lone_condition(text: &str) -> bool {
 pub fn split_conditional_clause(text: &str) -> (String, String, bool, bool) {
     let t = text.trim();
     if let Some(m) = re_cond_prefix().captures(t) {
-        let negate = m.get(1).map(|x| x.as_str().eq_ignore_ascii_case("unless")).unwrap_or(false);
+        let negate = m
+            .get(1)
+            .map(|x| x.as_str().eq_ignore_ascii_case("unless"))
+            .unwrap_or(false);
         let rest = m.get(2).map(|x| x.as_str().trim()).unwrap_or("");
         let sm = match re_cond_split().captures(rest) {
             Some(sm) => sm,
             None => return (String::new(), String::new(), false, false),
         };
-        let cond = sm.get(1).map(|x| x.as_str().trim().to_string()).unwrap_or_default();
-        let action = sm.get(2).map(|x| x.as_str().trim().to_string()).unwrap_or_default();
+        let cond = sm
+            .get(1)
+            .map(|x| x.as_str().trim().to_string())
+            .unwrap_or_default();
+        let action = sm
+            .get(2)
+            .map(|x| x.as_str().trim().to_string())
+            .unwrap_or_default();
         if !cond_state_of(&cond).2 {
             return (String::new(), String::new(), false, false);
         }
@@ -96,9 +117,18 @@ pub fn split_conditional_clause(text: &str) -> (String, String, bool, bool) {
         return (action, cond, negate, true);
     }
     if let Some(m) = re_cond_suffix().captures(t) {
-        let action = m.get(1).map(|x| x.as_str().trim().to_string()).unwrap_or_default();
-        let cond = m.get(3).map(|x| x.as_str().trim().to_string()).unwrap_or_default();
-        let negate = m.get(2).map(|x| x.as_str().eq_ignore_ascii_case("unless")).unwrap_or(false);
+        let action = m
+            .get(1)
+            .map(|x| x.as_str().trim().to_string())
+            .unwrap_or_default();
+        let cond = m
+            .get(3)
+            .map(|x| x.as_str().trim().to_string())
+            .unwrap_or_default();
+        let negate = m
+            .get(2)
+            .map(|x| x.as_str().eq_ignore_ascii_case("unless"))
+            .unwrap_or(false);
         if action.is_empty() {
             return (String::new(), String::new(), false, false);
         }
@@ -159,7 +189,10 @@ pub fn is_window_program(g: Option<&Graph>, id: &str) -> bool {
 pub fn window_concept_in_text(g: &Graph, text: &str) -> (String, String) {
     let idx = alias_index(g);
     let re = Regex::new(r"[a-z0-9]+(?:\+[a-z0-9]+)*").expect("valid word regex");
-    let words: Vec<String> = re.find_iter(&text.to_lowercase()).map(|m| m.as_str().to_string()).collect();
+    let words: Vec<String> = re
+        .find_iter(&text.to_lowercase())
+        .map(|m| m.as_str().to_string())
+        .collect();
     let mut best_len = 0usize;
     let mut id = String::new();
     for n in (1..=3).rev() {
@@ -209,7 +242,10 @@ pub fn app_windows_now(ctx: &Ctx, deps: Option<&RunnerDeps>) -> Vec<X11Window> {
 
 /// Counts the open windows of a program now.
 pub fn open_window_count(s: &Arc<Space>, ws: &[X11Window], concept_id: &str) -> i32 {
-    let rr = Runner::new(RunnerDeps { space: Some(s.clone()), ..Default::default() });
+    let rr = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        ..Default::default()
+    });
     let mut n = 0;
     for w in ws {
         if !w.app() || w.minimized || w.width <= 0 || w.height <= 0 {
@@ -291,11 +327,21 @@ pub fn created_thing_from(s: Option<&Space>, res: Option<&Resolution>) -> Option
         (Some(s), Some(r)) if r.action_id == "act.create" => (s, r),
         _ => return None,
     };
-    let name = clean_entry_name(res.params.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+    let name = clean_entry_name(
+        res.params
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
     if name.is_empty() {
         return None;
     }
-    let mut dir = res.params.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut dir = res
+        .params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     if dir.is_empty() {
         if let Some(f) = s.memory().get_fact("last.folder") {
             if let Some(p) = f.value.as_str() {
@@ -308,7 +354,11 @@ pub fn created_thing_from(s: Option<&Space>, res: Option<&Resolution>) -> Option
     }
     let p = PathBuf::from(expand_path(&dir)).join(&name);
     let meta = std::fs::metadata(&p).ok()?;
-    Some(CreatedThing { path: p.to_string_lossy().into_owned(), name, is_dir: meta.is_dir() })
+    Some(CreatedThing {
+        path: p.to_string_lossy().into_owned(),
+        name,
+        is_dir: meta.is_dir(),
+    })
 }
 
 /// Reports whether a clause's verb acts on a window (closing, minimizing,
@@ -317,15 +367,33 @@ pub fn created_thing_from(s: Option<&Space>, res: Option<&Resolution>) -> Option
 pub fn window_verb(clause: &str) -> bool {
     matches!(
         leading_action_word(&clause.to_lowercase()).as_str(),
-        "close" | "minimize" | "maximize" | "restore" | "unmaximize" | "shade" | "move" | "resize" | "drag" | "switch"
-            | "activate" | "focus" | "raise" | "lower" | "kill" | "quit"
+        "close"
+            | "minimize"
+            | "maximize"
+            | "restore"
+            | "unmaximize"
+            | "shade"
+            | "move"
+            | "resize"
+            | "drag"
+            | "switch"
+            | "activate"
+            | "focus"
+            | "raise"
+            | "lower"
+            | "kill"
+            | "quit"
     )
 }
 
 /// Picks what a bare pronoun in a clause stands for: the thing the chain just
 /// made (its path), when the clause is about that thing, or the subject of
 /// the step before.
-pub fn pronoun_target(clause: &str, last: Option<&Resolution>, made: Option<&CreatedThing>) -> String {
+pub fn pronoun_target(
+    clause: &str,
+    last: Option<&Resolution>,
+    made: Option<&CreatedThing>,
+) -> String {
     // A window verb ("close it") after a program step is about the program
     // the step before opened or acted on, never the folder it made.
     if window_verb(clause) {
@@ -454,8 +522,17 @@ pub fn res_names_other_program(s: Option<&Space>, res: Option<&Resolution>) -> b
 /// it.
 pub fn verify_step_on_disk(res: Option<&Resolution>) -> Option<anyhow::Error> {
     let res = res?;
-    let name = clean_entry_name(res.params.get("name").and_then(|v| v.as_str()).unwrap_or(""));
-    let dir = res.params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let name = clean_entry_name(
+        res.params
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    let dir = res
+        .params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     match res.action_id.as_str() {
         "act.create" => {
             if name.is_empty() || dir.is_empty() {
@@ -463,7 +540,10 @@ pub fn verify_step_on_disk(res: Option<&Resolution>) -> Option<anyhow::Error> {
             }
             let target = PathBuf::from(expand_path(dir)).join(&name);
             if std::fs::symlink_metadata(&target).is_err() {
-                return Some(anyhow::anyhow!("the step reported success but {} is not there", target.display()));
+                return Some(anyhow::anyhow!(
+                    "the step reported success but {} is not there",
+                    target.display()
+                ));
             }
         }
         "act.delete" => {
@@ -472,7 +552,10 @@ pub fn verify_step_on_disk(res: Option<&Resolution>) -> Option<anyhow::Error> {
             }
             let target = PathBuf::from(expand_path(dir)).join(&name);
             if std::fs::symlink_metadata(&target).is_ok() {
-                return Some(anyhow::anyhow!("the step reported success but {} is still there", target.display()));
+                return Some(anyhow::anyhow!(
+                    "the step reported success but {} is still there",
+                    target.display()
+                ));
             }
         }
         _ => {}
@@ -483,24 +566,36 @@ pub fn verify_step_on_disk(res: Option<&Resolution>) -> Option<anyhow::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn conditional_states_and_clauses() {
-        assert_eq!(cond_state_of("no terminal is open"), ("terminal".into(), false, true));
-        assert_eq!(cond_state_of("the terminal is not open"), ("terminal".into(), false, true));
+        assert_eq!(
+            cond_state_of("no terminal is open"),
+            ("terminal".into(), false, true)
+        );
+        assert_eq!(
+            cond_state_of("the terminal is not open"),
+            ("terminal".into(), false, true)
+        );
         assert_eq!(cond_state_of("it is open"), ("it".into(), true, true));
-        assert_eq!(cond_state_of("the file manager is closed"), ("file manager".into(), false, true));
+        assert_eq!(
+            cond_state_of("the file manager is closed"),
+            ("file manager".into(), false, true)
+        );
         assert!(!cond_state_of("open the terminal").2);
 
         assert!(lone_condition("if the terminal is open"));
         assert!(!lone_condition("if the terminal is open, close it"));
 
-        let (action, cond, negate, ok) = split_conditional_clause("if the terminal is open, close it");
+        let (action, cond, negate, ok) =
+            split_conditional_clause("if the terminal is open, close it");
         assert!(ok && !negate);
         assert_eq!(action, "close it");
         assert_eq!(cond, "the terminal is open");
 
-        let (action, cond, negate, ok) = split_conditional_clause("close the terminal if it is open");
+        let (action, cond, negate, ok) =
+            split_conditional_clause("close the terminal if it is open");
         assert!(ok && !negate);
         assert_eq!(action, "close the terminal");
         assert_eq!(cond, "it is open");
@@ -509,7 +604,10 @@ mod tests {
         assert!(ok && negate);
 
         assert!(!conditional_clause("open a terminal"));
-        assert!(has_conditional_clause(&["open a terminal".into(), "if it is open, close it".into()]));
+        assert!(has_conditional_clause(&[
+            "open a terminal".into(),
+            "if it is open, close it".into()
+        ]));
     }
 
     #[test]
@@ -542,15 +640,29 @@ mod tests {
         let path = dir.to_string_lossy().into_owned();
         let res = Resolution {
             action_id: "act.create".into(),
-            params: [( "name".to_string(), Value::from("nope.txt")), ("path".to_string(), Value::from(path.clone()))].into_iter().collect(),
+            params: [
+                ("name".to_string(), Value::from("nope.txt")),
+                ("path".to_string(), Value::from(path.clone())),
+            ]
+            .into_iter()
+            .collect(),
             ..Default::default()
         };
-        assert!(verify_step_on_disk(Some(&res)).is_some(), "a missing created file is an error");
+        assert!(
+            verify_step_on_disk(Some(&res)).is_some(),
+            "a missing created file is an error"
+        );
         let f = dir.join("nope.txt");
         std::fs::write(&f, b"x").unwrap();
         assert!(verify_step_on_disk(Some(&res)).is_none());
-        let del = Resolution { action_id: "act.delete".into(), ..res.clone() };
-        assert!(verify_step_on_disk(Some(&del)).is_some(), "a file that is still there is an error");
+        let del = Resolution {
+            action_id: "act.delete".into(),
+            ..res.clone()
+        };
+        assert!(
+            verify_step_on_disk(Some(&del)).is_some(),
+            "a file that is still there is an error"
+        );
         std::fs::remove_file(&f).unwrap();
         assert!(verify_step_on_disk(Some(&del)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -561,6 +673,7 @@ mod tests {
 #[cfg(test)]
 mod compound_tests {
     use super::*;
+    use serde_json::Value;
 
     /// "if X, do Y", "unless X, do Y" and "do Y if X" split into the action and
     /// its condition (with the negation of "unless"); a bare condition or a
@@ -570,12 +683,48 @@ mod compound_tests {
     #[test]
     fn split_conditional_clause_cases() {
         for (text, action, cond, negate, ok) in [
-            ("if the terminal is open, close it", "close it", "the terminal is open", false, true),
-            ("if no terminal is open, open one", "open one", "no terminal is open", false, true),
-            ("if the terminal is not open, open it", "open it", "the terminal is not open", false, true),
-            ("unless the terminal is open, open it", "open it", "the terminal is open", true, true),
-            ("close the terminal if it is open", "close the terminal", "it is open", false, true),
-            ("if the file manager is open, close it", "close it", "the file manager is open", false, true),
+            (
+                "if the terminal is open, close it",
+                "close it",
+                "the terminal is open",
+                false,
+                true,
+            ),
+            (
+                "if no terminal is open, open one",
+                "open one",
+                "no terminal is open",
+                false,
+                true,
+            ),
+            (
+                "if the terminal is not open, open it",
+                "open it",
+                "the terminal is not open",
+                false,
+                true,
+            ),
+            (
+                "unless the terminal is open, open it",
+                "open it",
+                "the terminal is open",
+                true,
+                true,
+            ),
+            (
+                "close the terminal if it is open",
+                "close the terminal",
+                "it is open",
+                false,
+                true,
+            ),
+            (
+                "if the file manager is open, close it",
+                "close it",
+                "the file manager is open",
+                false,
+                true,
+            ),
             ("if the terminal is open", "", "", false, false),
             ("open a terminal", "", "", false, false),
             ("if I am tired, close it", "", "", false, false),

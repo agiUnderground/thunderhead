@@ -3994,7 +3994,7 @@ mod windowgeom_suite_tests {
         ] {
             let rv = res("act.move", &[("corner", json!(corner))]);
             match place_target(&rv, &Plan::default(), cur, work) {
-                Err(_) if true => continue,
+                Err(_) => continue,
                 Ok(got) => assert!(
                     got.x0 >= work.x0
                         && got.y0 >= work.y0

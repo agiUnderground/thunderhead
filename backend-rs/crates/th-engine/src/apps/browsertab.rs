@@ -785,7 +785,7 @@ mod browsertab_tests {
         FakeActuator, FakeReporter, FrameSource, draw_page_text, fill, frame_capture,
         new_synth_screen, new_test_space,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
         format!(
@@ -970,9 +970,6 @@ mod browsertab_tests {
         let src = FrameSource::new(vec![Arc::new(img2), Arc::new(img1)]);
         let src_adv = src.clone();
         act.set_advance(move || src_adv.advance());
-        let cur = Arc::new(AtomicUsize::new(0));
-        let cur_w = cur.clone();
-        let src_w = src.clone();
         let act_w = act.clone();
         let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
             if act_w.keys().is_empty() {
@@ -984,8 +981,6 @@ mod browsertab_tests {
                     wr,
                 ));
             }
-            let _ = src_w.acted();
-            cur_w.store(1, Ordering::SeqCst);
             Ok(browser_x11_json(
                 7,
                 "Example Domain - Falkon",

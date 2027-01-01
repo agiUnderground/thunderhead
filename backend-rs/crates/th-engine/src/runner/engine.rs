@@ -2353,7 +2353,7 @@ impl Runner {
                     ),
                 );
             }
-            Err(self.fail(
+            return Err(self.fail(
                 ctx,
                 &format!(
                     "{}: the policy of the {} could not be written and read back, so its telemetry and AI features are not confirmed off",
@@ -2463,7 +2463,7 @@ impl Runner {
         }
         // A lock screen hides the desktop: get past it before anything is tried.
         if !self.unlock_if_locked(ctx) {
-            Err(self.fail(
+            return Err(self.fail(
                 ctx,
                 "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked",
             ));
@@ -2716,7 +2716,7 @@ impl Runner {
                                     ),
                                 );
                             }
-                            Err(self.fail(
+                            return Err(self.fail(
                                 ctx,
                                 &format!(
                                     "{} runs minimized ({}) but its window could not be shown again",
@@ -2812,7 +2812,7 @@ impl Runner {
             let owned = self.term_owned;
             let why = self.allow_root_launch(ctx, &res, &res.concept_id);
             if !why.is_empty() {
-                Err(self.fail(ctx, &why));
+                return Err(self.fail(ctx, &why));
             }
             if !owned && self.term_owned {
                 self.close_visible_terminal(ctx);
@@ -2836,7 +2836,7 @@ impl Runner {
             if res.action_id == "act.set" {
                 if let Some(v) = res.params.get("value").and_then(|v| v.as_str()) {
                     if let Some(c) = self.s.graph().get(v) {
-                        Err(self.fail(
+                        return Err(self.fail(
                             ctx,
                             &format!(
                                 "the request is understood — give the {} the {} {} — but the concept space knows no way to set a property yet (it would be done through the desktop's settings; teach that sequence when skills can be learned)",
@@ -2848,7 +2848,7 @@ impl Runner {
                     }
                 }
             }
-            Err(self.fail(ctx, &format!("the concept space knows no way to {goal}")));
+            return Err(self.fail(ctx, &format!("the concept space knows no way to {goal}")));
         }
         for (i, p) in plans.iter().enumerate() {
             let desc = self.describe_plan(p);
@@ -2865,7 +2865,7 @@ impl Runner {
         // can be used.
         let obs0 = self.observe(ctx, true);
         if obs0.is_none() && ctx.is_done() {
-            Err(self.cancel(ctx));
+            return Err(self.cancel(ctx));
         }
         // A message from the user while the task runs steers it.
         let (done, err) = self.steer_by_assist(ctx);
@@ -2884,7 +2884,7 @@ impl Runner {
             if let Some(obs) = self.observe(ctx, false) {
                 let _ = obs;
             } else if ctx.is_done() {
-                Err(self.cancel(ctx));
+                return Err(self.cancel(ctx));
             }
         }
         // Backward-chain from the target goal to the current observed state:
@@ -2916,7 +2916,7 @@ impl Runner {
         // What the ways need on screen is brought there first.
         if self.open_requirements(ctx, &plans, &res, &act_on) {
             if self.observe(ctx, true).is_none() && ctx.is_done() {
-                Err(self.cancel(ctx));
+                return Err(self.cancel(ctx));
             }
         }
         // A described look is on screen when the look prober finds it.
@@ -2957,7 +2957,7 @@ impl Runner {
                 let (saved_scope_kind, saved_scope_win) = self.s.look_scope();
                 for (i, st) in path.iter().enumerate() {
                     if ctx.is_done() {
-                        Err(self.cancel(ctx));
+                        return Err(self.cancel(ctx));
                     }
                     self.subtask(
                         2,
@@ -2979,7 +2979,7 @@ impl Runner {
                     self.s.set_look_target(&saved_target);
                     self.s.set_look_scope(&saved_scope_kind, &saved_scope_win);
                     if let Err(e) = res_run {
-                        Err(self.fail(
+                        return Err(self.fail(
                             ctx,
                             &format!(
                                 "{goal} needs {} first, and that step did not succeed: {e}",
@@ -2989,7 +2989,7 @@ impl Runner {
                     }
                     let nep = nr.episode();
                     if !nep.outcome.is_empty() && nep.outcome != STATUS_COMPLETED {
-                        Err(self.fail(
+                        return Err(self.fail(
                             ctx,
                             &format!(
                                 "{goal} needs {} first, and that step did not succeed: {}",
@@ -3000,7 +3000,7 @@ impl Runner {
                     sleep_ctx(ctx, Duration::from_millis(300));
                 }
                 if self.observe(ctx, true).is_none() && ctx.is_done() {
-                    Err(self.cancel(ctx));
+                    return Err(self.cancel(ctx));
                 }
                 // A terminal-hosted program the path just installed is opened
                 // now: in a terminal, confirmed by its screen there.
@@ -3012,7 +3012,7 @@ impl Runner {
                 if plans.is_empty() {
                     let names = self.taskable_names();
                     let shown: Vec<String> = names.iter().take(4).cloned().collect();
-                    Err(self.fail(
+                    return Err(self.fail(
                         ctx,
                         &format!(
                             "{goal}: the path ({}) was walked but the goal is still not reachable: {}",
@@ -3040,7 +3040,7 @@ impl Runner {
             }
             if round > 0 {
                 if ctx.is_done() {
-                    Err(self.cancel(ctx));
+                    return Err(self.cancel(ctx));
                 }
                 self.event(
                     "explore",
@@ -3071,13 +3071,13 @@ impl Runner {
                 );
                 let obs_r = self.observe(ctx, true);
                 if obs_r.is_none() && ctx.is_done() {
-                    Err(self.cancel(ctx));
+                    return Err(self.cancel(ctx));
                 }
                 // The screen is put back in order: a browser tab may have
                 // crashed meanwhile, and is restored before the ways are tried.
                 self.recover_crashed_tab(ctx, obs_r);
                 if !self.unlock_if_locked(ctx) {
-                    Err(self.fail(
+                    return Err(self.fail(
                         ctx,
                         "the screen is locked and could not be unlocked: no desktop password is configured (DESKTOP_PASSWORD) and no session unlock command worked",
                     ));
@@ -3088,13 +3088,12 @@ impl Runner {
             let usable = self.usable_plans(&plans, &res, &act_on);
             for (pi, plan_orig) in usable.iter().enumerate() {
                 if ctx.is_done() {
-                    Err(self.cancel(ctx));
+                    return Err(self.cancel(ctx));
                 }
                 let mut plan = plan_orig.clone();
                 // The supervisor: a way that failed twice is not tried a third
                 // time — nothing new would come of it.
-                let way_key = || format!("{}|{}", plan.edge_id, self.describe_plan(&plan));
-                if way_fails.get(&way_key()).copied().unwrap_or(0) >= 2 {
+                if way_fails.get(&way_key(self, &plan)).copied().unwrap_or(0) >= 2 {
                     let desc = self.describe_plan(&plan);
                     self.event(
                         "plan",
@@ -3128,7 +3127,7 @@ impl Runner {
                             ..Default::default()
                         },
                     );
-                    *way_fails.entry(way_key()).or_insert(0) += 2;
+                    *way_fails.entry(way_key(self, &plan)).or_insert(0) += 2;
                     continue;
                 }
                 let desc = self.describe_plan(&plan);
@@ -3178,10 +3177,9 @@ impl Runner {
                     let mut rep: Option<Arc<Instance>> = None;
                     attempt += 1;
                     if plan.primitive == "act.run" && (n as usize) < cmds.len() {
-                        plan.params = HashMap::new();
-                        let mut p = plan_orig.params.clone();
-                        p.insert("cmd".into(), Value::String(cmds[n as usize].clone()));
-                        plan.params = p;
+                        plan.params = plan_orig.params.clone();
+                        plan.params
+                            .insert("cmd".into(), Value::String(cmds[n as usize].clone()));
                     }
                     if !plan.via.is_empty() && attempt == 1 {
                         if let Some(kc) = self.s.graph().get(&plan.via) {
@@ -3549,7 +3547,7 @@ impl Runner {
                         );
                     }
                     if ctx.is_done() {
-                        Err(self.cancel(ctx));
+                        return Err(self.cancel(ctx));
                     }
                     if att.outcome == "interrupted" && interrupted_tries < 2 {
                         // The screen changed under the way: the way is tried
@@ -3569,7 +3567,7 @@ impl Runner {
                     if !att.note.is_empty() {
                         notes.push(att.note.clone());
                     }
-                    *way_fails.entry(way_key()).or_insert(0) += 1;
+                    *way_fails.entry(way_key(self, &plan)).or_insert(0) += 1;
                     logf(format!(
                         "way {} attempt {} on {} failed: {}",
                         pi + 1,
@@ -3637,7 +3635,7 @@ impl Runner {
                     Duration::from_secs(120),
                 );
                 self.event("judge", &act_on, "env.installed", &msg);
-                Err(self.fail(ctx, &msg));
+                return Err(self.fail(ctx, &msg));
             }
         }
         if notes.is_empty() {
@@ -3649,7 +3647,7 @@ impl Runner {
                 fmt_duration_secs(self.deps.max_time)
             ));
         }
-        Err(self.fail(
+        return Err(self.fail(
             ctx,
             &format!("{goal} did not succeed: {}", uniq_strings(notes).join("; ")),
         ))
@@ -11216,6 +11214,12 @@ fn condition_deps(deps: &Dependencies) -> Option<RunnerDeps> {
     })
 }
 
+/// The supervisor's key of a way: its edge and its description (the way that
+/// failed twice is not tried a third time).
+fn way_key(r: &Runner, plan: &Plan) -> String {
+    format!("{}|{}", plan.edge_id, r.describe_plan(plan))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11747,6 +11751,262 @@ mod lockscreen_tests {
             rep.detail().contains("screen is locked"),
             "detail = {:?}, want it to say the screen is locked and could not be unlocked",
             rep.detail()
+        );
+    }
+}
+
+/// Go: snapshot_deadlock_test.go, snapshot_lock_test.go,
+/// observation_race_test.go, integration_fixes_test.go.
+#[cfg(test)]
+mod snapshot_and_fix_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// TestSnapshotNoRecursiveReadLock: Snapshot must not re-lock the space
+    /// under its own read lock (a recursive read lock deadlocks as soon as a
+    /// writer is waiting).
+    #[test]
+    fn snapshot_no_recursive_read_lock() {
+        let s = new_test_space();
+        s.set_seen_on_screen(vec![Arc::new(Instance {
+            id: "inst-1".into(),
+            concept_id: "desktop".into(),
+            identified: true,
+            ..Default::default()
+        })]);
+        let ep = Episode {
+            id: "ep-x".into(),
+            phase: "act".into(),
+            ..Default::default()
+        };
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = {
+            let s = s.clone();
+            let stop = stop.clone();
+            let writer_done = writer_done.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    // A writer: learning updates the graph edges under the
+                    // space's lock.
+                    if let Some(e) = s.graph().edges().first() {
+                        s.learn(e, "", true);
+                    }
+                    std::thread::yield_now();
+                }
+                writer_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            let snap = s.snapshot(Some(&ep));
+            assert!(
+                snap.on_screen.len() == 1 && snap.on_screen[0].id == "inst-1",
+                "Snapshot onScreen = {:?}, want the remembered list",
+                snap.on_screen
+            );
+            assert!(
+                s.latest_frame().is_none(),
+                "LatestFrame = some, want none with no frames"
+            );
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = w.join();
+        assert!(writer_done.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// TestSnapshotUnderWritersDoesNotDeadlock: Snapshot read while writers
+    /// (learning, entropy areas) take the space's lock must not deadlock.
+    #[test]
+    fn snapshot_under_writers_does_not_deadlock() {
+        let s = new_test_space();
+        let s2 = s.clone();
+        let reader = std::thread::spawn(move || {
+            for _ in 0..40 {
+                s2.set_entropy_areas(Vec::new());
+                let _ = s2.snapshot(None);
+            }
+        });
+        let s3 = s.clone();
+        let writer = std::thread::spawn(move || {
+            for _ in 0..40 {
+                for e in s3.graph().edges() {
+                    s3.learn(&e, "", true);
+                }
+                s3.set_entropy_areas(vec![HighEntropyRegion {
+                    rect: Rect::new(0, 0, 10, 10),
+                    color: 2.0,
+                    ..Default::default()
+                }]);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        reader.join().expect("Snapshot deadlocked against a writer");
+        writer.join().expect("writers did not finish");
+    }
+
+    /// TestObservationEvidenceConcurrentAccess: a shared observation's
+    /// evidence map is read by one goroutine and written by another; every
+    /// access takes the observation's lock.
+    #[test]
+    fn observation_evidence_concurrent_access() {
+        let s = new_test_space();
+        let img = Frame::filled(64, 48, [0x2f, 0x3a, 0x52, 255]);
+        let obs = s.new_private_observation(Some(Arc::new(img)), "");
+        let mut handles = Vec::new();
+        for g in 0..6 {
+            let obs = obs.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..200 {
+                    if g % 2 == 0 {
+                        obs.add(Evidence {
+                            concept_id: "desktop.label".into(),
+                            prober_id: "test".into(),
+                            conf: 0.7,
+                            rect: Rect::new(1, 1, 20, 10),
+                            ..Default::default()
+                        });
+                        obs.add(Evidence {
+                            concept_id: C_PANEL.into(),
+                            prober_id: "test".into(),
+                            conf: 0.7,
+                            rect: Rect::new(0, 0, 64, 8),
+                            ..Default::default()
+                        });
+                    } else {
+                        let _ = obs.evidence("desktop.label");
+                        let _ = obs.evidence(C_PANEL);
+                        let _ = obs.evidence_count();
+                        obs.rerun("test");
+                        obs.mark_ran(
+                            "test|x",
+                            ProberRun {
+                                prober_id: "test".into(),
+                                ..Default::default()
+                            },
+                        );
+                        let _ = obs.ran("test|x");
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("evidence access panicked");
+        }
+    }
+
+    /// TestCarriedPlacementClause: "move one terminal to the left and one to
+    /// the right" carries the placement verb over to the second clause.
+    #[test]
+    fn carried_placement_clause_carries_the_verb() {
+        let s = new_test_space();
+        let req = "move one terminal to the left and one to the right";
+        let cs = clauses(req);
+        assert_eq!(cs.len(), 2, "clauses of {:?} = {:?}, want 2", req, cs);
+        let first = resolve_local(s.graph(), &cs[0]).expect("first clause resolves");
+        assert_eq!(
+            first.action_id, "act.move",
+            "first clause {:?} resolved to {first:?}, want act.move",
+            cs[0]
+        );
+        let second = replace_pronoun(&cs[1], "terminal");
+        let r = resolve_local(s.graph(), &second).expect("second alone resolves");
+        assert_eq!(
+            r.action_id, "act.key",
+            "clause {second:?} alone resolved to {r:?}, want the arrow key (premise)"
+        );
+        let got = carried_placement_clause(s.graph(), &second, Some(&first), req)
+            .expect("carriedPlacementClause did not carry");
+        let r = resolve_local(s.graph(), &got).expect("carried clause resolves");
+        assert_eq!(
+            r.action_id, "act.move",
+            "{got:?} resolved to {r:?}, want act.move"
+        );
+        assert_eq!(
+            r.params
+                .get("corner")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            "right-center",
+            "{got:?} corner"
+        );
+        assert_eq!(r.act_on, "desktop.terminal", "{got:?} actOn");
+        // A clause that says the key itself is left alone.
+        assert!(
+            carried_placement_clause(s.graph(), "press right", Some(&first), req).is_none(),
+            "a press clause must not be rewritten"
+        );
+        // Without a placement step before, nothing is carried.
+        assert!(
+            carried_placement_clause(s.graph(), &second, None, req).is_none(),
+            "no placement before: nothing to carry"
+        );
+        let open = resolve_local(s.graph(), "open a terminal").expect("open a terminal");
+        assert!(
+            carried_placement_clause(s.graph(), &second, Some(&open), req).is_none(),
+            "a non-placement step before must not carry a placement"
+        );
+    }
+
+    /// TestMaximizedWindowIsNotALockScreen: a maximized file manager on a light
+    /// desktop is a visible application window, not a lock screen.
+    #[test]
+    fn maximized_window_is_not_a_lock_screen() {
+        let s = new_test_space();
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(
+            &mut img,
+            Rect::new(0, 27, 1920, 1053),
+            [0xff, 0xff, 0xff, 255],
+        );
+        let wins = r#"{"windows":[{"id":7,"title":"root - Thunar","class":"Thunar","instance":"thunar","type":"normal","x":0,"y":27,"width":1920,"height":1026,"active":true,"state":["MAXIMIZED_HORZ","MAXIMIZED_VERT"]}]}"#;
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            wins,
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        // A big label in the middle (a file name in the window) does not make
+        // it a lock screen's clock either.
+        obs.add(Evidence {
+            concept_id: "desktop.label".into(),
+            prober_id: "pixel.text".into(),
+            conf: 0.8,
+            rect: Rect::new(886, 649, 1172, 680),
+            details: std::collections::HashMap::from([(
+                "text".to_string(),
+                serde_json::json!("Downloads"),
+            )]),
+            ..Default::default()
+        });
+        let scope = Scope {
+            space: Some(s.clone()),
+            concept_id: "de.lock-screen".into(),
+            ..Default::default()
+        };
+        let evs = probe(&LockScreenProber, &obs, scope.clone());
+        assert!(
+            evs.is_empty(),
+            "a maximized file manager window was taken for a lock screen: {evs:?}"
+        );
+        // A locker window listed by the window manager is still a lock screen.
+        let locked = r#"{"windows":[{"id":9,"title":"kscreenlocker_greet","class":"kscreenlocker_greet","instance":"kscreenlocker_greet","type":"normal","x":0,"y":0,"width":1920,"height":1080,"active":true,"state":[]}]}"#;
+        let obs2 = s.new_observation(
+            Some(Arc::new(img)),
+            locked,
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let evs = probe(&LockScreenProber, &obs2, scope);
+        assert!(
+            !evs.is_empty(),
+            "a locker window was not taken for a lock screen"
         );
     }
 }

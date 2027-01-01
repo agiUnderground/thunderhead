@@ -476,6 +476,1218 @@ impl Runner {
     }
 }
 
+// ---- Downloading a program ---------------------------------------------------
+//
+// "download gimp installer" (or any program, or a kind of program: "download
+// a video player") asks for the program's installer FILE, not an install:
+//
+//  1. The distribution's package, fetched by its package manager without
+//     installing it (apt-get download, dnf download, pacman -Sw, zypper
+//     download) into the Downloads folder — deterministic, no website to
+//     trust. The package is checked to exist in the package index first (a
+//     fresh system may need `apt-get update`), and a package that is only a
+//     snap wrapper is skipped: it is not the program.
+//  2. Otherwise the program's official website: web search in the browser,
+//     the candidate domain CROSS-CHECKED against Wikipedia (Wikidata P856 /
+//     the article's own links), never trusted for its search rank; then the
+//     site is opened and its download link for this computer's architecture
+//     (uname -m / runtime.GOARCH) clicked, and the file landing in Downloads
+//     is the confirmation.
+
+/// The architecture name Go's `runtime.GOARCH` uses ("amd64", "arm64", …).
+fn go_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        "arm" => "arm",
+        other => other,
+    }
+}
+
+impl Runner {
+    /// Runs a request to download a program. It reports whether the request
+    /// was such a download (false: the usual ways).
+    ///
+    /// Go: `downloadProgramStep`.
+    pub fn download_program_step(
+        &mut self,
+        ctx: &Ctx,
+        res: Option<&Resolution>,
+    ) -> (bool, anyhow::Result<()>) {
+        let Some(res) = res else {
+            return (false, Ok(()));
+        };
+        if res.action_id != "act.download" || self.deps.actuator.is_none() {
+            return (false, Ok(()));
+        }
+        let mut act_on = res.act_on.clone();
+        if act_on.is_empty() {
+            act_on = res.concept_id.clone();
+        }
+        // A link on a page, or the site of a page, is the browser's download
+        // flow (the link is clicked on the page shown).
+        if act_on.is_empty()
+            || act_on == "program"
+            || self.s.graph().is_a(&act_on, "web.page.link")
+            || self.s.graph().is_a(&act_on, "web.site")
+        {
+            return (false, Ok(()));
+        }
+        let mut prog = act_on.clone();
+        if !self.s.graph().is_a(&prog, "program") {
+            // A kind of program ("a video player"): one of the programs that
+            // are it is realized, as installing a kind does.
+            let sub = self.realize_kind(&prog);
+            if sub.is_empty() {
+                return (false, Ok(()));
+            }
+            prog = sub;
+        }
+        let mut name = res.concept_name.clone();
+        if let Some(c) = self.s.graph().get(&prog)
+            && !c.name.is_empty()
+        {
+            name = c.name.clone();
+        }
+        let mut notes: Vec<String> = Vec::new();
+        // The browser shows the program's official website ("go to its
+        // official website and download it"): "download it" is the download
+        // link on the page the person is looking at — the package manager is
+        // the fallback (the official site gives Linux users the distribution's
+        // package).
+        let (did, derr) = self.download_from_shown_site(ctx, &prog, &name, &mut notes);
+        if did {
+            if derr.is_ok() {
+                return (true, Ok(()));
+            }
+            let why = derr.err().map(|e| e.to_string()).unwrap_or_default();
+            self.event(
+                "explore",
+                &prog,
+                "",
+                &format!("the download from the shown site did not land: {why}"),
+            );
+            // The package way that follows is the site's own route for Linux.
+            self.download_site_name = name.clone();
+        }
+        // 1. The distribution's package (no install).
+        let (did, err) = self.download_program_package(ctx, &prog, &name, &mut notes);
+        if did {
+            return (true, err);
+        }
+        // 2. The program's official website, validated against Wikipedia.
+        let (did, err) = self.download_program_from_website(ctx, &prog, &name, &mut notes);
+        if did {
+            return (true, err);
+        }
+        if notes.is_empty() {
+            notes.push("no package and no official website could be found for it".to_string());
+        }
+        (
+            true,
+            Err(self.fail(
+                ctx,
+                &format!("{name} was not downloaded: {}", notes.join("; ")),
+            )),
+        )
+    }
+
+    /// Downloads a program from its official website when the browser shows
+    /// that site now: the site is checked against Wikipedia's official website
+    /// of the program (the page shown is trusted only when its domain is that
+    /// one). It reports whether the shown site was the official one (false: no
+    /// browser on screen, or another site is shown).
+    ///
+    /// Go: `downloadFromShownSite`.
+    pub fn download_from_shown_site(
+        &mut self,
+        ctx: &Ctx,
+        prog: &str,
+        name: &str,
+        notes: &mut Vec<String>,
+    ) -> (bool, anyhow::Result<()>) {
+        let (_, site) = self.browser_shows_site(ctx);
+        if site.is_empty() || is_search_engine_domain(&registrable_domain(&domain_of_url(&site))) {
+            return (false, Ok(()));
+        }
+        let official = match wikipedia_official_url(ctx, name) {
+            Ok(u) if !u.is_empty() => u,
+            _ => return (false, Ok(())),
+        };
+        let official_domain = registrable_domain(&domain_of_url(&official));
+        if official_domain.is_empty() || !domain_is_official(&site, &official_domain) {
+            return (false, Ok(()));
+        }
+        self.event(
+            "plan",
+            prog,
+            "wikipedia",
+            &format!(
+                "the browser shows {site}, the official website of {name} ({official_domain}): the download link on it is clicked"
+            ),
+        );
+        self.download_site_domain = official_domain.clone();
+        let target = format!("https://{}", registrable_domain(&domain_of_url(&site)));
+        self.download_from_official_site(ctx, prog, name, &official_domain, &target, notes)
+    }
+
+    // ---- 1. The package manager way -----------------------------------------
+
+    /// Downloads a program's distribution package into the Downloads folder
+    /// without installing it. It reports whether the package way could be used
+    /// at all (false: no package for this distribution, no package manager, or
+    /// the download failed — notes says which). When the lists are missing or
+    /// stale the index is refreshed — and that refresh has a bounded budget,
+    /// so a slow mirror never holds the task for minutes.
+    ///
+    /// Go: `downloadProgramPackage`.
+    pub fn download_program_package(
+        &mut self,
+        ctx: &Ctx,
+        prog: &str,
+        name: &str,
+        notes: &mut Vec<String>,
+    ) -> (bool, anyhow::Result<()>) {
+        let pkg = self.package_name_for(prog);
+        if pkg.is_empty() {
+            notes.push(format!("no package name is known for {name}"));
+            return (false, Ok(()));
+        }
+        let tool = download_tool_here();
+        if tool.is_empty() {
+            notes
+                .push("no package manager (apt-get, dnf, pacman, zypper) is installed".to_string());
+            return (false, Ok(()));
+        }
+        let dir = downloads_dir_or_make();
+        if dir.is_empty() {
+            notes.push("the Downloads folder could not be made".to_string());
+            return (false, Ok(()));
+        }
+        let cmd = package_download_command(&tool, &pkg, &dir);
+        if cmd.is_empty() {
+            notes.push(format!("no download command is known for {tool}"));
+            return (false, Ok(()));
+        }
+        // What the package index says now (apt-cache show, dnf info …), read
+        // once: a package it knows and that is only a snap wrapper is skipped
+        // outright — it is not the program.
+        let mut in_index = self.package_in_index(ctx, &tool, &pkg);
+        if in_index && snap_stub_package(&pkg) {
+            notes.push(format!(
+                "the {pkg} package is only a snap wrapper, not the program"
+            ));
+            return (false, Ok(()));
+        }
+        // A fresh system (a container) ships with an empty package list:
+        // nothing can be downloaded until it is refreshed — bounded, on the
+        // host, so a slow mirror never holds the task for minutes.
+        if !in_index && !package_index_present_fn(&tool) {
+            if !self.refresh_package_index_bounded(ctx, &tool) {
+                notes.push(format!(
+                    "the {tool} package index is empty and refreshing it did not finish within {:?}",
+                    INDEX_UPDATE_BUDGET
+                ));
+                return (false, Ok(()));
+            }
+            in_index = self.package_in_index(ctx, &tool, &pkg);
+            if in_index && snap_stub_package(&pkg) {
+                notes.push(format!(
+                    "the {pkg} package is only a snap wrapper, not the program"
+                ));
+                return (false, Ok(()));
+            }
+        }
+        // The download itself, with the lists the system has now: it works
+        // when they are there and fails at once when they are not (then the
+        // website way is tried).
+        let before = download_files(&dir);
+        match self.run_package_download(ctx, prog, &pkg, &tool, &cmd, &dir, &before) {
+            Ok(()) => self.finish_package_download(&pkg, &tool, &dir, &before),
+            Err(err) => {
+                notes.push(format!("{cmd} failed: {err}"));
+                (false, Ok(()))
+            }
+        }
+    }
+
+    /// Refreshes the package index with the bounded budget (see
+    /// [`INDEX_UPDATE_BUDGET`]), recording what happened.
+    ///
+    /// Go: `refreshPackageIndexBounded`.
+    pub fn refresh_package_index_bounded(&mut self, ctx: &Ctx, tool: &str) -> bool {
+        self.event(
+            "act",
+            "act.update",
+            "",
+            &format!(
+                "refresh the {tool} package index (at most {:?}) before trying the download again",
+                INDEX_UPDATE_BUDGET
+            ),
+        );
+        if self.update_package_index_bounded(ctx, INDEX_UPDATE_BUDGET) {
+            return true;
+        }
+        self.event(
+            "explore",
+            "act.update",
+            "",
+            &format!(
+                "the package index was not refreshed within {:?}: not waiting longer",
+                INDEX_UPDATE_BUDGET
+            ),
+        );
+        false
+    }
+
+    /// Runs the download command (visible in a shell terminal when there is
+    /// one, on the host otherwise) and checks the package file landed in dir.
+    ///
+    /// Go: `runPackageDownload`.
+    pub fn run_package_download(
+        &mut self,
+        ctx: &Ctx,
+        prog: &str,
+        pkg: &str,
+        tool: &str,
+        cmd: &str,
+        dir: &str,
+        before: &DownloadBaseline,
+    ) -> anyhow::Result<()> {
+        self.event(
+            "act",
+            prog,
+            "",
+            &format!("download the {pkg} package with {tool} (no install): {cmd}"),
+        );
+        self.subtask(
+            3,
+            &format!("Downloading the {pkg} package ({tool}) into {dir}"),
+            true,
+            None,
+        );
+        let done = || find_package_file(dir, before, pkg) != "";
+        if let Some(err) = self.run_install(ctx, cmd, &format!("downloading {pkg}"), Some(&done)) {
+            return Err(err);
+        }
+        let deadline = scaled_deadline(Duration::from_secs(10));
+        loop {
+            if find_package_file(dir, before, pkg) != "" {
+                return Ok(());
+            }
+            if chrono::Utc::now() > deadline || ctx.is_done() {
+                break;
+            }
+            sleep_ctx(ctx, Duration::from_millis(250));
+        }
+        anyhow::bail!("no package file appeared in {dir}")
+    }
+
+    /// Records the downloaded package as `last.downloaded` and completes the
+    /// task with its path.
+    ///
+    /// Go: `finishPackageDownload`.
+    pub fn finish_package_download(
+        &mut self,
+        pkg: &str,
+        tool: &str,
+        dir: &str,
+        before: &DownloadBaseline,
+    ) -> (bool, anyhow::Result<()>) {
+        let file = find_package_file(dir, before, pkg);
+        if file.is_empty() {
+            return (false, Ok(()));
+        }
+        self.s.memory().set_fact(
+            "last.downloaded",
+            "file",
+            serde_json::json!(file),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        let mut msg =
+            format!("downloaded {file} ({pkg} for this system via {tool}; not installed)");
+        if !self.download_site_domain.is_empty() {
+            // The official website was shown and its download link led to no
+            // file: on Linux a project's download page points to the
+            // distribution's package, which is what the package manager
+            // fetches.
+            msg = format!(
+                "downloaded {file}: {}'s official website {} gives Linux users the distribution's package, fetched with {tool} (not installed)",
+                self.download_site_name, self.download_site_domain
+            );
+            self.download_site_domain.clear();
+            self.download_site_name.clear();
+        }
+        (true, self.finish(STATUS_COMPLETED, &msg))
+    }
+
+    /// The package a program is distributed as: the name of its start command
+    /// (gimp, firefox, vlc), else the concept's own short name.
+    ///
+    /// Go: `packageNameFor`.
+    pub fn package_name_for(&mut self, prog: &str) -> String {
+        let pkg = launch_package(self, prog);
+        if !pkg.is_empty() {
+            return pkg;
+        }
+        if let Some(c) = self.s.graph().get(prog) {
+            let mut n = short_name(prog).to_lowercase();
+            if n.contains(' ') {
+                n = c.name.to_lowercase().replace(' ', "-");
+            }
+            if !n.is_empty() && n != "program" {
+                return n;
+            }
+        }
+        String::new()
+    }
+
+    /// Reports whether the package index knows pkg (`apt-cache show`,
+    /// `dnf info`, `pacman -Si`, `zypper info`).
+    ///
+    /// Go: `packageInIndex`.
+    pub fn package_in_index(&mut self, ctx: &Ctx, tool: &str, pkg: &str) -> bool {
+        if pkg.is_empty() {
+            return false;
+        }
+        let args: Vec<&str> = match tool {
+            "apt-get" => vec!["apt-cache", "show", pkg],
+            "dnf" => vec!["dnf", "--cacheonly", "info", pkg],
+            "pacman" => vec!["pacman", "-Si", pkg],
+            "zypper" => vec!["zypper", "--non-interactive", "--no-refresh", "info", pkg],
+            _ => return false,
+        };
+        let Some(text) = run_command_timeout(ctx, &args, Duration::from_secs(20)) else {
+            return false;
+        };
+        if tool == "apt-get" {
+            return apt_cache_show_has_package(&text, pkg);
+        }
+        !text.trim().is_empty()
+    }
+
+    // ---- 2. The official website way ----------------------------------------
+
+    /// Downloads a program's installer from its official website: search the
+    /// web, validate the candidate against Wikipedia's official website (the
+    /// domain must be the same, subdomains allowed), open the site, click the
+    /// download link for this computer's architecture, and verify the file
+    /// landed in Downloads. It reports whether the website way could be
+    /// attempted (false: Wikipedia knows no official site, the search matched
+    /// no official domain, or no download link / file was found — notes says
+    /// which).
+    ///
+    /// Go: `downloadProgramFromWebsite`.
+    pub fn download_program_from_website(
+        &mut self,
+        ctx: &Ctx,
+        prog: &str,
+        name: &str,
+        notes: &mut Vec<String>,
+    ) -> (bool, anyhow::Result<()>) {
+        let official = match wikipedia_official_url(ctx, name) {
+            Ok(u) => u,
+            Err(err) => {
+                notes.push(format!(
+                    "Wikipedia could not be asked for the official website of {name}: {err}"
+                ));
+                return (false, Ok(()));
+            }
+        };
+        if official.is_empty() {
+            notes.push(format!(
+                "Wikipedia names no official website for {name}: not downloading from an unverified site"
+            ));
+            return (false, Ok(()));
+        }
+        let official_domain = registrable_domain(&domain_of_url(&official));
+        if official_domain.is_empty() {
+            notes.push(format!(
+                "the official website {official:?} is not a usable address"
+            ));
+            return (false, Ok(()));
+        }
+        self.event(
+            "plan",
+            prog,
+            "wikipedia",
+            &format!(
+                "the official website of {name} on Wikipedia is {official} ({official_domain})"
+            ),
+        );
+        // Search the web in the browser. The search results are only
+        // candidates: the domain Wikipedia names is what decides which one is
+        // the real site.
+        let search_url = format!(
+            "https://duckduckgo.com/?q={}",
+            query_escape(&format!("{name} official download"))
+        );
+        if let Err(err) = self.run_sub_request(
+            ctx,
+            &format!("go to {search_url}"),
+            &format!("searching the web for the official download of {name}"),
+        ) {
+            notes.push(format!("the web search did not open: {err}"));
+            return (false, Ok(()));
+        }
+        let mut target = String::new();
+        let obs = self.observe(ctx, true);
+        let cands = match &obs {
+            Some(o) => page_link_domains(o),
+            None => Vec::new(),
+        };
+        if cands.is_empty() {
+            // The results could not be read as domains: the site Wikipedia
+            // names is official by definition, so it is opened directly.
+            target = official.clone();
+        } else {
+            for d in &cands {
+                if domain_is_official(d, &official_domain) {
+                    target = format!("https://{d}");
+                    self.event(
+                        "judge",
+                        prog,
+                        "wikipedia",
+                        &format!(
+                            "search result {d} matches the official domain {official_domain} on Wikipedia"
+                        ),
+                    );
+                    break;
+                }
+            }
+            if target.is_empty() {
+                notes.push(format!(
+                    "the search results ({}) do not name the official website {official_domain}: not downloading from an unverified site",
+                    cands.join(", ")
+                ));
+                return (false, Ok(()));
+            }
+        }
+        if let Err(err) = self.run_sub_request(
+            ctx,
+            &format!("go to {target}"),
+            &format!("opening the official site of {name}"),
+        ) {
+            notes.push(format!("the official site {target} did not open: {err}"));
+            return (false, Ok(()));
+        }
+        self.download_from_official_site(ctx, prog, name, &official_domain, &target, notes)
+    }
+
+    /// Clicks the download link on the program's official site shown in the
+    /// browser and confirms the file landed in Downloads. Up to three pages
+    /// are followed (a "download" button often opens the downloads page
+    /// first). It reports whether the attempt was made (true) — err is nil
+    /// when the file landed.
+    ///
+    /// Go: `downloadFromOfficialSite`.
+    pub fn download_from_official_site(
+        &mut self,
+        ctx: &Ctx,
+        prog: &str,
+        name: &str,
+        official_domain: &str,
+        target: &str,
+        notes: &mut Vec<String>,
+    ) -> (bool, anyhow::Result<()>) {
+        let dir = downloads_dir_or_make();
+        if dir.is_empty() {
+            notes.push("the Downloads folder could not be made".to_string());
+            return (false, Ok(()));
+        }
+        let before = download_files(&dir);
+        let arch = go_arch();
+        // A "download" button often opens the downloads page first: the page
+        // is read, its download link clicked, and up to three pages followed.
+        for hop in 0..3 {
+            let Some(obs) = self.observe(ctx, true) else {
+                notes.push("the page could not be looked at".to_string());
+                return (false, Ok(()));
+            };
+            if let Err(e) = self.s.ensure_evidence(ctx, &obs, "web.page.link", 0)
+                && ctx.is_done()
+            {
+                return (false, Err(e));
+            }
+            // A site's download link is often a button (videolan.org's orange
+            // "Download VLC"): a filled box with its label, read as a page
+            // button — as much a download link as a coloured word.
+            let mut evs = obs.evidence("web.page.link");
+            evs.extend(obs.evidence("web.page.button"));
+            let mut link = pick_arch_download_link(&evs, arch);
+            if link.is_none() && hop < 2 {
+                link = pick_generic_download_link(&evs);
+            }
+            let Some(link) = link else {
+                let since = chrono::Utc::now() - chrono::Duration::seconds(60);
+                let file = wait_for_new_download(ctx, &dir, &before, since, Duration::from_secs(2));
+                if !file.is_empty() {
+                    return self.finish_program_download(prog, name, &file, official_domain, arch);
+                }
+                notes.push(format!(
+                    "no download link for linux/{arch} was found on {target}"
+                ));
+                return (false, Ok(()));
+            };
+            let (cx, cy) = link.rect.center();
+            let word = link.detail_string("word");
+            self.event(
+                "act",
+                "web.page.link",
+                "",
+                &format!("click the download link {word:?} at ({cx},{cy})"),
+            );
+            self.subtask(
+                3,
+                &format!("Clicking the download link {word:?} on {target}"),
+                true,
+                None,
+            );
+            if let Some(act) = self.deps.actuator.clone() {
+                if let Err(err) = act.click(ctx, cx, cy) {
+                    notes.push(format!("the download link could not be clicked: {err}"));
+                    return (false, Ok(()));
+                }
+            }
+            let since = chrono::Utc::now() - chrono::Duration::seconds(5);
+            let file = wait_for_new_download(ctx, &dir, &before, since, Duration::from_secs(20));
+            if !file.is_empty() {
+                return self.finish_program_download(prog, name, &file, official_domain, arch);
+            }
+            // Nothing landed: the link led to another page (the downloads
+            // page).
+            notes.push(format!("clicking {word:?} did not download a file"));
+            sleep_ctx(ctx, Duration::from_millis(1500));
+        }
+        // Still on the site: a last look for a file that landed after the last
+        // click.
+        let since = chrono::Utc::now() - chrono::Duration::seconds(30);
+        let file = wait_for_new_download(ctx, &dir, &before, since, Duration::from_secs(2));
+        if !file.is_empty() {
+            return self.finish_program_download(prog, name, &file, official_domain, arch);
+        }
+        (
+            false,
+            Err(anyhow::anyhow!(
+                "no file landed in {dir} after the download links on {target}"
+            )),
+        )
+    }
+
+    /// Records the file and completes the task.
+    ///
+    /// Go: `finishProgramDownload`.
+    pub fn finish_program_download(
+        &mut self,
+        prog: &str,
+        name: &str,
+        file: &str,
+        official_domain: &str,
+        arch: &str,
+    ) -> (bool, anyhow::Result<()>) {
+        let _ = prog;
+        self.s.memory().set_fact(
+            "last.downloaded",
+            "file",
+            serde_json::json!(file),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        (
+            true,
+            self.finish(
+                STATUS_COMPLETED,
+                &format!(
+                    "downloaded {file} (the {name} installer for linux/{arch} from its official site {official_domain}, whose domain was confirmed on Wikipedia)"
+                ),
+            ),
+        )
+    }
+}
+
+/// Runs a command and returns its combined output, or `None` when it fails,
+/// cannot start or does not finish within `timeout` (Go's
+/// `exec.CommandContext(ctx, …).CombinedOutput()` with a timeout context).
+fn run_command_timeout(ctx: &Ctx, args: &[&str], timeout: Duration) -> Option<String> {
+    let (first, rest) = args.split_first()?;
+    let mut child = std::process::Command::new(first)
+        .args(rest)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let out = child.wait_with_output().ok()?;
+                if !status.success() {
+                    return None;
+                }
+                let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+                return Some(text);
+            }
+            Ok(None) => {
+                if std::time::Instant::now() > deadline || ctx.is_done() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Test seam for [`package_index_present`] (Go's `packageIndexPresentFn`).
+static PACKAGE_INDEX_PRESENT_FN: std::sync::Mutex<Option<fn(&str) -> bool>> =
+    std::sync::Mutex::new(None);
+
+/// Replaces what [`package_index_present`] reports (`None` restores the real
+/// check).
+pub fn set_package_index_present_fn(f: Option<fn(&str) -> bool>) {
+    *PACKAGE_INDEX_PRESENT_FN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = f;
+}
+
+/// Go: `packageIndexPresentFn`.
+fn package_index_present_fn(tool: &str) -> bool {
+    if let Some(f) = *PACKAGE_INDEX_PRESENT_FN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+    {
+        return f(tool);
+    }
+    package_index_present(tool)
+}
+
+/// Reports whether the package manager has a package index on disk at all: a
+/// fresh container has none until it is updated.
+///
+/// Go: `packageIndexPresent`.
+pub fn package_index_present(tool: &str) -> bool {
+    let has = |pattern: &str| glob_has_file(pattern);
+    match tool {
+        "apt-get" => has("/var/lib/apt/lists/*_Packages*") || has("/var/lib/apt/lists/*_packages*"),
+        "dnf" => has("/var/cache/dnf/*/repodata/*") || has("/var/cache/dnf/repodata/*"),
+        "pacman" => has("/var/lib/pacman/sync/*.db"),
+        "zypper" => has("/var/cache/zypp/solv/*/solv") || has("/var/cache/zypp/raw/*"),
+        _ => false,
+    }
+}
+
+/// Whether a glob pattern names a non-directory, non-empty file (Go's
+/// `filepath.Glob` + `os.Stat`). Only `*` and `?` within a path component are
+/// supported — the patterns [`package_index_present`] uses.
+fn glob_has_file(pattern: &str) -> bool {
+    fn wildcard(pat: &str, s: &str) -> bool {
+        fn m(p: &[char], t: &[char]) -> bool {
+            if p.is_empty() {
+                return t.is_empty();
+            }
+            match p[0] {
+                '*' => (0..=t.len()).any(|i| m(&p[1..], &t[i..])),
+                '?' => !t.is_empty() && m(&p[1..], &t[1..]),
+                c => !t.is_empty() && t[0] == c && m(&p[1..], &t[1..]),
+            }
+        }
+        m(
+            &pat.chars().collect::<Vec<_>>(),
+            &s.chars().collect::<Vec<_>>(),
+        )
+    }
+    fn walk(comps: &[&str], dir: &std::path::Path) -> bool {
+        let Some((comp, rest)) = comps.split_first() else {
+            return std::fs::metadata(dir)
+                .map(|m| !m.is_dir() && m.len() > 0)
+                .unwrap_or(false);
+        };
+        if comp.contains('*') || comp.contains('?') {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return false;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if wildcard(comp, &name) && walk(rest, &e.path()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        walk(rest, &dir.join(comp))
+    }
+    let (start, rest) = match pattern.strip_prefix('/') {
+        Some(r) => (std::path::PathBuf::from("/"), r),
+        None => (std::path::PathBuf::from("."), pattern),
+    };
+    let comps: Vec<&str> = rest.split('/').filter(|c| !c.is_empty()).collect();
+    walk(&comps, &start)
+}
+
+/// The distribution's ID and ID_LIKE from `/etc/os-release`.
+///
+/// Go: `distroIdentity`.
+pub fn distro_identity() -> (String, String) {
+    let Ok(raw) = std::fs::read_to_string("/etc/os-release") else {
+        return (String::new(), String::new());
+    };
+    let mut id = String::new();
+    let mut like = String::new();
+    for line in raw.split('\n') {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("ID=") {
+            id = v.trim_matches('"').to_lowercase();
+        } else if let Some(v) = line.strip_prefix("ID_LIKE=") {
+            like = v.trim_matches('"').to_lowercase();
+        }
+    }
+    (id, like)
+}
+
+/// The package manager to fetch a package with on a distribution: the
+/// distribution's own first (apt-get on Debian/Ubuntu, dnf on Fedora, pacman
+/// on Arch, zypper on openSUSE), else any installed one. `has` says whether a
+/// tool exists on this computer.
+///
+/// Go: `pickDownloadTool`.
+pub fn pick_download_tool(id: &str, like: &str, has: &dyn Fn(&str) -> bool) -> String {
+    let family = format!("{id} {like}");
+    let has_family = |words: &[&str]| words.iter().any(|w| family.contains(w));
+    if has_family(&["debian", "ubuntu"]) {
+        if has("apt-get") {
+            return "apt-get".to_string();
+        }
+    } else if has_family(&["fedora", "rhel", "centos"]) {
+        if has("dnf") {
+            return "dnf".to_string();
+        }
+    } else if has_family(&["arch", "manjaro"]) {
+        if has("pacman") {
+            return "pacman".to_string();
+        }
+    } else if has_family(&["suse"]) && has("zypper") {
+        return "zypper".to_string();
+    }
+    for t in ["apt-get", "dnf", "pacman", "zypper"] {
+        if has(t) {
+            return t.to_string();
+        }
+    }
+    String::new()
+}
+
+/// [`pick_download_tool`] for this computer.
+///
+/// Go: `downloadToolHere`.
+pub fn download_tool_here() -> String {
+    let (id, like) = distro_identity();
+    pick_download_tool(&id, &like, &|t| tool_available(t))
+}
+
+/// The command that fetches a package into dir WITHOUT installing it, or ""
+/// for an unknown package manager.
+///
+/// Go: `packageDownloadCommand`.
+pub fn package_download_command(tool: &str, pkg: &str, dir: &str) -> String {
+    if pkg.is_empty() || dir.is_empty() {
+        return String::new();
+    }
+    let q = shell_quote(pkg);
+    let c = match tool {
+        "apt-get" => format!("apt-get download {q}"),
+        "dnf" => format!("dnf download {q}"),
+        "pacman" => format!("pacman -Sw --noconfirm {q}"),
+        "zypper" => format!("zypper --non-interactive download {q}"),
+        _ => return String::new(),
+    };
+    format!("cd {} && {c}", shell_quote(dir))
+}
+
+/// Reads `apt-cache show` output and reports whether it describes the package
+/// pkg (a paragraph with a "Package: pkg" header).
+///
+/// Go: `aptCacheShowHasPackage`.
+pub fn apt_cache_show_has_package(show: &str, pkg: &str) -> bool {
+    let want = pkg.trim().to_lowercase();
+    if want.is_empty() {
+        return false;
+    }
+    for para in show.split("\n\n") {
+        for line in para.split('\n') {
+            let line = line.trim();
+            let low = line.to_lowercase();
+            if !low.starts_with("package:") {
+                continue;
+            }
+            let name = line["package:".len()..].trim();
+            if name.eq_ignore_ascii_case(&want) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The user's Downloads folder, made if it does not exist yet (a fresh account
+/// may have none).
+///
+/// Go: `downloadsDirOrMake`.
+pub fn downloads_dir_or_make() -> String {
+    if let d = crate::downloads_dir()
+        && !d.is_empty()
+    {
+        return d;
+    }
+    let home = home_dir();
+    if home.is_empty() {
+        return String::new();
+    }
+    let d = join_path(&home, "Downloads");
+    if std::fs::create_dir_all(&d).is_err() {
+        return String::new();
+    }
+    d
+}
+
+/// A folder's files with their modification times, taken before a download:
+/// what is already there (and unchanged) is not this download.
+///
+/// Go: `downloadBaseline`.
+pub type DownloadBaseline = std::collections::HashMap<String, std::time::SystemTime>;
+
+/// Records the files in a folder and when they were changed.
+///
+/// Go: `downloadFiles`.
+pub fn download_files(dir: &str) -> DownloadBaseline {
+    let mut out = DownloadBaseline::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if let Ok(st) = e.metadata()
+            && let Ok(m) = st.modified()
+        {
+            out.insert(name, m);
+        }
+    }
+    out
+}
+
+/// Finds the file a download added to dir: a new, non-empty, finished file
+/// (not a ".part"/".crdownload" in progress) — or an existing one the download
+/// replaced (its modification time moved) — preferring one named after pkg
+/// (gimp_3.2.2_amd64.deb) and a package extension.
+///
+/// Go: `newDownloadFile`.
+pub fn new_download_file(dir: &str, before: &DownloadBaseline, pkg: &str) -> String {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
+    let low_pkg = pkg.to_lowercase();
+    let mut best = String::new();
+    let mut best_score = 0i32;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let low = name.to_lowercase();
+        if [".part", ".crdownload", ".tmp", ".download"]
+            .iter()
+            .any(|ext| low.ends_with(ext))
+        {
+            continue;
+        }
+        let path = join_path(dir, &name);
+        let Ok(st) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if st.len() == 0 {
+            continue;
+        }
+        if let Some(prev) = before.get(&name)
+            && let Ok(m) = st.modified()
+            && m <= *prev
+        {
+            continue; // already here before the download and not written since
+        }
+        let mut score = 1i32;
+        if !low_pkg.is_empty() && low.contains(&low_pkg) {
+            score += 3;
+        }
+        for ext in PACKAGE_EXTS {
+            if low.ends_with(ext) || low.contains(&format!("{ext}.")) {
+                score += 2;
+                break;
+            }
+        }
+        if score > best_score {
+            best = path;
+            best_score = score;
+        }
+    }
+    best
+}
+
+/// The package extensions a finished download carries.
+const PACKAGE_EXTS: &[&str] = &[
+    ".deb",
+    ".rpm",
+    ".pkg.tar",
+    ".dmg",
+    ".msi",
+    ".exe",
+    ".appimage",
+    ".tar.xz",
+    ".tar.gz",
+    ".flatpak",
+];
+
+/// The package file a successful download left in dir: a new (or rewritten)
+/// file, else a package file named after pkg that was already in Downloads —
+/// `apt-get download` keeps the archive's own timestamp, so re-downloading the
+/// same version leaves the file looking unchanged.
+///
+/// Go: `findPackageFile`.
+pub fn find_package_file(dir: &str, before: &DownloadBaseline, pkg: &str) -> String {
+    let f = new_download_file(dir, before, pkg);
+    if !f.is_empty() {
+        return f;
+    }
+    existing_package_file(dir, pkg)
+}
+
+/// A finished package file named after pkg in dir.
+///
+/// Go: `existingPackageFile`.
+pub fn existing_package_file(dir: &str, pkg: &str) -> String {
+    let low_pkg = pkg.to_lowercase();
+    if low_pkg.is_empty() {
+        return String::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
+    let mut best = String::new();
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let low = name.to_lowercase();
+        if !low.contains(&low_pkg) {
+            continue;
+        }
+        let ok_ext = PACKAGE_EXTS
+            .iter()
+            .any(|ext| low.ends_with(ext) || low.contains(&format!("{ext}.")));
+        if !ok_ext {
+            continue;
+        }
+        let path = join_path(dir, &name);
+        if let Ok(st) = std::fs::metadata(&path)
+            && st.len() > 0
+        {
+            best = path;
+        }
+    }
+    best
+}
+
+/// Waits for a file to land in dir (new since before, its size holding
+/// between two polls).
+///
+/// Go: `waitForNewDownload`.
+pub fn wait_for_new_download(
+    ctx: &Ctx,
+    dir: &str,
+    before: &DownloadBaseline,
+    since: chrono::DateTime<chrono::Utc>,
+    timeout: Duration,
+) -> String {
+    let deadline = scaled_deadline(timeout);
+    let mut sizes: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    while chrono::Utc::now() < deadline && ctx.is_live() {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let low = name.to_lowercase();
+                if [".part", ".crdownload", ".tmp", ".download"]
+                    .iter()
+                    .any(|ext| low.ends_with(ext))
+                {
+                    continue;
+                }
+                let path = join_path(dir, &name);
+                let Ok(st) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                if st.len() == 0 {
+                    continue;
+                }
+                let Ok(m) = st.modified() else {
+                    continue;
+                };
+                if let Some(prev) = before.get(&name)
+                    && m <= *prev
+                {
+                    continue;
+                }
+                if chrono::DateTime::<chrono::Utc>::from(m) < since {
+                    continue;
+                }
+                if let Some(prev) = sizes.get(&name)
+                    && *prev == st.len()
+                {
+                    return path;
+                }
+                sizes.insert(name, st.len());
+            }
+        }
+        sleep_ctx(ctx, Duration::from_millis(500));
+    }
+    String::new()
+}
+
+/// The score of a page link for downloading the installer on this computer:
+/// linux and the architecture, a file, a package extension, the word
+/// "download"; another OS or architecture costs points.
+///
+/// Go: `downloadLinkScore`.
+pub fn download_link_score(line: &str, word: &str, text: &str, is_file: bool, arch: &str) -> i32 {
+    let hay = format!("{line} {word} {text}").to_lowercase();
+    let mut score = 0i32;
+    if hay.contains("linux") {
+        score += 3;
+    }
+    for k in arch_keywords(arch) {
+        if !k.is_empty() && hay.contains(&k) {
+            score += 3;
+            break;
+        }
+    }
+    if is_file {
+        score += 2;
+    }
+    for ext in [
+        ".tar.xz",
+        ".tar.gz",
+        ".tar.bz2",
+        ".appimage",
+        ".deb",
+        ".rpm",
+        ".run",
+        ".sh",
+        ".flatpak",
+    ] {
+        if hay.contains(ext) {
+            score += 2;
+            break;
+        }
+    }
+    if hay.contains("download") || hay.contains("installer") || hay.contains("binaries") {
+        score += 1;
+    }
+    let fields: Vec<String> = hay.split_whitespace().map(str::to_string).collect();
+    let mut other: Vec<&str> = vec![
+        "windows", "macos", "mac", "dmg", "msi", ".exe", "win64", "win32",
+    ];
+    match arch {
+        "amd64" => other.extend(["arm64", "aarch64", "armhf", "i386", "i686"]),
+        "arm64" => other.extend(["amd64", "x86_64", "i386", "i686"]),
+        _ => {}
+    }
+    if contains_any_token(&fields, &other) {
+        score -= 4;
+    }
+    score
+}
+
+/// Picks the page link that downloads the installer for this computer (linux
+/// + this architecture): the highest-scoring link, and only one that actually
+/// names linux/the architecture or a package file (a bare "download" button is
+/// not it — [`pick_generic_download_link`] is for that).
+///
+/// Go: `pickArchDownloadLink`.
+pub fn pick_arch_download_link(
+    evs: &[std::sync::Arc<Evidence>],
+    arch: &str,
+) -> Option<std::sync::Arc<Evidence>> {
+    let mut best: Option<std::sync::Arc<Evidence>> = None;
+    let mut best_score = 0i32;
+    for e in evs {
+        let s = download_link_score(
+            &e.detail_string("line"),
+            &e.detail_string("word"),
+            &e.detail_string("text"),
+            e.detail_bool("file"),
+            arch,
+        );
+        if s > best_score {
+            best_score = s;
+            best = Some(e.clone());
+        }
+    }
+    if best_score < 4 {
+        return None;
+    }
+    best
+}
+
+/// Picks a "download" link on the page (the button that opens the downloads
+/// page) when no architecture-specific link is shown.
+///
+/// Go: `pickGenericDownloadLink`.
+pub fn pick_generic_download_link(
+    evs: &[std::sync::Arc<Evidence>],
+) -> Option<std::sync::Arc<Evidence>> {
+    let mut best: Option<std::sync::Arc<Evidence>> = None;
+    let mut best_score = 0i32;
+    for e in evs {
+        let s = download_link_score(
+            &e.detail_string("line"),
+            &e.detail_string("word"),
+            &e.detail_string("text"),
+            e.detail_bool("file"),
+            "",
+        );
+        if s > best_score {
+            best_score = s;
+            best = Some(e.clone());
+        }
+    }
+    if best_score < 1 {
+        return None;
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,5 +1926,200 @@ mod download_flow_tests {
                 "domain_is_official({candidate:?}, {official:?})"
             );
         }
+    }
+}
+
+/// Go: `download_program_test.go` — the package-manager helpers, the package
+/// file finder and the architecture download link pick.
+#[cfg(test)]
+mod download_helpers_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// Go: `TestPickDownloadTool`.
+    #[test]
+    fn pick_download_tool_picks_the_distributions_tool() {
+        let cases: &[(&str, &str, &[&str], &str)] = &[
+            ("ubuntu", "debian", &["apt-get", "dnf"], "apt-get"),
+            ("debian", "debian", &["apt-get"], "apt-get"),
+            ("fedora", "", &["dnf", "apt-get"], "dnf"),
+            ("arch", "", &["pacman"], "pacman"),
+            ("manjaro", "arch", &["pacman"], "pacman"),
+            ("opensuse-leap", "opensuse suse", &["zypper"], "zypper"),
+            ("ubuntu", "debian", &["dnf"], "dnf"), // apt missing: any installed one
+            ("nixos", "", &["apt-get"], "apt-get"), // unknown family: any installed one
+            ("nixos", "", &[], ""),                // nothing installed
+        ];
+        for (id, like, tools, want) in cases {
+            let has = |t: &str| tools.iter().any(|x| x == &t);
+            let got = pick_download_tool(id, like, &has);
+            assert_eq!(
+                got, *want,
+                "pick_download_tool({id:?}, {like:?}, {tools:?}) = {got:?}, want {want:?}"
+            );
+        }
+    }
+
+    /// Go: `TestPackageDownloadCommands`.
+    #[test]
+    fn package_download_commands_fetch_without_installing() {
+        let dir = "/home/user/Downloads";
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "apt-get",
+                "gimp",
+                "cd '/home/user/Downloads' && apt-get download 'gimp'",
+            ),
+            (
+                "dnf",
+                "gimp",
+                "cd '/home/user/Downloads' && dnf download 'gimp'",
+            ),
+            (
+                "pacman",
+                "gimp",
+                "cd '/home/user/Downloads' && pacman -Sw --noconfirm 'gimp'",
+            ),
+            (
+                "zypper",
+                "gimp",
+                "cd '/home/user/Downloads' && zypper --non-interactive download 'gimp'",
+            ),
+            ("unknown", "gimp", ""),
+        ];
+        for (tool, pkg, want) in cases {
+            let got = package_download_command(tool, pkg, dir);
+            assert_eq!(got, *want, "package_download_command({tool:?}, {pkg:?})");
+        }
+        // An empty package must give no command.
+        assert_eq!(package_download_command("apt-get", "", dir), "");
+        // None of the commands installs the package.
+        for tool in ["apt-get", "dnf", "pacman", "zypper"] {
+            let cmd = package_download_command(tool, "gimp", dir);
+            assert!(
+                !cmd.contains(" install"),
+                "{tool} command installs instead of downloading: {cmd:?}"
+            );
+        }
+    }
+
+    /// Go: `TestAptCacheShowHasPackage`.
+    #[test]
+    fn apt_cache_show_has_package_matches_the_package_name() {
+        let show = "Package: gimp\nVersion: 3.2.2-1\nArchitecture: amd64\n\nPackage: gimp-data\nVersion: 3.2.2-1\n";
+        assert!(
+            apt_cache_show_has_package(show, "gimp"),
+            "gimp not found in apt-cache show output"
+        );
+        assert!(
+            !apt_cache_show_has_package(show, "firefox"),
+            "firefox reported present"
+        );
+        assert!(
+            !apt_cache_show_has_package("Package: gimp-data\nVersion: 1\n", "gimp"),
+            "gimp-data must not count as gimp"
+        );
+        assert!(
+            !apt_cache_show_has_package("", "gimp"),
+            "empty output must not match"
+        );
+    }
+
+    /// Go: `TestNewDownloadFile`.
+    #[test]
+    fn new_download_file_finds_the_finished_file() {
+        let dir = TempDir::new("dl-newfile");
+        let d = dir.str();
+        std::fs::write(dir.join("old.deb"), b"old").expect("write");
+        std::fs::write(dir.join("gimp_3.deb.part"), b"part").expect("write");
+        std::fs::write(dir.join("empty"), b"").expect("write");
+        let before = download_files(&d);
+        assert_eq!(
+            new_download_file(&d, &before, "gimp"),
+            "",
+            "nothing finished yet"
+        );
+        // Make sure the new file's mtime differs from "now" when the
+        // filesystem has a coarse timestamp (the file is new anyway: it was
+        // not in `before`).
+        std::fs::write(dir.join("gimp_3.2_amd64.deb"), b"deb").expect("write");
+        assert_eq!(
+            new_download_file(&d, &before, "gimp"),
+            dir.join("gimp_3.2_amd64.deb")
+        );
+        // A package already in Downloads is still found by its name.
+        assert_eq!(
+            existing_package_file(&d, "gimp"),
+            dir.join("gimp_3.2_amd64.deb")
+        );
+        assert_eq!(
+            find_package_file(&d, &DownloadBaseline::new(), "gimp"),
+            dir.join("gimp_3.2_amd64.deb")
+        );
+    }
+
+    /// Go: `TestArchDownloadLinkSelection`.
+    #[test]
+    fn arch_download_link_selection() {
+        let ev = |word: &str, line: &str, file: bool| -> Arc<Evidence> {
+            Arc::new(Evidence {
+                concept_id: "web.page.link".into(),
+                prober_id: "pixel.page-text".into(),
+                conf: 0.85,
+                details: std::collections::HashMap::from([
+                    ("word".to_string(), json!(word)),
+                    ("text".to_string(), json!(word)),
+                    ("line".to_string(), json!(line)),
+                    ("file".to_string(), json!(file)),
+                ]),
+                ..Default::default()
+            })
+        };
+        let evs = vec![
+            ev("Download", "Download GIMP 3.2.8 for Windows (x64)", false),
+            ev("Download", "Download GIMP 3.2.8 for macOS (dmg)", false),
+            ev(
+                "gimp-3.2.8.tar.xz",
+                "Download gimp-3.2.8.tar.xz (linux amd64) gitlab.gnome.org",
+                true,
+            ),
+            ev(
+                "gimp-3.2.8-aarch64.tar.xz",
+                "Download gimp-3.2.8-aarch64.tar.xz for Linux arm64",
+                true,
+            ),
+        ];
+        let got = pick_arch_download_link(&evs, "amd64").expect("amd64 pick");
+        assert_eq!(got.detail_string("word"), "gimp-3.2.8.tar.xz");
+        let got = pick_arch_download_link(&evs, "arm64").expect("arm64 pick");
+        assert_eq!(got.detail_string("word"), "gimp-3.2.8-aarch64.tar.xz");
+        // Only Windows/macOS links: nothing is picked for a Linux machine.
+        let win_only = vec![
+            ev("Download", "Download GIMP for Windows (x64)", false),
+            ev("Download", "Download GIMP for macOS (dmg)", false),
+        ];
+        assert!(
+            pick_arch_download_link(&win_only, "amd64").is_none(),
+            "picked a link on a Windows/macOS-only page"
+        );
+        // The arch keywords are the ones download pages use.
+        let k = arch_keywords("amd64").join(",");
+        assert!(
+            k.contains("x86_64") && k.contains("amd64"),
+            "amd64 keywords = {k}"
+        );
+        let k = arch_keywords("arm64").join(",");
+        assert!(
+            k.contains("aarch64") && k.contains("arm64"),
+            "arm64 keywords = {k}"
+        );
+        // A generic download link (the button to the downloads page) is
+        // picked when nothing architecture-specific is there.
+        let generic = vec![ev("Download", "Download GIMP", false)];
+        assert!(pick_arch_download_link(&generic, "amd64").is_none());
+        let g = pick_generic_download_link(&generic).expect("generic pick");
+        assert_eq!(g.detail_string("word"), "Download");
     }
 }

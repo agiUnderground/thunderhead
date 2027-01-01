@@ -859,7 +859,7 @@ mod tests {
                 ..Default::default()
             })
             .expect("parent");
-        assert!(parent.id.is_empty() == false && parent.progress == 0.0, "parent = {:?}", parent);
+        assert!(!parent.id.is_empty() && parent.progress == 0.0, "parent = {:?}", parent);
         let sub1 = m
             .create_goal(Goal {
                 kind: GOAL_SUBGOAL.into(),
