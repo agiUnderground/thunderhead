@@ -3292,7 +3292,7 @@ mod browserstrip_e2e_tests {
         let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
             let ws = chromium_x11("kernel.org - Chromium", true);
             if !act_w.right_clicks().is_empty() {
-                let base = ws.trim_end_matches("]}").to_string();
+                let base = ws.strip_suffix("]}").unwrap_or(&ws).to_string();
                 return Ok(format!(
                     r#"{base},{{"id":31457365,"title":"","class":"chromium-browser","instance":"chromium-browser","type":"menu","x":478,"y":39,"width":410,"height":578,"overrideRedirect":true,"state":[]}}]}}"#
                 ));

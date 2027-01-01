@@ -150,9 +150,14 @@ mod tests {
         })
     }
 
+    /// Serialises the tests that touch the global registry (Go runs package
+    /// tests sequentially; Rust runs them on parallel threads).
+    static REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Port of `TestRegistryDefaultAndLookup`.
     #[test]
     fn registry_default_and_lookup() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
         register(engine("Alpha", "1", false));
         register(engine("Alpha", "2", false));
@@ -184,6 +189,7 @@ mod tests {
     /// Port of `TestRegistryLookupWithoutDefault`.
     #[test]
     fn registry_lookup_without_default() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
         assert!(lookup("", "").is_none(), "empty registry lookup must fail");
         assert_eq!(default_info().name, "");

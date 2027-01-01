@@ -866,6 +866,7 @@ mod tests {
                 y: 27,
                 width: 810,
                 height: 634,
+                stack_rank: 1,
                 ..X11Window::default()
             },
             X11Window {
@@ -878,6 +879,7 @@ mod tests {
                 y: 27,
                 width: 657,
                 height: 790,
+                stack_rank: 2,
                 ..X11Window::default()
             },
         ]

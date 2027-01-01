@@ -7321,6 +7321,8 @@ impl Runner {
         self.ep_mut().expectations = exps.clone();
         self.subtask(4, &format!("Verify {}", names.join(", ")), true, None);
         let mut met = exit_verified || self.verify(ctx, res, &mut exps, &inst, act_start);
+        // verify works on shared expectations: its outcome is the episode's.
+        self.ep_mut().expectations = exps.clone();
         if !met && plan.primitive == "act.click" && self.page_click(res, Some(inst.as_ref())) {
             // The page did not change because the click started a download:
             // the file landing in the Downloads folder is the result.

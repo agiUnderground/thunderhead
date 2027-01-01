@@ -1261,13 +1261,25 @@ mod r3an_followup_tests {
     fn test_r3an_followup_keeps_own_file_name() {
         let g = seed_graph();
         for (req, prev) in [
-            ("rename report.txt to summary.txt", "create a new folder called invoices"),
-            ("rename invoices to bills", "rename report.txt to summary.txt"),
+            (
+                "rename report.txt to summary.txt",
+                "create a new folder called invoices",
+            ),
+            (
+                "rename invoices to bills",
+                "rename report.txt to summary.txt",
+            ),
             ("delete notes.md", "move summary.txt to archive"),
             ("delete budget.csv to trash", "delete notes.md"),
             ("move summary.txt to archive", "copy notes.md to archive"),
-            ("copy notes.md to archive", "create a new folder called invoices"),
-            ("change the permissions of script.sh to executable", "find all .txt files in /root/docs"),
+            (
+                "copy notes.md to archive",
+                "create a new folder called invoices",
+            ),
+            (
+                "change the permissions of script.sh to executable",
+                "find all .txt files in /root/docs",
+            ),
         ] {
             let got = complete_followup(&g, req, prev);
             let unchanged = got.as_deref() == Some(req) || got.is_none();
@@ -1277,13 +1289,18 @@ mod r3an_followup_tests {
                 "CompleteFollowup({req:?} after {prev:?}) = {got:?}, want the request unchanged"
             );
             if let Some(eff) = &got {
-                assert_eq!(eff, req, "CompleteFollowup({req:?} after {prev:?}) changed the request");
+                assert_eq!(
+                    eff, req,
+                    "CompleteFollowup({req:?} after {prev:?}) changed the request"
+                );
             }
         }
         // A subject-less follow-up still takes the previous subject.
         match complete_followup(&g, "maximize", "open a calculator") {
             Some(eff) if eff.contains("calculator") => {}
-            other => panic!("CompleteFollowup(maximize after open a calculator) = {other:?}, want the calculator maximized"),
+            other => panic!(
+                "CompleteFollowup(maximize after open a calculator) = {other:?}, want the calculator maximized"
+            ),
         }
     }
 }
@@ -1297,7 +1314,10 @@ mod r4a_correction_tests {
         ResolveContext {
             site: site.to_string(),
             on_screen: Some(std::sync::Arc::new(|id: &str| {
-                id == "desktop.web-browser" || id == "web.page" || id == "browser.viewport" || id == "browser.tab"
+                id == "desktop.web-browser"
+                    || id == "web.page"
+                    || id == "browser.viewport"
+                    || id == "browser.tab"
             })),
             ..Default::default()
         }
@@ -1321,7 +1341,10 @@ mod r4a_correction_tests {
             let Some(eff) = complete_correction(&g, correction, prev) else {
                 panic!("CompleteCorrection({correction:?}) found nothing");
             };
-            assert_eq!(eff, eff_want, "CompleteCorrection({correction:?}) = {eff:?}, want {eff_want:?}");
+            assert_eq!(
+                eff, eff_want,
+                "CompleteCorrection({correction:?}) = {eff:?}, want {eff_want:?}"
+            );
             match resolve_local_ctx(&g, &eff, &ctx) {
                 Some(res) if res.concept_id == "web.page.link" && res.action_id == "act.click" => {
                     let sel = param_str(&res, "select");
@@ -1338,5 +1361,249 @@ mod r4a_correction_tests {
             Some(res) if res.concept_id == "web.page.link" => {}
             other => panic!("checksum sha512 link -> {other:?}, want web.page.link"),
         }
+    }
+}
+
+/// Go: followup_memory_test.go — follow-ups with the other side, a remembered
+/// name, "do the same for", "use X instead", corrections and the assist.
+#[cfg(test)]
+mod followup_memory_tests {
+    use super::*;
+    use serde_json::Value;
+
+    use std::time::Duration;
+
+    fn empty_mem() -> ConceptMemory {
+        ConceptMemory::new()
+    }
+
+    /// `complete_followup_with` "the other one" (Go: TestCompleteFollowupWithOtherSide).
+    #[test]
+    fn complete_followup_with_other_side() {
+        let g = seed_graph();
+        for req in ["close the other one", "close the other window"] {
+            let eff = complete_followup_with(&g, &empty_mem(), req, "close the left window")
+                .unwrap_or_else(|| panic!("{req:?}: no follow-up resolved"));
+            assert!(
+                eff.contains("window") && eff.contains("right"),
+                "{req:?} -> {eff:?}, want the window on the other side"
+            );
+            let res = resolve_local_ctx(&g, &eff, &ResolveContext::default())
+                .unwrap_or_else(|| panic!("{req:?} -> {eff:?} does not resolve"));
+            assert_eq!(res.action_id, "act.close", "{req:?} resolved as {res:?}");
+            assert_eq!(
+                res.params.get("where").and_then(|v| v.as_str()),
+                Some("right"),
+                "{req:?} where"
+            );
+        }
+        // Without the previous side there is nothing to take the other of.
+        assert!(
+            complete_followup_with(
+                &g,
+                &empty_mem(),
+                "close the other window",
+                "close the window"
+            )
+            .is_none(),
+            "'the other one' resolved without knowing which one was meant"
+        );
+    }
+
+    /// "the one on the left" (Go: TestCompleteFollowupWithDefiniteSide).
+    #[test]
+    fn complete_followup_with_definite_side() {
+        let g = seed_graph();
+        let eff = complete_followup_with(
+            &g,
+            &empty_mem(),
+            "maximize the one on the left",
+            "close the window",
+        )
+        .expect("no follow-up resolved");
+        assert!(
+            eff.contains("maximize") && eff.contains("window") && eff.contains("left"),
+            "effective request = {eff:?}"
+        );
+        let res = resolve_local_ctx(&g, &eff, &ResolveContext::default()).expect("resolves");
+        assert_eq!(
+            (
+                res.action_id.as_str(),
+                res.params.get("where").and_then(|v| v.as_str())
+            ),
+            ("act.maximize", Some("left")),
+            "resolved = {res:?}"
+        );
+    }
+
+    /// "the folder I created" (Go: TestCompleteFollowupWithMemoryRef).
+    #[test]
+    fn complete_followup_with_memory_ref() {
+        let g = seed_graph();
+        let mem = ConceptMemory::new();
+        mem.set_fact(
+            "last.created",
+            "folder",
+            Value::String("My_Project-1".into()),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        for req in ["close the folder I created", "open the folder I created"] {
+            let eff = complete_followup_with(&g, &mem, req, "create a folder named My_Project-1")
+                .unwrap_or_else(|| panic!("{req:?}: no follow-up resolved"));
+            assert!(
+                eff.contains("My_Project-1"),
+                "{req:?} -> {eff:?}, want the remembered name"
+            );
+            assert!(
+                resolve_local_ctx(&g, &eff, &ResolveContext::default()).is_some(),
+                "{req:?} -> {eff:?} does not resolve"
+            );
+        }
+        // Without the fact the reference cannot be completed (no guessing).
+        assert!(
+            complete_followup_with(
+                &g,
+                &empty_mem(),
+                "close the folder I created",
+                "create a folder"
+            )
+            .is_none(),
+            "completed a reference with nothing remembered"
+        );
+    }
+
+    /// "do the same for X" and "use X instead"
+    /// (Go: TestCompleteFollowupWithSameForAndInstead).
+    #[test]
+    fn complete_followup_with_same_for_and_instead() {
+        let g = seed_graph();
+        let eff = complete_followup_with(
+            &g,
+            &empty_mem(),
+            "do the same for firefox",
+            "close the terminal",
+        )
+        .expect("same-for not completed");
+        let res = resolve_local_ctx(&g, &eff, &ResolveContext::default()).expect("resolves");
+        assert_eq!(
+            (res.action_id.as_str(), res.concept_id.as_str()),
+            ("act.close", "app.firefox"),
+            "same-for -> {eff:?}"
+        );
+        let eff =
+            complete_followup_with(&g, &empty_mem(), "use firefox instead", "open the terminal")
+                .expect("instead not completed");
+        let res = resolve_local_ctx(&g, &eff, &ResolveContext::default()).expect("resolves");
+        assert_eq!(
+            (res.action_id.as_str(), res.concept_id.as_str()),
+            ("act.open", "app.firefox"),
+            "instead -> {eff:?}"
+        );
+    }
+
+    /// A correction with feedback (Go: TestCompleteCorrection).
+    #[test]
+    fn complete_correction_left_side() {
+        let g = seed_graph();
+        let eff = complete_correction(&g, "the left one", "close the right window")
+            .expect("correction not completed");
+        let res = resolve_local_ctx(&g, &eff, &ResolveContext::default()).expect("resolves");
+        assert_eq!(
+            res.action_id, "act.close",
+            "correction -> {eff:?} -> {res:?}"
+        );
+        assert_eq!(
+            res.params.get("where").and_then(|v| v.as_str()),
+            Some("left"),
+            "correction -> {eff:?}"
+        );
+        // A correction that names its own action is taken as it is.
+        let eff = complete_correction(&g, "open firefox", "close the terminal")
+            .expect("action correction");
+        assert_eq!(eff, "open firefox", "action correction");
+    }
+
+    /// User assist with memory (Go: TestCompleteAssistWithMemory).
+    #[test]
+    fn complete_assist_with_memory_ref() {
+        let g = seed_graph();
+        let mem = ConceptMemory::new();
+        mem.set_fact(
+            "last.created",
+            "folder",
+            Value::String("My_Project-1".into()),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        let eff = complete_assist_with(
+            &g,
+            &mem,
+            "close the folder I created",
+            "create a folder named My_Project-1",
+            "create a folder named My_Project-1",
+        )
+        .expect("assist");
+        assert!(eff.contains("My_Project-1"), "assist -> {eff:?}");
+        // The plain pronoun assist still works as before.
+        let eff = complete_assist_with(
+            &g,
+            &mem,
+            "close it",
+            "open the file manager",
+            "open the file manager",
+        )
+        .expect("pronoun assist");
+        assert!(
+            eff.to_lowercase().contains("file manager"),
+            "pronoun assist -> {eff:?}"
+        );
+    }
+
+    /// The remembered name from the semantic memory
+    /// (Go: TestRememberedThingFromSemanticMemory).
+    #[test]
+    fn remembered_thing_from_semantic_memory() {
+        let mem = ConceptMemory::new();
+        let now = chrono::Utc::now();
+        mem.remember_element(SemanticElement {
+            kind: ELEM_VALUE.into(),
+            text: "Quarterly_Report".into(),
+            concept_id: "desktop.file".into(),
+            importance: 0.8,
+            tier: TIER_LONG.into(),
+            source: "action".into(),
+            evidence: vec!["act.create name".into()],
+            last_seen: now,
+            first_seen: now,
+            updated_at: now,
+            ..Default::default()
+        });
+        assert_eq!(
+            remembered_thing(&mem, "created", "desktop.file"),
+            "Quarterly_Report"
+        );
+        assert_eq!(remembered_thing(&mem, "opened", ""), "");
+    }
+
+    /// "open a terminal, type ls": the second clause is done on the terminal
+    /// opened before (Go: TestClauseContextForTypingAfterTerminal).
+    #[test]
+    fn clause_context_for_typing_after_terminal() {
+        let g = seed_graph();
+        let eff = complete_with(&g, "type ls", "terminal", "")
+            .expect("type ls was not completed with the terminal");
+        let res = resolve_local_ctx(&g, &eff, &ResolveContext::default()).expect("resolves");
+        assert_eq!(
+            res.action_id, "act.type",
+            "type ls in context -> {eff:?} -> {res:?}"
+        );
+        assert_eq!(
+            res.params.get("text").and_then(|v| v.as_str()),
+            Some("ls"),
+            "type ls in context -> {eff:?}"
+        );
     }
 }
