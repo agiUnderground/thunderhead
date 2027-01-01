@@ -500,12 +500,12 @@ fn draw_text_at_with(
     color: [u8; 4],
 ) {
     let scaled = font.as_scaled(scale);
+    // Go's `font.Drawer` sums the glyph advances only — it does not kern
+    // (`font.Face` has no kerning). ab_glyph's `kern` would shift kerned pairs
+    // by up to ~1.5 px (e.g. "w." at 16 px) against Go's layout: the same
+    // line drawn here must place its glyphs where Go's drawPageText does.
     let mut pen_x = x as f32;
-    let mut prev: Option<char> = None;
     for c in text.chars() {
-        if let Some(p) = prev {
-            pen_x += scaled.kern(font.glyph_id(p), font.glyph_id(c));
-        }
         let id = font.glyph_id(c);
         if id.0 != 0 {
             let glyph = id.with_scale_and_position(scale, point(pen_x, baseline as f32));
@@ -539,7 +539,6 @@ fn draw_text_at_with(
             }
             pen_x += scaled.h_advance(id);
         }
-        prev = Some(c);
     }
 }
 

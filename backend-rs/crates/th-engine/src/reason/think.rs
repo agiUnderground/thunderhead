@@ -1175,7 +1175,7 @@ impl Runner {
                 if !done
                     && !dialog_open
                     && !minimize
-                    && t.concept_id == C_WINDOW
+                    && (t.concept_id == C_WINDOW || t.concept_id == "desktop.dialog")
                     && self.deps.actuator.is_some()
                 {
                     let mut wid = 0u32;
@@ -8751,9 +8751,24 @@ mod think_e2e_tests {
         let _ = r.run(&Ctx::background());
         let ep = r.episode();
         let mut notes: Vec<String> = Vec::new();
-        for e in &ep.timeline {
+        let mut add_event = |e: &TimelineEvent| {
             if e.kind == "mistake" || e.kind == "self-correct" {
                 notes.push(e.note.clone());
+            }
+        };
+        for e in &ep.timeline {
+            add_event(e);
+        }
+        // The episode timeline keeps only its last 200 events and every
+        // verification poll adds an `observe` event: when the polls are quick
+        // the mistake event is pushed out of it before the run ends. It was
+        // still reported — the snapshots sent to the reporter while the task
+        // ran carry the timeline of the moment they were taken.
+        for snap in rep.snaps() {
+            if let Some(task) = &snap.task {
+                for e in &task.timeline {
+                    add_event(e);
+                }
             }
         }
         for a in &ep.attempts {
@@ -8774,7 +8789,7 @@ mod think_e2e_tests {
         } else {
             assert!(
                 joined.contains("reopened"),
-                "reopened but not reported: {joined}"
+                "reopened but not reported: {joined}\ncommands = {commands:?}"
             );
         }
     }
