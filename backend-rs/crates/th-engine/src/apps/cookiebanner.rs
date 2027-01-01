@@ -199,7 +199,7 @@ impl Runner {
                 "pixel.page-text",
                 &format!(
                     "a cookie banner is part of the page at {} with no consent button read on it: ignored (it is the page's own bar, no dialog)",
-                    fmt_rect(box_)
+                    rect_v(box_)
                 ),
             );
             return true;
@@ -212,7 +212,7 @@ impl Runner {
             "pixel.page-text",
             &format!(
                 "a cookie banner is part of the page at {}: clicking its {:?} button at ({},{}) to dismiss it",
-                fmt_rect(box_),
+                rect_v(box_),
                 label,
                 cx,
                 cy
@@ -328,6 +328,6 @@ pub fn page_element_label(e: &Evidence) -> String {
 }
 
 /// Formats a rectangle the way Go's `%v` prints a struct: `{x0 y0 x1 y1}`.
-pub fn fmt_rect(r: Rect) -> String {
+pub fn rect_v(r: Rect) -> String {
     format!("{{{} {} {} {}}}", r.x0, r.y0, r.x1, r.y1)
 }

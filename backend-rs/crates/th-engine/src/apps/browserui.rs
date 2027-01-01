@@ -11,9 +11,10 @@
 //! kernel.org is open is about the files listed on that page).
 
 use crate::*;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The id of the browser chrome prober.
 pub const BROWSER_CHROME_PROBER_ID: &str = "pixel.browser";
@@ -457,7 +458,9 @@ pub fn merge_close_labels(labels: &[Arc<Evidence>], gap: i32) -> Vec<Arc<Evidenc
             );
             let mut e = (*last).clone();
             e.rect = merged;
-            out[out.len() - 1] = Arc::new(e);
+            if let Some(slot) = out.last_mut() {
+                *slot = Arc::new(e);
+            }
             continue;
         }
         out.push(l.clone());
@@ -2361,7 +2364,7 @@ pub(crate) fn read_band_rows(
         let rect = wb.rect.pad(3).clamp(obs.w, obs.h);
         // A link that names a file (an archive: "tarball", "tar.xz", "zip")
         // is a download link: it is the more credible candidate to act on.
-        let isfile = word_names_file(graph, &word);
+        let isfile = word_names_file(graph.map(|g| g.as_ref()), &word);
         let conf = if isfile { 0.87 } else { 0.82 };
         // A heading-sized link is a result title (a search engine's
         // results, a page's headings): the tall ink tells it from the
@@ -3197,4 +3200,1111 @@ pub fn union_rect(a: Rect, b: Rect) -> Rect {
         a.x1.max(b.x1),
         a.y1.max(b.y1),
     )
+}
+
+// ---- Link-coloured ink and file names -------------------------------------------
+
+/// Reports whether a word's ink is coloured like a link: the ink pixels read
+/// bluer than they read red (a link is drawn in the link colour, body text in
+/// the text colour).
+pub fn link_coloured(px: &Pixels, r: Rect, bg: Rgb) -> bool {
+    let r = r.clamp(px.obs().w, px.obs().h);
+    if r.area() == 0 {
+        return false;
+    }
+    let (mut rs, mut gs, mut bs, mut n) = (0i64, 0i64, 0i64, 0i64);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let c = px.at(x, y);
+            if dist(c, bg) <= 60 {
+                continue;
+            }
+            rs += c.r as i64;
+            gs += c.g as i64;
+            bs += c.b as i64;
+            n += 1;
+        }
+    }
+    if n < 6 {
+        return false;
+    }
+    let (ravg, gavg, bavg) = (rs / n, gs / n, bs / n);
+    // A link is drawn in the link colour: blue when not yet visited, violet
+    // once visited — its ink is coloured, blue over green, never grey.
+    if bavg >= gavg + 10 && (bavg >= ravg + 14 || (ravg >= gavg + 12 && bavg >= ravg - 12)) {
+        return true;
+    }
+    // A site may draw its links in an accent colour of its own: freebsd.org's
+    // links are #a33, a saturated red. Ink that is clearly coloured — one
+    // channel far above the other two, never the page's grey/black body
+    // text — is link coloured as well.
+    let mx = ravg.max(gavg.max(bavg));
+    let mn = ravg.min(gavg.min(bavg));
+    mx - mn >= 60 && mx <= 235
+}
+
+/// Reports whether a word names a file or an archive ("tarball", "tar.xz",
+/// "zip"): a word of the graph's file concepts.
+pub fn word_names_file(g: Option<&Graph>, word: &str) -> bool {
+    let Some(g) = g else {
+        return false;
+    };
+    let w = word
+        .trim_matches(|c| "()[]{}<>.,;:!?'\"".contains(c))
+        .to_lowercase();
+    if w.len() < 3 {
+        return false;
+    }
+    for c in g.concepts() {
+        if !g.is_a(&c.id, "file") {
+            continue;
+        }
+        for a in std::iter::once(c.name.as_str()).chain(c.aliases.iter().map(|s| s.as_str())) {
+            let al = a.trim().to_lowercase();
+            if al.len() < 3 || al.contains(' ') {
+                continue;
+            }
+            if w == al || w.starts_with(&al) || al.starts_with(&w) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// ---- Acting on the page: the link the request names ------------------------------
+
+/// Reports whether the request asks for the page to be opened in a new tab of
+/// the browser ("open example.com in a new tab", "in another tab"): the way
+/// focuses the address bar with Ctrl+L, and a new tab is opened first with
+/// Ctrl+T.
+pub fn browser_new_tab_wanted(text: &str) -> bool {
+    let tokens = tokenize(&text.to_lowercase());
+    let mut new_tab = false;
+    let mut tab = false;
+    for t in &tokens {
+        match t.as_str() {
+            "new" | "another" | "fresh" | "second" => new_tab = true,
+            "tab" | "tabs" => tab = true,
+            _ => {}
+        }
+    }
+    new_tab && tab
+}
+
+/// Reads a way's "keys" parameter: key combinations pressed in order before
+/// the text is typed (Ctrl+T opens a new tab, Ctrl+L focuses the address bar).
+pub fn plan_key_sequence(params: &HashMap<String, Value>) -> Vec<String> {
+    match params.get("keys") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl Runner {
+    /// The request's words that pick the thing acted on: all of them but the
+    /// action's own and the site's name (the site is the page shown, not what
+    /// on it is picked).
+    pub(crate) fn selector_words(&self) -> Vec<String> {
+        if let Some(t) = &self.ep.target {
+            if let Some(Value::String(sel)) = t.params.get("select") {
+                if !sel.is_empty() {
+                    return sel.split_whitespace().map(|s| s.to_string()).collect();
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Counts the selector words the instance's own text — the word it reads
+    /// and the line of the page it lies on — contains; a link that names a
+    /// file is a download link. The words are compared as the letter reader
+    /// may have read them ("DocumentatI-on" is "documentation").
+    pub(crate) fn instance_text_match(&self, inst: &Instance) -> i32 {
+        let Some(anchor) = inst.anchor.as_ref() else {
+            return 0;
+        };
+        let sel = self.selector_words();
+        if sel.is_empty() {
+            return 0;
+        }
+        let raw_hay = format!(
+            "{} {} {}",
+            anchor.detail_string("line"),
+            anchor.detail_string("text"),
+            anchor.detail_string("word")
+        );
+        let hay = reader_norm(&raw_hay);
+        if hay.is_empty() {
+            return 0;
+        }
+        // A versioned name ("download version 6.1.197") picks the row whose
+        // version column reads that version: another version's row — even a
+        // row that shares a digit with it — is never taken for it.
+        let ver = requested_version(&sel);
+        if !ver.is_empty() {
+            let vs = row_version_score(&raw_hay, &ver);
+            if vs > 0 {
+                let mut n = sel.len() as i32 + 4;
+                if anchor.detail_bool("file") {
+                    n += 1; // the tarball of that row is the download link
+                }
+                return n * 100 + vs;
+            }
+            if row_has_other_version(&raw_hay, &ver) {
+                return 0;
+            }
+        }
+        let mut matched = vec![false; sel.len()];
+        let mut n = 0i32;
+        let mut direct = 0i32;
+        // The selector's words in order, as one phrase, are the strongest
+        // match: "hello-2.12.tar.gz" is not "hello-2.10.tar.gz" just because
+        // both carry "hello" and "tar".
+        let phrase = reader_norm(&sel.join(" "));
+        if !phrase.is_empty() && hay.contains(&phrase) {
+            n += sel.len() as i32 + 3;
+        }
+        let hay_words: Vec<String> = hay.split_whitespace().map(|s| s.to_string()).collect();
+        for (i, w) in sel.iter().enumerate() {
+            let w = reader_norm(w);
+            if all_digits(&w) {
+                // A version number is matched as a whole word ("12" is not "2").
+                for h in &hay_words {
+                    if *h == w {
+                        matched[i] = true;
+                        n += 1;
+                        break;
+                    }
+                }
+                continue;
+            }
+            if w.chars().count() >= 3 && word_read_as(&w, &hay) {
+                matched[i] = true;
+                n += 1;
+                direct += 1;
+            }
+        }
+        // A reliable anchor — a digit the letter reader gets right where it
+        // misreads letters ("7" in "Dismiss for 7 days", "sha512" among
+        // checksum links, "6.1.197") — finds the row even when the letters
+        // around it are read wrong: the anchor word and the words on both
+        // sides of it keep the prompt's word lengths.
+        for i in anchored_tokens(&sel, &hay_words).keys() {
+            let idx = *i as usize;
+            if idx < matched.len() && !matched[idx] {
+                matched[idx] = true;
+                n += 1;
+            }
+        }
+        if n > 0 && anchor.detail_bool("file") {
+            n += 1;
+        }
+        // A word read as the selector reads ("amd64") beats an anchor-only
+        // match ("aarch64" shares the digits 64 with "amd64"): the words the
+        // reader got right decide between boxes that tie on the count.
+        n * 100 + direct * 10
+    }
+
+    /// Reports whether every digit-bearing selector word (the version, "7")
+    /// is on the candidate: matched as a whole word as the reader read it, or
+    /// by the digit anchor (the selector's digits in order inside a word of
+    /// the same length — "Dismiss for 7 days" with letters misread). A
+    /// candidate whose digits are other digits ("hello-2.10" for
+    /// "hello-2.12") is a different version and is never clicked in the named
+    /// one's place.
+    pub(crate) fn anchor_words_matched(&self, inst: &Instance) -> bool {
+        let sel = self.selector_words();
+        let Some(anchor) = inst.anchor.as_ref() else {
+            return false;
+        };
+        if sel.is_empty() {
+            return false;
+        }
+        let hay = reader_norm(&format!(
+            "{} {} {}",
+            anchor.detail_string("line"),
+            anchor.detail_string("text"),
+            anchor.detail_string("word")
+        ));
+        let hw: Vec<String> = hay.split_whitespace().map(|s| s.to_string()).collect();
+        if hw.is_empty() {
+            return false;
+        }
+        let anch = anchored_tokens(&sel, &hw);
+        for (i, w) in sel.iter().enumerate() {
+            if !has_digit(w) {
+                continue;
+            }
+            if anch.get(&(i as i32)).copied().unwrap_or(false) {
+                continue;
+            }
+            let want = reader_norm(w);
+            let found = hw.iter().any(|h| *h == want);
+            if !found {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Reports whether the instance's own text reads the selector's words in
+    /// order as one phrase ("hello-2.12.tar.gz"): the exact item named, not
+    /// merely some of its words.
+    pub(crate) fn phrase_match(&self, inst: &Instance) -> bool {
+        let Some(anchor) = inst.anchor.as_ref() else {
+            return false;
+        };
+        let sel = self.selector_words();
+        if sel.is_empty() {
+            return false;
+        }
+        let raw_hay = format!(
+            "{} {} {}",
+            anchor.detail_string("line"),
+            anchor.detail_string("text"),
+            anchor.detail_string("word")
+        );
+        let ver = requested_version(&sel);
+        if !ver.is_empty() && row_version_score(&raw_hay, &ver) > 0 {
+            return true;
+        }
+        let hay = reader_norm(&raw_hay);
+        let phrase = reader_norm(&sel.join(" "));
+        if !phrase.is_empty() && hay.contains(&phrase) {
+            return true;
+        }
+        // Leading action words of the selector ("download hello 2 12 tar gz")
+        // are the request's verb or label, not text of the link: the rest of
+        // the selector in order is the phrase.
+        let mut cut = 0usize;
+        while cut < sel.len() && action_words().contains(&sel[cut].to_lowercase()) {
+            cut += 1;
+        }
+        if cut > 0 && cut < sel.len() {
+            let rest = reader_norm(&sel[cut..].join(" "));
+            if !rest.is_empty() && hay.contains(&rest) {
+                return true;
+            }
+            // The reader mangles the words of a link drawn over an underline
+            // ("which-2.23.tar.gz" read as "wmhich-2-23-t''r-M", the tarball's
+            // "tar.gz" coming apart letter by letter) while the version's
+            // digits are read right. A link whose own reading carries every
+            // digit word of the name, as whole words in order, and one of its
+            // words is the selector's word (read right or a letter or two
+            // off) is that item: another version carries other digits
+            // (which-2.25 is not 2.23).
+            let own = reader_norm(&format!(
+                "{} {}",
+                anchor.detail_string("text"),
+                anchor.detail_string("word")
+            ));
+            if anchored_name_match(&sel[cut..], &own) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Scrolls the page of the browser shown down (the wheel over the page
+    /// area below the toolbar), so a link below the fold can be read. It
+    /// reports whether the scroll was sent.
+    pub(crate) fn scroll_page_down(&mut self, ctx: &Ctx, obs: &Observation) -> bool {
+        if self.deps.actuator.is_none() {
+            return false;
+        }
+        let wins = self.browser_windows(obs);
+        let Some(first) = wins.first() else {
+            return false;
+        };
+        let mut w = first;
+        for ww in &wins[1..] {
+            if ww.active {
+                w = ww;
+            }
+        }
+        let cx = w.x + w.width / 2;
+        let cy = w.y + w.height * 3 / 4; // in the page area, below the toolbar
+        // Scroll's amount is positive UP and negative DOWN (the wheel
+        // convention the rest of the engine uses: act.scroll sends -3 for
+        // "scroll down", the file manager -4 down and +8 back to the top):
+        // +6 here scrolled a page already at the top further up — nothing
+        // moved — so a link below the fold ("which-2.23.tar.gz" 13 rows down
+        // ftp.gnu.org/gnu/which/) was never reached.
+        let Some(act) = self.deps.actuator.clone() else {
+            return false;
+        };
+        if act.scroll(ctx, cx, cy, -6).is_err() {
+            return false;
+        }
+        self.event(
+            "act",
+            "web.page",
+            "",
+            &format!(
+                "scrolled the page of {:?} down to look for the named link below the fold",
+                w.title
+            ),
+        );
+        true
+    }
+
+    /// Reports whether the action clicks (or double-clicks) an element of the
+    /// web page the browser shows: a link, a button, a text block of it.
+    pub(crate) fn page_click(&self, res: &Resolution, inst: Option<&Instance>) -> bool {
+        if let Some(inst) = inst {
+            if self.s.graph().is_a(&inst.concept_id, "web.page.element") {
+                return true;
+            }
+        }
+        let g = self.s.graph();
+        g.is_a(&res.act_on, "web.page.element")
+            || g.is_a(&res.concept_id, "web.page.element")
+            || g.is_a(&res.act_on, "web.page")
+            || g.is_a(&res.concept_id, "web.page")
+    }
+
+    /// Reports whether a click on the page is a download: an act.download of
+    /// a page link, or a click on a page element whose label (the request's
+    /// selector or the page's own reading of it) names a download or a file.
+    /// A download does not change the page; the file lands in Downloads.
+    pub(crate) fn is_page_download(&self, res: &Resolution, inst: Option<&Instance>) -> bool {
+        if !self.page_click(res, inst) {
+            return false;
+        }
+        if res.action_id == "act.download" {
+            return true;
+        }
+        if res.action_id != "act.click" && res.action_id != "act.double-click" {
+            return false;
+        }
+        let mut words = self.selector_words();
+        if let Some(inst) = inst {
+            if let Some(anchor) = inst.anchor.as_ref() {
+                words.push(anchor.detail_string("text"));
+                words.push(anchor.detail_string("word"));
+                words.push(anchor.detail_string("line"));
+                if anchor.detail_bool("file") {
+                    return true;
+                }
+            }
+        }
+        for w in &words {
+            for f in tokenize(&w.to_lowercase()) {
+                match f.as_str() {
+                    "download" | "downloads" | "downloading" | "fetch" => return true,
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Reports whether the link's own reading (its words, as the letter reader
+/// read them) carries the name a versioned selector gives: every digit word
+/// of the name is a whole word of the reading, in order, and at least one of
+/// the name's own words (four letters or more) is among the reading's words —
+/// the same word or one the reader got a letter or two wrong ("wmhich" for
+/// "which"). Other versions ("which-2.25", "hello-2.12.3") carry other digits
+/// and never match.
+pub fn anchored_name_match(sel_rest: &[String], own: &str) -> bool {
+    let words: Vec<&str> = own.split_whitespace().collect();
+    if words.is_empty() {
+        return false;
+    }
+    let mut digits = 0;
+    let mut j = 0usize;
+    for s in sel_rest {
+        // A version's digits are the raw selector words ("12"): readerNorm
+        // folds a 1 into an i ("i2"), and the reading's own words carry the
+        // same fold, so the raw word says which tokens are digits and the
+        // normalized one is what is compared.
+        if !all_digits(s.trim()) {
+            continue;
+        }
+        let w = reader_norm(s);
+        digits += 1;
+        let mut found = false;
+        while j < words.len() {
+            if words[j] == w {
+                found = true;
+                j += 1;
+                break;
+            }
+            j += 1;
+        }
+        if !found {
+            return false;
+        }
+    }
+    if digits == 0 {
+        return false;
+    }
+    for s in sel_rest {
+        if all_digits(s.trim()) || action_words().contains(&s.to_lowercase()) {
+            continue;
+        }
+        let w = reader_norm(s);
+        if w.chars().count() < 4 {
+            continue;
+        }
+        for h in &words {
+            if *h == w || word_read_as(&w, h) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns the selector words matched by an anchor: a selector word with a
+/// digit ("7", "sha512", "6.1.197") read reliably in the page's words — the
+/// digits the reader got are the selector's digits in order, the word has
+/// nearly its length — and the selector words on both sides of it found
+/// beside it on the page by their length (a misread word keeps its length).
+/// The words are indexes into `sel`.
+pub fn anchored_tokens(sel: &[String], hw: &[String]) -> HashMap<i32, bool> {
+    let mut out: HashMap<i32, bool> = HashMap::new();
+    if hw.is_empty() {
+        return out;
+    }
+    let nsw: Vec<String> = sel.iter().map(|w| reader_norm(w)).collect();
+    // A word beside the anchor is looked for within two page words of it:
+    // close enough that "tarball" six words further along a row is not the
+    // word the prompt wrote beside the digit.
+    let span: i32 = 2;
+    let ver = requested_version(sel);
+    for (ai, raw) in sel.iter().enumerate() {
+        let sa = anchor_digits(raw);
+        if sa.is_empty() {
+            continue;
+        }
+        for (hi, h) in hw.iter().enumerate() {
+            if !anchor_word_match(raw, h) {
+                continue;
+            }
+            // A version's anchor carries its digits whole: the reader may
+            // drop one ("197" read as "i97"), never most of it — the "7"
+            // left of "(kgL7]" (6.18.71 garbled) is not 197. Other anchors
+            // (a checksum's "sha512" read "shmi2") keep the looser match.
+            if !ver.is_empty() && sa.len() as i32 - anchor_digits(h).len() as i32 > 1 {
+                continue;
+            }
+            let mut found: HashMap<i32, bool> = HashMap::new();
+            // The anchor's neighbours on each side: a selector word's length
+            // beside the anchor on the page, close by (the page may hold a
+            // word the prompt's tokens leave out — "for" in "Dismiss for 7
+            // days"), each page word used once.
+            let mut k = 1i32;
+            while ai as i32 - k >= 0 {
+                find_neighbour(
+                    ai as i32 - k,
+                    hi as i32 - 1,
+                    (hi as i32 - span).max(0),
+                    -1,
+                    sel.len(),
+                    hi,
+                    hw,
+                    &nsw,
+                    &mut found,
+                );
+                k += 1;
+            }
+            let mut k = 1i32;
+            while ai as i32 + k < sel.len() as i32 {
+                find_neighbour(
+                    ai as i32 + k,
+                    hi as i32 + 1,
+                    (hw.len() as i32 - 1).min(hi as i32 + span),
+                    1,
+                    sel.len(),
+                    hi,
+                    hw,
+                    &nsw,
+                    &mut found,
+                );
+                k += 1;
+            }
+            // A single digit ("7") is a short anchor: it counts only with a
+            // word beside it of the prompt's length — a 7 in an unrelated row
+            // is not the banner.
+            if sa.chars().count() == 1 {
+                let neighbours = found.keys().filter(|j| **j >= 0).count();
+                if neighbours == 0 {
+                    continue;
+                }
+            }
+            out.insert(ai as i32, true);
+            for j in found.keys() {
+                if *j >= 0 {
+                    out.insert(*j, true);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Looks for a selector word's length beside the anchor on the page, close by,
+/// each page word used once (the page-word keys of `found` are negative).
+#[allow(clippy::too_many_arguments)]
+fn find_neighbour(
+    j: i32,
+    from: i32,
+    bound: i32,
+    step: i32,
+    sel_len: usize,
+    hi: usize,
+    hw: &[String],
+    nsw: &[String],
+    found: &mut HashMap<i32, bool>,
+) {
+    if j < 0 || j as usize >= sel_len || nsw[j as usize].chars().count() < 3 {
+        return;
+    }
+    let mut i = from;
+    while i >= 0 && (i as usize) < hw.len() {
+        if (step < 0 && i < bound) || (step > 0 && i > bound) {
+            break;
+        }
+        let key = -(i + 1);
+        if found.contains_key(&key) || i as usize == hi {
+            i += step;
+            continue;
+        }
+        if nsw[j as usize].chars().count() == hw[i as usize].chars().count() {
+            found.insert(j, true);
+            found.insert(key, true);
+            return;
+        }
+        i += step;
+    }
+}
+
+/// Reports whether a page word (as the letter reader read it) is the selector
+/// word that carries an anchor: the digits the reader got are the selector's
+/// digits in order (the reader may drop one or read it wrong), the word has
+/// nearly its length; a one-digit anchor is that digit exactly.
+pub fn anchor_word_match(sel_raw: &str, hay_word: &str) -> bool {
+    let sa = anchor_digits(sel_raw);
+    if sa.is_empty() {
+        return false;
+    }
+    let hd = anchor_digits(hay_word);
+    if hd.is_empty() {
+        return false;
+    }
+    if sa.len() == 1 {
+        return hd == sa;
+    }
+    let hay_len = hay_word.chars().count() as i32;
+    let sel_len = reader_norm(sel_raw).chars().count() as i32;
+    if hay_len < 3 || abs64(hay_len - sel_len) > 2 {
+        return false;
+    }
+    is_subsequence(&hd, &sa)
+}
+
+/// Reports whether every rune of `a` appears in `b` in order.
+pub fn is_subsequence(a: &str, b: &str) -> bool {
+    let ar: Vec<char> = a.chars().collect();
+    let mut j = 0usize;
+    for r in b.chars() {
+        if j < ar.len() && r == ar[j] {
+            j += 1;
+        }
+    }
+    j == ar.len()
+}
+
+/// The digit run of a word ("sha512" → "512", "6.1.197" → "61197").
+pub fn anchor_digits(s: &str) -> String {
+    s.chars().filter(|r| r.is_ascii_digit()).collect()
+}
+
+/// Reads a word the way the letter reader may have written it: lower case,
+/// its marks turned to spaces ("DocumentatI-on" is two words to compare), and
+/// its classic misreads folded (l / I / 1 read as i, rn as m), so a request's
+/// word and a page's reading can be compared.
+pub fn reader_norm(s: &str) -> String {
+    let mut b = String::new();
+    for r in s.to_lowercase().chars() {
+        if is_ascii_letter(r) || is_ascii_digit(r) {
+            b.push(r);
+        } else {
+            b.push(' ');
+        }
+    }
+    let s = b.replace("rn", "m");
+    let s = s.replace('l', "i").replace('1', "i");
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Reports whether a request's word (normalized) is among a page reading's
+/// words: the same word, or one the letter reader got a letter or two wrong
+/// ("abbut" for "about", "kemel" for "kernel"), or a prefix of a longer one.
+pub fn word_read_as(w: &str, hay: &str) -> bool {
+    if w.is_empty() || hay.is_empty() {
+        return false;
+    }
+    if hay.contains(w) {
+        return true;
+    }
+    // The reader may split a word in two ("Ab'but" → "ab but"): compare the
+    // word against the hay with its spaces taken out.
+    let hc = hay.replace(' ', "");
+    if hc != hay && !hc.is_empty() {
+        if hc.contains(w) {
+            return true;
+        }
+        if w.len() >= 4 && abs64(hc.len() as i32 - w.len() as i32) <= 1 && edit_distance(&hc, w) <= 1 {
+            return true;
+        }
+    }
+    for h in hay.split_whitespace() {
+        if w.len() >= 5
+            && abs64(h.len() as i32 - w.len() as i32) <= 2
+            && edit_distance(h, w) <= 2.min(w.len() as i32 / 4)
+        {
+            return true;
+        }
+        if w.len() >= 4 && h.len() >= 3 && (h.starts_with(w) || w.starts_with(h)) {
+            return true;
+        }
+    }
+    false
+}
+
+// ---- A downloaded file -----------------------------------------------------------
+
+/// The desktop user's download folder (~/Downloads, or the XDG download
+/// folder xfce records in user-dirs.dirs).
+pub fn downloads_dir() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    if home.is_empty() {
+        return String::new();
+    }
+    let cfg = std::path::Path::new(&home).join(".config").join("user-dirs.dirs");
+    if let Ok(b) = std::fs::read_to_string(&cfg) {
+        for line in b.split('\n') {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("XDG_DOWNLOAD_DIR=") {
+                let v = rest.trim_matches('"').replace("$HOME", &home);
+                if std::path::Path::new(&v).is_dir() {
+                    return v;
+                }
+            }
+        }
+    }
+    let d = std::path::Path::new(&home).join("Downloads");
+    if d.is_dir() {
+        return d.to_string_lossy().to_string();
+    }
+    String::new()
+}
+
+/// Sizes and first-seen times of the files in the downloads folder, so a file
+/// whose size has stopped growing is known for finished.
+struct DownloadWatch {
+    size: HashMap<String, u64>,
+    since: HashMap<String, std::time::Instant>,
+}
+
+static DOWNLOAD_WATCH: LazyLock<Mutex<DownloadWatch>> = LazyLock::new(|| {
+    Mutex::new(DownloadWatch {
+        size: HashMap::new(),
+        since: HashMap::new(),
+    })
+});
+
+/// Reports a file in the downloads folder that appeared after `t` and whose
+/// size has stopped growing: the browser writes a download as it comes, so a
+/// size that holds for a moment is a finished file.
+pub fn new_download_since(t: DateTime<Utc>) -> (String, bool) {
+    let dir = downloads_dir();
+    if dir.is_empty() {
+        return (String::new(), false);
+    }
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(_) => return (String::new(), false),
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    let mut watch = match DOWNLOAD_WATCH.lock() {
+        Ok(w) => w,
+        Err(p) => p.into_inner(),
+    };
+    let cutoff = t - chrono::Duration::seconds(2);
+    for name in names {
+        if name.starts_with('.') {
+            continue;
+        }
+        let p = std::path::Path::new(&dir).join(&name);
+        let md = match std::fs::metadata(&p) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if md.is_dir() {
+            continue;
+        }
+        let size = md.len();
+        if size == 0 {
+            continue;
+        }
+        // A file that was already here before the click is not this download.
+        if let Ok(mt) = md.modified() {
+            if DateTime::<Utc>::from(mt) < cutoff {
+                continue;
+            }
+        }
+        let p = p.to_string_lossy().to_string();
+        // The browser writes a download under a temporary name (.crdownload
+        // in Chromium, .part elsewhere) while it comes: the download has
+        // started and its file is landing there — the file the person asked
+        // for is the name without that suffix. Chromium names a download it
+        // has not settled yet "Unconfirmed NNNN": that is no file name — wait
+        // for the real name.
+        let low = name.to_lowercase();
+        let mut base = name.clone();
+        for suf in [".crdownload", ".part", ".download"] {
+            if low.ends_with(suf) && base.len() > suf.len() {
+                base = base[..base.len() - suf.len()].to_string();
+                if base.to_lowercase().starts_with("unconfirmed") {
+                    continue;
+                }
+                let landed = std::path::Path::new(&dir).join(&base);
+                return (landed.to_string_lossy().to_string(), true);
+            }
+        }
+        if watch.since.contains_key(&p) && watch.size.get(&p).copied() == Some(size) {
+            if watch
+                .since
+                .get(&p)
+                .map(|s| s.elapsed() >= std::time::Duration::from_millis(1500))
+                .unwrap_or(false)
+            {
+                return (p, true);
+            }
+            continue;
+        }
+        watch.size.insert(p.clone(), size);
+        watch.since.insert(p, std::time::Instant::now());
+    }
+    (String::new(), false)
+}
+
+/// Reports whether the site read off the browser's address bar is the site
+/// that was asked for: the same host (a leading "www." is ignored),
+/// tolerating the letter reader's confusions ("exampIe.com"). A site named by
+/// an IP address or a local host ("127.0.0.1:8001", "localhost:8000",
+/// "r4a.test:8001") is matched on its own host and port — the reader's
+/// l→i/1→i rule would turn an IP address into nonsense.
+pub fn site_shown_matches(shown: &str, want: &str) -> bool {
+    let sa = site_host_of(shown);
+    let sb = site_host_of(want);
+    if !sa.is_empty() && !sb.is_empty() && (is_ip_or_local_site(&sa) || is_ip_or_local_site(&sb)) {
+        return same_ip_host(&sa, &sb);
+    }
+    let host = |s: &str| -> String {
+        let mut s = s.trim().to_lowercase();
+        if let Some(i) = s.find("://") {
+            s = s[i + 3..].to_string();
+        }
+        if let Some(i) = s.find(|c: char| c == '/' || c == '?' || c == '#') {
+            s = s[..i].to_string();
+        }
+        let s = s.strip_prefix("www.").unwrap_or(&s).to_string();
+        let s = s.replace("rn", "m");
+        let s = s.replace('l', "i").replace('1', "i");
+        s.trim_matches('.').to_string()
+    };
+    let a = host(shown);
+    let b = host(want);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if same_site_host(&a, &b) {
+        return true;
+    }
+    // A subdomain is still the site: the browser shows www.freebsd.org for
+    // freebsd.org (and the reader misreads the leading "www." as "warw." and
+    // the host as "warw.vikipedia.org"), and a site's download.* host is the
+    // same site. The extra part must be the first label only: "notexample.com"
+    // is not a subdomain of example.com. The rest of the host is read with the
+    // same misread tolerance as a whole host — the reader's misreads do not
+    // stop at the first dot.
+    if let Some(i) = a.find('.') {
+        if i > 0 && i <= 10 {
+            let rest = &a[i + 1..];
+            if !rest.is_empty() && same_site_host(rest, &b) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The host an address reading names: lower-cased, without scheme or path, a
+/// leading "www." dropped and no trailing dot. A port stays
+/// ("127.0.0.1:8001", "r4a.test:8001").
+pub fn site_host_of(s: &str) -> String {
+    let mut s = s.trim().to_lowercase();
+    if let Some(i) = s.find("://") {
+        s = s[i + 3..].to_string();
+    }
+    if let Some(i) = s.find(|c: char| c == '/' || c == '?' || c == '#') {
+        s = s[..i].to_string();
+    }
+    let s = s.strip_prefix("www.").unwrap_or(&s).to_string();
+    s.trim_matches('.').to_string()
+}
+
+/// Reports whether a host is an IP address, "localhost", or one of those
+/// with a port: a site whose name is its host, not a domain name a person
+/// spells ("127.0.0.1:8001", "192.168.1.10", "localhost:8000").
+pub fn is_ip_or_local_site(host: &str) -> bool {
+    let h = match host.rfind(':') {
+        Some(i) => &host[..i],
+        None => host,
+    };
+    is_ipv4_host(h) || h == "localhost"
+}
+
+/// Splits "host:port" (the port is "" when none is written).
+pub fn split_host_port(host: &str) -> (String, String) {
+    match host.rfind(':') {
+        Some(i) => (host[..i].to_string(), host[i + 1..].to_string()),
+        None => (host.to_string(), String::new()),
+    }
+}
+
+/// Reports whether two IP/local hosts name the same site: the same host and,
+/// when both name a port, the same port (the address bar shows
+/// "127.0.0.1:8001" for http://127.0.0.1:8001/). An IP host is matched as a
+/// whole — "192.168.1.1" is not "192.168.1.10" — with only the letter
+/// reader's digit lookalikes folded.
+pub fn same_ip_host(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (ha, pa) = split_host_port(a);
+    let (hb, pb) = split_host_port(b);
+    if site_digits(&ha) != site_digits(&hb) {
+        return false;
+    }
+    // A port is part of the site: a host on another port is another server.
+    if !pa.is_empty() && !pb.is_empty() && site_digits(&pa) != site_digits(&pb) {
+        return false;
+    }
+    true
+}
+
+/// Folds the letters the letter reader mistakes for digits at the small size
+/// of an address bar ("l"/"I" for "1", "O" for "0").
+pub fn site_digits(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|r| match r {
+            'o' => '0',
+            'i' | 'l' => '1',
+            'z' => '2',
+            's' => '5',
+            'b' => '8',
+            'g' => '9',
+            _ => r,
+        })
+        .collect()
+}
+
+/// Reports whether two host names (already lower-cased by siteShownMatches)
+/// name the same site, allowing for the letter reader's misreads: one wrong
+/// or missing letter on a short name ("vikipedia.org", "exampIe.com"), two on
+/// a long one where the reader drops a letter too ("fmebsd.org" for
+/// "freebsd.org"), and one wrong letter in a TLD nobody uses ("fmebsd.ofg").
+/// Another site is never matched: "example.org" is 3 letters from
+/// "example.com".
+pub fn same_site_host(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let mut max_d = 1;
+    if a.len() >= 6 && b.len() >= 6 {
+        max_d = 2;
+    }
+    if abs64(a.len() as i32 - b.len() as i32) <= max_d && edit_distance(a, b) <= max_d {
+        return true;
+    }
+    // The last label of an address is its shortest and least legible part
+    // ("org" read "ofg" in a small address bar): one wrong letter there is
+    // forgiven when what the reader made of it is no TLD anyone uses and the
+    // rest of the host is the wanted one.
+    if let (Some(ai), Some(bi)) = (a.rfind('.'), b.rfind('.')) {
+        if ai > 0
+            && bi > 0
+            && known_tld(&b[bi + 1..])
+            && !known_tld(&a[ai + 1..])
+            && abs64(ai as i32 - bi as i32) <= max_d
+            && edit_distance(&a[..ai], &b[..bi]) <= max_d
+            && edit_distance(&a[ai + 1..], &b[bi + 1..]) == 1
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Reports whether `label` is a top-level domain a person names a site by; a
+/// host whose last label is none of them was misread by the letter reader.
+pub fn known_tld(label: &str) -> bool {
+    static KNOWN_TLDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+        "com org net edu gov int mil io dev app co info biz me tv cc ws ai cloud xyz pro eu uk de fr jp au ca nl es it se no fi ch at be dk pl cz hu ru br in cn kr tw hk sg nz mx ar cl za us"
+            .split_whitespace()
+            .collect()
+    });
+    KNOWN_TLDS.contains(label)
+}
+
+/// The Levenshtein distance between two short strings.
+pub fn edit_distance(a: &str, b: &str) -> i32 {
+    let ar: Vec<char> = a.chars().collect();
+    let br: Vec<char> = b.chars().collect();
+    let mut prev: Vec<i32> = (0..=br.len() as i32).collect();
+    let mut cur = vec![0i32; br.len() + 1];
+    for i in 1..=ar.len() {
+        cur[0] = i as i32;
+        for j in 1..=br.len() {
+            let cost = if ar[i - 1] == br[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[br.len()]
+}
+
+/// Reports whether two site names are the same site, allowing for the letter
+/// reader's misreads of the address bar ("kernel.org" read as "kerneI.org").
+pub fn same_site(a: &str, b: &str) -> bool {
+    let label = |s: &str| -> String {
+        let mut s = s.trim().to_lowercase();
+        if let Some(i) = s.find(|c: char| c == '/' || c == '?' || c == '#') {
+            s = s[..i].to_string();
+        }
+        s.split('.').next().unwrap_or("").to_string()
+    };
+    same_site_name(&label(a), &label(b))
+}
+
+/// The page area of the browser window that shows an evidence at r: the
+/// window the evidence lies in, minus its chrome (the tabs and the toolbar at
+/// the top). When no window manager lists the window the rectangle itself is
+/// the page.
+pub fn browser_page_area(obs: &Observation, r: Rect) -> Rect {
+    let mut box_ = r;
+    let (cx, cy) = r.center();
+    for w in x11_windows_of(obs) {
+        if !w.app() || w.minimized || w.override_redirect || w.width < 200 || w.height < 120 {
+            continue;
+        }
+        if w.rect().contains_point(cx, cy) {
+            box_ = w.rect();
+            break;
+        }
+    }
+    let box_ = box_.clamp(obs.w, obs.h);
+    if box_.w() < 200 || box_.h() < 120 {
+        return box_;
+    }
+    let chrome_h = 100.min(50.max(box_.h() / 6));
+    Rect::new(box_.x0, box_.y0 + chrome_h, box_.x1, box_.y1).clamp(obs.w, obs.h)
+}
+
+/// Reports whether the page area changed since ref (the frame taken before
+/// the action): the browser shows a new, loaded page rather than the one that
+/// was there.
+pub fn page_loaded_since(obs: &Observation, ref_: Option<&Observation>, page: Rect) -> bool {
+    let Some(ref_) = ref_ else {
+        return false;
+    };
+    if page.w() < 100 || page.h() < 60 {
+        return false;
+    }
+    if changed_fraction(obs, Some(ref_), page, 3) >= 0.008 {
+        return true;
+    }
+    let before = text_ink(ref_, page);
+    let after = text_ink(obs, page);
+    abs64((before * 1000.0) as i32 - (after * 1000.0) as i32) >= 10
+}
+
+/// Reports whether the page area stopped changing between two looks: nothing
+/// is left to load (the loading indicator is gone).
+pub fn page_settled(obs: &Observation, prev: Option<&Observation>, page: Rect) -> bool {
+    let Some(prev) = prev else {
+        return true;
+    };
+    if page.w() < 100 || page.h() < 60 {
+        return true;
+    }
+    changed_fraction(obs, Some(prev), page, 3) <= 0.002
+}
+
+/// Trims a label rectangle to its text rows: against the label's dominant
+/// colour, the rows whose ink covers a part of the width (glyphs: a few
+/// percent to most of it) — a solid row (a tab's shaded edge) or an empty one
+/// is not text. The trimmed rectangle keeps the label's columns.
+pub fn text_rows(px: &Pixels, r: Rect) -> Rect {
+    if r.w() < 8 || r.h() < 4 {
+        return r;
+    }
+    let mut samples: Vec<Rgb> = Vec::with_capacity(64);
+    let step_y = (r.h() / 8).max(1);
+    let step_x = (r.w() / 16).max(1);
+    let mut y = r.y0;
+    while y < r.y1 {
+        let mut x = r.x0;
+        while x < r.x1 {
+            samples.push(px.at(x, y));
+            x += step_x;
+        }
+        y += step_y;
+    }
+    let mut bg = region_color(px, r);
+    let cs = dominant_of(&samples, 24);
+    if cs.share >= 0.3 {
+        bg = cs.color;
+    }
+    let mut y0 = -1;
+    let mut y1 = -1;
+    for y in r.y0..r.y1 {
+        let mut n = 0;
+        for x in r.x0..r.x1 {
+            if dist(px.at(x, y), bg) > 40 {
+                n += 1;
+            }
+        }
+        let frac = n as f64 / r.w() as f64;
+        if (0.02..=0.85).contains(&frac) {
+            if y0 < 0 {
+                y0 = y;
+            }
+            y1 = y;
+        }
+    }
+    if y0 < 0 || y1 <= y0 {
+        return r;
+    }
+    Rect::new(r.x0, r.y0.max(y0 - 1), r.x1, r.y1.min(y1 + 2))
 }

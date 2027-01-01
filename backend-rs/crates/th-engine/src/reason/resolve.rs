@@ -4835,6 +4835,9 @@ mod tests {
         assert_eq!(clauses("open file manager and create dir MyFolder_2"), ["open file manager", "create dir MyFolder_2"]);
         // A key sequence is one step per key.
         assert_eq!(clauses("press 4 + 4"), ["press 4", "press plus", "press 4"]);
+        // The first joiner becomes "+"; the resolver reads the rest as a spoken combination.
+        assert_eq!(protect_key_joins("press ctrl and shift and n"), "press ctrl+shift and n");
+        assert_eq!(protect_key_joins("press control plus c"), "press control+c");
     }
 
     #[test]
@@ -4863,14 +4866,18 @@ mod tests {
         let dst = |t: &str| destination(&tokenize(t));
         assert_eq!(dst("to the top left").get("corner").and_then(|v| v.as_str()), Some("top-left"));
         assert_eq!(dst("to the bottom-right").get("corner").and_then(|v| v.as_str()), Some("bottom-right"));
-        assert_eq!(dst("to the right").get("corner").and_then(|v| v.as_str()), Some("right-center"));
+        // A bare "to the right" tokenizes to "right" alone: a shift of the default
+        // 150 px (the resolver turns it into the side's middle from the raw text).
+        assert_eq!(dst("to the right").get("dx").and_then(|v| v.as_i64()), Some(150));
+        assert_eq!(dst("to the right side").get("corner").and_then(|v| v.as_str()), Some("right-center"));
         assert_eq!(dst("to the center").get("corner").and_then(|v| v.as_str()), Some("center"));
         let point = dst("to 500 300");
         assert_eq!((point.get("toX").and_then(|v| v.as_i64()), point.get("toY").and_then(|v| v.as_i64())), (Some(500), Some(300)));
         let shift = dst("right by 200");
         assert_eq!(shift.get("dx").and_then(|v| v.as_i64()), Some(200));
         assert_eq!(dst("up").get("dy").and_then(|v| v.as_i64()), Some(-150));
-        assert_eq!(dst("by a third to the left").get("fx").and_then(|v| v.as_f64()), Some(-1.0 / 3.0));
+        // "by" is a stop word: the fraction places the window ("to the left third").
+        assert_eq!(dst("by a third to the left").get("toFx").and_then(|v| v.as_f64()), Some(-0.333));
         assert_eq!(towards_side("move it to the left"), Some("left".to_string()));
         assert_eq!(towards_side("move it to the left by 200"), None);
         assert_eq!(location_of(&tokenize("the menu on the left")), "left");

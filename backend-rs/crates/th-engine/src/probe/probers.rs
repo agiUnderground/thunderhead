@@ -177,7 +177,7 @@ impl Prober for LettersProber {
         let vocab: Arc<Vocab> = scope.space.as_ref().map(|s| s.words()).unwrap_or_default();
         let digits_here = label_where_digits_are_expected_in(obs, r, g);
         px.set_digits(digits_here);
-        let rd = read_line(px, r, Some(vocab.as_ref()));
+        let rd = read_line(px, r, scope.space.as_ref().map(|_| vocab.as_ref()));
         px.set_digits(false);
         if rd.text.is_empty() {
             return Ok(Vec::new());
@@ -974,7 +974,7 @@ impl Pixels {
                     if seg.x1 >= seg.x0 {
                         // Exact vertical extent: probe the rows just above and below the
                         // sampled extent for the cluster's columns.
-                        let step = sp.rows[1] - sp.rows[0];
+                        let step = sp.rows.get(1).map(|r| r - sp.rows[0]).unwrap_or(1).max(1);
                         let mut y = seg.y_min - 1;
                         while y >= sp.rect.y0 && y >= seg.y_min - step {
                             if self.row_has_content(sp, y, seg.x0, seg.x1) {
@@ -3040,8 +3040,9 @@ impl Prober for HeaderButtonsProber {
                 group.push(c);
             }
         }
+        // The generic buttons stay, the named ones are added after them.
         let buttons: Vec<Evidence> = group;
-        let mut out: Vec<Evidence> = Vec::new();
+        let mut out: Vec<Evidence> = buttons.clone();
         // A fourth button left of the three is the shade button (the window rolls
         // up into its header): Xfce's default theme has it.
         let names = [
