@@ -88,7 +88,7 @@ func parseUniqCounts(out string) []string {
 // zip archive by its suffix.
 func isArchiveFile(path string) bool {
 	l := strings.ToLower(path)
-	for _, suf := range []string{".zip", ".jar", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst"} {
+	for _, suf := range []string{".zip", ".jar", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".7z", ".rar", ".deb", ".gz", ".xz", ".bz2"} {
 		if strings.HasSuffix(l, suf) {
 			return true
 		}
@@ -158,6 +158,12 @@ func extractOp(req, low string, paths []string) (*shellOp, string) {
 	if len(paths) == 0 {
 		return nil, ""
 	}
+	// A folder named as the place to unpack into ("extract the downloaded
+	// zip to /root/out") is the destination, not the archive: the archive is
+	// named by state ("downloaded") and the artifact step unpacks it there.
+	if len(paths) == 1 && hostDir(paths[0]) && (strings.Contains(low, " to ") || strings.Contains(low, " into ")) {
+		return nil, ""
+	}
 	src := paths[0]
 	if !hostExists(src) {
 		return nil, fmt.Sprintf("the archive %s is not there to extract", src)
@@ -171,18 +177,22 @@ func extractOp(req, low string, paths []string) (*shellOp, string) {
 	dst := filepath.Dir(expandPath(src))
 	if len(paths) >= 2 {
 		dst = expandPath(paths[len(paths)-1])
-	}
-	if st, err := os.Stat(dst); err != nil || !st.IsDir() {
-		return nil, fmt.Sprintf("the folder %s is not there to extract into", dst)
+		if st, err := os.Stat(dst); err != nil || !st.IsDir() {
+			return nil, fmt.Sprintf("the folder %s is not there to extract into", dst)
+		}
+	} else if archiveTopDir(expandPath(src)) == "" {
+		// No destination named: a tarball carrying its own top folder
+		// unpacks next to the archive into it; loose files (a zip, a .deb)
+		// go into a folder named after the archive.
+		dst = filepath.Join(dst, archiveStem(filepath.Base(expandPath(src))))
 	}
 	before := dirEntries(dst)
-	q := shellQuote(dst)
-	var cmd string
-	l := strings.ToLower(src)
-	if strings.HasSuffix(l, ".zip") || strings.HasSuffix(l, ".jar") {
-		cmd = fmt.Sprintf("mkdir -p -- %s && unzip -o -q %s -d %s", q, shellQuote(expandPath(src)), q)
-	} else {
-		cmd = fmt.Sprintf("mkdir -p -- %s && tar -xf %s -C %s", q, shellQuote(expandPath(src)), q)
+	cmd, why := archiveUnpackLine(expandPath(src), dst)
+	if cmd == "" {
+		if why == "" {
+			why = "no tool to unpack it is installed"
+		}
+		return nil, fmt.Sprintf("%s cannot be unpacked: %s", src, why)
 	}
 	srcName := src
 	if !filepath.IsAbs(srcName) && !strings.HasPrefix(srcName, "~") {

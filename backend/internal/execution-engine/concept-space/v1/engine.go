@@ -1157,6 +1157,15 @@ type Runner struct {
 	interrupted            *interruption // something the plan did not open appeared during the action
 	interruptDismissed     bool          // the unexpected dialog was already dismissed once for this attempt
 	lastGeom               *windowGeom   // geometry the window manager reached for the current action (minimum size accepted etc.)
+	bgHidden               []uint32      // windows minimized to uncover the desktop for a background change (shown again when the task ends)
+}
+
+// taskCtx is the task's context (a background context when it was not kept).
+func (r *Runner) taskCtx() context.Context {
+	if r.ctx != nil {
+		return r.ctx
+	}
+	return context.Background()
 }
 
 // NewRunner creates a runner for one task.
@@ -1386,6 +1395,30 @@ func (r *Runner) Run(ctx context.Context) error {
 	if res.ActionID == "act.install" && r.s.graph.IsA(actOn, "program") {
 		return r.installProgram(ctx, res, actOn)
 	}
+	// Turning off what a program sends home when asked outright ("disable ai
+	// in chrome", "disable telemetry in firefox", "protect privacy in
+	// chrome"): its own policy file is written and read back.
+	if res.ActionID == "act.protect-privacy" && r.s.graph.IsA(actOn, "program") {
+		r.protectPrivacy(ctx, actOn)
+		r.closeVisibleTerminal(ctx)
+		done := false
+		if f, ok := r.s.Memory().GetFact("privacy:" + actOn); ok {
+			done, _ = f.Value.(bool)
+		}
+		if done {
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the %s policy file is in place (telemetry and AI features, on-device AI included, off)", r.ep.Request, res.ConceptName))
+		}
+		return r.fail(ctx, fmt.Sprintf("%s: the policy of the %s could not be written and read back, so its telemetry and AI features are not confirmed off", r.ep.Request, res.ConceptName))
+	}
+	// Updating the packages ("update packages", "upgrade packages"): a
+	// person opens a terminal and runs the update there, visibly — it is not
+	// done in the background unless the request asked to work behind the
+	// scenes ("in the background", "without a terminal", "maximally").
+	if (res.ActionID == "act.update" || res.ActionID == "act.upgrade") && !r.deps.BehindTheScenes {
+		if handled, err := r.packageUpdateStep(ctx, res, actOn); handled {
+			return err
+		}
+	}
 	// Editing in Neovim when nvim is on screen in a terminal ("delete this
 	// line in neovim" -> dd, "save and quit" -> :wq, "insert hello at the top"
 	// -> ggIhello<Esc>): the keys are typed in the Neovim terminal and the
@@ -1455,6 +1488,16 @@ func (r *Runner) Run(ctx context.Context) error {
 	if n, _ := res.Params["count"].(int); res.ActionID == "act.open" && n > 1 && r.s.graph.IsA(actOn, "program") {
 		return r.openMany(ctx, res, actOn, n)
 	}
+	// Acting on an entry of an open menu ("open applications menu and click
+	// settings", "hover over settings", "open multimedia" in the open
+	// applications menu): the pointer goes into the entry first, then the
+	// entry is clicked or hovered, and the outcome is verified on the screen
+	// — the submenu/settings window opening, never a menu that merely
+	// closed. Tried before an unknown program launch: "open multimedia" with
+	// the menu open is its entry, not a program to install or run.
+	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
+		return err
+	}
 	// Unknown/unlisted program launch ("launch spotify", "open nonexistentapp"):
 	// probe PATH and .desktop entries locally before wasting time on screen retries.
 	if unk, _ := res.Params["unknownProgram"].(bool); unk && (res.ActionID == "act.open" || res.ActionID == "act.run") {
@@ -1497,14 +1540,6 @@ func (r *Runner) Run(ctx context.Context) error {
 	if handled, err := r.taskbarButtonStep(ctx, res, actOn); handled {
 		return err
 	}
-	// Acting on an entry of an open menu ("open applications menu and click
-	// settings", "hover over settings"): the pointer goes into the entry
-	// first, then the entry is clicked or hovered, and the outcome is
-	// verified on the screen — the submenu/settings window opening, never a
-	// menu that merely closed.
-	if handled, err := r.menuEntryStep(ctx, res, actOn); handled {
-		return err
-	}
 	// An image editor's own jobs (GIMP open: a new image, a shape drawn on
 	// the canvas), done the way a person does them at its window.
 	if did, err := r.imageEditorStep(ctx, res, actOn); did {
@@ -1545,6 +1580,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		// Closing a tab of a browser: the tab strip is read from the
 		// browser's pixels and the tab is really gone before reporting it.
 		if r.closingBrowserTab(res, actOn) {
+			if newTab, _ := res.Params["newTab"].(bool); newTab {
+				// "close new tabs", "close all new tabs", "close the new tab
+				// on the right": the new-tab (blank) pages of the strip, each
+				// shown and confirmed to be a new-tab page before it closes.
+				return r.closeNewBrowserTabs(ctx, res)
+			}
 			if others, _ := res.Params["others"].(bool); others {
 				// "close all tabs except the active one", "close other
 				// tabs": every tab but the one shown goes, one at a time.
@@ -1562,6 +1603,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			return r.closeBrowserTab(ctx, res)
 		}
+	case "act.new-tab":
+		// "open a new tab", "open 2 new tabs": Ctrl+T once per tab, the tab
+		// strip's count read before and after to confirm as many tabs were
+		// added — the new tabs are verified on the strip, never by the key.
+		if r.s.graph.IsA(actOn, "desktop.web-browser") || actOn == "desktop.web-browser" {
+			if obs := r.actionObservation(); obs != nil && len(r.browserWindows(obs)) > 0 {
+				return r.openBrowserTabs(ctx, res)
+			}
+		}
 	case "act.reopen-closed-tab":
 		// "reopen the closed tab": the browser's own way (Ctrl+Shift+T), the
 		// strip read again afterwards.
@@ -1573,6 +1623,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		// named: another window of the browser (Ctrl+N).
 		if (actOn == "display" || actOn == "" || actOn == "desktop.web-browser" || r.s.graph.IsA(actOn, "desktop.web-browser")) && len(r.browserWindows(r.actionObservation())) > 0 {
 			return r.newBrowserWindow(ctx, res)
+		}
+	case "act.move", "act.drag":
+		// "move the python tab all the way to the right": the tab is carried
+		// in the browser's strip by its label (not the window's frame).
+		if (actOn == "browser.tab" || r.s.graph.IsA(actOn, "browser.tab")) && res.Params["tabPlace"] != nil {
+			return r.moveBrowserTab(ctx, res)
 		}
 	case "act.click", "act.enable", "act.select":
 		// "switch to the tab with wikipedia", "go to the next tab": the tab
@@ -3659,7 +3715,13 @@ func (r *Runner) selectionWhere() string {
 		return ""
 	}
 	switch r.ep.Target.ActionID {
-	case "act.move", "act.drag", "act.center", "act.resize", "act.tile", "act.cover", "act.maximize":
+	case "act.move", "act.drag":
+		// A side word before the destination names which window is meant
+		// ("move the left calculator window to the right side"); the
+		// destination itself is the corner, not "where".
+		where, _ := r.ep.Target.Params["where"].(string)
+		return where
+	case "act.center", "act.resize", "act.tile", "act.cover", "act.maximize":
 		return ""
 	}
 	where, _ := r.ep.Target.Params["where"].(string)
@@ -4038,6 +4100,14 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	// frame before aiming. A moved thing is aimed at where it is now; a gone
 	// thing stops the attempt instead of clicking where it was.
 	r.interrupted, r.interruptDismissed = nil, false
+	// Changing the background's color: if windows cover the desktop, minimize
+	// them first — the color change is then seen and verified on the
+	// desktop's own pixels (and the windows are shown again when done).
+	if plan.Primitive == "act.run" && isColorSetting(res) && (isBackgroundThing(r.s.graph, res.ConceptID) || isBackgroundThing(r.s.graph, res.ActOn)) {
+		if host, _ := plan.Params["host"].(bool); host {
+			r.uncoverDesktopForBackground(ctx)
+		}
+	}
 	if fresh, note, ok := r.revalidateInstance(ctx, inst.ConceptID, inst); !ok {
 		att.Outcome = "error"
 		att.Note = note
@@ -4249,7 +4319,7 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 				if work.Empty() {
 					work = obsRectSize(r)
 				}
-				target, perr := placeTarget(res, plan, w.rect(), work)
+				target, perr := placeTargetFree(res, plan, w.rect(), work, obsG, w.ID)
 				if errors.Is(perr, errAlreadyThere) {
 					r.event("act", inst.ConceptID, "", fmt.Sprintf("%s: already there (%s)", plan.Goal, perr))
 					att.Outcome, att.Note = "met", "already there"
@@ -6819,6 +6889,11 @@ func (r *Runner) actualDur() string {
 
 func (r *Runner) finish(status, msg string) error {
 	r.setPhase(PhaseDone)
+	if n := len(r.bgHidden); n > 0 {
+		msg += fmt.Sprintf(" (the desktop was covered by %d window(s): the covering window(s) were minimized first, the color verified on the desktop's own pixels, then the window(s) shown again)", n)
+	}
+	r.restoreBackgroundWindows(r.taskCtx())
+	r.bgHidden = nil
 	r.ep.Outcome = status
 	r.ep.Summary = msg
 	r.event(status, "", "", msg)

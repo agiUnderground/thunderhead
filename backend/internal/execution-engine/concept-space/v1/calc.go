@@ -58,12 +58,10 @@ var (
 var reCalcSpaces = regexp.MustCompile(`(?i)\s+`)
 
 var (
-	reCalcDividedBy   = regexp.MustCompile(`\bdivided\s+by\b`)
+	reCalcDividedBy    = regexp.MustCompile(`\bdivided\s+by\b`)
 	reCalcMultipliedBy = regexp.MustCompile(`\bmultiplied\s+by\b`)
-	reCalcSmaller     = regexp.MustCompile(`(?i)smaller|less|lowest|smallest`)
+	reCalcSmaller      = regexp.MustCompile(`(?i)smaller|less|lowest|smallest`)
 )
-
-
 
 func calcExpr(clause string) (string, bool) {
 	t := strings.TrimSpace(clause)
@@ -375,9 +373,21 @@ func (r *Runner) calcDisplay(obs *Observation) Rect {
 			return c
 		}
 	}
+	// The letter reader's own display-area (the big digits it read) is the
+	// display when the parts prober's box reads the menu row or nothing.
 	for _, e := range obs.Evidence("desktop.display-area") {
-		if e.Conf >= 0.4 && reads(e.Rect) {
+		if e.Conf < 0.4 {
+			continue
+		}
+		if t, _ := e.Details["text"].(string); isNumericReading(strings.TrimSpace(t)) || reads(e.Rect) {
 			return e.Rect
+		}
+	}
+	// Never the box that reads as the menu row ("File Edit View ...") while
+	// another candidate reads something else.
+	for _, c := range cands {
+		if t := strings.TrimSpace(readDisplay(obs, c)); t != "" && !menuRowReading(t) {
+			return c
 		}
 	}
 	if len(cands) > 0 {
@@ -604,12 +614,51 @@ func (r *Runner) ensureCalcDisplay(ctx context.Context, obs *Observation) {
 // expression means: the calculator's reading is the result when it differs
 // (its word over the engine's own arithmetic), and the mismatch is said.
 func (r *Runner) readResult(obs *Observation, want float64) (string, float64, bool) {
-	display := readDisplay(obs, r.calcDisplay(obs))
+	box := r.calcDisplay(obs)
+	display := strings.TrimSpace(readDisplay(obs, box))
+	if !isNumericReading(display) {
+		// The box read the window's menu bar row ("File Edit View ...") or
+		// nothing: the letter reader's own display-area — the big digits it
+		// identified on this frame — is the calculator's value, and a menu-row
+		// reading never overrides it.
+		if t := numericDisplayAreaText(obs); t != "" {
+			display = t
+		} else {
+			for _, e := range obs.Evidence("calc.display") {
+				if t := strings.TrimSpace(readDisplay(obs, e.Rect)); isNumericReading(t) {
+					display = t
+					break
+				}
+			}
+		}
+	}
 	v, err := strconv.ParseFloat(display, 64)
 	if err != nil {
 		return display, want, false
 	}
 	return display, v, almostEqual(v, want)
+}
+
+// numericDisplayAreaText is the number the letter reader itself identified in
+// a display area on the frame (desktop.display-area evidence carries the text
+// it read), "" when no display area read a number.
+func numericDisplayAreaText(obs *Observation) string {
+	if obs == nil {
+		return ""
+	}
+	best := ""
+	bestConf := 0.0
+	for _, e := range obs.Evidence("desktop.display-area") {
+		t, _ := e.Details["text"].(string)
+		t = strings.TrimSpace(t)
+		if t == "" || !isNumericReading(t) || e.Conf < 0.4 {
+			continue
+		}
+		if best == "" || e.Conf > bestConf {
+			best, bestConf = t, e.Conf
+		}
+	}
+	return best
 }
 
 // typeCalcExpr types an expression key by key with the keyboard's own names

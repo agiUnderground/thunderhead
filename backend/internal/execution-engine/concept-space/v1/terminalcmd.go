@@ -89,15 +89,24 @@ func (r *Runner) terminalCommandStep(ctx context.Context, res *Resolution) (bool
 	if cmd := explicitShellCommand(req); cmd != "" {
 		return true, r.runExplicitShellCommand(ctx, cmd)
 	}
-	// A file-system job a person does at a shell prompt.
+	// A file-system job a person does at a shell prompt ("find all .txt files
+	// in /root/docs", "count the lines in F", "extract the archive X"): the
+	// known job is matched first — its words may open with a program name
+	// ("find", "sort") that is only the verb of the request.
 	op, why := r.shellOpForRequest(req)
-	if op == nil {
-		if why == "" {
-			return false, nil
+	if op != nil || why != "" {
+		if op == nil {
+			return true, r.fail(ctx, why)
 		}
-		return true, r.fail(ctx, why)
+		return true, r.runShellOp(ctx, op)
 	}
-	return true, r.runShellOp(ctx, op)
+	// A program used as a verb in a terminal clause ("ping 9.9.9.9", "grep
+	// asdf", "git status"): the command with its arguments is typed into the
+	// terminal and run there.
+	if cmd := verbCommandLine(req); cmd != "" {
+		return true, r.runVerbCommand(ctx, cmd)
+	}
+	return false, nil
 }
 
 // runExplicitShellCommand types a command line the user named into the
@@ -257,6 +266,186 @@ var shellCommandWords = map[string]bool{
 	"file": true, "sort": true, "uniq": true, "cut": true, "awk": true, "sed": true,
 	"python3": true, "python": true, "bash": true, "sh": true, "sleep": true,
 	"clear": true, "exit": true, "xdg-open": true, "curl": true, "wget": true,
+}
+
+// shellVerbPrograms are programs and shell commands a request uses as a verb
+// in a terminal clause ("ping 9.9.9.9", "grep asdf", "kill 1234", "df -h"):
+// the clause runs that command with its arguments in the terminal.
+var shellVerbPrograms = map[string]bool{
+	"ping": true, "ping6": true, "traceroute": true, "tracepath": true, "mtr": true, "dig": true, "nslookup": true, "host": true, "whois": true,
+	"grep": true, "egrep": true, "fgrep": true, "rg": true, "sed": true, "awk": true, "sort": true, "uniq": true, "wc": true, "head": true, "tail": true, "less": true, "more": true, "xargs": true,
+	"curl": true, "wget": true, "aria2c": true, "ssh": true, "scp": true, "sftp": true, "rsync": true, "nc": true, "ncat": true, "socat": true, "tcpdump": true, "nmap": true,
+	"kill": true, "pkill": true, "killall": true, "ps": true, "top": true, "htop": true, "df": true, "du": true, "free": true, "uptime": true, "uname": true, "whoami": true, "id": true, "date": true,
+	"mount": true, "umount": true, "lsblk": true, "blkid": true, "ip": true, "ifconfig": true, "netstat": true, "ss": true, "iptables": true, "ufw": true,
+	"git": true, "docker": true, "podman": true, "make": true, "cmake": true, "gcc": true, "python3": true, "python": true, "node": true, "npm": true, "pip": true, "pip3": true, "cargo": true,
+	"apt": true, "apt-get": true, "apt-cache": true, "dpkg": true, "systemctl": true, "journalctl": true, "dmesg": true, "service": true, "loginctl": true, "xrandr": true, "xdotool": true, "wmctrl": true,
+	"tar": true, "zip": true, "unzip": true, "gzip": true, "7z": true, "dd": true, "sync": true, "stat": true, "file": true, "find": true, "locate": true, "tree": true, "man": true, "which": true, "whereis": true,
+	"echo": true, "cat": true, "ls": true, "cd": true, "pwd": true, "mkdir": true, "rm": true, "cp": true, "mv": true, "ln": true, "chmod": true, "chown": true, "touch": true, "sh": true, "bash": true, "zsh": true,
+}
+
+// verbCommandLine returns the command line a terminal clause opens with a
+// program used as a verb ("ping 9.9.9.9", "grep asdf", "git status"), "" when
+// the clause does not.
+func verbCommandLine(text string) string {
+	t := strings.TrimSpace(text)
+	// A question ("which tab is active?", "which window is active?") is not
+	// a command, even when it opens with a word that is also a program
+	// ("which").
+	if isQuestionClause(text) {
+		return ""
+	}
+	t = strings.TrimSpace(reTerminalSuffix.ReplaceAllString(t, ""))
+	t = strings.TrimSpace(rePleaseSuffix.ReplaceAllString(t, ""))
+	f := strings.Fields(t)
+	if len(f) == 0 {
+		return ""
+	}
+	w := strings.ToLower(strings.Trim(f[0], "\"'"))
+	if !shellVerbPrograms[w] {
+		return ""
+	}
+	// "unzip it", "unpack the downloaded archive", "extract the archive": an
+	// unpacking request with no archive named on the command line is the
+	// archive step's job (it finds the archive in Downloads and runs the
+	// right tool with the right destination) — never a literal "unzip it"
+	// typed at the prompt.
+	if w == "unzip" || w == "tar" || w == "gzip" || w == "7z" {
+		lowT := strings.ToLower(t)
+		hasTarget := strings.ContainsAny(t, "/~") || strings.Contains(lowT, ".zip") || strings.Contains(lowT, ".tar") ||
+			strings.Contains(lowT, ".gz") || strings.Contains(lowT, ".tgz") || strings.Contains(lowT, ".xz") ||
+			strings.Contains(lowT, ".bz2") || strings.Contains(lowT, ".deb") || strings.Contains(lowT, ".7z")
+		if !hasTarget {
+			return ""
+		}
+	}
+	line := cleanCommandLine(t)
+	// ping without a count never ends: four packets, the way a person pings
+	// an address to see if it answers.
+	if (w == "ping" || w == "ping6") && !strings.Contains(" "+line+" ", " -c ") {
+		if fs := strings.Fields(line); len(fs) >= 2 {
+			line = fs[0] + " -c 4 " + strings.Join(fs[1:], " ")
+		}
+	}
+	return line
+}
+
+// verbNeedsInterrupt reports whether a verb command waits on input forever
+// (grep with no file, cat with no file): it is shown running and then
+// interrupted with Ctrl+C, as a person does.
+func verbNeedsInterrupt(cmd string) bool {
+	f := strings.Fields(cmd)
+	if len(f) == 0 {
+		return false
+	}
+	switch strings.ToLower(f[0]) {
+	case "grep", "egrep", "fgrep", "rg":
+		n := 0
+		for _, a := range f[1:] {
+			if !strings.HasPrefix(a, "-") {
+				n++
+			}
+		}
+		return n < 2
+	case "cat", "sort", "uniq", "wc", "head", "tail", "sed", "awk":
+		for _, a := range f[1:] {
+			if strings.Contains(a, "/") || strings.HasPrefix(a, "~") || strings.HasPrefix(a, ".") {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// runVerbCommand types a program used as a verb ("ping 9.9.9.9", "grep asdf")
+// into a visible terminal and runs it there, bounded (a command waiting on
+// input is interrupted with Ctrl+C after its output shows).
+func (r *Runner) runVerbCommand(ctx context.Context, cmd string) error {
+	what := "running " + cmd
+	term := r.shellTerminal(ctx)
+	if term == nil {
+		for _, w := range r.terminalWindows(ctx) {
+			ww := w
+			r.raiseTerminal(ctx, &ww)
+			if t := r.shellTerminal(ctx); t != nil {
+				term = t
+				break
+			}
+		}
+	}
+	if term == nil {
+		r.recoverDeadTerminals(ctx)
+		if !r.openTerminal(ctx) {
+			return r.fail(ctx, fmt.Sprintf("no terminal window could be opened to %s", what))
+		}
+		term = r.shellTerminal(ctx)
+		if term == nil {
+			return r.fail(ctx, fmt.Sprintf("no terminal window could be opened to %s", what))
+		}
+		r.termOwned = true
+	}
+	if cur := r.raiseTerminal(ctx, term); cur != nil {
+		term = cur
+	}
+	tr := term.rect()
+	r.event("act", "desktop.terminal", "x11.windows", fmt.Sprintf("%s in the terminal: %s", what, cmd))
+	r.subtask(3, fmt.Sprintf("%s: %s (typed in the terminal)", what, cmd), true, nil)
+	tx, ty := tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10)
+	_ = r.deps.Actuator.Click(ctx, tx, ty)
+	sleepCtx(ctx, 200*time.Millisecond)
+	before := r.observe(ctx, false)
+	sleepCtx(ctx, 150*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, " "+cmd); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not type %s into the terminal: %v", cmd, err))
+	}
+	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+		return r.fail(ctx, fmt.Sprintf("could not press Enter for %s: %v", cmd, err))
+	}
+	interactive := verbNeedsInterrupt(cmd)
+	echoed := false
+	sawChange := false
+	deadline := time.Now().Add(scaledDur(4500 * time.Millisecond))
+	wait := time.Now()
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		sleepCtx(ctx, 250*time.Millisecond)
+		obs := r.observe(ctx, false)
+		if obs == nil {
+			break
+		}
+		if before != nil && regionDiffRatio(obs, before, tr) > 0.0005 {
+			sawChange = true
+		}
+		lines, promptBack, ech, _ := terminalCommandResult(obs, term, cmd)
+		if ech || strings.Contains(compactForMatch(strings.Join(lines, " ")), compactForMatch(strings.Fields(cmd)[0])) {
+			echoed = true
+		}
+		if !interactive && promptBack && time.Since(wait) > 700*time.Millisecond {
+			break
+		}
+		if interactive && time.Since(wait) > 2500*time.Millisecond {
+			break
+		}
+	}
+	if interactive {
+		_ = r.deps.Actuator.TapKey(ctx, "c", []string{"ctrl"})
+		sleepCtx(ctx, 500*time.Millisecond)
+	}
+	if !echoed && !sawChange {
+		return r.fail(ctx, fmt.Sprintf("%s did not appear in the terminal (the typing went elsewhere)", what))
+	}
+	out := ""
+	if obs := r.observe(ctx, false); obs != nil {
+		lines, _, _, _ := terminalCommandResult(obs, term, cmd)
+		out = oneLine(strings.Join(lines, " "))
+	}
+	msg := fmt.Sprintf("ran %s in the terminal", cmd)
+	if interactive {
+		msg += " (interrupted with Ctrl+C: it waits on input)"
+	}
+	if out != "" {
+		msg += ": " + out
+	}
+	return r.finish(executionengine.StatusCompleted, msg)
 }
 
 // explicitShellCommand returns the command line a request names for the

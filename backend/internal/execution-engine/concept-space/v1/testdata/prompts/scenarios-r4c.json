@@ -1,0 +1,92 @@
+{
+ "scenarios": [
+  {
+   "id": "r4c-calc-96-display-vs-menu-bar",
+   "title": "calc 48 * 2 reads 96 from the display although the window's menu bar row (File Edit View ...) lies right under the header",
+   "steps": [
+    "open calculator",
+    "calc 48 * 2"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 1
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "96"
+    }
+   ]
+  },
+  {
+   "id": "r4c-calcs-side-by-side-unmaximized",
+   "title": "two already-open calculators: move calculators side by side unmaximizes both and tiles adjacent halves",
+   "steps": [
+    "open calculator",
+    "open another calculator",
+    "move calculators side by side"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 2
+    },
+    {
+     "after": 3,
+     "kind": "window_half",
+     "class": "galculator",
+     "side": "left",
+     "not_maximized": true
+    },
+    {
+     "after": 3,
+     "kind": "window_half",
+     "class": "galculator",
+     "side": "right",
+     "not_maximized": true
+    }
+   ]
+  },
+  {
+   "id": "r4c-placement-where-entropy-low",
+   "title": "move the left calculator to the right side where entropy is low: lands in the free right-side region, not on top of the other calculator",
+   "setup": [
+    "galculator & sleep 0.8; wmctrl -l | grep -i galculator | awk '{print $1}' | head -1 | xargs -r -I{} wmctrl -i -r {} -e 0,100,300,331,343",
+    "wmctrl -l | grep -i galculator | awk '{print $1}' | tail -1 | xargs -r -I{} wmctrl -i -r {} -e 0,1450,80,331,343"
+   ],
+   "steps": [
+    "move the left calculator window to the right side, where entropy is low"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "detail_contains",
+     "text": "move by drag"
+    }
+   ]
+  },
+  {
+   "id": "r4c-context-menu-close-calc",
+   "title": "context menu open on the calculator: the engine dismisses the obstruction and closes the window",
+   "setup": [
+    "galculator & sleep 0.8; wmctrl -l | grep -i galculator | awk '{print $1}' | head -1 | xargs -r -I{} xdotool mousemove 900 500 click 3"
+   ],
+   "steps": [
+    "close the calculator"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "window_count",
+     "class": "galculator",
+     "count": 0
+    }
+   ]
+  }
+ ]
+}

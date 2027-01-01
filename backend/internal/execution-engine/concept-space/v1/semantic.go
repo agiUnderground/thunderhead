@@ -1738,7 +1738,72 @@ func trimPlacementTail(toks []string) []string {
 // the connective that split them. It is the single splitter behind Clauses and
 // the semantic frame, so the clauses the engine executes are the clauses the
 // semantics describe.
+var (
+	uiArrowSplitRe = regexp.MustCompile(`\s*(?:->|→|=>)\s*`)
+	uiGtSplitRe    = regexp.MustCompile(`\s+>\s+`)
+	reShellClause  = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:run|execute|type|enter|echo|cat|ls|grep|find|curl|wget|mkdir|rm|cp|mv|chmod|touch|printf|write|append|save)\b`)
+)
+
+// startsShellVerb reports whether a clause opens with a shell command or a
+// program used as a verb ("ping 9.9.9.9", "grep asdf", "git status").
+func startsShellVerb(text string) bool {
+	if isQuestionClause(text) {
+		return false
+	}
+	f := strings.Fields(strings.TrimSpace(text))
+	if len(f) == 0 {
+		return false
+	}
+	return shellVerbPrograms[strings.ToLower(strings.Trim(f[0], "\"'"))]
+}
+
+// isQuestionClause reports whether a clause is a question sentence ("which
+// tab is active?", "which window is active?"): never a shell command, even
+// when it opens with a word that is also a program ("which").
+func isQuestionClause(text string) bool {
+	t := strings.TrimSpace(text)
+	if strings.HasSuffix(t, "?") || reQuestionStart.MatchString(t) {
+		return true
+	}
+	f := strings.Fields(strings.ToLower(t))
+	if len(f) == 0 {
+		return true
+	}
+	return questionWords[strings.Trim(f[0], "\"',.!")]
+}
+
+// splitNavigationArrows turns a UI navigation arrow into the step join:
+// "applications menu -> settings", "applications menu → settings",
+// "applications menu > settings" are "open applications menu" then
+// "settings". A shell redirection ("echo hi > /root/x") is left alone.
+func splitNavigationArrows(text string) string {
+	if reShellClause.MatchString(text) {
+		return text
+	}
+	out := uiArrowSplitRe.ReplaceAllString(text, " then ")
+	if reShellClause.MatchString(out) || strings.ContainsAny(out, "|&;$`") {
+		return out
+	}
+	last := 0
+	var b strings.Builder
+	for _, loc := range uiGtSplitRe.FindAllStringIndex(out, -1) {
+		next := loc[1]
+		if next < len(out) && (out[next] == '>' || out[next] == '&' || out[next] == '|' || out[next] == '/' || out[next] == '~' || out[next] == '$') {
+			continue
+		}
+		b.WriteString(out[last:loc[0]])
+		b.WriteString(" then ")
+		last = loc[1]
+	}
+	if last == 0 {
+		return out
+	}
+	b.WriteString(out[last:])
+	return b.String()
+}
+
 func clauseSegments(text string) []ClauseSegment {
+	text = splitNavigationArrows(text)
 	text = protectKeyJoins(text)
 	protected := []string{"drag and drop", "copy and paste", "cut and paste", "back and forth", "give and take", "find and replace"}
 	// Replace protected phrases case-insensitively while preserving original text.
@@ -1836,11 +1901,29 @@ func clauseSegments(text string) []ClauseSegment {
 	if len(out) > 1 {
 		if verb := sharedActionVerb(out[0].Text); verb != "" {
 			for i := 1; i < len(out); i++ {
-				if bareThingClause(out[i].Text) {
+				// A clause that names a program used as a verb ("open
+				// terminal and ping 9.9.9.9") is a command of its own, not
+				// another thing to open.
+				if bareThingClause(out[i].Text) && !startsShellVerb(out[i].Text) {
 					out[i] = ClauseSegment{Text: verb + " " + out[i].Text, Connector: out[i].Connector}
 				}
 			}
 		}
+	}
+	// A clause that only states where a window is to be placed ("move the
+	// calculator to the right side, where entropy is low", "put it on the
+	// left, where there is space") is a condition on the placement before it,
+	// not a task of its own: it is joined to that placement.
+	if len(out) > 1 {
+		merged := make([]ClauseSegment, 0, len(out))
+		for i := 0; i < len(out); i++ {
+			if i > 0 && freePlaceClause(out[i].Text) {
+				merged[len(merged)-1].Text = strings.TrimRight(merged[len(merged)-1].Text, " ,;") + ", " + out[i].Text
+				continue
+			}
+			merged = append(merged, out[i])
+		}
+		out = merged
 	}
 	// A trailing clause without any action word is not a task of its own
 	// ("open terminal and type ls" is; "open terminal and firefox" is one
@@ -1864,7 +1947,7 @@ func clauseSegments(text string) []ClauseSegment {
 			// I prefer it") is a statement of its own, not a second object of
 			// the first task ("open terminal and firefox").
 			_, isCalc := calcExpr(lastText)
-			if explicitClauseKind(lastText) == "" && len(parseGoalMentions(lastText)) == 0 && !isCalc {
+			if explicitClauseKind(lastText) == "" && len(parseGoalMentions(lastText)) == 0 && !isCalc && !startsShellVerb(lastText) {
 				texts := make([]string, 0, len(out))
 				for _, s := range out[:len(out)-1] {
 					texts = append(texts, s.Text)

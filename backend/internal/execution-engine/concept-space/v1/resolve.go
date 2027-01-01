@@ -367,6 +367,16 @@ func QuotedText(text string) string {
 
 // containsPhrase reports whether the token sequence of phrase appears in
 // tokens and where.
+// hoverPreposition reports whether a word is a preposition that says where
+// the pointer rests ("hover over X", "point at X"), not the thing itself.
+func hoverPreposition(w string) bool {
+	switch w {
+	case "over", "on", "at", "onto", "upon", "into", "to", "above", "under":
+		return true
+	}
+	return false
+}
+
 func containsPhrase(tokens, phrase []string) (int, bool) {
 	if len(phrase) == 0 || len(phrase) > len(tokens) {
 		return -1, false
@@ -447,6 +457,32 @@ var cornerForms = map[string][]string{
 // locationOf names the screen region an object is said to be in: a
 // corner, a side, or the middle — only when the request is not a move to
 // it (that is a destination, parsed elsewhere).
+// qualifierSide is the side word that names which window a move/drag acts on
+// ("move the left calculator window to the right side": "left" picks the
+// window, "to the right side" is the destination). It is "" when no side
+// word comes before the destination phrase.
+func qualifierSide(tokens []string) string {
+	dest := len(tokens)
+	for i, t := range tokens {
+		if t == "to" || t == "into" || t == "towards" || t == "toward" || t == "onto" || t == "at" {
+			dest = i
+			break
+		}
+	}
+	for i := 0; i < dest; i++ {
+		switch tokens[i] {
+		case "left", "right", "top", "bottom":
+			if i+1 < dest {
+				switch tokens[i+1] {
+				case "calculator", "calc", "window", "windows", "terminal", "browser", "file", "manager", "editor", "instance", "app", "application", "player":
+					return tokens[i]
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func locationOf(tokens []string) string {
 	joined := strings.Join(tokens, " ")
 	for corner, forms := range cornerForms {
@@ -713,6 +749,17 @@ func neovimEditResolution(g *Graph, text string) *Resolution {
 }
 
 func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
+	// A placement condition ("move the calculator to the right side, where
+	// entropy is low", "where there is space") is not the object of the
+	// request: its words never name the thing acted on ("entropy" is not a
+	// "menu entry"). The condition is kept as a flag, and the object is matched
+	// from the request without it.
+	freePlace := freePlaceRequested(text)
+	if freePlace {
+		if stripped := strings.Trim(strings.TrimSpace(freePlaceRe.ReplaceAllString(text, " ")), " ,;"); stripped != "" {
+			text = stripped
+		}
+	}
 	// Text written after a colon ("type: hello", "write this text: a\nb",
 	// "add a new line: three") is the literal text to type: the words in it
 	// never name concepts or actions. "go to the end" is the caret going to
@@ -731,6 +778,13 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	// vlc" must not install VLC.
 	if res := officialWebsiteRequest(g, text); res != nil {
 		return withSemantics(g, text, res)
+	}
+	// A word that is no concept of the space but a near miss of one ("worksp"
+	// → workspace, "backgrnd" → background, "term" → terminal): the closest
+	// known word is read in its place, scaled by how close it is.
+	if expanded := fuzzyExpandRequest(g, text); expanded != text {
+		logf("fuzzy concept match: %q → %q", text, expanded)
+		text = expanded
 	}
 	// Strip quoted literals and explicit name values ("named photos",
 	// "called terminal") before matching objects/actions so user-supplied
@@ -953,6 +1007,23 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				matches = append(matches, match{c: c, phrase: phrase, at: at, exact: aliasSurfaceMatch(rawTokens, at, Tokenize(alias))})
 			}
 		}
+	}
+	// "hover over X", "point at X": the preposition right after the hover
+	// verb is not the thing hovered — "over" is also a calculator's divide
+	// button alias, and "hover over system" must hover the System entry, not
+	// the divide key of a calculator somewhere else.
+	if containsAnyToken(tokens, "hover", "hovering", "point") {
+		kept := matches[:0]
+		for _, m := range matches {
+			if len(m.phrase) == 1 && m.at > 0 && hoverPreposition(m.phrase[0]) {
+				switch tokens[m.at-1] {
+				case "hover", "hovering", "point", "rest", "move":
+					continue
+				}
+			}
+			kept = append(kept, m)
+		}
+		matches = kept
 	}
 	// "list files but arrange them in table", "list them in columns": the
 	// table (or the columns) is how the listing is laid out, not what is
@@ -1432,6 +1503,11 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 		if where := locationOf(tokens); where != "" {
 			params["where"] = where
 		}
+	} else if side := qualifierSide(tokens); side != "" {
+		// "move the left calculator window to the right side": "the left
+		// calculator window" picks which window; "to the right side" is where
+		// it goes.
+		params["where"] = side
 	}
 
 	// A destination for moving ("to the top-left corner", "to 500 300",
@@ -1463,6 +1539,12 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 				delete(params, "dx")
 				delete(params, "dy")
 			}
+		}
+		// "where there is space", "where it's empty", "where entropy is low":
+		// the window is placed in the free, quiet part of the named side, not
+		// on top of another window.
+		if freePlace || freePlaceRequested(text) {
+			params["free"] = true
 		}
 	}
 	// "to 717 by 407", "to 717 407", "717x407": two numbers are a size for
@@ -2031,10 +2113,12 @@ func browserTabAction(g *Graph, res *Resolution, text string, rc ResolveContext)
 		res.Reason = reason
 		return res
 	}
-	// A new tab ("open a new tab", "new tab", "open another tab"): a tab of
-	// the browser open now — unless the request names a site to open in it.
+	// A new tab ("open a new tab", "new tab", "open 2 new tabs", "open
+	// another tab"): a tab of the browser open now — unless the request names
+	// a site to open in it or closes the new-tab pages ("close new tabs").
 	wantsNewTab := has("new", "another", "fresh") && has("tab", "tabs") &&
 		res.Params["domain"] == nil && res.Params["url"] == nil &&
+		!has("close", "closing", "closed", "shut", "kill", "delete", "move", "drag") &&
 		(res.ActionID == "act.open-in-new-tab" || res.ActionID == "act.new-tab" || res.ActionID == "act.open" || res.ActionID == "")
 	if wantsNewTab {
 		if !browser {
@@ -2049,7 +2133,20 @@ func browserTabAction(g *Graph, res *Resolution, text string, rc ResolveContext)
 			}
 			return nil
 		}
-		return asBrowser("act.new-tab", "a new tab of the browser open now (Ctrl+T)")
+		res = asBrowser("act.new-tab", "a new tab of the browser open now (Ctrl+T)")
+		if res != nil {
+			// "open 2 new tabs", "open three new tabs": how many new tabs to
+			// add to the strip (the count that opens several windows is not
+			// read for a browser's tab, so it is read here).
+			if n := extractCount(tokens); n > 0 {
+				if res.Params == nil {
+					res.Params = map[string]any{}
+				}
+				res.Params["count"] = n
+				res.Reason = fmt.Sprintf("%d new tabs of the browser open now (Ctrl+T %d times)", n, n)
+			}
+		}
+		return res
 	}
 	// Navigation the browser's history knows: back, forward, reload.
 	if browser {
@@ -4152,4 +4249,224 @@ func activeWindowAction(g *Graph, res *Resolution, text string) *Resolution {
 	res.Params["window"] = "active"
 	res.Reason = fmt.Sprintf("the window on screen (active window) is what the %s acts on", res.ActionName)
 	return res
+}
+
+
+// ---- Fuzzy concept words -----------------------------------------------------
+
+var fuzzyWordRe = regexp.MustCompile(`[A-Za-z]{4,}`)
+
+// fuzzyStopWords are common English words that are never corrected to a
+// concept ("with" is not "width", "that" is not "chat").
+var fuzzyStopWords = map[string]bool{
+	"please": true, "could": true, "would": true, "should": true, "about": true,
+	"there": true, "where": true, "which": true, "what": true, "when": true,
+	"with": true, "into": true, "onto": true, "over": true, "under": true,
+	"inside": true, "within": true, "after": true, "before": true, "again": true,
+	"still": true, "using": true, "named": true, "called": true, "have": true,
+	"does": true, "then": true, "just": true, "only": true, "some": true,
+	"more": true, "most": true, "very": true, "this": true, "that": true,
+	"these": true, "those": true, "from": true, "your": true, "mine": true,
+	"want": true, "need": true, "like": true, "here": true,
+	"everything": true, "something": true, "anything": true, "nothing": true,
+	"everyone": true, "somewhere": true, "anywhere": true,
+	// Prepositions, conjunctions and quantifiers: never fuzzy-expanded to a
+	// concept alias ("except" must not become "exception" — "close all tabs
+	// except the active one" — and "between" must not become "betweenness").
+	"except": true, "excepting": true, "excluding": true, "including": true,
+	"besides": true, "instead": true, "apart": true, "between": true,
+	"against": true, "across": true, "along": true, "around": true,
+	"behind": true, "below": true, "beneath": true, "beside": true, "beyond": true,
+	"toward": true, "towards": true, "during": true, "until": true, "unless": true,
+	"while": true, "whether": true, "though": true, "although": true,
+	"because": true, "since": true, "through": true, "among": true, "despite": true,
+	"every": true, "each": true, "other": true, "another": true, "either": true,
+	"neither": true, "both": true, "same": true, "such": true, "also": true,
+	"already": true, "even": true, "too": true, "enough": true, "almost": true,
+	"nearly": true, "once": true, "twice": true, "never": true, "always": true,
+	"often": true, "sometimes": true, "usually": true, "really": true, "quite": true,
+	// Pronouns: never fuzzy-expanded ("them" must not become "theme").
+	"them": true, "they": true, "their": true, "theirs": true, "itself": true,
+	"him": true, "her": true, "his": true, "hers": true, "its": true, "us": true,
+	"we": true, "you": true, "me": true, "my": true, "our": true, "ours": true,
+	"yours": true, "myself": true, "yourself": true, "themselves": true,
+	"ourselves": true, "himself": true, "herself": true,
+}
+
+// wordEditDistance is the Levenshtein distance between two short words.
+func wordEditDistance(a, b string) int {
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			m := prev[j] + 1
+			if v := cur[j-1] + 1; v < m {
+				m = v
+			}
+			if v := prev[j-1] + cost; v < m {
+				m = v
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
+}
+
+// fuzzyWordScore grades how close a word is to a known concept word: a prefix
+// of it ("worksp" → workspace, "term" → terminal) or a small edit distance
+// ("backgrnd" → background). 0 when it is not close enough.
+func fuzzyWordScore(t, a string) float64 {
+	if t == a {
+		return 1
+	}
+	if len(t) >= 4 && len(a) > len(t) && strings.HasPrefix(a, t) && len(a)-len(t) <= 4 {
+		return 0.85 + 0.14*float64(len(t))/float64(len(a))
+	}
+	if len(a) >= 4 && len(t) > len(a) && strings.HasPrefix(t, a) && len(t)-len(a) <= 2 {
+		return 0.70 + 0.20*float64(len(a))/float64(len(t))
+	}
+	maxl := len(t)
+	if len(a) > maxl {
+		maxl = len(a)
+	}
+	// Two edits on a long word ("backgrnd" → background): a single edit is
+	// too often a different word of its own ("finals" is not "final").
+	d := wordEditDistance(t, a)
+	if maxl >= 8 && d >= 2 && d <= 2 {
+		if s := 1 - float64(d)/float64(maxl); s >= 0.72 {
+			return s
+		}
+	}
+	return 0
+}
+
+// fuzzyExpandRequest replaces a word that names no concept of the space by
+// the concept word it is a near miss of: prefix or small edit distance,
+// unique enough that the reading is not a guess between two concepts.
+// Paths, file names, numbers and words that are already known are untouched.
+func fuzzyExpandRequest(g *Graph, text string) string {
+	if g == nil || text == "" {
+		return text
+	}
+	// What counts as a known word: the single-word aliases and names of the
+	// concepts (a word that is only part of a longer phrase — "term" in
+	// "search term" — does not make "term" untouchable: it is abbreviated
+	// "terminal").
+	known := map[string]bool{"open": true}
+	for _, c := range g.Concepts() {
+		for _, al := range append([]string{c.Name}, c.Aliases...) {
+			ws := Tokenize(al)
+			if len(ws) == 1 {
+				known[ws[0]] = true
+			}
+		}
+	}
+	for w := range actionWords_ {
+		known[w] = true
+	}
+	for _, m := range reNamedPhrase.FindAllStringIndex(text, -1) {
+		for _, w := range Tokenize(text[m[0]:m[1]]) {
+			known[w] = true
+		}
+	}
+	for _, p := range pathsIn(text) {
+		for _, w := range Tokenize(p) {
+			known[w] = true
+		}
+	}
+	var aliasWords []string
+	seen := map[string]bool{}
+	for _, c := range g.Concepts() {
+		if c.Kind == KindAction {
+			continue
+		}
+		for _, al := range append([]string{c.Name}, c.Aliases...) {
+			for _, w := range Tokenize(al) {
+				if len(w) >= 4 && !seen[w] {
+					seen[w] = true
+					aliasWords = append(aliasWords, w)
+				}
+			}
+		}
+	}
+	changed := false
+	out := fuzzyWordRe.ReplaceAllStringFunc(text, func(word string) string {
+		low := strings.ToLower(word)
+		if known[low] || fuzzyStopWords[low] || shellVerbPrograms[low] || clauseFillers[low] {
+			return word
+		}
+		// "term" means the terminal when it is the thing opened ("open term").
+		if low == "term" && reOpenTerm.MatchString(text) {
+			changed = true
+			if word[0] >= 'A' && word[0] <= 'Z' {
+				return "Terminal"
+			}
+			return "terminal"
+		}
+		best, bestScore, second := "", 0.0, 0.0
+		for _, a := range aliasWords {
+			sc := fuzzyWordScore(low, a)
+			if sc == 0 {
+				continue
+			}
+			if best != "" && sameFuzzyFamily(low, best, a) {
+				if sc > bestScore {
+					best, bestScore = a, sc
+				}
+				continue
+			}
+			if sc > bestScore {
+				second = bestScore
+				best, bestScore = a, sc
+			} else if sc > second {
+				second = sc
+			}
+		}
+		if best == "" || bestScore < 0.72 || second >= bestScore-0.04 {
+			return word
+		}
+		changed = true
+		if word[0] >= 'A' && word[0] <= 'Z' {
+			return strings.ToUpper(best[:1]) + best[1:]
+		}
+		return best
+	})
+	if !changed {
+		return text
+	}
+	return out
+}
+
+
+// reOpenTerm matches a request that opens/acts on a program called "term"
+// (the abbreviation of terminal).
+var reOpenTerm = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:open|launch|start|close|minimize|restore|focus|maximize|switch\s+to)\s+(?:the\s+)?term\b`)
+
+// sameFuzzyFamily reports whether two alias words are the same word family
+// for a token ("workspace" and "workspaces" for "worksp"): only the closest
+// of them competes.
+func sameFuzzyFamily(tok, a, b string) bool {
+	if strings.HasPrefix(a, tok) && strings.HasPrefix(b, tok) {
+		return true
+	}
+	if strings.HasPrefix(tok, a) && strings.HasPrefix(tok, b) {
+		return true
+	}
+	return false
 }

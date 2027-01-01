@@ -127,6 +127,11 @@ type fakeFSDesktop struct {
 	newTerminalOnRun bool
 	// failTerminalRun makes terminal commands fail (no terminal can be had).
 	failTerminalRun bool
+	// stuckRepl makes exit() at a fake Python REPL prompt do nothing (a REPL
+	// that refuses to exit): the honest answer is that it is still running.
+	stuckRepl bool
+	// debFiles maps a .deb path to the files dpkg-deb -x unpacks from it.
+	debFiles map[string][]string
 	// onRunSync answers a host command (RunSync) in a test: "" or nil result
 	// means the default behaviour.
 	onRunSync func(cmd string, ctx context.Context) error
@@ -479,6 +484,14 @@ func (d *fakeFSDesktop) runLine(line string) {
 		if strings.Contains(core, "column -t") || strings.Contains(core, "awk ") {
 			term.lines = append(term.lines, "-- table --")
 		}
+	case core == "apt-get update":
+		term.lines = append(term.lines, "Hit:1 http://archive.ubuntu.com/ubuntu noble InRelease")
+		term.lines = append(term.lines, "Reading package lists... Done")
+	case strings.HasPrefix(core, "ping "):
+		host := strings.Fields(core)[1]
+		term.lines = append(term.lines, "PING "+host+" ("+host+") 56(84) bytes of data.")
+		term.lines = append(term.lines, "64 bytes from "+host+": icmp_seq=1 ttl=59 time=4.21 ms")
+		term.lines = append(term.lines, "4 packets transmitted, 4 received, 0% packet loss")
 	case core == "uname -a":
 		term.lines = append(term.lines, "Linux testhost 7.0.0-56-generic #56-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux")
 	case core == "uname -r":
@@ -738,6 +751,25 @@ func (a *fakeFSActuator) TapKey(ctx context.Context, key string, mods []string) 
 		}
 		a.d.term.typed = append(a.d.term.typed, text)
 		a.d.tuiTyped = append(a.d.tuiTyped, text)
+	case term != nil && key == "enter" && term.repl && a.d.pending != "":
+		// A Python REPL is running: what is typed is read by Python, not by
+		// the shell. "exit()" ends it and the shell prompt comes back; any
+		// other line is echoed behind the >>> prompt.
+		line := a.d.pending
+		a.d.pending = ""
+		term.typed = append(term.typed, line)
+		term.lines = append(term.lines, ">>> "+line)
+		if strings.TrimSpace(line) == "exit()" || strings.TrimSpace(line) == "quit()" {
+			if !a.d.stuckRepl {
+				term.repl = false
+				term.lines = append(term.lines, fmt.Sprintf("user@host:%s$ ", term.cwd))
+			} else {
+				term.lines = append(term.lines, ">>> ")
+			}
+		} else {
+			term.lines = append(term.lines, ">>> ")
+		}
+		a.d.trim()
 	case term != nil && key == "enter" && a.d.pending != "":
 		line := a.d.pending
 		a.d.pending = ""

@@ -354,7 +354,8 @@ func cleanEntryName(s string) string {
 	s = strings.TrimSpace(s)
 	low := strings.ToLower(s)
 	for _, cut := range []string{" in ", " on ", " inside ", " within ", " from ", " into ",
-		" and everything", " and all ", " including ", ", everything"} {
+		" maximally effective", " maximally efficient", " most effectively", " as effectively as possible",
+		" behind the scenes", " without a terminal", " silently", " and everything", " and all ", " including ", ", everything"} {
 		if i := strings.Index(low, cut); i > 0 {
 			s, low = s[:i], low[:i]
 		}
@@ -429,6 +430,9 @@ func (r *Runner) deleteName(res *Resolution) string {
 	// "delete notes.md to trash", "move budget.csv into the trash": the trash
 	// is where the entry goes, not part of its name.
 	name = strings.TrimSpace(reTrashTailReq.ReplaceAllString(name, ""))
+	// "delete foo dir", "remove the folder foo": the kind word said after the
+	// name is the kind of thing, not part of its name.
+	name = stripTrailingKindWord(name)
 	// "delete it to trash": "it" is the entry the session named or made last.
 	if isPronounName(name) {
 		name = r.lastNamedEntry()
@@ -2116,21 +2120,38 @@ func (r *Runner) fmCurrentFolder(ctx context.Context, fm *x11Window) string {
 // else: the task fails and says why.
 func (r *Runner) fileManagerCreateFolder(ctx context.Context, path, name string) error {
 	fm := r.fileManagerWindow(ctx)
-	if fm == nil {
-		// No file manager on screen to make it in: mkdir on the host, in the
-		// folder named (or the home folder), verified on disk.
-		dir := path
-		if dir == "" {
-			dir = homeDir()
-		}
-		return r.mkdirOnHost(ctx, dir, name)
-	}
 	dir := path
-	if dir == "" {
+	if dir == "" && fm != nil {
 		dir = r.fmCurrentFolder(ctx, fm)
 	}
 	if dir == "" {
-		return r.fail(ctx, fmt.Sprintf("the file manager is open but the folder it shows cannot be read (title %q): %s was not created anywhere else", fm.Title, name))
+		if fm != nil {
+			return r.fail(ctx, fmt.Sprintf("the file manager is open but the folder it shows cannot be read (title %q): %s was not created anywhere else", fm.Title, name))
+		}
+		dir = homeDir()
+	}
+	dir = filepath.Clean(expandPath(dir))
+	// The folder, and the folders above it: a missing one is made with mkdir
+	// -p (a person makes the intermediates too), never a flat failure.
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		if err := r.ensureDirForCreate(ctx, dir); err != nil {
+			return r.fail(ctx, err.Error())
+		}
+	}
+	if fm == nil {
+		// A person makes a folder in the file manager, visibly: the file
+		// manager is opened at the folder first. The hidden mkdir on disk is
+		// kept only when the request asked to work behind the scenes
+		// ("maximally effectively", "in the background", "without a terminal").
+		if r.deps.BehindTheScenes || r.deps.Actuator == nil || r.deps.Windows == nil {
+			return r.mkdirOnHost(ctx, dir, name)
+		}
+		if cur, _, err := r.ensureFileManagerAt(ctx, dir); err == nil && cur != nil {
+			fm = cur
+		} else {
+			r.event("judge", "desktop.file-manager", "", "the file manager could not be opened to make the folder visibly: making it on disk instead")
+			return r.mkdirOnHost(ctx, dir, name)
+		}
 	}
 	// The folder has to be the one shown before anything is made in it.
 	if path != "" {
@@ -2475,10 +2496,27 @@ func (r *Runner) fileManagerDelete(ctx context.Context, path, name string) error
 	}
 	fm := r.fileManagerWindow(ctx)
 	if fm == nil {
+		if dir == "" && !absName {
+			// The entry may be on the desktop, in the folder the file manager
+			// showed last, in the terminal's folder or in home: "delete foo
+			// dir" when foo is the folder on the desktop.
+			if c := r.findEntryFolder(base, r.fmNearbyFolders(homeDir())); c != "" {
+				dir = c
+			}
+		}
 		if dir == "" {
 			dir = homeDir()
 		}
-		return r.deleteOnHost(ctx, filepath.Join(dir, base))
+		if !r.deps.BehindTheScenes && r.deps.Actuator != nil && r.deps.Windows != nil {
+			if cur, _, err := r.ensureFileManagerAt(ctx, dir); err == nil && cur != nil {
+				fm = cur
+			} else {
+				r.event("judge", "desktop.file-manager", "", "the file manager could not be opened to delete visibly: deleting on disk instead")
+			}
+		}
+		if fm == nil {
+			return r.deleteOnHost(ctx, filepath.Join(dir, base))
+		}
 	}
 	if dir == "" {
 		dir = r.fmCurrentFolder(ctx, fm)
@@ -3229,10 +3267,12 @@ func (r *Runner) isInterpreter(id string) bool {
 // ---- A REPL (Python): a terminal running the interpreter --------------------
 
 // interpreterStep opens a language interpreter's interactive prompt ("open
-// python repl", "open a python shell", "start python"): a terminal running
-// python3, its ">>>" prompt read off the screen is the proof it is up.
+// python repl", "open a python shell", "start python") — a terminal running
+// python3, its ">>>" prompt read off the screen is the proof it is up — or
+// exits it ("exit repl", "close repl", "quit python"): exit() is typed at the
+// >>> prompt and the shell prompt coming back is the proof it closed.
 func (r *Runner) interpreterStep(ctx context.Context, res *Resolution) (bool, error) {
-	if res == nil || res.ActionID != "act.open" || r.deps.Actuator == nil {
+	if res == nil || r.deps.Actuator == nil {
 		return false, nil
 	}
 	prog := res.ActOn
@@ -3240,6 +3280,12 @@ func (r *Runner) interpreterStep(ctx context.Context, res *Resolution) (bool, er
 		prog = res.ConceptID
 	}
 	if !r.isInterpreter(prog) {
+		return false, nil
+	}
+	if res.ActionID == "act.close" {
+		return r.closeInterpreterREPL(ctx, prog)
+	}
+	if res.ActionID != "act.open" {
 		return false, nil
 	}
 	cmds := r.commandsFor(&Resolution{ConceptID: prog, ActOn: prog, ActionID: "act.open"}, Plan{Command: true})
@@ -3324,4 +3370,190 @@ func (r *Runner) interpreterStep(ctx context.Context, res *Resolution) (bool, er
 	}
 	_ = term
 	return true, r.fail(ctx, fmt.Sprintf("the %s REPL did not start: the terminal shows %q", shortName(prog), strings.TrimSpace(said)))
+}
+
+// replTerminalOnScreen finds the terminal window that shows a ">>>" prompt:
+// the visible terminals first, then (a terminal may be covered by another
+// window, whose pixels would be read instead) each terminal window brought
+// to the front and looked at again.
+func (r *Runner) replTerminalOnScreen(ctx context.Context) (*Observation, *x11Window) {
+	if obs := r.observe(ctx, false); obs != nil {
+		for _, w := range r.terminalWindowsIn(obs) {
+			ww := w
+			if replPromptLine(obs, &ww) != "" {
+				return obs, &ww
+			}
+		}
+	}
+	for _, w := range r.terminalWindows(ctx) {
+		ww := w
+		cur := r.raiseTerminal(ctx, &ww)
+		if cur == nil {
+			cur = &ww
+		}
+		if obs := r.observe(ctx, false); obs != nil && replPromptLine(obs, cur) != "" {
+			return obs, cur
+		}
+	}
+	return nil, nil
+}
+
+// closeInterpreterREPL exits the interactive prompt a terminal is running
+// ("exit repl", "close repl", "quit python"): exit() is typed at the >>>
+// prompt of the terminal that shows it, and the shell prompt coming back
+// with the >>> prompt gone is the proof the REPL really closed. A REPL whose
+// prompt is still on screen when the wait ends is reported as not closed —
+// never as done.
+func (r *Runner) closeInterpreterREPL(ctx context.Context, prog string) (bool, error) {
+	obs, term := r.replTerminalOnScreen(ctx)
+	if term == nil || obs == nil {
+		return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("no %s REPL is running in the terminal: no >>> prompt is on screen", shortName(prog)))
+	}
+	if cur := r.raiseTerminal(ctx, term); cur != nil {
+		term = cur
+	}
+	if wide := r.widenTerminal(ctx); wide != nil && wide.ID == term.ID {
+		term = wide
+	}
+	tr := term.rect()
+	tx, ty := tr.X0+tr.W()/2, tr.Y1-max(24, tr.H()/10)
+	r.event("act", "python.repl", "desktop.terminal", fmt.Sprintf("exit the %s REPL in the terminal: type exit() at the >>> prompt", shortName(prog)))
+	r.subtask(3, "type exit() at the >>> prompt", true, nil)
+	r.lastActionAt = time.Now()
+	defer func() { r.lastActionAt = time.Now() }()
+	_ = r.deps.Actuator.Click(ctx, tx, ty)
+	sleepCtx(ctx, 200*time.Millisecond)
+	if err := r.deps.Actuator.TypeText(ctx, "exit()"); err != nil {
+		return true, r.fail(ctx, fmt.Sprintf("could not type exit() at the >>> prompt: %v", err))
+	}
+	if err := r.deps.Actuator.TapKey(ctx, "enter", nil); err != nil {
+		return true, r.fail(ctx, fmt.Sprintf("could not press Enter at the >>> prompt: %v", err))
+	}
+	// Python ends after exit() and the shell draws its prompt on the line
+	// below: the REPL has closed when the shell prompt is the terminal's last
+	// line and the >>> prompt is gone.
+	deadline := scaledDeadline(10 * time.Second)
+	still := ""
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		sleepCtx(ctx, 300*time.Millisecond)
+		o := r.observe(ctx, false)
+		if o == nil {
+			continue
+		}
+		cur := r.terminalByIDIn(o, term.ID)
+		if cur == nil {
+			cur = r.visibleTerminalIn(o)
+		}
+		if cur == nil {
+			continue
+		}
+		term = cur
+		if l := replPromptLine(o, term); l != "" {
+			still = l
+			continue
+		}
+		if r.terminalAtPrompt(o, term) {
+			r.s.Memory().SetFact("last.opened", "", "", 0.5, "action", 0)
+			return true, r.finish(executionengine.StatusCompleted, fmt.Sprintf("exited the %s REPL: exit() was typed at the >>> prompt and the shell prompt is back in the terminal", shortName(prog)))
+		}
+	}
+	if still != "" {
+		return true, r.fail(ctx, fmt.Sprintf("exit() was typed at the >>> prompt but the %s REPL is still running: the >>> prompt is still on the screen (%q)", shortName(prog), strings.TrimSpace(still)))
+	}
+	return true, r.fail(ctx, fmt.Sprintf("exit() was typed at the >>> prompt but the shell prompt did not come back: the %s REPL could not be confirmed closed", shortName(prog)))
+}
+
+// desktopFolderPath is where the desktop's icons live (the desktop folder:
+// ~/Desktop on Xfce, XDG_DESKTOP_DIR when the session sets it).
+func desktopFolderPath() string {
+	if p := strings.TrimSpace(os.Getenv("XDG_DESKTOP_DIR")); p != "" {
+		return filepath.Clean(expandPath(p))
+	}
+	return filepath.Clean(filepath.Join(homeDir(), "Desktop"))
+}
+
+// findEntryFolder returns the first of the candidate folders that holds the
+// entry called base, "" when none does.
+func (r *Runner) findEntryFolder(base string, candidates []string) string {
+	if base == "" {
+		return ""
+	}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		c = filepath.Clean(expandPath(c))
+		if _, err := os.Lstat(filepath.Join(c, base)); err == nil {
+			return c
+		}
+	}
+	return ""
+}
+
+// stripTrailingKindWord drops the kind said after a name ("delete foo dir" →
+// "foo", "remove the file notes.txt" → "notes.txt") while keeping a name that
+// is only the kind word.
+func stripTrailingKindWord(s string) string {
+	t := strings.TrimSpace(s)
+	low := strings.ToLower(t)
+	for _, suf := range []string{" directory", " folder", " document", " dir", " file", " item"} {
+		if strings.HasSuffix(low, suf) && len(strings.TrimSpace(t)) > len(suf) {
+			return strings.TrimSpace(t[:len(t)-len(suf)])
+		}
+	}
+	return t
+}
+
+// ensureDirForCreate makes a folder that does not exist yet together with the
+// missing folders above it (mkdir -p, as a person would), stating plainly
+// when it creates folders under a system directory.
+func (r *Runner) ensureDirForCreate(ctx context.Context, dir string) error {
+	dir = filepath.Clean(expandPath(dir))
+	if st, err := os.Stat(dir); err == nil && st.IsDir() {
+		return nil
+	}
+	p := dir
+	for {
+		st, err := os.Stat(p)
+		if err == nil {
+			if !st.IsDir() {
+				return fmt.Errorf("%s is a file, not a folder: %s cannot be made there", p, dir)
+			}
+			break
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			break
+		}
+		p = parent
+	}
+	note := fmt.Sprintf("the folder %s does not exist yet: making it and its missing parent folders (mkdir -p)", clipText(dir, 90))
+	if isSystemDir(dir) {
+		note = fmt.Sprintf("the folder %s is under a system directory: making the missing intermediate folders there with mkdir -p — say so if you did not want that", clipText(dir, 90))
+	}
+	r.event("plan", "folder", "", note)
+	r.subtask(3, note, true, nil)
+	act := r.deps.Actuator
+	if act == nil {
+		return fmt.Errorf("there is no way to make the folder %s", dir)
+	}
+	if err := act.RunSync(ctx, "mkdir -p -- "+shellQuote(dir)); err != nil {
+		return fmt.Errorf("could not make the folder %s and its missing parent folders: %v", dir, err)
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("the folder %s is still not there after mkdir -p", dir)
+	}
+	return nil
+}
+
+// isSystemDir reports whether a path is inside a system directory (a change
+// there affects the whole computer, so it is stated plainly).
+func isSystemDir(p string) bool {
+	p = filepath.Clean(p)
+	for _, root := range []string{"/etc", "/usr", "/var", "/opt", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev", "/root"} {
+		if p == root || strings.HasPrefix(p, root+"/") {
+			return true
+		}
+	}
+	return false
 }

@@ -27,12 +27,13 @@ import (
 
 // Question is what a request asks.
 type Question struct {
-	Kind   string `json:"kind"`             // time | count | exists | where | what | fact | goal | memory | winstate | activewindow | workspace | tabs | site
-	About  string `json:"about"`            // concept the question is about ("" = the desktop)
-	Text   string `json:"text,omitempty"`   // the question as asked
-	Query  string `json:"query,omitempty"`  // what it asks about, when it names something
-	Active bool   `json:"active,omitempty"` // tabs: which tab is active
-	Count  bool   `json:"count,omitempty"`  // tabs: how many
+	Kind    string `json:"kind"`              // time | count | exists | where | what | fact | goal | memory | winstate | activewindow | workspace | tabs | site
+	About   string `json:"about"`             // concept the question is about ("" = the desktop)
+	Text    string `json:"text,omitempty"`    // the question as asked
+	Query   string `json:"query,omitempty"`   // what it asks about, when it names something
+	Active  bool   `json:"active,omitempty"`  // tabs: which tab is active
+	Count   bool   `json:"count,omitempty"`   // tabs: how many
+	NewTabs bool   `json:"newTabs,omitempty"` // tabs: the count is of the new-tab (blank) pages
 }
 
 // factQuestions names the fact a question asks for by its words: a concept of
@@ -1418,6 +1419,13 @@ func (r *Runner) fileContentsAnswer(ctx context.Context, q *Question) string {
 		path = r.recentFilePath()
 	}
 	if path == "" {
+		// "what is in the archive?": the newest archive in Downloads, what
+		// this session (or the last download) put there.
+		if a := newestArchiveInDownloads(); a != "" {
+			path = a
+		}
+	}
+	if path == "" {
 		return "No file is known to read: name the file (its path) and ask again."
 	}
 	st, err := os.Stat(path)
@@ -1430,6 +1438,30 @@ func (r *Runner) fileContentsAnswer(ctx context.Context, q *Question) string {
 			return fmt.Sprintf("The folder %s is empty.", path)
 		}
 		return fmt.Sprintf("The folder %s holds: %s.", path, strings.Join(names, ", "))
+	}
+	// An archive is not text: what it holds is its entries, listed with the
+	// archive's own reader (tar -tf / zip) instead of its bytes read as text.
+	if isArchiveFile(path) {
+		if ents := archiveEntries(path); len(ents) > 0 {
+			var names []string
+			for _, n := range ents {
+				n = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(n), "./"), "/")
+				if n != "" && n != "." {
+					names = append(names, n)
+				}
+			}
+			if len(names) == 0 {
+				return fmt.Sprintf("The archive %s is empty (it holds no entries).", path)
+			}
+			const maxArchiveAnswer = 40
+			shown := names
+			more := ""
+			if len(shown) > maxArchiveAnswer {
+				more = fmt.Sprintf(" … (%d entries in all)", len(names))
+				shown = shown[:maxArchiveAnswer]
+			}
+			return fmt.Sprintf("The archive %s holds: %s%s.", path, strings.Join(shown, ", "), more)
+		}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

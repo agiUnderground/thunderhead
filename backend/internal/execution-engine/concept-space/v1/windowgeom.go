@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -419,6 +421,175 @@ func placeTarget(res *Resolution, plan Plan, cur, work Rect) (Rect, error) {
 		return cur, errAlreadyThere
 	}
 	return out, nil
+}
+
+// freePlaceRe matches a placement condition: the place a window goes to must
+// be a free/empty part of the screen ("where there is space", "where it's
+// empty", "where entropy is low", "on a free spot").
+var freePlaceRe = regexp.MustCompile(`(?i)\b(?:where\s+(?:there\s+is\s+|there's\s+|there\s+is\s+|it\s+is\s+|it's\s+|the\s+screen\s+is\s+)?(?:free\s+space|space|room|empty|clear|quiet|low\s+entropy|entropy\s+is\s+low)|(?:in|into|on|at|to)\s+(?:a\s+|the\s+)?(?:free|empty|quiet|clear|unoccupied|blank|open)\s+(?:space|spot|area|region|part|place)|empty\s+(?:space|spot|area|region|place))\b`)
+
+// freePlaceRequested reports whether the request says the place must be free
+// or quiet ("where there is space", "where entropy is low").
+func freePlaceRequested(text string) bool { return freePlaceRe.MatchString(text) }
+
+// freePlaceClause reports whether a clause only states where a window is to
+// be placed ("where there is space", "where it's empty", "where entropy is
+// low"): a condition on the placement before it, not a task of its own.
+func freePlaceClause(text string) bool {
+	t := strings.TrimSpace(strings.ToLower(text))
+	t = strings.Trim(t, " .!?,")
+	if t == "" || len(strings.Fields(t)) > 10 || !freePlaceRe.MatchString(t) {
+		return false
+	}
+	// The condition must be the whole clause ("where there is space"), not
+	// part of a task of its own ("move the calculator to where there is space"
+	// is a move, not a bare condition).
+	rest := strings.Trim(strings.TrimSpace(freePlaceRe.ReplaceAllString(t, "")), " .!?,")
+	for _, w := range strings.Fields(rest) {
+		switch w {
+		case "on", "in", "at", "to", "the", "a", "an", "side", "of", "screen", "desktop", "it", "is", "be", "placed", "put", "there":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// placeTargetFree is placeTarget with the placement's condition: when the
+// request says the place must be free ("where there is space", "where it's
+// empty", "where entropy is low"), the window is slid within the named side
+// to the part of it that no other window covers and where the screen is the
+// quietest (the lowest visual entropy — the bare desktop, not another
+// window's keys and text). When the named side is wholly taken, the freest
+// spot of the whole work area is used.
+func placeTargetFree(res *Resolution, plan Plan, cur, work Rect, obs *Observation, selfID uint32) (Rect, error) {
+	out, err := placeTarget(res, plan, cur, work)
+	if err != nil || obs == nil || res == nil || res.Params == nil {
+		return out, err
+	}
+	if f, _ := res.Params["free"].(bool); !f {
+		return out, err
+	}
+	region := freePlaceRegion(res, work, obs)
+	if region.Empty() || region.W() < out.W() || region.H() < out.H() {
+		region = work
+	}
+	if region.Empty() || region.W() < out.W() || region.H() < out.H() {
+		return out, err
+	}
+	if spot, ov := quietFreeSpot(obs, region, out.W(), out.H(), selfID, out); ov == 0 {
+		return spot, nil
+	} else if cand, ov2 := quietFreeSpot(obs, work, out.W(), out.H(), selfID, out); ov2 == 0 {
+		return cand, nil
+	}
+	// Nothing on the screen is free: the quietest spot of the named side,
+	// which overlaps the other window the least.
+	spot, _ := quietFreeSpot(obs, region, out.W(), out.H(), selfID, out)
+	return spot, nil
+}
+
+// freePlaceRegion is the part of the work area the request names as the
+// place's side ("right" -> the right half of the work area); the whole work
+// area when no side is named.
+func freePlaceRegion(res *Resolution, work Rect, obs *Observation) Rect {
+	if work.Empty() {
+		return work
+	}
+	side := ""
+	if res != nil && res.Params != nil {
+		for _, k := range []string{"corner", "side", "where"} {
+			if v, _ := res.Params[k].(string); v != "" {
+				side = side + " " + strings.ToLower(v)
+			}
+		}
+	}
+	midX := work.X0 + work.W()/2
+	midY := work.Y0 + work.H()/2
+	has := func(w string) bool { return strings.Contains(side, w) }
+	switch {
+	case has("right"):
+		return Rect{X0: midX, Y0: work.Y0, X1: work.X1, Y1: work.Y1}
+	case has("left"):
+		return Rect{X0: work.X0, Y0: work.Y0, X1: midX, Y1: work.Y1}
+	case has("bottom"):
+		return Rect{X0: work.X0, Y0: midY, X1: work.X1, Y1: work.Y1}
+	case has("top"):
+		return Rect{X0: work.X0, Y0: work.Y0, X1: work.X1, Y1: midY}
+	}
+	return work
+}
+
+// quietFreeSpot finds where a w×h window should go inside region: the place
+// that no other window covers and where the screen is quietest (lowest visual
+// entropy), nearest to the ideal place among equally quiet ones. It returns
+// the spot and the share of it covered by other windows (0 = wholly free).
+func quietFreeSpot(obs *Observation, region Rect, w, h int, selfID uint32, ideal Rect) (Rect, float64) {
+	if obs == nil || w <= 0 || h <= 0 || region.W() < w || region.H() < h {
+		return ideal, 1
+	}
+	const cell = 24
+	cols, rows := max(1, region.W()/cell), max(1, region.H()/cell)
+	others := make([]Rect, 0, 8)
+	for _, ow := range x11WindowsOf(obs) {
+		if ow.ID == selfID || ow.Minimized || ow.Width <= 40 || ow.Height <= 40 || !ow.app() {
+			continue
+		}
+		others = append(others, ow.rect())
+	}
+	cost := make([]float64, cols*rows)
+	for cy := 0; cy < rows; cy++ {
+		for cx := 0; cx < cols; cx++ {
+			cellR := Rect{X0: region.X0 + cx*cell, Y0: region.Y0 + cy*cell,
+				X1: min(obs.W, region.X0+(cx+1)*cell), Y1: min(obs.H, region.Y0+(cy+1)*cell)}
+			c := RegionEntropy(obs, cellR, 4)
+			for _, o := range others {
+				if o.Overlaps(cellR) {
+					c += 6 // another window's pixels are not empty desktop
+				}
+			}
+			cost[cy*cols+cx] = c
+		}
+	}
+	bw, bh := (w+cell-1)/cell, (h+cell-1)/cell
+	best, bx, by := math.Inf(1), -1, -1
+	for cy := 0; cy+bh <= rows; cy++ {
+		for cx := 0; cx+bw <= cols; cx++ {
+			sum := 0.0
+			for y := cy; y < cy+bh; y++ {
+				for x := cx; x < cx+bw; x++ {
+					sum += cost[y*cols+x]
+				}
+			}
+			cand := Rect{X0: region.X0 + cx*cell, Y0: region.Y0 + cy*cell,
+				X1: region.X0 + cx*cell + w, Y1: region.Y0 + cy*cell + h}
+			ov := 0.0
+			for _, o := range others {
+				if a := cand.Intersection(o).Area(); a > 0 {
+					ov += float64(a)
+				}
+			}
+			sum += ov / float64(max(1, w*h)) * 100
+			// Among equally quiet, free places the one nearest the ideal
+			// (where the plain placement would have put it).
+			ccx, ccy := cand.Center()
+			icx, icy := ideal.Center()
+			sum += 0.002 * float64(abs64(ccx-icx)+abs64(ccy-icy))
+			if sum < best {
+				best, bx, by = sum, region.X0+cx*cell, region.Y0+cy*cell
+			}
+		}
+	}
+	if bx < 0 {
+		return ideal, 1
+	}
+	out := Rect{X0: bx, Y0: by, X1: bx + w, Y1: by + h}
+	ov := 0.0
+	for _, o := range others {
+		if a := out.Intersection(o).Area(); a > 0 {
+			ov += float64(a)
+		}
+	}
+	return out, ov / float64(max(1, w*h))
 }
 
 // ---- The windows the window manager lists --------------------------------------

@@ -1,0 +1,90 @@
+{
+ "scenarios": [
+  {
+   "id": "r4b-tabs-python-elimination-move-close",
+   "title": "Chromium: a python.org tab among new tabs — open 2 new tabs (verified by the strip count), how many new tabs, open the python tab, move the python tab all the way to the right by dragging it, close the new tab on the right, close new tabs, what tabs are open",
+   "setup": [],
+   "steps": [
+    "open a browser",
+    "go to python.org",
+    "open 2 new tabs",
+    "how many new tabs are open?",
+    "open 3 new tabs",
+    "how many new tabs are open?",
+    "open python tab",
+    "move python tab all the way to the right",
+    "how many tabs are open?",
+    "close the new tab on the right",
+    "close new tabs",
+    "what tabs are open?"
+   ],
+   "checks": [
+    {"after": 1, "kind": "window", "contains": "Chromium"},
+    {"after": 2, "kind": "window", "contains": "Python"},
+    {"after": 3, "kind": "detail_contains", "text": "opened 2 new tab(s)", "not_text": "did not"},
+    {"after": 3, "kind": "detail_contains", "text": "3 tab(s)"},
+    {"after": 4, "kind": "detail_contains", "text": "2 new tab(s)", "not_text": "No new tab"},
+    {"after": 5, "kind": "detail_contains", "text": "opened 3 new tab(s)", "not_text": "did not"},
+    {"after": 5, "kind": "detail_contains", "text": "6 tab(s)"},
+    {"after": 6, "kind": "detail_contains", "text": "5 new tab(s)", "not_text": "No new tab"},
+    {"after": 7, "kind": "detail_contains", "text": "switched to the tab", "not_text": "no tab on the strip"},
+    {"after": 7, "kind": "window", "contains": "Python"},
+    {"after": 8, "kind": "detail_contains", "text": "moved the tab", "not_text": "did not succeed"},
+    {"after": 8, "kind": "window", "contains": "Python"},
+    {"after": 9, "kind": "detail_contains", "text": "6 tab(s) are open"},
+    {"after": 10, "kind": "detail_contains", "text": "closed 1 new tab(s)", "not_text": "did not succeed"},
+    {"after": 10, "kind": "detail_contains", "text": "5 tab(s) now"},
+    {"after": 11, "kind": "detail_contains", "text": "closed 4 new tab(s)", "not_text": "did not succeed"},
+    {"after": 11, "kind": "detail_contains", "text": "1 tab(s) now"},
+    {"after": 12, "kind": "detail_contains", "text": "1 tab(s) are open"}
+   ]
+  },
+  {
+   "id": "r4b-close-previous-tab",
+   "title": "Chromium: close the previous tab closes the tab left of the active one (not the active tab): the active New Tab stays shown",
+   "setup": [],
+   "steps": [
+    "open a browser",
+    "go to example.com",
+    "open a new tab",
+    "go to example.org",
+    "open a new tab",
+    "close the previous tab",
+    "what tabs are open?",
+    "close the previous tab",
+    "how many tabs are open?"
+   ],
+   "checks": [
+    {"after": 1, "kind": "window", "contains": "Chromium"},
+    {"after": 5, "kind": "detail_contains", "text": "3 tab(s) now"},
+    {"after": 6, "kind": "detail_contains", "text": "closed the tab", "not_text": "did not succeed"},
+    {"after": 6, "kind": "window", "contains": "New Tab"},
+    {"after": 7, "kind": "detail_contains", "text": "2 tab(s) are open", "not_text": "3 tab(s)"},
+    {"after": 8, "kind": "detail_contains", "text": "closed the tab", "not_text": "did not succeed"},
+    {"after": 9, "kind": "detail_contains", "text": "1 tab(s) are open"}
+   ]
+  },
+  {
+   "id": "r4b-open-two-new-tabs-and-close-all-new-tabs",
+   "title": "Chromium: open 2 new tabs from one tab (3 on the strip), open 3 new tabs (6 on the strip), count the new tabs, close all new tabs (the empty window closes with its last tab)",
+   "setup": [],
+   "steps": [
+    "open a browser",
+    "open 2 new tabs",
+    "open 3 new tabs",
+    "how many tabs are open?",
+    "how many new tabs are open?",
+    "close all new tabs"
+   ],
+   "checks": [
+    {"after": 2, "kind": "detail_contains", "text": "opened 2 new tab(s)", "not_text": "did not"},
+    {"after": 2, "kind": "detail_contains", "text": "3 tab(s)"},
+    {"after": 3, "kind": "detail_contains", "text": "opened 3 new tab(s)", "not_text": "did not"},
+    {"after": 3, "kind": "detail_contains", "text": "6 tab(s)"},
+    {"after": 4, "kind": "detail_contains", "text": "6 tab(s) are open"},
+    {"after": 5, "kind": "detail_contains", "text": "6 new tab(s)", "not_text": "No new tab"},
+    {"after": 6, "kind": "detail_contains", "text": "closed 6 new tab(s)", "not_text": "did not succeed"}
+   ]
+  }
+ ]
+}

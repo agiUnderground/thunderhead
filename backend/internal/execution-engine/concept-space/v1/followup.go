@@ -12,6 +12,38 @@ import (
 
 var pronounRe = regexp.MustCompile(`(?i)\b(it|them|that|this|one|him|her|same one|same)\b`)
 
+// previousSubjectIsMenu reports whether the previous request was about a menu
+// (the applications menu, the open menu surface).
+func previousSubjectIsMenu(g *Graph, previous string) bool {
+	clauses := Clauses(strings.TrimSpace(previous))
+	if len(clauses) == 0 {
+		return false
+	}
+	res := ResolveLocal(g, clauses[len(clauses)-1])
+	if res == nil {
+		return false
+	}
+	if menuSubject(g, res.ConceptID) {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(res.ConceptName))
+	return name == "menu" || name == "submenu" || strings.HasSuffix(name, " menu")
+}
+
+// menuSubject reports whether a concept id is a menu (the applications menu, the
+// menu surface): a follow-up that names an entry is about that menu's entry.
+func menuSubject(g *Graph, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, m := range []string{CMenu, "desktop.applications-menu", "ui.menu", "ui.submenu", "desktop.context-menu"} {
+		if id == m || g.IsA(id, m) {
+			return true
+		}
+	}
+	return false
+}
+
 // previousSubject resolves the thing the previous request was about: the
 // last clause's concept (and where it was), or "" when that named nothing.
 var reFollowupAgain = regexp.MustCompile(`^(again|repeat|do it again|once more|same thing|the same)$`)
@@ -49,6 +81,12 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	// previous request ("create a new folder called invoices" must not turn
 	// the rename into "... to summary.txt folder").
 	if requestNamesOwnFile(request) {
+		return request, false
+	}
+	// A request about the browser's tabs ("close new tabs", "open the python
+	// tab", "move the tab to the right") names its own object — the strip —
+	// so the previous request's subject is never appended to it.
+	if requestNamesOwnTab(request) {
 		return request, false
 	}
 	subject, where := previousSubject(g, previous)
@@ -94,6 +132,16 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 	if own != nil && own.ConceptID != "display" && own.ConceptID != "desktop" && !followupOverridesOwn(g, request, own) {
 		return request, false // it names its own subject
 	}
+	// The previous request was about a menu ("open the applications menu")
+	// and this one names an entry that is not a concept of its own ("open
+	// multimedia", "open system", "hover over system"): it is an entry of
+	// the open menu. Appending the menu ("open multimedia applications
+	// menu") would reopen the menu instead of acting on its entry — the
+	// entry is read from the open menu by its name.
+	if own != nil && (own.ConceptID == "display" || own.ConceptID == "desktop") && pronounRe.FindStringIndex(request) == nil &&
+		menuEntryNameFromRequest(own) != "" && previousSubjectIsMenu(g, previous) {
+		return request, false
+	}
 	// A click that names what to click on ("click on About", "press Submit"):
 	// the words are the thing on screen (a link, a button, a line of text on
 	// the page), not a missing subject — appending the previous subject would
@@ -135,6 +183,13 @@ func CompleteFollowup(g *Graph, request, previous string) (string, bool) {
 // reOwnFileName matches a word that is a file name with an extension
 // ("report.txt", "notes.md", "script.sh", "hello-2.12.1.tar.gz").
 var reOwnFileName = regexp.MustCompile(`^[A-Za-z0-9_~-][A-Za-z0-9_.~-]*\.[A-Za-z][A-Za-z0-9]{0,5}$`)
+
+// requestNamesOwnTab reports whether a request is about the browser's tabs
+// ("tab"/"tabs"): a tab request names its own object (the strip), so it is
+// never completed with the previous request's subject.
+func requestNamesOwnTab(request string) bool {
+	return containsAnyToken(Tokenize(strings.ToLower(request)), "tab", "tabs")
+}
 
 // requestNamesOwnFile reports whether a request names a file or a folder of
 // its own: a written path, or a file name with an extension. Such a request
@@ -308,6 +363,9 @@ func whereOf(res *Resolution) string {
 func completeWith(g *Graph, msg, subject, where string) (string, bool) {
 	request := strings.TrimSpace(msg)
 	if request == "" {
+		return request, false
+	}
+	if requestNamesOwnTab(request) {
 		return request, false
 	}
 	own := ResolveLocal(g, request)

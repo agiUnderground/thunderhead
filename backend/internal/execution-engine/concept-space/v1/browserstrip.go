@@ -194,6 +194,9 @@ func (r *Runner) activeBrowserStrip(ctx context.Context, obs *Observation) *brow
 		if s == nil {
 			continue
 		}
+		// The tab shown whose label was not read (a tab at the far left) is
+		// put back from its lighter face: every tab action needs its place.
+		s = ensureActiveTabInStrip(obs, s)
 		if best == nil || (s.w.Active && !best.w.Active) || (s.w.Active == best.w.Active && len(s.tabs) > len(best.tabs)) {
 			best = s
 		}
@@ -401,12 +404,46 @@ func (r *Runner) switchBrowserTab(ctx context.Context, res *Resolution) error {
 		return r.fail(ctx, "switch tab did not succeed: no browser window with a readable tab strip is open")
 	}
 	idx, why := st.pickTab(sel, pos)
+	byElim := false
+	if idx < 0 && sel != "" && pos == "" {
+		// The labels do not read as the site named: the new-tab pages hold
+		// no site, so when one tab is the only page tab that one is it.
+		if i, ok := tabElimination(st); ok {
+			idx, why, byElim = i, "", true
+		}
+	}
+	if idx < 0 && sel != "" && pos == "" && (strings.Contains(sel, ".") || stripHasEmptyPage(st)) {
+		// The labels are all garbled: show the page tabs and read the site
+		// each address bar shows (only when the strip has new-tab/blank
+		// pages, or the selector is a site address — a strip of named pages
+		// never needs a click to look for a tab that is not there).
+		if cur, _, site, ok := r.tabShowingSite(ctx, st, sel); ok {
+			msg := fmt.Sprintf("%s: switched to the tab showing %s — it is the one shown now (%d tab(s) on the strip)", epRequest(r), site, len(cur.tabs))
+			r.event("met", "browser.tab", "pixel.browser", msg)
+			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", msg, 0)
+			return r.finish(executionengine.StatusCompleted, msg)
+		}
+	}
 	if idx < 0 {
 		r.event("missed", "browser.tab", "", why)
 		return r.fail(ctx, "switch tab did not succeed: "+why)
 	}
 	if idx == st.active {
-		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the tab %q is already the one shown (%d tab(s) on the strip)", epRequest(r), st.labels[idx], len(st.tabs)))
+		if byElim {
+			// The only page tab is the one shown already: confirm by the site
+			// its address bar shows (when it can be read).
+			if site := r.siteShownIn(ctx, st.w); site != "" && !siteMatchesSelector(site, sel) {
+				return r.fail(ctx, fmt.Sprintf("switch tab did not succeed: the only page tab on the strip shows %s, not %q", site, sel))
+			}
+		}
+		name := st.labels[idx]
+		if byElim {
+			name = "showing " + sel
+			if site := r.siteShownIn(ctx, st.w); site != "" {
+				name = site
+			}
+		}
+		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the tab %q is already the one shown (%d tab(s) on the strip)", epRequest(r), name, len(st.tabs)))
 	}
 	r.event("observe", "browser.tab", "pixel.browser", fmt.Sprintf("the strip shows %d tab(s) (%s); the active one is %q; showing %q", len(st.tabs), strings.Join(st.labels, " | "), labelAt(st.labels, st.active), st.labels[idx]))
 	r.subtask(2, fmt.Sprintf("Click the tab %q on the strip", st.labels[idx]), true, nil)
@@ -437,6 +474,22 @@ func (r *Runner) switchBrowserTab(ctx context.Context, res *Resolution) error {
 		}
 		r.event("missed", "browser.tab", "", "the tab did not become the one shown"+shown)
 		return r.fail(ctx, fmt.Sprintf("switch tab did not succeed: the tab %q was clicked but did not become the one shown%s", st.labels[idx], shown))
+	}
+	if byElim {
+		// Confirm the tab picked by elimination by the site in its address bar.
+		if site := r.siteShownIn(ctx, st.w); site != "" {
+			if !siteMatchesSelector(site, sel) {
+				r.event("missed", "browser.tab", "", fmt.Sprintf("the only page tab shows %s, not %q", site, sel))
+				return r.fail(ctx, fmt.Sprintf("switch tab did not succeed: the only page tab on the strip (the tab %q) shows %s, not %q", st.labels[idx], site, sel))
+			}
+			msg := fmt.Sprintf("%s: switched to the tab showing %s (the only page tab; the others are new tabs) — it is the one shown now (%d tab(s) on the strip)", epRequest(r), site, len(st2.tabs))
+			r.event("met", "browser.tab", "pixel.browser", msg)
+			r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", msg, 0)
+			return r.finish(executionengine.StatusCompleted, msg)
+		}
+		msg := fmt.Sprintf("%s: switched to the tab %q (the only page tab; the others are new tabs) — it is the one shown now (%d tab(s) on the strip)", epRequest(r), st.labels[idx], len(st2.tabs))
+		r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", msg, 0)
+		return r.finish(executionengine.StatusCompleted, msg)
 	}
 	r.s.Memory().RecordEvent("goal-met", "browser.tab", "browser tab", fmt.Sprintf("showed the tab %q", st.labels[idx]), 0)
 	return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: switched to the tab %q — it is the one shown now (%d tab(s) on the strip)", epRequest(r), st.labels[idx], len(st2.tabs)))
@@ -545,11 +598,32 @@ func (r *Runner) closeNamedBrowserTab(ctx context.Context, res *Resolution) erro
 		return r.fail(ctx, "close browser tab did not succeed: no browser window with a readable tab strip is open")
 	}
 	idx, why := st.pickTab(sel, pos)
+	byElim := false
+	if idx < 0 && sel != "" && pos == "" {
+		// The labels do not read as the site named: the new-tab pages hold
+		// no site, so when one tab is the only page tab that one is it.
+		if i, ok := tabElimination(st); ok {
+			idx, why, byElim = i, "", true
+		}
+	}
+	if idx < 0 && sel != "" && pos == "" && (strings.Contains(sel, ".") || stripHasEmptyPage(st)) {
+		if cur, i, site, ok := r.tabShowingSite(ctx, st, sel); ok {
+			st, idx, why, byElim = cur, i, "", true
+			r.event("met", "browser.tab", "pixel.browser", fmt.Sprintf("the tab showing %s is the %s tab", site, sel))
+		}
+	}
 	if idx < 0 {
 		r.event("missed", "browser.tab", "", why)
 		return r.fail(ctx, "close browser tab did not succeed: "+why)
 	}
 	if idx == st.active {
+		if byElim {
+			// Never close a real page by elimination without checking it is
+			// the site named: the address bar of the tab shown says which.
+			if site := r.siteShownIn(ctx, st.w); site != "" && !siteMatchesSelector(site, sel) {
+				return r.fail(ctx, fmt.Sprintf("close browser tab did not succeed: the only page tab on the strip shows %s, not %q; nothing was closed", site, sel))
+			}
+		}
 		return r.closeBrowserTab(ctx, res)
 	}
 	before := len(st.tabs)
@@ -566,6 +640,12 @@ func (r *Runner) closeNamedBrowserTab(ctx context.Context, res *Resolution) erro
 	name := labelAt(st.labels, idx)
 	if bySite {
 		idx, name = idx2, sel
+	} else if byElim && st.active != idx {
+		// A tab picked by elimination is shown first (never closed unseen):
+		// the site in its address bar is what confirms it is the one named.
+		if _, ok := r.showTab(ctx, st, idx, obs); !ok {
+			return r.fail(ctx, fmt.Sprintf("close browser tab did not succeed: the tab %q could not be shown (the click on its label did not switch to it)", name))
+		}
 	} else if st.active != idx {
 		// The tab's own close mark ends it without showing it first: a click
 		// on the "x" at the tab's right end. The strip shows one tab less
@@ -589,6 +669,19 @@ func (r *Runner) closeNamedBrowserTab(ctx context.Context, res *Resolution) erro
 		}
 		if _, ok := r.showTab(ctx, st, idx, obs); !ok {
 			return r.fail(ctx, fmt.Sprintf("close browser tab did not succeed: the tab %q could not be shown (the click on its label did not switch to it)", name))
+		}
+	}
+	if byElim {
+		// A tab picked by elimination closes only when its address bar shows
+		// the site named (or shows no site that can be read).
+		if site := r.siteShownIn(ctx, st.w); site != "" {
+			if !siteMatchesSelector(site, sel) {
+				r.event("missed", "browser.tab", "", fmt.Sprintf("the only page tab shows %s, not %q", site, sel))
+				return r.fail(ctx, fmt.Sprintf("close browser tab did not succeed: the only page tab on the strip shows %s, not %q; nothing was closed", site, sel))
+			}
+			name = site
+		} else {
+			name = sel + " (the only page tab)"
 		}
 	}
 	sleepCtx(ctx, 150*time.Millisecond)
@@ -837,6 +930,16 @@ func (r *Runner) tabsAnswer(ctx context.Context, res *Resolution, q *Question) s
 		return "A browser window is open, but its tab strip could not be read."
 	}
 	n := len(st.tabs)
+	if q.NewTabs {
+		newTabs, unreadable := newTabCount(st)
+		if newTabs == 0 && unreadable == 0 {
+			return fmt.Sprintf("No new tab is open in the browser window (%d tab(s): %s)%s.", n, strings.Join(st.labels, ", "), activeSuffix(st))
+		}
+		if unreadable > 0 {
+			return fmt.Sprintf("%d new tab(s) are open in the browser window (%d tab(s) in all: %s); %d tab(s) show no readable title%s.", newTabs, n, strings.Join(st.labels, ", "), unreadable, activeSuffix(st))
+		}
+		return fmt.Sprintf("%d new tab(s) are open in the browser window (%d tab(s) in all: %s)%s.", newTabs, n, strings.Join(st.labels, ", "), activeSuffix(st))
+	}
 	if q.Count {
 		return fmt.Sprintf("%d tab(s) are open in the browser window%s.", n, activeSuffix(st))
 	}

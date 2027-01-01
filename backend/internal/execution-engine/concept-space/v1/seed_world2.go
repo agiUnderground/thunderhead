@@ -261,7 +261,7 @@ func seedTheWorld2(g *Graph) {
 		{"git.tag", "tag", "tag,tags,release,version tag,git tag", "a named point in a repository", "git.commit"},
 		{"ci.pipeline", "CI pipeline", "ci,continuous integration,pipeline,workflow,github actions,runner", "automatic building and testing", "program"},
 		{"deploy", "deployment", "deploy,deployment,deploying,release to servers,publish,ship", "putting a program where it is used", "act.run"},
-		{"docker.container", "container", "container,containers,docker container,docker", "an isolated running system", "os.process"},
+		{"docker.container", "container", "container,containers,docker container", "an isolated running system", "os.process"},
 		{"docker.image", "container image", "image,docker image,container image,dockerfile", "a saved system to run as a container", "file.iso"},
 		{"docker.volume", "volume", "volume,volumes,docker volume,named volume,storage volume", "a container's persistent storage", "file-system"},
 		{"db.database", "database", "database,databases,db,sql database,table space", "stored data organized for query", "file"},
