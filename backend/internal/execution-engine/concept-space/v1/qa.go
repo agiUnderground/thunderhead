@@ -175,6 +175,14 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 		q.Text = strings.TrimSpace(text)
 		return q
 	}
+	// "what is open?", "what windows are open?", "list the open windows":
+	// the list of open windows from the window manager, not an inventory of
+	// every shape recognized on the screen (the engine used to answer "what
+	// is open?" with "On screen: icon ×6, text ×8 …").
+	if q := openWindowsQuestion(t); q != nil {
+		q.Text = strings.TrimSpace(text)
+		return q
+	}
 	q := &Question{About: conceptID}
 	// A fact about the computer ("which version of kernel this system is
 	// using?"): the concept asked for is the fact, wherever the tokenizer
@@ -237,6 +245,26 @@ func parseQuestion(text string, conceptID, conceptName string) *Question {
 		}
 	}
 	return q
+}
+
+// reWhatsOpen matches a question about which windows are open ("what is
+// open?", "what's open?", "what windows are open?", "which windows are
+// running?", "list the open windows", "what is open on the desktop?").
+var reWhatsOpen = regexp.MustCompile(`^\s*(?:what(?:'s|\s+is|\s+are)?|which|list|name|show me|tell me)\s+(?:the\s+|all\s+)?(?:(?:programs?|apps?|applications?|windows?)\s+)?(?:that\s+are\s+|that\s+is\s+|are\s+|is\s+)?(?:open|opened|running)(?:\s+(?:right\s+now|now|currently|at\s+the\s+moment|on\s+the\s+desktop|on\s+the\s+screen))?(?:\s+(?:windows?|programs?|apps?|applications?))?\s*\??\s*$`)
+
+// openWindowsQuestion recognises the general "what is open?" question: the
+// answer is the window manager's list of open windows. A question that names
+// its own subject (tabs, files, a folder, a page) is not this question.
+func openWindowsQuestion(t string) *Question {
+	if !reWhatsOpen.MatchString(t) {
+		return nil
+	}
+	for _, other := range []string{"tab", "file", "folder", "directory", "page", "site", "document"} {
+		if strings.Contains(t, other) {
+			return nil
+		}
+	}
+	return &Question{Kind: "count", About: CWindow}
 }
 
 // Speaker shows a message on the desktop that goes away by itself.
