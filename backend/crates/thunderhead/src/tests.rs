@@ -1036,3 +1036,58 @@ fn concept_space_inspection_endpoints() {
         });
     });
 }
+
+/// The log sink (port of Go's `setupLogStreaming` / `LogWriter` /
+/// `websocket.SendLogMessage` / `storage.WriteSessionLog`): a streamed line is
+/// written to stdout with Go's log timestamp, broadcast to the WebSocket
+/// clients as `{"type":"log","data":"<line>"}` and mirrored into the
+/// persistent session log; the Go filter keeps short `===` separators off the
+/// wire.
+#[tokio::test]
+async fn log_stream_broadcasts_log_message_and_mirrors_session_log() {
+    let env = setup("log-stream");
+    let mut rx = env.state.hub.subscribe();
+
+    // A filtered separator: stdout only, nothing on the hub or the session log.
+    let mut out: Vec<u8> = Vec::new();
+    assert!(!crate::log_stream::write_line(&mut out, "===="));
+    let filtered = String::from_utf8(out).expect("utf8");
+    assert!(filtered.ends_with(" ====\n"), "stdout line: {filtered:?}");
+    assert!(rx.try_recv().is_err(), "a filtered line must not be streamed");
+
+    // An ordinary line: stdout, the WebSocket hub and the session log.
+    let mut out: Vec<u8> = Vec::new();
+    assert!(crate::log_stream::write_line(&mut out, "hello from the log sink"));
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.ends_with(" hello from the log sink\n"), "stdout line: {text:?}");
+    let msg = rx.try_recv().expect("log message broadcast to the WebSocket hub");
+    let v: Value = serde_json::from_str(&msg).expect("log message is JSON");
+    assert_eq!(v["type"], "log", "{v}");
+    assert_eq!(v["data"], text, "{v}");
+    // Mirrored into the persistent session log.
+    let path = th_storage::active_log_file_name();
+    assert!(!path.is_empty(), "session log file must be created on first write");
+    let content = std::fs::read_to_string(&path).expect("read session log");
+    assert!(content.contains("hello from the log sink"), "session log {path} missing the line: {content:?}");
+    assert!(!content.contains("===="), "filtered line leaked into the session log: {content:?}");
+}
+
+/// `GET /concept-space/goroutines` returns a `text/plain` dump of the
+/// process's threads and the request thread's stack (Go: `runtime.Stack`).
+#[tokio::test]
+async fn concept_space_goroutines_dumps_threads() {
+    let resp = crate::concept_space::concept_space_goroutines_handler().await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let text = String::from_utf8(body_bytes(resp).await).expect("utf8 dump");
+    assert!(text.starts_with(&format!("pid {}", std::process::id())), "{text}");
+    assert!(text.contains("threads "), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("thread ") && l.contains("] state ")), "{text}");
+    assert!(text.contains("(this thread) stack:"), "{text}");
+    assert!(text.contains("concept_space_goroutines_handler"), "stack not symbolized: {text}");
+}

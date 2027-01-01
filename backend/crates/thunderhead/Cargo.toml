@@ -35,3 +35,4 @@ th-action.workspace = true
 th-task.workspace = true
 webrtc.workspace = true
 bytes.workspace = true
+libc.workspace = true

@@ -66,6 +66,13 @@ async fn main() {
     // package's `init()` calls `executionengine.Register(New())`).
     thunderhead::execution_engine::register();
 
+    // Duplicate every application log line to stdout and stream it to the
+    // WebSocket clients and the persistent session log (Go's
+    // `setupLogStreaming` / `LogWriter`).
+    if let Err(e) = thunderhead::log_stream::install() {
+        eprintln!("Warning: Failed to setup log streaming: {e}");
+    }
+
     let state = AppState::new();
 
     // Start the private Telegram bot when a token is configured

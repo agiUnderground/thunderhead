@@ -1709,6 +1709,11 @@ pub fn api_base() -> String {
 /// Spawn the bot's long-polling loop when the integration is enabled and a
 /// token is configured. Returns whether the bot was started.
 pub fn spawn_if_enabled(app: Arc<AppState>) -> bool {
+    // A disposable container copy has its own empty database and must never
+    // poll the owner's bot: the docker-controller sets THUNDERHEAD_DISPOSABLE=1.
+    if !std::env::var("THUNDERHEAD_DISPOSABLE").unwrap_or_default().trim().is_empty() {
+        return false;
+    }
     let cfg = th_config::get_telegram_config();
     if !cfg.enabled || cfg.token.trim().is_empty() {
         return false;

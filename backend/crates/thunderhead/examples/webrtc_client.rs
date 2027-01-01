@@ -142,6 +142,10 @@ async fn main() {
     media.register_default_codecs().expect("codecs");
     let mut setting = SettingEngine::default();
     setting.set_sctp_max_message_size_can_send(SctpMaxMessageSize::Unbounded);
+    if std::env::var("CLIENT_MDNS").is_ok() {
+        // Like a browser: gather host candidates obfuscated with mDNS names.
+        setting.set_ice_multicast_dns_mode(webrtc::ice::mdns::MulticastDnsMode::QueryAndGather);
+    }
     // Advertise room for whole-frame JPEGs (the default is 64 KiB). Browsers
     // advertise their own limit (Firefox 1 GiB, Chrome 256 KiB).
     setting.set_sctp_max_message_size_can_receive(4 << 20);
@@ -171,6 +175,7 @@ async fn main() {
             if let Some(c) = cand
                 && let Ok(init) = c.to_json()
             {
+                println!("local candidate: {}", init.candidate);
                 let _ = tx.send(json!({ "type": "candidate", "candidate": init }).to_string());
             }
         })

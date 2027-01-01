@@ -44,6 +44,11 @@ impl WsHub {
     pub fn receiver_count(&self) -> usize {
         self.tx.receiver_count()
     }
+
+    /// Subscribe to every broadcast message (the `/ws` handler and tests).
+    pub fn subscribe(&self) -> broadcast::Receiver<String> {
+        self.tx.subscribe()
+    }
 }
 
 impl th_task::Broadcaster for WsHub {

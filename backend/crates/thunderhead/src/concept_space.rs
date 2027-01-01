@@ -128,10 +128,11 @@ fn process_memory() -> ProcessMemory {
     out
 }
 
-/// `GET /concept-space/goroutines`: a stack dump of every thread, for finding
-/// leaks (Rust has no runtime stack dump, so this returns a short note).
+/// `GET /concept-space/goroutines`: a dump of every thread, for finding leaks
+/// (Go: `runtime.Stack(buf, true)` of every goroutine; Rust: every OS thread
+/// plus the request thread's stack).
 pub async fn concept_space_goroutines_handler() -> Response {
-    let mut resp = b"thread stack dumps are not available in the Rust build\n".to_vec().into_response();
+    let mut resp = crate::threads::dump().into_bytes().into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
