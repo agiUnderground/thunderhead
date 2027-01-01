@@ -88,7 +88,7 @@ pub fn terminal_child_failure_text(text: &str) -> bool {
 /// No such file or directory"): the dialog window may be drawn inside the
 /// terminal and not even listed as a window of its own, and either way there
 /// is no shell behind it.
-pub fn terminal_shows_child_failure(obs: &Observation, term: &X11Window) -> bool {
+pub fn terminal_shows_child_failure(obs: &Arc<Observation>, term: &X11Window) -> bool {
     if term.width <= 0 || term.height <= 0 {
         return false;
     }
@@ -103,7 +103,7 @@ pub fn terminal_shows_child_failure(obs: &Observation, term: &X11Window) -> bool
 /// child program failed to execute is left like this once its dialog is
 /// dismissed). A terminal that is covered by another window cannot be read
 /// and is not judged.
-pub fn terminal_empty_in(obs: &Observation, term: &X11Window) -> bool {
+pub fn terminal_empty_in(obs: &Arc<Observation>, term: &X11Window) -> bool {
     if term.width <= 0 || term.height <= 0 {
         return false;
     }
@@ -116,7 +116,7 @@ pub fn terminal_empty_in(obs: &Observation, term: &X11Window) -> bool {
 /// Reports whether a terminal window cannot take a command: a dialog of the
 /// terminal sits on it (the failed-child error, a confirmation), or its
 /// screen holds no text at all (no shell behind it).
-pub fn terminal_dead(obs: &Observation, term: &X11Window) -> bool {
+pub fn terminal_dead(obs: &Arc<Observation>, term: &X11Window) -> bool {
     if !terminal_dialog_windows(obs, term).is_empty() {
         return true;
     }
@@ -217,7 +217,7 @@ impl Runner {
             &format!("dismiss the terminal dialog {:?} with Escape", clip_text(&d.title, 40)),
         );
         if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", &[]);
+            let _ = act.tap_key(ctx, "esc", None);
         }
         if wait_window_gone(ctx, self, d.id) {
             return true;
@@ -234,7 +234,7 @@ impl Runner {
         }
         sleep_ctx(ctx, Duration::from_millis(180));
         if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", &[]);
+            let _ = act.tap_key(ctx, "esc", None);
         }
         wait_window_gone(ctx, self, d.id)
     }

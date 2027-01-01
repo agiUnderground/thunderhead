@@ -217,7 +217,7 @@ pub(crate) fn extract_op(req: &str, low: &str, paths: &[String]) -> ShellOpMatch
         // No destination named: a tarball carrying its own top folder
         // unpacks next to the archive into it; loose files (a zip, a .deb)
         // go into a folder named after the archive.
-        dst = join_path(&dst, &archive_stem(&base_name(&expand_path(src))));
+        dst = join_path(&dst, &archive_stem(&go_base_name(&expand_path(src))));
     }
     let before: BTreeSet<String> = dir_entries(&dst);
     let (cmd, mut why) = archive_unpack_line(&expand_path(src), &dst);
@@ -229,7 +229,7 @@ pub(crate) fn extract_op(req: &str, low: &str, paths: &[String]) -> ShellOpMatch
     }
     let mut src_name = src.clone();
     if !src_name.starts_with('/') && !src_name.starts_with('~') {
-        src_name = format!("{dst}/{}", base_name(src));
+        src_name = format!("{dst}/{}", go_base_name(src));
     }
     let before_check = before.clone();
     let dst_check = dst.clone();
@@ -379,7 +379,7 @@ pub(crate) fn join_path(a: &str, b: &str) -> String {
 }
 
 /// Go's `filepath.Base`.
-pub(crate) fn base_name(path: &str) -> String {
+pub(crate) fn go_base_name(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();
     }

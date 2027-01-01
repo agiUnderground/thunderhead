@@ -149,7 +149,7 @@ impl Runner {
         if !ran {
             return Err(self.fail(ctx, &format!("no terminal window could be opened to {what}")));
         }
-        if let Err(e) = err {
+        if let Some(e) = err {
             return Err(self.fail(ctx, &e.to_string()));
         }
         let mut msg = format!("ran {cmd} in the terminal");
@@ -193,12 +193,24 @@ impl Runner {
             | "uptime" | "nproc" | "lscpu" | "arch" | "echo" => {}
             _ => return String::new(),
         }
-        let Some(act) = self.deps.actuator.clone() else {
+        // Go type-asserts the raw actuator for an optional `Read(ctx,
+        // command) (string, error)`; only the host actuator has it (a
+        // synthetic/remote session actuator has no host to read from). The
+        // Rust Actuator trait has no `read`, so the host read runs here
+        // directly (the same `sh -c` capture HostActuator.Read does).
+        if !self.host_actuator {
             return String::new();
-        };
-        match act.read(ctx, c) {
-            Ok(out) => out.trim().to_string(),
-            Err(_) => String::new(),
+        }
+        match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(c)
+            .env("DISPLAY", th_config::display())
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                String::from_utf8_lossy(&o.stdout).trim().to_string()
+            }
+            _ => String::new(),
         }
     }
 
@@ -234,7 +246,7 @@ impl Runner {
         ctx: &Ctx,
         cmd: &str,
         what: &str,
-        check: Option<&(dyn Fn() -> bool + Send + Sync)>,
+        check: Option<&dyn Fn() -> bool>,
         read_out: bool,
     ) -> anyhow::Result<String> {
         let mut out_file = String::new();
@@ -260,7 +272,7 @@ impl Runner {
         // Go: `done := check; if readOut { done = func() bool { if check !=
         // nil && !check() { return false }; _, err := os.Stat(outFile); return
         // err == nil } }`.
-        let done_closure: Option<Box<dyn Fn() -> bool + Send + Sync + '_>> = if read_out {
+        let done_closure: Option<Box<dyn Fn() -> bool + '_>> = if read_out {
             let of = out_file.clone();
             Some(Box::new(move || {
                 if let Some(c) = check {
@@ -273,7 +285,7 @@ impl Runner {
         } else {
             None
         };
-        let done: Option<&(dyn Fn() -> bool + Send + Sync)> = match &done_closure {
+        let done: Option<&dyn Fn() -> bool> = match &done_closure {
             Some(f) => Some(&**f),
             None => check,
         };
@@ -515,7 +527,7 @@ impl Runner {
             }
         }
         if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.tap_key(ctx, "enter", &[]) {
+            if let Err(e) = act.tap_key(ctx, "enter", None) {
                 return Err(self.fail(ctx, &format!("could not press Enter for {cmd}: {e}")));
             }
         }
@@ -550,7 +562,7 @@ impl Runner {
         }
         if interactive {
             if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "c", &["ctrl"]);
+                let _ = act.tap_key(ctx, "c", Some(&["ctrl".to_string()]));
             }
             sleep_ctx(ctx, Duration::from_millis(500));
         }
@@ -932,7 +944,7 @@ pub(crate) fn transfer_op(req: &str, paths: &[String]) -> ShellOpMatch {
         ),
         "move" => {
             if dir_into {
-                let t = crate::terminalops::join_path(&exp_dst, &crate::terminalops::base_name(&exp_src));
+                let t = crate::terminalops::join_path(&exp_dst, &crate::terminalops::go_base_name(&exp_src));
                 (
                     t,
                     format!(
@@ -951,7 +963,7 @@ pub(crate) fn transfer_op(req: &str, paths: &[String]) -> ShellOpMatch {
         }
         "copy" => {
             if dir_into {
-                let t = crate::terminalops::join_path(&exp_dst, &crate::terminalops::base_name(&exp_src));
+                let t = crate::terminalops::join_path(&exp_dst, &crate::terminalops::go_base_name(&exp_src));
                 (
                     t,
                     format!(
@@ -1325,7 +1337,7 @@ pub(crate) fn compress_op(low: &str, paths: &[String]) -> ShellOpMatch {
         "tar -czf {} -C {} {}",
         shell_quote(&exp_dst),
         shell_quote(&crate::terminalops::parent_dir(&exp_src)),
-        shell_quote(&crate::terminalops::base_name(&exp_src))
+        shell_quote(&crate::terminalops::go_base_name(&exp_src))
     );
     let dst_msg = dst.clone();
     let dst_check = exp_dst.clone();
@@ -1530,7 +1542,7 @@ pub fn base_names(out: &str) -> Vec<String> {
         if t.is_empty() {
             continue;
         }
-        names.push(crate::terminalops::base_name(t));
+        names.push(crate::terminalops::go_base_name(t));
     }
     uniq_strings(names)
 }

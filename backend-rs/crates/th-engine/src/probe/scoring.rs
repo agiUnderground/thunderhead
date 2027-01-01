@@ -107,9 +107,9 @@ impl Space {
             let mut concepts: Vec<&String> = sample.labels.keys().collect();
             concepts.sort();
             for concept_id in concepts {
-                if let Err(_e) = self.ensure_evidence(ctx, &obs, concept_id, 0) {
-                    if ctx.is_done() {
-                        return Err(anyhow::anyhow!("context done"));
+                if self.ensure_evidence(ctx, &obs, concept_id, 0).is_err() {
+                    if let Some(err) = ctx.err() {
+                        return Err(anyhow::anyhow!("{err:?}"));
                     }
                 }
                 let preds = obs.evidence(concept_id);

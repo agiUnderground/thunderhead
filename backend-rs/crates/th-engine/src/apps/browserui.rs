@@ -567,8 +567,8 @@ pub(crate) fn read_window(
     };
     // The text lines in the top of the window: the title bar's own title,
     // the tab strip under it, then the toolbar (the address bar).
-    let _ = s.ensure_evidence(ctx, &Arc::new(obs.clone()), "desktop.window-header", 0);
-    let _ = s.ensure_evidence(ctx, &Arc::new(obs.clone()), "desktop.label", 0);
+    let _ = s.ensure_evidence(ctx, px.obs(), "desktop.window-header", 0);
+    let _ = s.ensure_evidence(ctx, px.obs(), "desktop.label", 0);
     let vocab = s.words();
     let read_text = |r: Rect| -> String {
         read_line(px, r.pad(2), Some(&vocab)).text.trim().to_string()
@@ -629,7 +629,7 @@ pub(crate) fn read_window(
                 if text_quality(&l.detail_string("text")) >= text_quality(&txt) {
                     continue;
                 }
-                let mut e = (*l).clone();
+                let mut e = (**l).clone();
                 e.rect = r;
                 e.details.insert("text".to_string(), json!(txt));
                 e.details
@@ -2110,7 +2110,6 @@ impl Prober for PageTextProber {
 /// How much of a page's rows one pass reads and how many elements it has
 /// made: the top rows and the links are what is looked at, and a long page (a
 /// search engine's results, a release list) has hundreds.
-#[derive(Default)]
 pub struct RowBudget {
     pub read: i32,
     pub read_chars: i32,
@@ -2119,6 +2118,19 @@ pub struct RowBudget {
     /// Visual lines of links already counted.
     pub link_row_y: std::collections::HashSet<i32>,
     pub deadline: std::time::Instant,
+}
+
+impl Default for RowBudget {
+    fn default() -> Self {
+        RowBudget {
+            read: 0,
+            read_chars: 0,
+            link_rows: 0,
+            text_blocks: 0,
+            link_row_y: std::collections::HashSet::new(),
+            deadline: std::time::Instant::now(),
+        }
+    }
 }
 
 /// Reads one band of a page's rows — a run of rows carrying ink: the filled
@@ -2456,4 +2468,733 @@ pub fn page_band_rows(px: &Pixels, band: Rect, page_bg: Rgb, vocab: &Vocab) -> V
         return Vec::new();
     }
     page_band_rows_on(px, band, band_background(px, band, page_bg), vocab)
+}
+
+/// Cuts one band of rows into its pieces on a known background: the page's
+/// paper, or the fill of the coloured block the band lies in (a hero band).
+/// The background is never switched to the band's own dominant colour here: a
+/// band that is one big button on a hero would otherwise be read on the
+/// button's own fill and its box lost.
+pub fn page_band_rows_on(px: &Pixels, band: Rect, bg: Rgb, vocab: &Vocab) -> Vec<PageRow> {
+    let band = band.clamp(px.obs().w, px.obs().h);
+    if band.w() < 4 || band.h() < 4 {
+        return Vec::new();
+    }
+    let sp = px.band_profile(band, bg, 60);
+    let segs = px.segments(&sp, 0);
+    let mut out: Vec<PageRow> = Vec::new();
+    let mut text_segs: Vec<Segment> = Vec::new();
+    for sg in segs {
+        if let Some((box_, fill)) = button_segment(px, &sg, bg, band) {
+            out.push(PageRow {
+                rect: box_,
+                bg: fill,
+                box_: true,
+                label: read_button_label(px, box_, fill, vocab),
+            });
+            continue;
+        }
+        text_segs.push(sg);
+    }
+    if text_segs.is_empty() {
+        return out;
+    }
+    let lh = page_line_height(px, &text_segs, bg);
+    // Column runs: the pieces that belong together (the words of a heading,
+    // a column of a paragraph). A gap wider than two line heights is a gutter
+    // between the page's columns, not a word gap.
+    let split = 10.max(2 * lh);
+    let mut runs: Vec<Vec<Segment>> = Vec::new();
+    for sg in &text_segs {
+        if let Some(last_run) = runs.last_mut()
+            && let Some(last) = last_run.last()
+            && sg.x0 - last.x1 - 1 <= split
+        {
+            last_run.push(sg.clone());
+            continue;
+        }
+        runs.push(vec![sg.clone()]);
+    }
+    // The band's vertical rules (a table's border, a frame): ink on almost
+    // every row of the band. They are no text and must not make every row
+    // look inky (a bordered table read as one tall block).
+    let rule = band_rule_cols(px, band, bg);
+    for run in &runs {
+        let mut x0 = run[0].x0;
+        let mut x1 = run[0].x1;
+        for sg in run {
+            x0 = x0.min(sg.x0);
+            x1 = x1.max(sg.x1);
+        }
+        for line in page_run_lines(px, x0, x1, band.y0, band.y1, bg, lh, &rule, band.x0) {
+            // A line that is a filled box of its own colour with a label
+            // written on it is a button of the page — a hero band's
+            // prominent button, which stands taller than the text around it
+            // and is no segment of its own in a band that holds a whole
+            // column of text: its label is read against the box's fill, not
+            // against the band (the box is ink to the band).
+            if let Some(fill) = line_filled_box(px, line, bg) {
+                out.push(PageRow {
+                    rect: line,
+                    bg: fill,
+                    box_: true,
+                    label: read_button_label(px, line, fill, vocab),
+                });
+                continue;
+            }
+            out.push(PageRow {
+                rect: line,
+                bg,
+                ..Default::default()
+            });
+        }
+    }
+    out
+}
+
+/// Marks the columns of a band that carry ink on nearly every row: the
+/// border of a table or a frame around it. A band shorter than two lines
+/// keeps none (a single line's glyph stems are ink on most of its rows).
+pub fn band_rule_cols(px: &Pixels, band: Rect, bg: Rgb) -> Vec<bool> {
+    let w = band.w();
+    let mut out = vec![false; w.max(0) as usize];
+    if w <= 0 || band.h() < 40 {
+        return out;
+    }
+    for j in 0..w {
+        let x = band.x0 + j;
+        let mut n = 0;
+        for y in band.y0..band.y1 {
+            if dist(px.at(x, y), bg) > 60 {
+                n += 1;
+            }
+        }
+        // The middle row of the band is inside any rule that spans it (the
+        // band's edges may be a horizontal rule across the page).
+        if n * 10 >= band.h() * 9 && narrow_ink(px, x, band.y0 + band.h() / 2, bg, 60) {
+            out[j as usize] = true;
+        }
+    }
+    out
+}
+
+/// The colour a band of the page is written on: the band's own dominant
+/// colour when the band is a filled strip of its own (a coloured navigation
+/// bar, a header), else the page's paper.
+pub fn band_background(px: &Pixels, band: Rect, page_bg: Rgb) -> Rgb {
+    let band = band.clamp(px.obs().w, px.obs().h);
+    if band.w() < 4 || band.h() < 4 {
+        return page_bg;
+    }
+    let dom = region_color(px, band);
+    if dist(dom, page_bg) <= 30 {
+        return page_bg;
+    }
+    // The strip's colour must cover most of the band: a few coloured buttons
+    // on the paper do not make the paper the buttons' colour.
+    let mut n = 0;
+    let mut hit = 0;
+    for j in 0..6 {
+        let y = band.y0 + (2 * j + 1) * band.h() / 12;
+        for i in 0..24 {
+            let x = band.x0 + (2 * i + 1) * band.w() / 48;
+            n += 1;
+            if dist(px.at(x, y), dom) <= 26 {
+                hit += 1;
+            }
+        }
+    }
+    if n > 0 && hit * 100 >= n * 60 {
+        return dom;
+    }
+    page_bg
+}
+
+/// The height of one line of the band's text, measured from the ink rows of
+/// its segments: the commonest run of ink rows is the x-height band of the
+/// line (the body of its lowercase letters, or the capitals of a heading).
+/// The icons and pictures beside a line have tall runs and do not count.
+pub fn page_line_height(px: &Pixels, segs: &[Segment], bg: Rgb) -> i32 {
+    let mut counts: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
+    for sg in segs {
+        for h in segment_row_runs(px, sg.x0, sg.x1 + 1, sg.y_min, sg.y_max + 1, bg) {
+            if (4..=40).contains(&h) {
+                *counts.entry(h).or_insert(0) += 1;
+            }
+        }
+    }
+    if counts.is_empty() {
+        return 12;
+    }
+    let mut best = 12;
+    let mut best_n = 0;
+    for (h, n) in &counts {
+        if *n > best_n || (*n == best_n && *h > best) {
+            best = *h;
+            best_n = *n;
+        }
+    }
+    best
+}
+
+/// The heights of the runs of ink rows inside a box: one per line of text the
+/// box holds (a glyph cluster is one line; a column of a paragraph as many
+/// lines as it has).
+pub fn segment_row_runs(px: &Pixels, x0: i32, x1: i32, y0: i32, y1: i32, bg: Rgb) -> Vec<i32> {
+    let x0 = 0.max(x0);
+    let x1 = px.obs().w.min(x1);
+    let y0 = 0.max(y0);
+    let y1 = px.obs().h.min(y1);
+    if x1 <= x0 || y1 <= y0 {
+        return Vec::new();
+    }
+    let mut out: Vec<i32> = Vec::new();
+    let mut start = -1;
+    for y in y0..y1 {
+        let mut ink = false;
+        for x in x0..x1 {
+            if dist(px.at(x, y), bg) > 60 {
+                ink = true;
+                break;
+            }
+        }
+        if ink {
+            if start < 0 {
+                start = y;
+            }
+            continue;
+        }
+        if start >= 0 {
+            out.push(y - start);
+            start = -1;
+        }
+    }
+    if start >= 0 {
+        out.push(y1 - start);
+    }
+    out
+}
+
+/// Cuts one column run of a band into the lines of text it holds: a line is a
+/// run of rows carrying ink, tightened to its own ink; the icons and pictures
+/// beside a paragraph are tall runs and are not text. A line wider than the
+/// row's cap is cut into word-sized chunks.
+#[allow(clippy::too_many_arguments)]
+pub fn page_run_lines(
+    px: &Pixels,
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+    bg: Rgb,
+    lh: i32,
+    rule: &[bool],
+    rule_x0: i32,
+) -> Vec<Rect> {
+    let x0 = 0.max(x0);
+    let x1 = (px.obs().w - 1).min(x1);
+    let y0 = 0.max(y0);
+    let y1 = px.obs().h.min(y1);
+    if x1 < x0 || y1 <= y0 {
+        return Vec::new();
+    }
+    let is_rule = |x: i32| -> bool {
+        if rule.is_empty() {
+            return false;
+        }
+        let i = x - rule_x0;
+        i >= 0 && (i as usize) < rule.len() && rule[i as usize]
+    };
+    let row_has_ink = |y: i32| -> bool {
+        for x in x0..=x1 {
+            if is_rule(x) {
+                continue;
+            }
+            if dist(px.at(x, y), bg) > 60 {
+                return true;
+            }
+        }
+        false
+    };
+    let mut out: Vec<Rect> = Vec::new();
+    let mut add = |ya: i32, yb: i32, out: &mut Vec<Rect>| {
+        let h = yb - ya;
+        if h < 4 || h > 48 {
+            return;
+        }
+        let mut lx0 = x1;
+        let mut lx1 = x0;
+        for y in ya..yb {
+            for x in x0..=x1 {
+                if is_rule(x) {
+                    continue;
+                }
+                if dist(px.at(x, y), bg) > 60 {
+                    lx0 = lx0.min(x);
+                    lx1 = lx1.max(x);
+                }
+            }
+        }
+        if lx1 <= lx0 {
+            return;
+        }
+        let line = Rect::new(lx0, ya, lx1 + 1, yb);
+        out.extend(page_line_chunks(px, line, bg, lh, rule, rule_x0));
+    };
+    let mut start = -1;
+    for y in y0..y1 {
+        if row_has_ink(y) {
+            if start < 0 {
+                start = y;
+            }
+            continue;
+        }
+        if start >= 0 {
+            add(start, y, &mut out);
+            start = -1;
+        }
+    }
+    if start >= 0 {
+        add(start, y1, &mut out);
+    }
+    out
+}
+
+/// Cuts a wide line of the page's text at its word gaps into chunks no wider
+/// than a small multiple of the line's height: at a wide window one line can
+/// span the screen, and the letter reader reads a word-sized line (a few
+/// words) — a screen-wide one it reads poorly.
+pub fn page_line_chunks(
+    px: &Pixels,
+    line: Rect,
+    bg: Rgb,
+    lh: i32,
+    rule: &[bool],
+    rule_x0: i32,
+) -> Vec<Rect> {
+    let line = line.clamp(px.obs().w, px.obs().h);
+    let w = line.w();
+    let h = line.h();
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    // The cap is a multiple of the text's own size (the line height measured
+    // from its ink rows), not of the band: a tall band around small text must
+    // not let a chunk grow with the band.
+    let lh = if lh <= 0 { h } else { lh };
+    let cap_w = 200.max(14 * lh);
+    if w <= cap_w {
+        return vec![line];
+    }
+    let is_rule = |x: i32| -> bool {
+        if rule.is_empty() {
+            return false;
+        }
+        let i = x - rule_x0;
+        i >= 0 && (i as usize) < rule.len() && rule[i as usize]
+    };
+    let mut inked = vec![false; w as usize];
+    for x in 0..w {
+        if is_rule(line.x0 + x) {
+            continue;
+        }
+        for y in line.y0..line.y1 {
+            if dist(px.at(line.x0 + x, y), bg) > 60 {
+                inked[x as usize] = true;
+                break;
+            }
+        }
+    }
+    // Word gaps: blank column runs as wide as a space (not the kerning
+    // between two letters).
+    let gap_word = 3.max(h / 3);
+    let mut cuts: Vec<(i32, i32)> = Vec::new();
+    let mut x = 0;
+    while x < w {
+        if inked[x as usize] {
+            x += 1;
+            continue;
+        }
+        let s = x;
+        while x < w && !inked[x as usize] {
+            x += 1;
+        }
+        if x - s >= gap_word {
+            cuts.push((s, x));
+        }
+    }
+    let mut out: Vec<Rect> = Vec::new();
+    let mut chunk = |a: i32, b: i32, out: &mut Vec<Rect>| {
+        let mut a = a;
+        let mut b = b;
+        while a < b && !inked[a as usize] {
+            a += 1;
+        }
+        while b > a && !inked[(b - 1) as usize] {
+            b -= 1;
+        }
+        if b > a {
+            out.push(Rect::new(line.x0 + a, line.y0, line.x0 + b, line.y1));
+        }
+    };
+    let mut start = 0;
+    loop {
+        let mut end = w;
+        while end > start && !inked[(end - 1) as usize] {
+            end -= 1;
+        }
+        if end - start <= cap_w {
+            chunk(start, end, &mut out);
+            break;
+        }
+        // The last word gap that still fits inside the cap: a chunk is cut
+        // between words, never inside one.
+        let mut cut_at = -1;
+        for c in &cuts {
+            if c.0 <= start {
+                continue;
+            }
+            if c.0 - start > cap_w {
+                break;
+            }
+            cut_at = c.0;
+        }
+        if cut_at <= start {
+            // A single word (or a run without a word gap) wider than the
+            // cap: cut it at the cap, in a blank column when one is near.
+            cut_at = start + cap_w;
+            while cut_at > start && inked[(cut_at - 1) as usize] {
+                cut_at -= 1;
+            }
+            if cut_at <= start {
+                cut_at = start + cap_w;
+            }
+        }
+        chunk(start, cut_at, &mut out);
+        start = cut_at;
+    }
+    out
+}
+
+/// Reports whether one line of a band is a filled box of its own colour — a
+/// button drawn on the page's paper or on a coloured block (a hero's
+/// "Download Python 3.15.3" button): the box's fill covers most of the line's
+/// rectangle and its corners are the fill too (a rounded corner is a blend of
+/// the fill and the background, looked at a little inside the box). Its label
+/// is then read against the box's own fill, not against the band.
+pub fn line_filled_box(px: &Pixels, r: Rect, bg: Rgb) -> Option<Rgb> {
+    let r = r.clamp(px.obs().w, px.obs().h);
+    if r.w() < 16 || r.h() < 12 || r.h() > 96 || r.w() > 520 {
+        return None;
+    }
+    let mut samples: Vec<Rgb> = Vec::new();
+    for j in 0..4 {
+        let y = r.y0 + (2 * j + 1) * r.h() / 8;
+        for i in 0..6 {
+            let x = r.x0 + (2 * i + 1) * r.w() / 12;
+            let c = px.at(x, y);
+            if dist(c, bg) > 30 {
+                samples.push(c);
+            }
+        }
+    }
+    if samples.len() < 4 {
+        return None;
+    }
+    let fill = dominant_of(&samples, 26).color;
+    if dist(fill, bg) <= 30 {
+        return None;
+    }
+    if fill_share(px, r, |c| dist(c, fill) <= 26) < 0.6 {
+        return None;
+    }
+    let inset = 3.max(r.w().min(r.h()) / 8);
+    let mut ok = 0;
+    for q in [
+        (r.x0 + inset, r.y0 + inset),
+        (r.x1 - 1 - inset, r.y0 + inset),
+        (r.x0 + inset, r.y1 - 1 - inset),
+        (r.x1 - 1 - inset, r.y1 - 1 - inset),
+    ] {
+        if dist(px.at(q.0, q.1), fill) <= 60 {
+            ok += 1;
+        }
+    }
+    if ok >= 3 { Some(fill) } else { None }
+}
+
+/// Reports whether one segment of a band is a filled box of the page — a
+/// button: a solid rectangle of a colour that is not the band's background
+/// (the page's paper or a coloured bar), of button size, whose corners carry
+/// its fill.
+pub fn button_segment(px: &Pixels, sg: &Segment, bg: Rgb, area: Rect) -> Option<(Rect, Rgb)> {
+    let r = Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1).clamp(px.obs().w, px.obs().h);
+    if r.w() < 16 || r.h() < 10 || r.w() > 520 || r.h() > 120 {
+        return None;
+    }
+    if area.x0 > r.x0 || area.x1 < r.x1 || area.y0 > r.y0 || area.y1 < r.y1 {
+        return None;
+    }
+    let mut samples: Vec<Rgb> = Vec::new();
+    for j in 0..4 {
+        let y = r.y0 + (2 * j + 1) * r.h() / 8;
+        for i in 0..6 {
+            let x = r.x0 + (2 * i + 1) * r.w() / 12;
+            let c = px.at(x, y);
+            if dist(c, bg) > 30 {
+                samples.push(c);
+            }
+        }
+    }
+    if samples.len() < 4 {
+        return None;
+    }
+    let fill = dominant_of(&samples, 26).color;
+    if dist(fill, bg) <= 30 {
+        return None;
+    }
+    let same = |c: Rgb| dist(c, fill) <= 26;
+    // The fill covers most of the box with the label's ink on top of it: a
+    // bold heading's letters (the "FS" of "ZFS" is dark ink on paper with the
+    // paper showing between the letters) are ink, not a filled box — their
+    // colour fills only half of their box and the paper the rest.
+    if fill_share(px, r, same) < 0.6 {
+        return None;
+    }
+    // The corners are looked at a little inside the box (a rounded corner is
+    // a blend of the fill and the background) and within a wider tolerance:
+    // a square and a rounded filled box both pass, paper between letters does
+    // not (the fill share above has already said the box is filled).
+    let inset = 2.max(r.w().min(r.h()) / 8);
+    let mut ok = 0;
+    for q in [
+        (r.x0 + inset, r.y0 + inset),
+        (r.x1 - 1 - inset, r.y0 + inset),
+        (r.x0 + inset, r.y1 - 1 - inset),
+        (r.x1 - 1 - inset, r.y1 - 1 - inset),
+    ] {
+        if dist(px.at(q.0, q.1), fill) <= 60 {
+            ok += 1;
+        }
+    }
+    if ok < 3 {
+        return None;
+    }
+    Some((r, fill))
+}
+
+/// Reports whether a word sits inside a filled box of its own colour — a
+/// button on a page: a filled rectangle (a shade that is not the page's
+/// paper) with the word written on it. Returns the box and its fill colour.
+pub fn button_around(px: &Pixels, word: Rect, bg: Rgb, page: Rect) -> Option<(Rect, Rgb)> {
+    let word = word.clamp(px.obs().w, px.obs().h);
+    if word.w() < 6 || word.h() < 5 {
+        return None;
+    }
+    let (wmx, _) = word.center();
+    let mid_y = word.y0 + word.h() / 2;
+    let probes = [
+        (wmx, word.y0 - 3),
+        (wmx, word.y1 + 2),
+        (word.x0 - 3, mid_y),
+        (word.x1 + 2, mid_y),
+        (wmx, word.y0 - 5),
+        (wmx, word.y1 + 4),
+        (word.x0 - 5, mid_y),
+        (word.x1 + 4, mid_y),
+    ];
+    let mut found: Option<(Rgb, i32, i32)> = None;
+    for q in probes {
+        if !page.contains_point(q.0, q.1) {
+            continue;
+        }
+        let c = px.at(q.0, q.1);
+        if dist(c, bg) > 30 {
+            found = Some((c, q.0, q.1));
+            break;
+        }
+    }
+    let (fill, fx, fy) = found?;
+    let same = |c: Rgb| dist(c, fill) <= 26;
+    let box_ = grow_filled_box(px, page, fx, fy, &same);
+    if box_.w() < word.w() + 6 || box_.h() < word.h() + 4 {
+        return None;
+    }
+    if box_.w() > 520 || box_.h() > 120 {
+        return None;
+    }
+    if !box_.contains_rect(&word) {
+        return None;
+    }
+    // The box is filled, not an outline: the fill covers a real share of it
+    // (the label's ink is the rest).
+    if fill_share(px, box_, same) < 0.35 {
+        return None;
+    }
+    // Its corners are the fill colour too (a rounded or square filled box).
+    for q in [
+        (box_.x0 + 1, box_.y0 + 1),
+        (box_.x1 - 2, box_.y0 + 1),
+        (box_.x0 + 1, box_.y1 - 2),
+        (box_.x1 - 2, box_.y1 - 2),
+    ] {
+        if !same(px.at(q.0, q.1)) {
+            return None;
+        }
+    }
+    Some((box_, fill))
+}
+
+/// Reads the label written inside a button: the label's ink on the button's
+/// own fill (a filled box is a background of its own — read against the
+/// page's paper the whole box is ink). The inner part of the box (clear of
+/// its border) is taken, the label's ink found against the fill, and that box
+/// read as a line.
+pub fn read_button_label(px: &Pixels, box_: Rect, fill: Rgb, vocab: &Vocab) -> String {
+    let tbox = button_ink_box(px, box_, fill);
+    if tbox.is_empty() {
+        return String::new();
+    }
+    // The label's own ink box and that box with a margin around it are both
+    // read: the margin gives a small label the background around its glyphs,
+    // but a box's own edge inside the margin (a rounded corner, a shaded
+    // fill) can mislead the reader — the label is the surer reading of the
+    // two ("Download Python 3.15.3" on the yellow button of a hero is read
+    // right on the ink box and garbled with the margin).
+    let mut rd = read_line(px, tbox, Some(vocab));
+    let padded = read_line(px, tbox.pad(3), Some(vocab));
+    if !padded.text.is_empty() && (rd.text.trim().is_empty() || padded.score > rd.score) {
+        rd = padded;
+    }
+    rd.text.trim().to_string()
+}
+
+/// The box of a button's label: the extent of the pixels inside the button
+/// (clear of its border) that differ from its fill.
+pub fn button_ink_box(px: &Pixels, box_: Rect, fill: Rgb) -> Rect {
+    let mut inner = box_.pad(-5);
+    if inner.w() < 8 || inner.h() < 5 {
+        inner = box_.pad(-2);
+    }
+    if inner.w() < 4 || inner.h() < 4 {
+        return Rect::default();
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (inner.x1, inner.y1, inner.x0, inner.y0);
+    let mut n = 0;
+    for y in inner.y0..inner.y1 {
+        for x in inner.x0..inner.x1 {
+            if dist(px.at(x, y), fill) > 45 {
+                n += 1;
+                if x < x0 {
+                    x0 = x;
+                }
+                if x > x1 {
+                    x1 = x;
+                }
+                if y < y0 {
+                    y0 = y;
+                }
+                if y > y1 {
+                    y1 = y;
+                }
+            }
+        }
+    }
+    if n < 4 {
+        return Rect::default();
+    }
+    Rect::new(x0, y0, x1 + 1, y1 + 1)
+}
+
+/// Grows the filled box of one colour around a point inside it: the run of
+/// that colour on its row, then its height at a column inside the run, then
+/// the run again at the top row (clear of the label's ink) and the height at
+/// its edge.
+pub fn grow_filled_box(px: &Pixels, area: Rect, x: i32, y: i32, same: &dyn Fn(Rgb) -> bool) -> Rect {
+    const MAX_W: i32 = 520;
+    const MAX_H: i32 = 140;
+    let mut lx = x;
+    let mut rx = x;
+    while lx - 1 >= area.x0 && x - lx < MAX_W && same(px.at(lx - 1, y)) {
+        lx -= 1;
+    }
+    while rx + 1 < area.x1 && rx - x < MAX_W && same(px.at(rx + 1, y)) {
+        rx += 1;
+    }
+    let cx = (lx + 2).min(rx);
+    let mut ty = y;
+    let mut by = y;
+    while ty - 1 >= area.y0 && y - ty < MAX_H && same(px.at(cx, ty - 1)) {
+        ty -= 1;
+    }
+    while by + 1 < area.y1 && by - y < MAX_H && same(px.at(cx, by + 1)) {
+        by += 1;
+    }
+    let ry = (ty + 1).min(by);
+    let mut lx2 = cx;
+    let mut rx2 = cx;
+    while lx2 - 1 >= area.x0 && cx - lx2 < MAX_W && same(px.at(lx2 - 1, ry)) {
+        lx2 -= 1;
+    }
+    while rx2 + 1 < area.x1 && rx2 - cx < MAX_W && same(px.at(rx2 + 1, ry)) {
+        rx2 += 1;
+    }
+    let cx2 = (lx2 + 2).min(rx2);
+    let mut ty2 = ry;
+    let mut by2 = ry;
+    while ty2 - 1 >= area.y0 && ry - ty2 < MAX_H && same(px.at(cx2, ty2 - 1)) {
+        ty2 -= 1;
+    }
+    while by2 + 1 < area.y1 && by2 - ry < MAX_H && same(px.at(cx2, by2 + 1)) {
+        by2 += 1;
+    }
+    Rect::new(lx2, ty2, rx2 + 1, by2 + 1)
+}
+
+/// The share of a grid of samples inside r that have the fill colour.
+pub fn fill_share(px: &Pixels, r: Rect, same: impl Fn(Rgb) -> bool) -> f64 {
+    if r.w() <= 0 || r.h() <= 0 {
+        return 0.0;
+    }
+    let mut n = 0;
+    let mut hit = 0;
+    for j in 0..4 {
+        let y = r.y0 + (2 * j + 1) * r.h() / 8;
+        for i in 0..8 {
+            let x = r.x0 + (2 * i + 1) * r.w() / 16;
+            n += 1;
+            if same(px.at(x, y)) {
+                hit += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    hit as f64 / n as f64
+}
+
+/// The box of one word of a reading (all its glyphs).
+pub fn word_rect(w: &[GlyphItem]) -> Rect {
+    let mut r = Rect::default();
+    for it in w {
+        r = union_rect(r, it.g.rect);
+    }
+    r
+}
+
+/// The smallest rectangle holding both (the zero rect when one is empty).
+pub fn union_rect(a: Rect, b: Rect) -> Rect {
+    if a.is_empty() {
+        return b;
+    }
+    if b.is_empty() {
+        return a;
+    }
+    Rect::new(
+        a.x0.min(b.x0),
+        a.y0.min(b.y0),
+        a.x1.max(b.x1),
+        a.y1.max(b.y1),
+    )
 }

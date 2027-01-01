@@ -1380,11 +1380,6 @@ static RE_ROLE_TIME: LazyLock<Regex> = LazyLock::new(|| {
 
 static MANNER_WORDS: &[&str] = &["quickly", "slowly", "carefully", "gently", "directly", "immediately", "automatically", "visibly", "quietly", "safely", "properly", "fully", "completely", "partially"];
 
-/// paramStr reads a string parameter ("" when absent or not a string).
-pub fn str_param(params: &HashMap<String, Value>, key: &str) -> String {
-    params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
-}
-
 /// paramI64 reads an integer parameter (0 when absent or not a number).
 pub fn param_i64(params: &HashMap<String, Value>, key: &str) -> i64 {
     params.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
@@ -2290,7 +2285,7 @@ impl Runner {
     pub fn browser_context_open(&self) -> bool {
         if let Some(obs) = self.s.latest_frame() {
             for w in x11_windows_of(&obs) {
-                if w.app() && !w.minimized && w.width > 0 && self.window_names_program(w, "desktop.web-browser") {
+                if w.app() && !w.minimized && w.width > 0 && self.window_names_program(&w, "desktop.web-browser") {
                     return true;
                 }
             }

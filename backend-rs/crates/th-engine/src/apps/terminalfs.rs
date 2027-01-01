@@ -15,7 +15,6 @@
 
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
 
 use regex::Regex;
 
@@ -132,7 +131,7 @@ impl Runner {
                 });
             }
             "act.rename" => {
-                let (old_name, new_name) = self.rename_names(Some(res));
+                let (old_name, new_name) = self.rename_names(res);
                 if old_name.is_empty() || new_name.is_empty() {
                     return;
                 }
@@ -162,7 +161,7 @@ impl Runner {
                 });
             }
             "act.delete" => {
-                let name = self.delete_name(Some(res));
+                let name = self.delete_name(res);
                 if name.is_empty() {
                     return;
                 }
@@ -284,7 +283,7 @@ impl Runner {
                 return (true, self.file_manager_create_folder(ctx, &path, &name));
             }
             "act.rename" => {
-                let (old_name, new_name) = self.rename_names(Some(res));
+                let (old_name, new_name) = self.rename_names(res);
                 if old_name.is_empty() || new_name.is_empty() {
                     return (false, Ok(()));
                 }
@@ -295,7 +294,7 @@ impl Runner {
                 return (true, self.file_manager_rename(ctx, &path, &old_name, &new_name));
             }
             "act.delete" | "act.move-to-trash" => {
-                let name = self.delete_name(Some(res));
+                let name = self.delete_name(res);
                 if name.is_empty() {
                     return (false, Ok(()));
                 }
@@ -388,9 +387,9 @@ impl Runner {
 
     /// Reads the old and new names a rename request gives ("rename the folder
     /// drafts to finals", "rename /root/a.txt to b.txt").
-    pub fn rename_names(&self, res: Option<&Resolution>) -> (String, String) {
-        if let Some(res) = res {
-            let get = |k: &str| clean_entry_name(&str_param(&res.params, k));
+    pub fn rename_names(&self, res: &Resolution) -> (String, String) {
+        {
+            let get = |k: &str| clean_entry_name(str_param(&res.params, k));
             let mut to = get("to");
             if to.is_empty() {
                 to = get("new");
@@ -423,9 +422,9 @@ impl Runner {
     /// Reads the entry a delete request names ("delete the file junk.txt",
     /// "remove /root/junk.txt", "delete notes.md to trash", "delete it to
     /// trash").
-    pub fn delete_name(&self, res: Option<&Resolution>) -> String {
+    pub fn delete_name(&self, res: &Resolution) -> String {
         let mut name = String::new();
-        if let Some(res) = res {
+        {
             let n = str_param(&res.params, "name");
             if !n.is_empty() {
                 name = clean_entry_name(&n);
@@ -603,8 +602,8 @@ pub fn is_file_manager_concept(g: &Graph, id: &str) -> bool {
 /// Turns the name a request gives for a file or folder into the bare entry
 /// name: no quotes, no trailing punctuation, no trailing place clause
 /// ("notes.txt in my project folder" → notes.txt).
-pub fn clean_entry_name(s: &str) -> String {
-    let mut s = s.trim().to_string();
+pub fn clean_entry_name(s: impl AsRef<str>) -> String {
+    let mut s = s.as_ref().trim().to_string();
     let mut low = s.to_lowercase();
     for cut in [
         " in ", " on ", " inside ", " within ", " from ", " into ", " maximally effective",
@@ -643,12 +642,12 @@ pub fn home_dir() -> String {
 /// not the terminal's, and its text merged into the terminal's lines made a
 /// prompt read as jumbled text — the next command then opened a fresh
 /// terminal instead of using this one.
-pub fn terminal_last_lines(obs: &Observation, term: &X11Window, n: i32) -> Vec<String> {
+pub fn terminal_last_lines(obs: &Arc<Observation>, term: &X11Window, n: i32) -> Vec<String> {
     let r = term.rect().clamp(obs.w, obs.h);
     if r.w() < 40 || r.h() < 20 {
         return Vec::new();
     }
-    let mut px = Pixels::new(Arc::new(obs.clone()), "desktop.output");
+    let mut px = Pixels::new(Arc::clone(obs), "desktop.output");
     let bg = line_background(&px, r);
     let occ = window_occluders(obs, term);
     if !occ.is_empty() {
@@ -899,12 +898,12 @@ pub(crate) fn trim_line_rows(r: Rect, row_ink: &[i32], y0: i32, y1: i32) -> Rect
 
 /// Reads the last line at the left edge of the terminal — the prompt line
 /// where Python shows ">>>" — from the pixels.
-pub(crate) fn repl_prompt_line(obs: &Observation, term: &X11Window) -> String {
+pub(crate) fn repl_prompt_line(obs: &Arc<Observation>, term: &X11Window) -> String {
     let r = term.rect().clamp(obs.w, obs.h);
     if r.w() < 60 || r.h() < 40 {
         return String::new();
     }
-    let px = Pixels::new(Arc::new(obs.clone()), "desktop.output");
+    let px = Pixels::new(Arc::clone(obs), "desktop.output");
     let bg = region_color(&px, r);
     let scan_x1 = r.x0 + 44.min(r.w() / 4);
     let mut bottom = -1;
@@ -943,12 +942,12 @@ pub(crate) fn repl_prompt_line(obs: &Observation, term: &X11Window) -> String {
 
 /// Reads the line above the prompt (a shell's "command not found"): "" when
 /// nothing readable is there.
-pub(crate) fn repl_error_above(obs: &Observation, term: &X11Window) -> String {
+pub(crate) fn repl_error_above(obs: &Arc<Observation>, term: &X11Window) -> String {
     let r = term.rect().clamp(obs.w, obs.h);
     if r.w() < 60 || r.h() < 60 {
         return String::new();
     }
-    let px = Pixels::new(Arc::new(obs.clone()), "desktop.output");
+    let px = Pixels::new(Arc::clone(obs), "desktop.output");
     let bg = region_color(&px, r);
     let scan_x1 = r.x0 + 44.min(r.w() / 4);
     let mut bottom = -1;
@@ -1132,7 +1131,7 @@ pub fn is_program_prompt_line(line: &str) -> bool {
 /// Returns the last lines of the terminal that are real text: a line made
 /// only of noise (the block cursor read as ";" or "I", a scrollbar edge read
 /// as "|") is not a line the terminal shows.
-pub fn terminal_readable_lines(obs: &Observation, term: &X11Window, n: i32) -> Vec<String> {
+pub fn terminal_readable_lines(obs: &Arc<Observation>, term: &X11Window, n: i32) -> Vec<String> {
     let mut out = Vec::new();
     for l in terminal_last_lines(obs, term, n) {
         let t = l.trim().to_string();
@@ -1147,7 +1146,7 @@ pub fn terminal_readable_lines(obs: &Observation, term: &X11Window, n: i32) -> V
 /// Reports whether the terminal shows a shell prompt on its last readable
 /// line. `ok` is false when no line can be read at all (or only cursor noise:
 /// a terminal with no shell behind it).
-pub fn terminal_at_shell_prompt(obs: &Observation, term: &X11Window) -> (bool, bool) {
+pub fn terminal_at_shell_prompt(obs: &Arc<Observation>, term: &X11Window) -> (bool, bool) {
     // The last few lines are read: a scrollbar edge or the cursor block can
     // make a small band below the prompt (Konsole draws one).
     let lines = terminal_readable_lines(obs, term, 3);

@@ -114,8 +114,8 @@ impl Runner {
                         "desktop.output",
                         &format!("{} is open in the terminal already: {ev}", res.concept_name),
                     );
-                    if let Some(sp) = self.s.space_opt() {
-                        sp.memory().set_fact(
+                    {
+                        self.s.memory().set_fact(
                             "last.opened",
                             prog,
                             serde_json::json!(res.concept_name),
@@ -264,7 +264,7 @@ impl Runner {
                     Err(self.fail(ctx, &format!("could not type {cmd} into the terminal: {e}"))),
                 );
             }
-            if let Err(e) = act.tap_key(ctx, "enter", &[]) {
+            if let Err(e) = act.tap_key(ctx, "enter", None) {
                 return (
                     true,
                     Err(self.fail(ctx, &format!("could not start {cmd} in the terminal: {e}"))),
@@ -280,8 +280,8 @@ impl Runner {
             };
             let cur = self.terminal_by_id_in(&obs, term.id).unwrap_or_else(|| term.clone());
             if let Some(ev) = self.terminal_program_evidence(&obs, &cur, prog) {
-                if let Some(sp) = self.s.space_opt() {
-                    sp.memory().set_fact(
+                {
+                    self.s.memory().set_fact(
                         "last.opened",
                         prog,
                         serde_json::json!(res.concept_name),
@@ -440,7 +440,7 @@ impl Runner {
         );
         if !quit_mod.is_empty() {
             if let Some(act) = self.deps.actuator.clone() {
-                if let Err(e) = act.tap_key(ctx, quit_key, &[quit_mod]) {
+                if let Err(e) = act.tap_key(ctx, quit_key, Some(&[quit_mod.to_string()])) {
                     return (
                         true,
                         Err(self.fail(
@@ -464,7 +464,7 @@ impl Runner {
                         )),
                     );
                 }
-                if let Err(e) = act.tap_key(ctx, "enter", &[]) {
+                if let Err(e) = act.tap_key(ctx, "enter", None) {
                     return (
                         true,
                         Err(self.fail(
@@ -581,7 +581,7 @@ impl Runner {
     /// line or a "command not found" is never evidence.
     pub fn terminal_program_evidence(
         &self,
-        obs: &Observation,
+        obs: &Arc<Observation>,
         term: &X11Window,
         prog: &str,
     ) -> Option<String> {
@@ -742,7 +742,7 @@ pub fn terminal_line_is_shell_noise(line: &str) -> bool {
 /// The bands nearest the middle of the screen are read first; at most
 /// `max_reads` lines are read, so a poll stays fast.
 pub(crate) fn terminal_screen_reads(
-    obs: &Observation,
+    obs: &Arc<Observation>,
     term: &X11Window,
     max_reads: i32,
 ) -> Vec<String> {
@@ -753,7 +753,7 @@ pub(crate) fn terminal_screen_reads(
     if r.w() < 80 || r.h() < 40 {
         return Vec::new();
     }
-    let mut px = Pixels::new(Arc::new(obs.clone()), "desktop.output");
+    let mut px = Pixels::new(Arc::clone(obs), "desktop.output");
     let bg = line_background(&px, r);
     let occ = window_occluders(obs, term);
     if !occ.is_empty() {
@@ -868,12 +868,12 @@ pub(crate) fn terminal_run_rect(b: Rect, a: i32, z: i32) -> Rect {
 /// short "~" marks down its left edge (vim and neovim draw one per empty
 /// line). It is the editor's UI on screen — a shell prompt does not have it —
 /// though it does not say which editor; the running process says that.
-pub(crate) fn terminal_tilde_frame(obs: &Observation, term: &X11Window) -> bool {
+pub(crate) fn terminal_tilde_frame(obs: &Arc<Observation>, term: &X11Window) -> bool {
     let r = term.rect().clamp(obs.w, obs.h);
     if r.w() < 80 || r.h() < 60 {
         return false;
     }
-    let mut px = Pixels::new(Arc::new(obs.clone()), "desktop.output");
+    let mut px = Pixels::new(Arc::clone(obs), "desktop.output");
     let bg = line_background(&px, r);
     let occ = window_occluders(obs, term);
     if !occ.is_empty() {

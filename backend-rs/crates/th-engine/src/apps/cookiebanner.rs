@@ -85,7 +85,7 @@ impl Runner {
         }
         // Only a box on the page a browser shows: a dialog of another program
         // (or of the browser itself) is no cookie banner of the page.
-        if page_content_covering(obs, self.s.graph(), box_).is_empty() {
+        if page_content_covering(obs, Some(self.s.graph().as_ref()), box_).is_empty() {
             return (None, false);
         }
         if let Err(err) = self.s.ensure_evidence(ctx, obs, "web.page.button", 0)

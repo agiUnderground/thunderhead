@@ -5849,13 +5849,11 @@ mod tests {
 
     #[test]
     fn env_prober_names_the_environment() {
-        let g = Graph::new();
-        for (env, _) in env_classes() {
-            g.add_concept(Concept { id: env.to_string(), kind: KIND_ENV.to_string(), ..Default::default() });
-        }
-        g.add_concept(Concept { id: "de.lock-screen".to_string(), kind: KIND_DESKTOP.to_string(), ..Default::default() });
         let s = Space::new_space(None, "", default_config()).unwrap();
-        assert_eq!(s.graph().get("kde").map(|c| c.id.clone()), Some("kde".to_string()), "the test space's graph knows the environments");
+        for (env, _) in env_classes() {
+            s.graph().add_concept(Concept { id: env.to_string(), kind: KIND_ENV.to_string(), ..Default::default() });
+        }
+        s.graph().add_concept(Concept { id: "de.lock-screen".to_string(), kind: KIND_DESKTOP.to_string(), ..Default::default() });
         let wins = [
             X11Window { id: 1, class: "plasmashell".to_string(), type_: "dock".to_string(), ..Default::default() },
             X11Window { id: 2, class: "kwin".to_string(), type_: "normal".to_string(), ..Default::default() },
@@ -5872,7 +5870,7 @@ mod tests {
         assert_eq!(s.graph().de(), "kde", "the environment is remembered on the graph");
         assert_eq!(s.memory().get_fact("env.de").map(|f| f.concept_id), Some("kde".to_string()));
         // Another concept asks for nothing.
-        let scope = Scope { space: Some(s), concept_id: "xfce".to_string(), ..Default::default() };
+        let scope = Scope { space: Some(s.clone()), concept_id: "xfce".to_string(), ..Default::default() };
         assert!(EnvProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap().is_empty());
         // The locker names the lock screen whatever the pixels show.
         let locker = [X11Window { id: 3, class: "kscreenlocker".to_string(), instance: "kscreenlocker".to_string(), type_: "normal".to_string(), ..Default::default() }];
@@ -5881,12 +5879,11 @@ mod tests {
         let px = Pixels::new(locked.clone(), EnvProber.id());
         let scope = Scope { concept_id: "de.lock-screen".to_string(), ..Default::default() };
         assert!(EnvProber.probe(&Ctx::background(), &locked, &px, &scope).unwrap().is_empty(), "no space, no probing");
-        let s = Space::new_space(None, "", default_config()).unwrap();
         let scope = Scope { space: Some(s), concept_id: "de.lock-screen".to_string(), ..Default::default() };
         let evs = EnvProber.probe(&Ctx::background(), &locked, &px, &scope).unwrap();
         assert_eq!(evs[0].concept_id, "de.lock-screen");
         assert_eq!(evs[0].detail_float("program"), ("kscreenlock".len() * 2) as f64);
         assert!(is_locker_window(&locker[0]));
-        assert!(locker_window_covers(&locked, &x11_windows_of(&locked)) == false, "the locker window does not cover a 100x100 screen");
+        assert!(!locker_window_covers(&locked, &x11_windows_of(&locked)), "the locker window does not cover a 100x100 screen");
     }
 }
