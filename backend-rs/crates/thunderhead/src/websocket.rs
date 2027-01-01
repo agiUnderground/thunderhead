@@ -61,8 +61,12 @@ pub async fn ws_handler(
 ) -> Response {
     let hub = Arc::clone(&app.hub);
     let client_ip = addr.ip().to_string();
+    // tungstenite panics when max_write_buffer_size <= write_buffer_size
+    // ("WebSocketConfig::max_write_buffer_size must be greater than
+    // write_buffer_size"): the task died right after the upgrade and the
+    // stream sent nothing. 1 KiB flush unit, 1 MiB cap for a slow reader.
     ws.write_buffer_size(1024)
-        .max_write_buffer_size(1024)
+        .max_write_buffer_size(1 << 20)
         .on_upgrade(move |socket| async move {
             handle_socket(socket, hub, client_ip).await;
         })
@@ -140,8 +144,12 @@ pub async fn ws_video_handler(
     let fps = params.get("fps").and_then(|v| v.parse::<i32>().ok());
     let engine_view = params.get("engine").map(|v| v == "1").unwrap_or(false);
     let pixels = params.get("pixels").map(|v| v == "1").unwrap_or(false);
+    // tungstenite panics when max_write_buffer_size <= write_buffer_size
+    // ("WebSocketConfig::max_write_buffer_size must be greater than
+    // write_buffer_size"): the task died right after the upgrade and the
+    // stream sent nothing. 1 KiB flush unit, 1 MiB cap for a slow reader.
     ws.write_buffer_size(1024)
-        .max_write_buffer_size(1024)
+        .max_write_buffer_size(1 << 20)
         .on_upgrade(move |socket| async move {
             handle_video_socket(socket, fps, engine_view, pixels).await;
         })
