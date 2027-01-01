@@ -1583,7 +1583,7 @@ const pageRowBudget = 20
 // page paid it again. The top rows are what is looked at; the reading stops
 // once this many characters are read (a row that crosses the line is read
 // whole, so a row's text is never cut).
-const pageTextCharBudget = 450
+const pageTextCharBudget = 800
 
 // pageLinkRowBudget is how many rows of link-coloured ink one probe reads
 // beyond the plain text budget: the rows a person acts on are the links, and
@@ -1674,6 +1674,7 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 	read := 0
 	readChars := 0
 	linkRows := 0
+	linkRowY := map[int]bool{} // visual lines of links already counted
 	textBlocks := 0
 	for _, band := range bands {
 		if ctx.Err() != nil {
@@ -1724,10 +1725,26 @@ func (p pageTextProber) Probe(ctx context.Context, obs *Observation, px *Pixels,
 			// below its search box, tabs and banners).
 			hasLink := rowHasLinkInk(px, row.Rect, bg)
 			if hasLink {
-				if linkRows >= pageLinkRowBudget {
-					continue
+				// One visual line of the page is one row of links: a table
+				// row carries many link cells ("[tarball] [pgp] [patch]
+				// [view diff] [browse] [changelog]") and the budget counts
+				// rows of the page, not cells — the rows are read column by
+				// column, so the line's other cells may come later.
+				_, cy := row.Rect.Center()
+				known := false
+				for y := range linkRowY {
+					if abs64(y-cy) <= max(6, row.Rect.H()/2) {
+						known = true
+						break
+					}
 				}
-				linkRows++
+				if !known {
+					if linkRows >= pageLinkRowBudget {
+						continue
+					}
+					linkRows++
+					linkRowY[cy] = true
+				}
 			} else {
 				if read >= pageRowBudget || readChars >= pageTextCharBudget {
 					continue
@@ -2565,9 +2582,25 @@ func (r *Runner) instanceTextMatch(inst *Instance) int {
 	if len(sel) == 0 {
 		return 0
 	}
-	hay := readerNorm(inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
+	rawHay := inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word")
+	hay := readerNorm(rawHay)
 	if hay == "" {
 		return 0
+	}
+	// A versioned name ("download version 6.1.197") picks the row whose
+	// version column reads that version: another version's row — even a
+	// row that shares a digit with it — is never taken for it.
+	if ver := requestedVersion(sel); ver != "" {
+		if vs := rowVersionScore(rawHay, ver); vs > 0 {
+			n := len(sel) + 4
+			if inst.Anchor.DetailBool("file") {
+				n++ // the tarball of that row is the download link
+			}
+			return n*100 + vs
+		}
+		if rowHasOtherVersion(rawHay, ver) {
+			return 0
+		}
 	}
 	matched := make([]bool, len(sel))
 	n, direct := 0, 0
@@ -2623,7 +2656,11 @@ func (r *Runner) phraseMatch(inst *Instance) bool {
 	if len(sel) == 0 {
 		return false
 	}
-	hay := readerNorm(inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word"))
+	rawHay := inst.Anchor.DetailString("line") + " " + inst.Anchor.DetailString("text") + " " + inst.Anchor.DetailString("word")
+	if ver := requestedVersion(sel); ver != "" && rowVersionScore(rawHay, ver) > 0 {
+		return true
+	}
+	hay := readerNorm(rawHay)
 	phrase := readerNorm(strings.Join(sel, " "))
 	if phrase != "" && strings.Contains(hay, phrase) {
 		return true
@@ -2687,6 +2724,7 @@ func anchoredTokens(sel []string, hw []string) map[int]bool {
 	// close enough that "tarball" six words further along a row is not the
 	// word the prompt wrote beside the digit.
 	span := 2
+	ver := requestedVersion(sel)
 	for ai, raw := range sel {
 		sa := anchorDigits(raw)
 		if sa == "" {
@@ -2694,6 +2732,13 @@ func anchoredTokens(sel []string, hw []string) map[int]bool {
 		}
 		for hi, h := range hw {
 			if !anchorWordMatch(raw, h) {
+				continue
+			}
+			// A version's anchor carries its digits whole: the reader may
+			// drop one ("197" read as "i97"), never most of it — the "7"
+			// left of "(kgL7]" (6.18.71 garbled) is not 197. Other anchors
+			// (a checksum's "sha512" read "shmi2") keep the looser match.
+			if ver != "" && len(sa)-len(anchorDigits(h)) > 1 {
 				continue
 			}
 			found := map[int]bool{}

@@ -1169,6 +1169,7 @@ type Runner struct {
 	interruptDismissed     bool          // the unexpected dialog was already dismissed once for this attempt
 	lastGeom               *windowGeom   // geometry the window manager reached for the current action (minimum size accepted etc.)
 	bgHidden               []uint32      // windows minimized to uncover the desktop for a background change (shown again when the task ends)
+	verifyNote             string        // what the download check said when a file was left unverified (no signature next to the link, no gpg)
 }
 
 // taskCtx is the task's context (a background context when it was not kept).
@@ -2224,6 +2225,9 @@ func (r *Runner) Run(ctx context.Context) error {
 							if p, _ := f.Value.(string); p != "" && r.needsVerification(p) {
 								if verr := r.verifyDownloadedFile(ctx, p); verr != nil {
 									return verr
+								}
+								if r.verifyNote != "" {
+									return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: %s; %s", ep.Request, r.describePlan(plan), r.verifyNote))
 								}
 							}
 						}

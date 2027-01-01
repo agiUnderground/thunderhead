@@ -1,0 +1,34 @@
+{
+  "scenarios": [
+    {
+      "id": "r5a-kernel-download-version",
+      "title": "on kernel.org \"download version 6.1.197\": the row whose version reads 6.1.197 is chosen (its [tarball] link, never another version row — 6.18.71/6.6.167 are not 6.1.197), the tarball lands in Downloads, and a download whose row carries no readable signature file is reported honestly (\"not verified\") instead of failing the task with \"no signature was found\"",
+      "setup": [
+        "pkill -x chrome 2>/dev/null; pkill -x chromium 2>/dev/null; sleep 2; rm -rf /root/.config/chromium/Default/Sessions* 2>/dev/null; rm -f /root/Downloads/* 2>/dev/null; true"
+      ],
+      "steps": [
+        "open a browser and go to kernel.org",
+        "download version 6.1.197"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "6.1.197",
+          "not_text": "digit 1 button"
+        },
+        {
+          "after": 2,
+          "kind": "dir_glob",
+          "path": "/root/Downloads",
+          "glob": "linux-6.1.197.tar.xz*"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "not verified"
+        }
+      ]
+    }
+  ]
+}

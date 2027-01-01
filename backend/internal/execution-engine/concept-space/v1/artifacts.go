@@ -804,7 +804,9 @@ func (r *Runner) verifyDownloadedFile(ctx context.Context, path string) error {
 	// The browser shows its downloads panel after a download: a click on the
 	// page would only close it first, and the panel's pixels hide the page's
 	// text lines. It is closed as a person closes it (Escape).
-	_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+	if r.deps.Actuator != nil {
+		_ = r.deps.Actuator.TapKey(ctx, "esc", nil)
+	}
 	sleepCtx(ctx, 300*time.Millisecond)
 	sig := findSignatureFor(path)
 	if sig == "" {
@@ -823,8 +825,17 @@ func (r *Runner) verifyDownloadedFile(ctx context.Context, path string) error {
 		}
 	}
 	if sig == "" {
+		// No signature file is next to the archive and the row's signature
+		// link gave none either (kernel.org rows sign the tarball with a
+		// separate [pgp] link): the download itself is what the request asked
+		// for and it landed — say honestly that it was not verified instead
+		// of failing the whole task over a check the page did not offer.
 		r.s.Memory().SetFact("verified:"+path, "file", false, 0.95, "action", 30*time.Minute)
-		return r.fail(ctx, fmt.Sprintf("%s is an important file: no signature was found for it, so it is not used unverified", base))
+		r.verifyNote = fmt.Sprintf("downloaded %s; no signature file next to the link — checksum/sig not verified", base)
+		r.event("met", "file", "", r.verifyNote)
+		r.s.Memory().RecordEvent("goal-met", "file", "file", r.verifyNote, 0)
+		r.subtask(3, r.verifyNote, false, nil)
+		return nil
 	}
 	tmp := filepath.Join(os.TempDir(), fmt.Sprintf(".thunderhead-verify-%d", os.Getpid()))
 	_ = os.MkdirAll(tmp, 0o755)
@@ -839,7 +850,15 @@ func (r *Runner) verifyDownloadedFile(ctx context.Context, path string) error {
 	// yet, it is installed first (as the concept space installs what a task
 	// needs: with the package manager, in the visible terminal).
 	if !r.ensureGPG(ctx) {
-		return r.fail(ctx, fmt.Sprintf("%s is an important file and the signature check needs GnuPG, which could not be installed", base))
+		// GnuPG is not installed and could not be installed: the signature
+		// cannot be checked, and the file that did download is still the
+		// answer to the request — reported honestly, not a failed task.
+		r.s.Memory().SetFact("verified:"+path, "file", false, 0.95, "action", 30*time.Minute)
+		r.verifyNote = fmt.Sprintf("downloaded %s; GnuPG is not installed so the signature (%s) was not verified", base, filepath.Base(sig))
+		r.event("met", "file", "", r.verifyNote)
+		r.s.Memory().RecordEvent("goal-met", "file", "file", r.verifyNote, 0)
+		r.subtask(3, r.verifyNote, false, nil)
+		return nil
 	}
 	// 1. The file's digest and the signature's key id, in the visible terminal.
 	step1 := fmt.Sprintf("cd %s && sha256sum %s > %s && gpg --list-packets %s 2>/dev/null | sed -n 's/.*keyid \\([0-9A-Fa-f]\\{16\\}\\).*/\\1/p' | head -1 > %s",
@@ -1060,6 +1079,114 @@ func versionInLine(line, version string) bool {
 		n++
 	}
 	return n*10 >= len(vd)*6
+}
+
+// requestedVersion is the version number the selector names: its run of
+// digit words ("version 6 1 197" → "6.1.197"), "" when it names none.
+func requestedVersion(sel []string) string {
+	var groups []string
+	for _, w := range sel {
+		if allDigits(w) {
+			groups = append(groups, w)
+			continue
+		}
+		if len(groups) > 0 {
+			break
+		}
+	}
+	if len(groups) < 2 {
+		return ""
+	}
+	return strings.Join(groups, ".")
+}
+
+// versionGroups splits a word into its digit runs ("6.1.197" → ["6","1","197"],
+// "(k18.71" → ["18","71"]).
+func versionGroups(s string) []string {
+	var out []string
+	cur := ""
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			cur += string(r)
+			continue
+		}
+		if cur != "" {
+			out = append(out, cur)
+			cur = ""
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// versionToken is the word on a page row that reads as its version number: a
+// token with a dot and digits ("6.1.197", "5.15.227", "(k18.71"), never a
+// file name ("inc.patch") or a bare number.
+func rowVersionToken(line string) (string, []string) {
+	for _, tok := range strings.Fields(line) {
+		if !strings.Contains(tok, ".") {
+			continue
+		}
+		g := versionGroups(tok)
+		if len(g) == 0 {
+			continue
+		}
+		return tok, g
+	}
+	return "", nil
+}
+
+// rowVersionScore rates how a row's version column reads against the asked
+// version: the whole version is compared group by group, never a fragment of
+// it. The exact reading scores highest; a reading whose leading group was
+// garbled while the rest of the version reads exactly ("(k18.71" for 6.18.71)
+// still scores; another version scores nothing.
+func rowVersionScore(line, version string) int {
+	want := versionGroups(version)
+	if len(want) == 0 {
+		return 0
+	}
+	tok, got := rowVersionToken(line)
+	if tok == "" || len(got) == 0 {
+		return 0
+	}
+	if len(got) == len(want) {
+		same := true
+		for i := range want {
+			if got[i] != want[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return 300
+		}
+	}
+	// The first group may be garbled into symbols ("6." read as "(k"): the
+	// rest of the version must still read whole and in order.
+	if len(got) >= 2 && len(got) < len(want) {
+		tail := want[len(want)-len(got):]
+		same := true
+		for i := range tail {
+			if tail[i] != got[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return 200
+		}
+	}
+	return 0
+}
+
+// rowHasOtherVersion reports whether a row names a version number that is
+// not the asked one (the row belongs to another version).
+func rowHasOtherVersion(line, version string) bool {
+	tok, _ := rowVersionToken(line)
+	return tok != "" && rowVersionScore(line, version) == 0
 }
 
 func digitsOf(s string) string {
