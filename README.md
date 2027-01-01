@@ -1,4 +1,11 @@
-# Thunderhead
+<h1 align="center">Thunderhead</h1>
+
+<p align="center">
+  <a href="https://github.com/agiUnderground/thunderhead/blob/master/LICENSE"><img alt="License" src="https://img.shields.io/github/license/agiUnderground/thunderhead.svg?style=flat-square"></a>
+  <a href="https://github.com/agiUnderground/thunderhead/tags"><img alt="Release" src="https://img.shields.io/github/v/tag/agiUnderground/thunderhead.svg?style=flat-square"></a>
+  <a href="https://github.com/agiUnderground/thunderhead/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/agiUnderground/thunderhead.svg?style=flat-square"></a>
+  <a href="https://github.com/agiUnderground/thunderhead/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/agiUnderground/thunderhead/total.svg?style=flat-square"></a>
+</p>
 
 ![](/assets/img/useless-agent-main-v0.4.0.png)
 
