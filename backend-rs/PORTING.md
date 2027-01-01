@@ -4,6 +4,14 @@ The Go backend in `backend/` is the reference. `backend-rs/` is the Rust port. *
 modify the Go code** — it is the specification and the side-by-side reference while the
 port is in progress.
 
+## Baseline
+
+The Go backend at commit **`0b1a88b`** ("docs: name the benchmark baseline commit",
+2027-01-01 11:10 UTC) is the frozen reference for the port — the **last commit before the
+Rust port**. The port itself starts at `061178f` (workspace skeleton). `backend/` in this
+tree is that Go code, unchanged; every `.rs` module maps to the matching Go file at
+`0b1a88b`.
+
 ## Workspace
 
 ```

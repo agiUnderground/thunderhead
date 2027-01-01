@@ -3,6 +3,10 @@
 Question: can the Thunderhead backend (the Go code) be moved to Rust, and how would we know it
 got faster?
 
+> **Baseline for the port:** the Go backend at commit `0b1a88b` ("docs: name the benchmark
+> baseline commit", 2027-01-01 11:10 UTC) — the last commit before the Rust port. The port
+> starts at `061178f` (workspace skeleton `backend-rs/`); `backend/` is the frozen reference.
+
 Short answer: **yes, it is feasible** — the dependency list is small and every dependency has a
 mature Rust equivalent, and there is no exotic platform code beyond X11. It is not a small port
 though: the backend is ~109 000 lines of Go (~96 000 of them the concept-space execution engine),
