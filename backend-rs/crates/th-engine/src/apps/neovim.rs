@@ -10,7 +10,7 @@
 //! into the sequence, runs it in the Neovim terminal and confirms it on the
 //! screen.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use chrono::Utc;
 use regex::Regex;
@@ -37,66 +37,66 @@ pub struct NvimHotkey {
 /// the graph says which keys do what, and `neovim_plan_for` builds the same
 /// sequences from it.
 pub fn nvim_hotkey_specs() -> Vec<NvimHotkey> {
-		vec![
-            NvimHotkey { id: "dd", name: "delete line", aliases: vec!["delete line with dd", "cut line with dd"], keys: "dd", mode: "normal", action: "act.delete", scope: "", desc: "d + d deletes the current line (dd = operator d + line motion d); the line goes to the unnamed register" },
-            NvimHotkey { id: "yy", name: "yank line", aliases: vec!["copy line", "yank line with yy"], keys: "yy", mode: "normal", action: "act.copy", scope: "", desc: "y + y yanks (copies) the current line into the unnamed register" },
-            NvimHotkey { id: "cc", name: "change line", aliases: vec!["change the line"], keys: "cc", mode: "normal", action: "act.replace", scope: "", desc: "c + c clears the current line and enters insert mode" },
-            NvimHotkey { id: "dw", name: "delete word", aliases: vec!["delete a word with dw"], keys: "dw", mode: "normal", action: "act.delete", scope: "", desc: "d + w deletes to the start of the next word" },
-            NvimHotkey { id: "diw", name: "delete inner word", aliases: vec!["delete the word under the cursor"], keys: "diw", mode: "normal", action: "act.delete", scope: "", desc: "d + iw deletes the word under the cursor (inner word text object)" },
-            NvimHotkey { id: "ciw", name: "change inner word", aliases: vec!["change the word under the cursor"], keys: "ciw", mode: "normal", action: "act.replace", scope: "", desc: "c + iw changes the word under the cursor: the new text is typed, then Esc" },
-            NvimHotkey { id: "D", name: "delete to end of line", aliases: vec!["delete to the end of the line"], keys: "D", mode: "normal", action: "act.delete", scope: "", desc: "D deletes from the cursor to the end of the line" },
-            NvimHotkey { id: "x", name: "delete character", aliases: vec!["delete character", "delete the character under the cursor"], keys: "x", mode: "normal", action: "act.delete", scope: "", desc: "x deletes the character under the cursor" },
-            NvimHotkey { id: "p", name: "paste", aliases: vec!["paste after the cursor", "put the register after the cursor"], keys: "p", mode: "normal", action: "act.paste", scope: "", desc: "p puts the register's text after the cursor (P before it)" },
-            NvimHotkey { id: "P", name: "paste before", aliases: vec!["paste before the cursor"], keys: "P", mode: "normal", action: "act.paste", scope: "", desc: "P puts the register's text before the cursor" },
-            NvimHotkey { id: "u", name: "undo", aliases: vec!["undo the last change"], keys: "u", mode: "normal", action: "act.undo", scope: "", desc: "u undoes the last change (Ctrl-R redoes it)" },
-            NvimHotkey { id: "ctrl+r", name: "redo", aliases: vec!["redo the undone change"], keys: "ctrl+r", mode: "normal", action: "act.redo", scope: "", desc: "Ctrl-R redoes what was undone" },
-            NvimHotkey { id: "dot", name: "repeat", aliases: vec!["repeat the last change"], keys: ".", mode: "normal", action: "act.repeat", scope: "", desc: ". repeats the last change" },
-            NvimHotkey { id: "r", name: "replace character", aliases: vec!["replace the character under the cursor"], keys: "r", mode: "normal", action: "act.replace", scope: "", desc: "r<char> replaces the character under the cursor" },
-            NvimHotkey { id: "tilde", name: "toggle case", aliases: vec!["toggle the case of the character"], keys: "~", mode: "normal", action: "act.replace", scope: "", desc: "~ toggles the case of the character under the cursor" },
-            NvimHotkey { id: "indent", name: "indent line", aliases: vec!["indent the line"], keys: ">>", mode: "normal", action: "act.set", scope: "", desc: ">> indents the current line (<< outdents it)" },
-            NvimHotkey { id: "outdent", name: "outdent line", aliases: vec!["outdent the line"], keys: "<<", mode: "normal", action: "act.set", scope: "", desc: "<< outdents the current line" },
-            NvimHotkey { id: "comment-line", name: "comment line", aliases: vec!["comment this line", "comment out the line"], keys: "I#", mode: "normal", action: "act.type", scope: "", desc: "I#<Esc> puts a # at the first non-blank of the line (I inserts at the line start, type #, Esc back to normal mode); built into Neovim — gc/gcc are plugin keymaps, I# needs no plugin" },
-            NvimHotkey { id: "duplicate-line", name: "duplicate line", aliases: vec!["duplicate this line", "duplicate the line"], keys: "yyp", mode: "normal", action: "act.copy", scope: "", desc: "yyp yanks the current line (yy) and puts it below the cursor (p): the line is duplicated (yy alone only yanks it, p pastes it)" },
-            NvimHotkey { id: "gg", name: "go to first line", aliases: vec!["go to the top of the file"], keys: "gg", mode: "normal", action: "act.scroll", scope: "", desc: "gg moves the cursor to the first line of the file" },
-            NvimHotkey { id: "G", name: "go to last line", aliases: vec!["go to the end of the file"], keys: "G", mode: "normal", action: "act.scroll", scope: "", desc: "G moves the cursor to the last line of the file" },
-            NvimHotkey { id: "ngG", name: "go to line", aliases: vec!["go to a numbered line"], keys: "{n}G", mode: "normal", action: "act.scroll", scope: "", desc: "{n}G moves the cursor to line n" },
-            NvimHotkey { id: "line-motions", name: "line motions", aliases: vec!["go to the beginning of the line"], keys: "0/^/$", mode: "normal", action: "act.scroll", scope: "", desc: "0 start of line, ^ first non-blank, $ end of line" },
-            NvimHotkey { id: "word-motions", name: "word motions", aliases: vec!["move by words"], keys: "w/W/b/B/e/ge", mode: "normal", action: "act.scroll", scope: "", desc: "w/W forward to the next word, b/B back, e/ge to the end of a word" },
-            NvimHotkey { id: "hljk", name: "cursor movement", aliases: vec!["move the cursor"], keys: "j/k/h/l", mode: "normal", action: "act.scroll", scope: "", desc: "h left, j down, k up, l right" },
-            NvimHotkey { id: "find-char", name: "find character", aliases: vec!["find the next character"], keys: "f/t", mode: "normal", action: "act.find", scope: "", desc: "f<char> jumps forward to the next <char>, t to just before it" },
-            NvimHotkey { id: "gofile", name: "go to file end marker", aliases: vec!["jump to the matching bracket"], keys: "%/{}/()", mode: "normal", action: "act.scroll", scope: "", desc: "% jumps to the matching bracket; { } paragraphs; ( ) sentences" },
-            NvimHotkey { id: "i", name: "insert", aliases: vec!["insert before the cursor"], keys: "i", mode: "insert", action: "act.type", scope: "", desc: "i enters insert mode before the cursor; Esc returns to normal mode" },
-            NvimHotkey { id: "I", name: "insert at line start", aliases: vec!["insert at the beginning of the line"], keys: "I", mode: "insert", action: "act.type", scope: "", desc: "I enters insert mode at the first non-blank of the line" },
-            NvimHotkey { id: "a", name: "append", aliases: vec!["append after the cursor"], keys: "a", mode: "insert", action: "act.type", scope: "", desc: "a enters insert mode after the cursor" },
-            NvimHotkey { id: "A", name: "append at line end", aliases: vec!["append at the end of the line"], keys: "A", mode: "insert", action: "act.type", scope: "", desc: "A enters insert mode at the end of the line" },
-            NvimHotkey { id: "o", name: "open line below", aliases: vec!["insert a new line below"], keys: "o", mode: "insert", action: "act.type", scope: "", desc: "o opens a new line below the cursor and enters insert mode" },
-            NvimHotkey { id: "O", name: "open line above", aliases: vec!["insert a new line above"], keys: "O", mode: "insert", action: "act.type", scope: "", desc: "O opens a new line above the cursor and enters insert mode" },
-            NvimHotkey { id: "esc", name: "leave insert mode", aliases: vec!["return to normal mode", "escape insert mode"], keys: "esc", mode: "normal", action: "act.key", scope: "", desc: "Esc (or Ctrl-[) returns to normal mode from any other mode" },
-            NvimHotkey { id: "v", name: "visual select", aliases: vec!["visual mode"], keys: "v", mode: "normal", action: "act.select", scope: "", desc: "v starts characterwise visual selection; V linewise; Ctrl-V blockwise" },
-            NvimHotkey { id: "viw", name: "select word", aliases: vec!["select the current word", "select the word under the cursor"], keys: "viw", mode: "normal", action: "act.select", scope: "", desc: "viw selects the word under the cursor in visual mode" },
-            NvimHotkey { id: "V", name: "visual line select", aliases: vec!["select the current line"], keys: "V", mode: "normal", action: "act.select", scope: "", desc: "V selects the current line in visual-line mode" },
-            NvimHotkey { id: "visual-ops", name: "visual operations", aliases: vec!["act on the visual selection"], keys: "v{select}/d/y/p", mode: "normal", action: "act.delete", scope: "", desc: "in visual mode d deletes the selection, y yanks it, p pastes over it, c changes it" },
-            NvimHotkey { id: "search", name: "search", aliases: vec!["search for a pattern", "search the file"], keys: "/{pattern}", mode: "normal", action: "act.find", scope: "", desc: "/pattern<Enter> searches forward, ?pattern<Enter> backward; n next, N previous" },
-            NvimHotkey { id: "next-match", name: "next match", aliases: vec!["next search match"], keys: "n", mode: "normal", action: "act.find", scope: "", desc: "n jumps to the next match of the last search (N to the previous)" },
-            NvimHotkey { id: "prev-match", name: "previous match", aliases: vec!["previous search match"], keys: "N", mode: "normal", action: "act.find", scope: "", desc: "N jumps to the previous match" },
-            NvimHotkey { id: "substitute", name: "substitute", aliases: vec!["search and replace", "find and replace", "replace all"], keys: ":%s/{pattern}/{replacement}/g", mode: "command-line", action: "act.replace", scope: "", desc: ":%s/pat/rep/g<Enter> replaces every pat in the file (the g flag = every match on every line); :s/pat/rep/g on the current line only" },
-            NvimHotkey { id: "save", name: "save", aliases: vec!["write the buffer"], keys: ":w", mode: "command-line", action: "act.save", scope: "", desc: ":w<Enter> writes the buffer to its file" },
-            NvimHotkey { id: "save-quit", name: "save and quit", aliases: vec!["write and quit", "save and exit"], keys: ":wqa", mode: "command-line", action: "act.save", scope: "", desc: ":wqa<Enter> writes every modified buffer and quits Neovim — all windows and tabs (:wq only writes and closes the current window)" },
-            NvimHotkey { id: "quit", name: "quit", aliases: vec!["quit neovim", "exit neovim"], keys: ":qa", mode: "command-line", action: "act.close", scope: "", desc: ":qa<Enter> quits all windows and tabs (a plain :q closes only the current window, so Neovim would stay open after a :split or :tabnew)" },
-            NvimHotkey { id: "quit-discard", name: "quit without saving", aliases: vec!["quit and discard changes", "force quit"], keys: ":qa!", mode: "command-line", action: "act.close", scope: "", desc: ":qa!<Enter> quits every window and tab and discards the changes (:q! only closes the current window)" },
-            NvimHotkey { id: "edit", name: "edit file", aliases: vec!["open a file in the buffer"], keys: ":e {file}", mode: "command-line", action: "act.open", scope: "", desc: ":e path<Enter> edits the file in the current window's buffer" },
-            NvimHotkey { id: "next-buffer", name: "next buffer", aliases: vec!["switch to the next buffer"], keys: ":bn", mode: "command-line", action: "act.switch-window", scope: "", desc: ":bn<Enter> shows the next buffer (:bp the previous; :ls lists them)" },
-            NvimHotkey { id: "prev-buffer", name: "previous buffer", aliases: vec!["switch to the previous buffer"], keys: ":bp", mode: "command-line", action: "act.switch-window", scope: "", desc: ":bp<Enter> shows the previous buffer" },
-            NvimHotkey { id: "list-buffers", name: "list buffers", aliases: vec!["list the buffers"], keys: ":ls", mode: "command-line", action: "act.list", scope: "", desc: ":ls<Enter> lists the buffers with their numbers" },
-            NvimHotkey { id: "split", name: "horizontal split", aliases: vec!["split horizontally", "split the window"], keys: ":split", mode: "command-line", action: "act.tile", scope: "neovim.split.horizontal", desc: ":split<Enter> splits the window into two, one above the other (Ctrl-W s)" },
-            NvimHotkey { id: "vsplit", name: "vertical split", aliases: vec!["split vertically", "split the window vertically"], keys: ":vsplit", mode: "command-line", action: "act.tile", scope: "neovim.split.vertical", desc: ":vsplit<Enter> splits the window side by side (Ctrl-W v)" },
-            NvimHotkey { id: "winmove", name: "move between splits", aliases: vec!["switch split", "move to the next window"], keys: "ctrl+w h/j/k/l/w", mode: "normal", action: "act.switch-window", scope: "", desc: "Ctrl-W h/j/k/l moves between splits, Ctrl-W w goes to the next window, Ctrl-W c closes the current one" },
-            NvimHotkey { id: "tabnew", name: "new tab", aliases: vec!["open a new tab"], keys: ":tabnew", mode: "command-line", action: "act.new-tab", scope: "", desc: ":tabnew<Enter> opens a new tab page; gt / gT move between tab pages" },
-            NvimHotkey { id: "tabnext", name: "next tab", aliases: vec!["next tab page"], keys: "gt", mode: "normal", action: "act.switch-window", scope: "", desc: "gt shows the next tab page (gT the previous)" },
-            NvimHotkey { id: "tabprev", name: "previous tab", aliases: vec!["previous tab page"], keys: "gT", mode: "normal", action: "act.switch-window", scope: "", desc: "gT shows the previous tab page" },
-            NvimHotkey { id: "terminal", name: "terminal", aliases: vec!["open a terminal in neovim"], keys: ":terminal", mode: "command-line", action: "act.open", scope: "", desc: ":terminal<Enter> opens a shell in a terminal buffer" },
-            NvimHotkey { id: "lcd", name: "local working directory", aliases: vec!["set the window working directory"], keys: ":lcd {dir}", mode: "command-line", action: "act.cd", scope: "", desc: ":lcd dir<Enter> sets the working directory for this window (:cd sets it for all)" },
-		]
+        vec![
+            NvimHotkey { id: String::from("dd"), name: String::from("delete line"), aliases: vec![String::from("delete line with dd"), String::from("cut line with dd")], keys: String::from("dd"), mode: String::from("normal"), action: String::from("act.delete"), scope: String::from(""), desc: String::from("d + d deletes the current line (dd = operator d + line motion d); the line goes to the unnamed register") },
+            NvimHotkey { id: String::from("yy"), name: String::from("yank line"), aliases: vec![String::from("copy line"), String::from("yank line with yy")], keys: String::from("yy"), mode: String::from("normal"), action: String::from("act.copy"), scope: String::from(""), desc: String::from("y + y yanks (copies) the current line into the unnamed register") },
+            NvimHotkey { id: String::from("cc"), name: String::from("change line"), aliases: vec![String::from("change the line")], keys: String::from("cc"), mode: String::from("normal"), action: String::from("act.replace"), scope: String::from(""), desc: String::from("c + c clears the current line and enters insert mode") },
+            NvimHotkey { id: String::from("dw"), name: String::from("delete word"), aliases: vec![String::from("delete a word with dw")], keys: String::from("dw"), mode: String::from("normal"), action: String::from("act.delete"), scope: String::from(""), desc: String::from("d + w deletes to the start of the next word") },
+            NvimHotkey { id: String::from("diw"), name: String::from("delete inner word"), aliases: vec![String::from("delete the word under the cursor")], keys: String::from("diw"), mode: String::from("normal"), action: String::from("act.delete"), scope: String::from(""), desc: String::from("d + iw deletes the word under the cursor (inner word text object)") },
+            NvimHotkey { id: String::from("ciw"), name: String::from("change inner word"), aliases: vec![String::from("change the word under the cursor")], keys: String::from("ciw"), mode: String::from("normal"), action: String::from("act.replace"), scope: String::from(""), desc: String::from("c + iw changes the word under the cursor: the new text is typed, then Esc") },
+            NvimHotkey { id: String::from("D"), name: String::from("delete to end of line"), aliases: vec![String::from("delete to the end of the line")], keys: String::from("D"), mode: String::from("normal"), action: String::from("act.delete"), scope: String::from(""), desc: String::from("D deletes from the cursor to the end of the line") },
+            NvimHotkey { id: String::from("x"), name: String::from("delete character"), aliases: vec![String::from("delete character"), String::from("delete the character under the cursor")], keys: String::from("x"), mode: String::from("normal"), action: String::from("act.delete"), scope: String::from(""), desc: String::from("x deletes the character under the cursor") },
+            NvimHotkey { id: String::from("p"), name: String::from("paste"), aliases: vec![String::from("paste after the cursor"), String::from("put the register after the cursor")], keys: String::from("p"), mode: String::from("normal"), action: String::from("act.paste"), scope: String::from(""), desc: String::from("p puts the register's text after the cursor (P before it)") },
+            NvimHotkey { id: String::from("P"), name: String::from("paste before"), aliases: vec![String::from("paste before the cursor")], keys: String::from("P"), mode: String::from("normal"), action: String::from("act.paste"), scope: String::from(""), desc: String::from("P puts the register's text before the cursor") },
+            NvimHotkey { id: String::from("u"), name: String::from("undo"), aliases: vec![String::from("undo the last change")], keys: String::from("u"), mode: String::from("normal"), action: String::from("act.undo"), scope: String::from(""), desc: String::from("u undoes the last change (Ctrl-R redoes it)") },
+            NvimHotkey { id: String::from("ctrl+r"), name: String::from("redo"), aliases: vec![String::from("redo the undone change")], keys: String::from("ctrl+r"), mode: String::from("normal"), action: String::from("act.redo"), scope: String::from(""), desc: String::from("Ctrl-R redoes what was undone") },
+            NvimHotkey { id: String::from("dot"), name: String::from("repeat"), aliases: vec![String::from("repeat the last change")], keys: String::from("."), mode: String::from("normal"), action: String::from("act.repeat"), scope: String::from(""), desc: String::from(". repeats the last change") },
+            NvimHotkey { id: String::from("r"), name: String::from("replace character"), aliases: vec![String::from("replace the character under the cursor")], keys: String::from("r"), mode: String::from("normal"), action: String::from("act.replace"), scope: String::from(""), desc: String::from("r<char> replaces the character under the cursor") },
+            NvimHotkey { id: String::from("tilde"), name: String::from("toggle case"), aliases: vec![String::from("toggle the case of the character")], keys: String::from("~"), mode: String::from("normal"), action: String::from("act.replace"), scope: String::from(""), desc: String::from("~ toggles the case of the character under the cursor") },
+            NvimHotkey { id: String::from("indent"), name: String::from("indent line"), aliases: vec![String::from("indent the line")], keys: String::from(">>"), mode: String::from("normal"), action: String::from("act.set"), scope: String::from(""), desc: String::from(">> indents the current line (<< outdents it)") },
+            NvimHotkey { id: String::from("outdent"), name: String::from("outdent line"), aliases: vec![String::from("outdent the line")], keys: String::from("<<"), mode: String::from("normal"), action: String::from("act.set"), scope: String::from(""), desc: String::from("<< outdents the current line") },
+            NvimHotkey { id: String::from("comment-line"), name: String::from("comment line"), aliases: vec![String::from("comment this line"), String::from("comment out the line")], keys: String::from("I#"), mode: String::from("normal"), action: String::from("act.type"), scope: String::from(""), desc: String::from("I#<Esc> puts a # at the first non-blank of the line (I inserts at the line start, type #, Esc back to normal mode); built into Neovim — gc/gcc are plugin keymaps, I# needs no plugin") },
+            NvimHotkey { id: String::from("duplicate-line"), name: String::from("duplicate line"), aliases: vec![String::from("duplicate this line"), String::from("duplicate the line")], keys: String::from("yyp"), mode: String::from("normal"), action: String::from("act.copy"), scope: String::from(""), desc: String::from("yyp yanks the current line (yy) and puts it below the cursor (p): the line is duplicated (yy alone only yanks it, p pastes it)") },
+            NvimHotkey { id: String::from("gg"), name: String::from("go to first line"), aliases: vec![String::from("go to the top of the file")], keys: String::from("gg"), mode: String::from("normal"), action: String::from("act.scroll"), scope: String::from(""), desc: String::from("gg moves the cursor to the first line of the file") },
+            NvimHotkey { id: String::from("G"), name: String::from("go to last line"), aliases: vec![String::from("go to the end of the file")], keys: String::from("G"), mode: String::from("normal"), action: String::from("act.scroll"), scope: String::from(""), desc: String::from("G moves the cursor to the last line of the file") },
+            NvimHotkey { id: String::from("ngG"), name: String::from("go to line"), aliases: vec![String::from("go to a numbered line")], keys: String::from("{n}G"), mode: String::from("normal"), action: String::from("act.scroll"), scope: String::from(""), desc: String::from("{n}G moves the cursor to line n") },
+            NvimHotkey { id: String::from("line-motions"), name: String::from("line motions"), aliases: vec![String::from("go to the beginning of the line")], keys: String::from("0/^/$"), mode: String::from("normal"), action: String::from("act.scroll"), scope: String::from(""), desc: String::from("0 start of line, ^ first non-blank, $ end of line") },
+            NvimHotkey { id: String::from("word-motions"), name: String::from("word motions"), aliases: vec![String::from("move by words")], keys: String::from("w/W/b/B/e/ge"), mode: String::from("normal"), action: String::from("act.scroll"), scope: String::from(""), desc: String::from("w/W forward to the next word, b/B back, e/ge to the end of a word") },
+            NvimHotkey { id: String::from("hljk"), name: String::from("cursor movement"), aliases: vec![String::from("move the cursor")], keys: String::from("j/k/h/l"), mode: String::from("normal"), action: String::from("act.scroll"), scope: String::from(""), desc: String::from("h left, j down, k up, l right") },
+            NvimHotkey { id: String::from("find-char"), name: String::from("find character"), aliases: vec![String::from("find the next character")], keys: String::from("f/t"), mode: String::from("normal"), action: String::from("act.find"), scope: String::from(""), desc: String::from("f<char> jumps forward to the next <char>, t to just before it") },
+            NvimHotkey { id: String::from("gofile"), name: String::from("go to file end marker"), aliases: vec![String::from("jump to the matching bracket")], keys: String::from("%/{}/()"), mode: String::from("normal"), action: String::from("act.scroll"), scope: String::from(""), desc: String::from("% jumps to the matching bracket; { } paragraphs; ( ) sentences") },
+            NvimHotkey { id: String::from("i"), name: String::from("insert"), aliases: vec![String::from("insert before the cursor")], keys: String::from("i"), mode: String::from("insert"), action: String::from("act.type"), scope: String::from(""), desc: String::from("i enters insert mode before the cursor; Esc returns to normal mode") },
+            NvimHotkey { id: String::from("I"), name: String::from("insert at line start"), aliases: vec![String::from("insert at the beginning of the line")], keys: String::from("I"), mode: String::from("insert"), action: String::from("act.type"), scope: String::from(""), desc: String::from("I enters insert mode at the first non-blank of the line") },
+            NvimHotkey { id: String::from("a"), name: String::from("append"), aliases: vec![String::from("append after the cursor")], keys: String::from("a"), mode: String::from("insert"), action: String::from("act.type"), scope: String::from(""), desc: String::from("a enters insert mode after the cursor") },
+            NvimHotkey { id: String::from("A"), name: String::from("append at line end"), aliases: vec![String::from("append at the end of the line")], keys: String::from("A"), mode: String::from("insert"), action: String::from("act.type"), scope: String::from(""), desc: String::from("A enters insert mode at the end of the line") },
+            NvimHotkey { id: String::from("o"), name: String::from("open line below"), aliases: vec![String::from("insert a new line below")], keys: String::from("o"), mode: String::from("insert"), action: String::from("act.type"), scope: String::from(""), desc: String::from("o opens a new line below the cursor and enters insert mode") },
+            NvimHotkey { id: String::from("O"), name: String::from("open line above"), aliases: vec![String::from("insert a new line above")], keys: String::from("O"), mode: String::from("insert"), action: String::from("act.type"), scope: String::from(""), desc: String::from("O opens a new line above the cursor and enters insert mode") },
+            NvimHotkey { id: String::from("esc"), name: String::from("leave insert mode"), aliases: vec![String::from("return to normal mode"), String::from("escape insert mode")], keys: String::from("esc"), mode: String::from("normal"), action: String::from("act.key"), scope: String::from(""), desc: String::from("Esc (or Ctrl-[) returns to normal mode from any other mode") },
+            NvimHotkey { id: String::from("v"), name: String::from("visual select"), aliases: vec![String::from("visual mode")], keys: String::from("v"), mode: String::from("normal"), action: String::from("act.select"), scope: String::from(""), desc: String::from("v starts characterwise visual selection; V linewise; Ctrl-V blockwise") },
+            NvimHotkey { id: String::from("viw"), name: String::from("select word"), aliases: vec![String::from("select the current word"), String::from("select the word under the cursor")], keys: String::from("viw"), mode: String::from("normal"), action: String::from("act.select"), scope: String::from(""), desc: String::from("viw selects the word under the cursor in visual mode") },
+            NvimHotkey { id: String::from("V"), name: String::from("visual line select"), aliases: vec![String::from("select the current line")], keys: String::from("V"), mode: String::from("normal"), action: String::from("act.select"), scope: String::from(""), desc: String::from("V selects the current line in visual-line mode") },
+            NvimHotkey { id: String::from("visual-ops"), name: String::from("visual operations"), aliases: vec![String::from("act on the visual selection")], keys: String::from("v{select}/d/y/p"), mode: String::from("normal"), action: String::from("act.delete"), scope: String::from(""), desc: String::from("in visual mode d deletes the selection, y yanks it, p pastes over it, c changes it") },
+            NvimHotkey { id: String::from("search"), name: String::from("search"), aliases: vec![String::from("search for a pattern"), String::from("search the file")], keys: String::from("/{pattern}"), mode: String::from("normal"), action: String::from("act.find"), scope: String::from(""), desc: String::from("/pattern<Enter> searches forward, ?pattern<Enter> backward; n next, N previous") },
+            NvimHotkey { id: String::from("next-match"), name: String::from("next match"), aliases: vec![String::from("next search match")], keys: String::from("n"), mode: String::from("normal"), action: String::from("act.find"), scope: String::from(""), desc: String::from("n jumps to the next match of the last search (N to the previous)") },
+            NvimHotkey { id: String::from("prev-match"), name: String::from("previous match"), aliases: vec![String::from("previous search match")], keys: String::from("N"), mode: String::from("normal"), action: String::from("act.find"), scope: String::from(""), desc: String::from("N jumps to the previous match") },
+            NvimHotkey { id: String::from("substitute"), name: String::from("substitute"), aliases: vec![String::from("search and replace"), String::from("find and replace"), String::from("replace all")], keys: String::from(":%s/{pattern}/{replacement}/g"), mode: String::from("command-line"), action: String::from("act.replace"), scope: String::from(""), desc: String::from(":%s/pat/rep/g<Enter> replaces every pat in the file (the g flag = every match on every line); :s/pat/rep/g on the current line only") },
+            NvimHotkey { id: String::from("save"), name: String::from("save"), aliases: vec![String::from("write the buffer")], keys: String::from(":w"), mode: String::from("command-line"), action: String::from("act.save"), scope: String::from(""), desc: String::from(":w<Enter> writes the buffer to its file") },
+            NvimHotkey { id: String::from("save-quit"), name: String::from("save and quit"), aliases: vec![String::from("write and quit"), String::from("save and exit")], keys: String::from(":wqa"), mode: String::from("command-line"), action: String::from("act.save"), scope: String::from(""), desc: String::from(":wqa<Enter> writes every modified buffer and quits Neovim — all windows and tabs (:wq only writes and closes the current window)") },
+            NvimHotkey { id: String::from("quit"), name: String::from("quit"), aliases: vec![String::from("quit neovim"), String::from("exit neovim")], keys: String::from(":qa"), mode: String::from("command-line"), action: String::from("act.close"), scope: String::from(""), desc: String::from(":qa<Enter> quits all windows and tabs (a plain :q closes only the current window, so Neovim would stay open after a :split or :tabnew)") },
+            NvimHotkey { id: String::from("quit-discard"), name: String::from("quit without saving"), aliases: vec![String::from("quit and discard changes"), String::from("force quit")], keys: String::from(":qa!"), mode: String::from("command-line"), action: String::from("act.close"), scope: String::from(""), desc: String::from(":qa!<Enter> quits every window and tab and discards the changes (:q! only closes the current window)") },
+            NvimHotkey { id: String::from("edit"), name: String::from("edit file"), aliases: vec![String::from("open a file in the buffer")], keys: String::from(":e {file}"), mode: String::from("command-line"), action: String::from("act.open"), scope: String::from(""), desc: String::from(":e path<Enter> edits the file in the current window's buffer") },
+            NvimHotkey { id: String::from("next-buffer"), name: String::from("next buffer"), aliases: vec![String::from("switch to the next buffer")], keys: String::from(":bn"), mode: String::from("command-line"), action: String::from("act.switch-window"), scope: String::from(""), desc: String::from(":bn<Enter> shows the next buffer (:bp the previous; :ls lists them)") },
+            NvimHotkey { id: String::from("prev-buffer"), name: String::from("previous buffer"), aliases: vec![String::from("switch to the previous buffer")], keys: String::from(":bp"), mode: String::from("command-line"), action: String::from("act.switch-window"), scope: String::from(""), desc: String::from(":bp<Enter> shows the previous buffer") },
+            NvimHotkey { id: String::from("list-buffers"), name: String::from("list buffers"), aliases: vec![String::from("list the buffers")], keys: String::from(":ls"), mode: String::from("command-line"), action: String::from("act.list"), scope: String::from(""), desc: String::from(":ls<Enter> lists the buffers with their numbers") },
+            NvimHotkey { id: String::from("split"), name: String::from("horizontal split"), aliases: vec![String::from("split horizontally"), String::from("split the window")], keys: String::from(":split"), mode: String::from("command-line"), action: String::from("act.tile"), scope: String::from("neovim.split.horizontal"), desc: String::from(":split<Enter> splits the window into two, one above the other (Ctrl-W s)") },
+            NvimHotkey { id: String::from("vsplit"), name: String::from("vertical split"), aliases: vec![String::from("split vertically"), String::from("split the window vertically")], keys: String::from(":vsplit"), mode: String::from("command-line"), action: String::from("act.tile"), scope: String::from("neovim.split.vertical"), desc: String::from(":vsplit<Enter> splits the window side by side (Ctrl-W v)") },
+            NvimHotkey { id: String::from("winmove"), name: String::from("move between splits"), aliases: vec![String::from("switch split"), String::from("move to the next window")], keys: String::from("ctrl+w h/j/k/l/w"), mode: String::from("normal"), action: String::from("act.switch-window"), scope: String::from(""), desc: String::from("Ctrl-W h/j/k/l moves between splits, Ctrl-W w goes to the next window, Ctrl-W c closes the current one") },
+            NvimHotkey { id: String::from("tabnew"), name: String::from("new tab"), aliases: vec![String::from("open a new tab")], keys: String::from(":tabnew"), mode: String::from("command-line"), action: String::from("act.new-tab"), scope: String::from(""), desc: String::from(":tabnew<Enter> opens a new tab page; gt / gT move between tab pages") },
+            NvimHotkey { id: String::from("tabnext"), name: String::from("next tab"), aliases: vec![String::from("next tab page")], keys: String::from("gt"), mode: String::from("normal"), action: String::from("act.switch-window"), scope: String::from(""), desc: String::from("gt shows the next tab page (gT the previous)") },
+            NvimHotkey { id: String::from("tabprev"), name: String::from("previous tab"), aliases: vec![String::from("previous tab page")], keys: String::from("gT"), mode: String::from("normal"), action: String::from("act.switch-window"), scope: String::from(""), desc: String::from("gT shows the previous tab page") },
+            NvimHotkey { id: String::from("terminal"), name: String::from("terminal"), aliases: vec![String::from("open a terminal in neovim")], keys: String::from(":terminal"), mode: String::from("command-line"), action: String::from("act.open"), scope: String::from(""), desc: String::from(":terminal<Enter> opens a shell in a terminal buffer") },
+            NvimHotkey { id: String::from("lcd"), name: String::from("local working directory"), aliases: vec![String::from("set the window working directory")], keys: String::from(":lcd {dir}"), mode: String::from("command-line"), action: String::from("act.cd"), scope: String::from(""), desc: String::from(":lcd dir<Enter> sets the working directory for this window (:cd sets it for all)") },
+        ]
 }
 
 /// Returns the key sequence of a known hotkey ("" when unknown).
@@ -758,7 +758,7 @@ impl Runner {
         if request.is_empty() {
             return (false, Ok(()));
         }
-        let Some(mut plan) = neovim_plan_for(&request) else {
+        let Some(plan) = neovim_plan_for(&request) else {
             return (false, Ok(()));
         };
         let mentions = neovim_mentioned(&request);
@@ -983,4 +983,208 @@ pub fn names_other_editor(request: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_table_is_complete_and_consistent() {
+        let specs = nvim_hotkey_specs();
+        assert_eq!(specs.len(), 58);
+        let mut ids: Vec<&str> = specs.iter().map(|h| h.id.as_str()).collect();
+        ids.sort();
+        let before = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), before, "hotkey ids must be unique");
+        for h in &specs {
+            assert!(!h.id.is_empty());
+            assert!(!h.name.is_empty());
+            assert!(!h.keys.is_empty(), "{} has no keys", h.id);
+            assert!(!h.desc.is_empty(), "{} has no description", h.id);
+            assert!(matches!(h.mode.as_str(), "normal" | "command-line" | "insert"));
+        }
+        let dd = specs.iter().find(|h| h.id == "dd").unwrap();
+        assert_eq!((dd.name.as_str(), dd.keys.as_str(), dd.action.as_str()), ("delete line", "dd", "act.delete"));
+        let dup = specs.iter().find(|h| h.id == "duplicate-line").unwrap();
+        assert_eq!(dup.keys, "yyp");
+        let comment = specs.iter().find(|h| h.id == "comment-line").unwrap();
+        assert_eq!(comment.keys, "I#");
+        let sub = specs.iter().find(|h| h.id == "substitute").unwrap();
+        assert!(sub.aliases.iter().any(|a| a.contains("find and replace")), "substitute alias: {:?}", sub.aliases);
+        assert_eq!(nvim_keys("dd"), "dd");
+        assert_eq!(nvim_keys("save-quit"), ":wqa");
+        assert_eq!(nvim_keys("nope"), "");
+    }
+
+    #[test]
+    fn plan_action_maps_ids_to_actions() {
+        assert_eq!(nvim_plan_action("delete-line"), "act.delete");
+        assert_eq!(nvim_plan_action("change-word"), "act.replace");
+        assert_eq!(nvim_plan_action("yank-line"), "act.copy");
+        assert_eq!(nvim_plan_action("paste"), "act.paste");
+        assert_eq!(nvim_plan_action("undo"), "act.undo");
+        assert_eq!(nvim_plan_action("redo"), "act.redo");
+        assert_eq!(nvim_plan_action("repeat"), "act.repeat");
+        assert_eq!(nvim_plan_action("insert-top"), "act.type");
+        assert_eq!(nvim_plan_action("goto-line"), "act.scroll");
+        assert_eq!(nvim_plan_action("search"), "act.find");
+        assert_eq!(nvim_plan_action("indent"), "act.set");
+        assert_eq!(nvim_plan_action("select-word"), "act.select");
+        assert_eq!(nvim_plan_action("save"), "act.save");
+        assert_eq!(nvim_plan_action("quit"), "act.close");
+        assert_eq!(nvim_plan_action("split"), "act.tile");
+        assert_eq!(nvim_plan_action("tabnew"), "act.switch-window");
+        assert_eq!(nvim_plan_action("list-buffers"), "act.list");
+        assert_eq!(nvim_plan_action("edit"), "act.open");
+        assert_eq!(nvim_plan_action("lcd"), "act.cd");
+        assert_eq!(nvim_plan_action("terminal"), "act.open");
+        assert_eq!(nvim_plan_action("unknown"), "act.key");
+        for (id, quits) in [
+            ("quit", true),
+            ("quit-discard", true),
+            ("save-quit", true),
+            ("save", false),
+            ("delete-line", false),
+        ] {
+            let p = NvimPlan { id: id.to_string(), ..NvimPlan::default() };
+            assert_eq!(p.quits(), quits, "{id}.Quits()");
+        }
+    }
+
+    #[test]
+    fn plan_for_key_requests() {
+        let cases: &[(&str, &str)] = &[
+            ("delete this line", "dd"),
+            ("delete a line in neovim", "dd"),
+            ("delete the current word in neovim", "diw"),
+            ("go to the first line and insert", "ggI"),
+            ("insert at the top in neovim", "ggI"),
+            ("insert hello at the top in neovim", "ggIhello<Esc>"),
+            ("insert a new line below in neovim", "o"),
+            ("append at the end of the line in neovim", "A"),
+            ("search for foo", "/foo<Enter>"),
+            ("search for foo in neovim", "/foo<Enter>"),
+            ("next match in neovim", "n"),
+            ("save the file and quit", ":wqa<Enter>"),
+            ("save and quit in neovim", ":wqa<Enter>"),
+            ("save the file in neovim", ":w<Enter>"),
+            ("quit without saving in neovim", ":qa!<Enter>"),
+            ("undo in neovim", "u"),
+            ("redo in neovim", "<C-R>"),
+            ("select the current word and replace it", "ciw"),
+            ("select the current word and replace it with bar", "ciwbar<Esc>"),
+            ("change the current word to baz in neovim", "ciwbaz<Esc>"),
+            ("go to line 42 in neovim", "42G"),
+            ("go to line 3 in neovim", "3G"),
+            ("go to the last line in neovim", "G"),
+            ("go to the end of the file in neovim", "G"),
+            ("yank the current line in neovim", "yy"),
+            ("yank this line in neovim", "yy"),
+            ("duplicate this line in neovim", "yyp"),
+            ("duplicate the current line in neovim", "yyp"),
+            ("paste in neovim", "p"),
+            ("search and replace foo with bar in neovim", ":%s/foo/bar/g<Enter>"),
+            ("replace all foo with bar in neovim", ":%s/foo/bar/g<Enter>"),
+            ("find and replace foo with bar in neovim", ":%s/foo/bar/g<Enter>"),
+            ("replace foo with bar in neovim", ":%s/foo/bar/g<Enter>"),
+            ("split vertically in neovim", ":vsplit<Enter>"),
+            ("split horizontally in neovim", ":split<Enter>"),
+            ("split the window in neovim", ":split<Enter>"),
+            ("open a new tab in neovim", ":tabnew<Enter>"),
+            ("next buffer in neovim", ":bn<Enter>"),
+            ("go to the beginning of the line in neovim", "0"),
+            ("delete to the end of the line in neovim", "D"),
+            ("repeat the last change in neovim", "."),
+            ("replace the current word with cat in neovim", "ciwcat<Esc>"),
+            ("delete the current word in neovim", "diw"),
+            ("comment this line in neovim", "I#<Esc>"),
+            ("indent this line in neovim", ">>"),
+            ("go to the first line and insert hello at the top in neovim", "ggIhello<Esc>"),
+        ];
+        for (request, seq) in cases {
+            match neovim_plan_for(request) {
+                None => panic!("{request:?}: no Neovim plan"),
+                Some(p) => {
+                    if p.seq != *seq {
+                        panic!(
+                            "{request:?} -> {:?} (keys {:?} text {:?}), want {seq:?}",
+                            p.seq, p.keys, p.text
+                        );
+                    }
+                }
+            }
+        }
+        // A request that is not an edit has no plan (so the engine is not
+        // hijacked).
+        for request in ["open a browser", "take a screenshot", "what time is it"] {
+            assert!(
+                neovim_plan_for(request).is_none(),
+                "{request:?} was read as a Neovim edit"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_keys_text_and_modes() {
+        for (request, keys, text, esc, enter, motion) in [
+            ("go to line 3 in neovim", "3G", "", false, false, true),
+            ("go to the end of the file in neovim", "G", "", false, false, true),
+            ("replace the current word with cat in neovim", "ciw", "cat", true, false, false),
+            ("delete the current word in neovim", "diw", "", false, false, false),
+            ("undo in neovim", "u", "", false, false, false),
+            ("redo in neovim", "ctrl+r", "", false, false, false),
+            ("comment this line in neovim", "I#", "", true, false, false),
+            ("indent this line in neovim", ">>", "", false, false, false),
+            ("find and replace foo with bar in neovim", ":%s/foo/bar/g", "", false, true, false),
+            ("split the window in neovim", ":split", "", false, true, false),
+            ("open a new tab in neovim", ":tabnew", "", false, true, false),
+            ("duplicate this line in neovim", "yyp", "", false, false, false),
+        ] {
+            let p = neovim_plan_for(request).unwrap_or_else(|| panic!("{request:?}: no plan"));
+            assert_eq!(
+                (p.keys.as_str(), p.text.as_str(), p.esc, p.enter, p.motion),
+                (keys, text, esc, enter, motion),
+                "{request:?} plan"
+            );
+        }
+        // An insert-mode edit always ends with Esc in its reported sequence.
+        for request in [
+            "replace the current word with cat in neovim",
+            "comment this line in neovim",
+            "insert hello at the top in neovim",
+        ] {
+            let p = neovim_plan_for(request).unwrap_or_else(|| panic!("{request:?}: no plan"));
+            assert!(p.esc && p.seq.ends_with("<Esc>"), "{request:?} leaves insert mode open: {p:?}");
+        }
+    }
+
+    #[test]
+    fn mentions_and_other_editors() {
+        assert!(neovim_mentioned("delete this line in neovim"));
+        assert!(neovim_mentioned("open nvim"));
+        assert!(!neovim_mentioned("delete this line"));
+        assert!(names_other_editor("open this in vim"));
+        assert!(names_other_editor("type it in gedit"));
+        assert!(names_other_editor("use VS Code"));
+        assert!(!names_other_editor("delete this line in neovim"));
+    }
+
+    #[test]
+    fn insert_text_is_taken_only_when_concrete() {
+        assert_eq!(nvim_insert_text("insert hello at the top", "insert hello at the top"), "hello");
+        assert_eq!(nvim_insert_text("insert text at the top", "insert text at the top"), "");
+        assert_eq!(nvim_insert_text("insert something", "insert something"), "");
+        assert_eq!(nvim_insert_text("insert a new line", "insert a new line"), "");
+        // Quoted text is honoured as written.
+        assert_eq!(nvim_insert_text("insert \"hello world\" at the top", "insert \"hello world\" at the top"), "hello world");
+    }
+
+    #[test]
+    fn body_strips_the_editor_name() {
+        assert_eq!(nvim_body("delete this line in neovim"), "delete this line");
+        assert_eq!(nvim_body("delete this line in the neovim editor"), "delete this line");
+        assert_eq!(nvim_body("open nvim"), "open");
+    }
 }

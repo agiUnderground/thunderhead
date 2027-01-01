@@ -93,15 +93,12 @@ pub fn finish_semantic_task(s: &Arc<Space>, task_id: &str, request: &str, frame:
         no_sentinel: true,
         ..Default::default()
     });
-    let episode_id = r.ep.as_ref().map(|ep| ep.id.clone()).unwrap_or_default();
-    if let Some(ep) = r.ep.as_mut() {
-        ep.semantics = frame.map(Box::new);
-    }
+    let episode_id = r.ep_ref().id.clone();
+    r.ep_mut().semantics = frame.map(Box::new);
     r.s.memory().record_event("task-start", "", "", &format!("request: {request}"), 0);
-    let empty = SemanticFrame::default();
-    let semantics = r.ep.as_ref().and_then(|ep| ep.semantics.as_deref()).unwrap_or(&empty);
-    let created = r.s.memory().apply_semantics(semantics, task_id, &episode_id);
-    let msg = if msg.is_empty() { semantic_confirmation(Some(semantics), &created) } else { msg.to_string() };
+    let semantics = r.ep_ref().semantics.as_deref().cloned().unwrap_or_default();
+    let created = r.s.memory().apply_semantics(&semantics, task_id, &episode_id);
+    let msg = if msg.is_empty() { semantic_confirmation(Some(&semantics), &created) } else { msg.to_string() };
     r.finish("completed", &msg)
 }
 
@@ -265,10 +262,7 @@ impl Runner {
     /// to read afterwards.
     pub fn record_task_memory(&mut self) {
         let m = self.s.memory().clone();
-        let Some(ep) = self.ep.as_mut() else {
-            return;
-        };
-        let ep = &*ep;
+        let ep = self.ep_ref();
         let (target, action) = match &ep.target {
             Some(t) => (t.concept_id.clone(), t.action_id.clone()),
             None => (String::new(), String::new()),

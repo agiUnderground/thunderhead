@@ -2290,7 +2290,7 @@ impl Runner {
                 }
             }
         }
-        if self.ep.as_ref().is_some_and(|ep| !ep.on_screen.is_empty()) {
+        if !self.ep_ref().on_screen.is_empty() {
             return self.on_screen("desktop.web-browser");
         }
         !self.s.memory().present("desktop.web-browser", self.s.graph()).is_empty()

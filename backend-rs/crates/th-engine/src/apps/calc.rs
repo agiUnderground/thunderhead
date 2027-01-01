@@ -6,7 +6,7 @@
 //! display cleared for the next; a series of calculations ends in a
 //! comparison of the results, answered to the user.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -316,7 +316,7 @@ pub struct CalcResult {
 }
 
 /// A key of the calculator's pad and where it is on a frame.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct CalcKey {
     pub name: String,
     pub rect: Rect,
@@ -331,7 +331,7 @@ impl Runner {
         let mut res = CalcResult { expr: expr.to_string(), ..CalcResult::default() };
         let want = calc_value(expr).unwrap_or(0.0);
         res.value = want;
-        let mut win = self.find_calculator(ctx)?;
+        let win = self.find_calculator(ctx)?;
         // One look, then the whole expression — a person reads the keys once
         // and presses them; looking again before every key cost four seconds
         // a key and, between a click and a typed key, lost keys (a clicked
@@ -1655,4 +1655,250 @@ pub(crate) fn num_or(s: &str, def: f64) -> f64 {
 pub fn almost_equal(a: f64, b: f64) -> bool {
     let d = (a - b).abs();
     d < 1e-6 || d < 1e-9 * a.max(b).max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calc_expr_variants() {
+        let yes: &[(&str, &str)] = &[
+            ("calculate 5 + 5", "5+5"),
+            ("calc how much 5 * 5", "5*5"),
+            ("calc how much is 5 * 5", "5*5"),
+            ("how much is 5 * 5", "5*5"),
+            ("how much 5 * 5", "5*5"),
+            ("calculate how much is 5 * 5", "5*5"),
+            ("how much is 5 times 5", "5*5"),
+            ("how much is 12 / 3", "12/3"),
+            ("what is 12 / 3", "12/3"),
+            ("press 4 + 4", "4+4"),
+            ("how much is 5 * 5?", "5*5"),
+        ];
+        for (input, want) in yes {
+            assert_eq!(calc_expr(input).as_deref(), Some(*want), "calc_expr({input:?})");
+        }
+        for input in [
+            "open calc",
+            "open calculator",
+            "open 3 calculators",
+            "how much does the calculator cost",
+            "calculate the area of 5 x 5",
+            "change background to random color",
+            "how much is it",
+        ] {
+            assert_eq!(calc_expr(input), None, "calc_expr({input:?}) should not be a calculation");
+        }
+    }
+
+    #[test]
+    fn calc_expr_percent_and_unary_minus() {
+        let yes: &[(&str, f64)] = &[
+            ("how much is 10 percent of 50", 5.0),
+            ("calculate 25 percent", 0.25),
+            ("200 plus 15 percent", 230.0),
+            ("200 - 15%", 170.0),
+            ("calculate -5 + 3", -2.0),
+            ("what is -5 + 3", -2.0),
+            ("calculate 3 * -2", -6.0),
+            ("compute 5 - -3", 8.0),
+            ("calculate 2 + 2", 4.0),
+            ("press 12 plus 34 on the calculator", 46.0),
+            ("how much is 12 / 3", 4.0),
+        ];
+        for (input, want) in yes {
+            let Some(expr) = calc_expr(input) else {
+                panic!("calc_expr({input:?}) = false; want a calculation");
+            };
+            let got = calc_value(&expr);
+            assert!(
+                got.map(|v| almost_equal(v, *want)).unwrap_or(false),
+                "calc_expr({input:?}) = {expr:?} → {got:?}; want {want}"
+            );
+        }
+        for input in [
+            "press 77832 on the calculator",
+            "type 100 on the calc",
+            "enter 42 on the calculator",
+            "open 3 calculators",
+            "how much does the calculator cost",
+            "calculate 5 +",
+            "press escape",
+            "open the calculator",
+            "calculate the area of 5 x 5",
+        ] {
+            assert_eq!(calc_expr(input), None, "calc_expr({input:?}) should not be a calculation");
+        }
+        // A number pressed after a key lead is still pressed, not calculated.
+        assert_eq!(calc_press_sequence("type 100 on the calc").as_deref(), Some("100"));
+    }
+
+    #[test]
+    fn calc_value_unary_minus() {
+        for (expr, want) in [
+            ("-5+3", -2.0),
+            ("3*-2", -6.0),
+            ("5--3", 8.0),
+            ("-2.5*4", -10.0),
+            ("+7-2", 5.0),
+            ("-0.5", -0.5),
+            ("10/4", 2.5),
+            ("2+3*4", 14.0),
+        ] {
+            let got = calc_value(expr);
+            assert!(
+                got.map(|v| almost_equal(v, want)).unwrap_or(false),
+                "calc_value({expr:?}) = {got:?}; want {want}"
+            );
+        }
+        for expr in ["-", "5+", "3--", "*2", "", "5/0", "abc"] {
+            assert_eq!(calc_value(expr), None, "calc_value({expr:?}) should fail");
+        }
+    }
+
+    #[test]
+    fn calc_press_sequence_reads_a_number_pressed_on_the_calculator() {
+        for (input, want) in [
+            ("press 77832 on the calculator", "77832"),
+            ("press 5 on the calculator", "5"),
+            ("type 123 on the calc", "123"),
+            ("enter 42.5 on the calculator", "42.5"),
+            ("press 77832", "77832"),
+        ] {
+            assert_eq!(calc_press_sequence(input).as_deref(), Some(want), "calc_press_sequence({input:?})");
+        }
+        for input in [
+            "press 12 plus 34 on the calculator",
+            "press 4 + 4",
+            "clear the calculator",
+            "press escape",
+        ] {
+            assert_eq!(calc_press_sequence(input), None, "calc_press_sequence({input:?})");
+        }
+        // An expression pressed on the calculator is a calculation, the
+        // calculator being where the keys are pressed, not part of it.
+        assert_eq!(calc_expr("press 12 plus 34 on the calculator").as_deref(), Some("12+34"));
+        assert_eq!(calc_expr("press 4 + 4 on the calculator").as_deref(), Some("4+4"));
+    }
+
+    #[test]
+    fn unary_key_requests_name_their_key() {
+        for (text, want_key, want_operand) in [
+            ("take the square root", "desktop.button-op-sqrt", ""),
+            ("square root of 16", "desktop.button-op-sqrt", "16"),
+            ("what is the square root of 144", "desktop.button-op-sqrt", "144"),
+            ("calculate the square root of 2", "desktop.button-op-sqrt", "2"),
+            ("press percent", "desktop.button-op-percent", ""),
+            ("press plus minus on the calculator", "desktop.button-op-negate", ""),
+            ("negate the number", "desktop.button-op-negate", ""),
+            ("compute sqrt of 81", "desktop.button-op-sqrt", "81"),
+            ("take the square root of the result", "desktop.button-op-sqrt", ""),
+        ] {
+            assert_eq!(calc_unary_key_request(text), want_key, "calc_unary_key_request({text:?})");
+            assert_eq!(calc_key_operand(text), want_operand, "calc_key_operand({text:?})");
+        }
+        for text in ["open the calculator", "calculate 5 + 5", "what is the square root of this"] {
+            assert_eq!(calc_unary_key_request(text), "", "calc_unary_key_request({text:?})");
+        }
+    }
+
+    #[test]
+    fn key_effects_and_keyboard_names() {
+        let (v, ok, _) = calc_key_effect("desktop.button-op-sqrt", "16", 16.0);
+        assert!(ok && v == 4.0);
+        let (v, ok, _) = calc_key_effect("desktop.button-op-negate", "7", 7.0);
+        assert!(ok && v == -7.0);
+        let (_, ok, why) = calc_key_effect("desktop.button-op-sqrt", "-4", -4.0);
+        assert!(!ok && !why.is_empty(), "the square root of a negative number must be refused");
+        let (_, ok, _) = calc_key_effect("desktop.button-op-percent", "200", 200.0);
+        assert!(!ok, "the percent key's meaning is the calculator's own");
+        let (v, ok, _) = calc_key_effect("desktop.button-op-backspace", "123", 123.0);
+        assert!(ok && v == 12.0);
+        let (v, ok, _) = calc_key_effect("desktop.button-op-backspace", "-5", -5.0);
+        assert!(ok && v == 0.0, "backspace(-5) = {v}");
+        let (v, ok, _) = calc_key_effect("desktop.button-op-all-clear", "123", 123.0);
+        assert!(ok && v == 0.0);
+        assert_eq!(calc_key_keyboard("desktop.button-op-sqrt", "16"), "r");
+        assert_eq!(calc_key_keyboard("desktop.button-op-percent", "16"), "shift+5");
+        assert_eq!(calc_key_keyboard("desktop.button-op-all-clear", "16"), "Escape");
+        assert_eq!(calc_key_keyboard("desktop.button-op-backspace", "16"), "BackSpace");
+        assert_eq!(calc_key_keyboard("desktop.button-op-negate", "16"), "minus");
+        assert_eq!(calc_key_keyboard("desktop.button-op-negate", "-16"), "");
+    }
+
+    #[test]
+    fn format_calc_shows_whole_numbers_plainly() {
+        assert_eq!(format_calc(0.0), "0");
+        assert_eq!(format_calc(4.0), "4");
+        assert_eq!(format_calc(-2.0), "-2");
+        assert_eq!(format_calc(0.25), "0.25");
+        assert_eq!(format_calc(13.0), "13");
+        assert_eq!(format_calc(-0.5), "-0.5");
+    }
+
+    #[test]
+    fn compare_results_answers_the_biggest_or_smallest() {
+        let results = vec![
+            CalcResult { expr: "5+5".into(), value: 10.0, display: "10".into(), verified: true },
+            CalcResult { expr: "3*3".into(), value: 9.0, display: "9".into(), verified: true },
+        ];
+        assert_eq!(
+            compare_results(&results, "which one is bigger"),
+            "Of 5+5 = 10, 3*3 = 9, the biggest is 5+5 = 10."
+        );
+        assert_eq!(
+            compare_results(&results, "which is smaller"),
+            "Of 5+5 = 10, 3*3 = 9, the smallest is 3*3 = 9."
+        );
+        assert_eq!(compare_results(&[], "compare"), "");
+    }
+
+    #[test]
+    fn xdotool_keys_names_each_character() {
+        assert_eq!(xdotool_keys("5+5"), Some("5 shift+equal 5".to_string()));
+        assert_eq!(xdotool_keys("12/3"), Some("1 2 slash 3".to_string()));
+        assert_eq!(
+            xdotool_keys("-2*3.5"),
+            Some("minus 2 shift+8 3 period 5".to_string())
+        );
+        assert_eq!(xdotool_keys("a+b"), None);
+        assert_eq!(xdotool_keys(" "), None);
+        assert_eq!(xdotool_keys(""), None);
+    }
+
+    #[test]
+    fn calculator_concept_matches_the_calculator_ids_only() {
+        let g = Graph::default();
+        assert!(calculator_concept(&g, "app.calculator"));
+        assert!(calculator_concept(&g, "desktop.calculator"));
+        assert!(calculator_concept(&g, "calc.display"));
+        assert!(calculator_concept(&g, "desktop.button-digit-7"));
+        assert!(!calculator_concept(&g, "desktop.terminal"));
+        assert!(!calculator_concept(&g, ""));
+    }
+
+    #[test]
+    fn calc_key_concepts_name_the_pad_keys() {
+        assert_eq!(calc_key_concept("+"), "desktop.button-op-plus");
+        assert_eq!(calc_key_concept("-"), "desktop.button-op-minus");
+        assert_eq!(calc_key_concept("*"), "desktop.button-op-multiply");
+        assert_eq!(calc_key_concept("/"), "desktop.button-op-divide");
+        assert_eq!(calc_key_concept("."), "desktop.button-op-decimal");
+        assert_eq!(calc_key_concept("="), "desktop.button-op-equals");
+        assert_eq!(calc_key_concept("clear"), "desktop.button-op-all-clear");
+        assert_eq!(calc_key_concept("7"), "desktop.button-digit-7");
+        assert_eq!(calc_key_concept("x"), "");
+        assert_eq!(calc_key_concept("12"), "");
+    }
+
+    #[test]
+    fn display_only_keys_ignore_a_named_operand() {
+        assert!(calculator_display_only("desktop.button-op-all-clear"));
+        assert!(calculator_display_only("desktop.button-op-clear"));
+        assert!(calculator_display_only("desktop.button-op-backspace"));
+        assert!(!calculator_display_only("desktop.button-op-sqrt"));
+        assert_eq!(num_or("12.5", 0.0), 12.5);
+        assert_eq!(num_or("x", 7.0), 7.0);
+    }
 }

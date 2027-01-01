@@ -1211,3 +1211,209 @@ pub fn title_matches_tab_selector(title: &str, sel: &str) -> bool {
     }
     total > 0 && hits * 10 >= total * 6
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strip(title: &str, labels: &[&str], active: i32, tabs: usize) -> BrowserStrip {
+        BrowserStrip {
+            w: X11Window { id: 7, title: title.to_string(), ..Default::default() },
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            active,
+            tabs: vec![Rect::default(); tabs],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn r4b_new_tab_detection_and_elimination() {
+        for l in ["New Tab", "7-% (0 New Tab", "new tab", "New Ta"] {
+            assert!(tab_is_new_tab_label(l), "tab_is_new_tab_label({l:?}) = false, want true");
+        }
+        for l in ["Vvelcome to Python", "Example Domain", "ml-i leeml .l l l", "New York Times"] {
+            assert!(!tab_is_new_tab_label(l), "tab_is_new_tab_label({l:?}) = true, want false");
+        }
+        for l in ["", "m, \" ~.'~", "x"] {
+            assert!(tab_label_blank(l), "tab_label_blank({l:?}) = false, want true");
+        }
+        assert!(!tab_label_blank("Vvelcome to Python"), "a readable title was taken for a blank one");
+        assert!(
+            title_is_new_tab("New Tab - Chromium") && !title_is_new_tab("Welcome to Python.org - Chromium"),
+            "title_is_new_tab: the new-tab page title was not told from a site's"
+        );
+
+        // one python.org tab + three new tabs: the python.org tab is the only
+        // tab that is not a new-tab page (its label does not read "python").
+        let st = strip("New Tab - Chromium", &["Python", "New Tab", "New Tab", "New Tab"], 3, 4);
+        assert_eq!(tab_elimination(&st), Some(0));
+        // the label is garbled and python.org is the active tab: still found.
+        let st2 = strip(
+            "Welcome to Python.org - Chromium",
+            &["ml-i leeml .l l l", "New Tab", "New Tab", "New Tab"],
+            0,
+            4,
+        );
+        assert_eq!(tab_elimination(&st2), Some(0));
+        // two real pages: no elimination.
+        let st3 = strip("Example Domain - Chromium", &["Example Domain", "Wikipedia", "New Tab", "New Tab"], 0, 4);
+        assert_eq!(tab_elimination(&st3), None);
+        // the active new tab has a garbled label: the window title tells it.
+        let st4 = strip(
+            "New Tab - Chromium",
+            &["Vvelcome to Python", "New Tab", "New Tab", "m, \" ~.'~"],
+            3,
+            4,
+        );
+        assert!(strip_tab_is_new_tab(&st4, 3), "the active new tab (garbled label, New Tab title) was not told as a new tab");
+        assert!(!strip_tab_is_new_tab(&st4, 0), "the python tab was taken for a new tab");
+        assert_eq!(new_tab_count(Some(&st4)), (3, 0));
+    }
+
+    #[test]
+    fn r4b_site_matches_tab_selector() {
+        for (shown, sel, want) in [
+            ("python.org", "python", true),
+            ("python.org", "python.org", true),
+            ("python.ofg", "python", true), // the reader misreads the TLD
+            ("www.python.org", "python", true),
+            ("example.com", "python", false),
+            ("example.org", "example.com", false),
+            ("wikipedia.org", "wikipedia", true),
+        ] {
+            assert_eq!(site_matches_selector(shown, sel), want, "site_matches_selector({shown:?}, {sel:?})");
+        }
+    }
+
+    #[test]
+    fn r4b_tab_move_order_and_destination() {
+        assert_eq!(tab_destination("last", 0, 4), 3);
+        assert_eq!(tab_destination("first", 3, 4), 0);
+        assert_eq!(tab_destination("next", 3, 4), 3, "clamped");
+        assert_eq!(tab_destination("previous", 0, 4), 0, "clamped");
+        assert_eq!(tab_destination("nth:2", 3, 4), 1);
+        let labels: Vec<String> = ["Python", "New Tab", "New Tab", "New Tab"].iter().map(|s| s.to_string()).collect();
+        let got = expected_tab_order(&labels, 0, 3);
+        let want: Vec<String> = ["New Tab", "New Tab", "New Tab", "Python"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(got, want);
+        let garbled: Vec<String> = ["New Tab", "New Tab", "New Tab", "Vvelcome to Python"].iter().map(|s| s.to_string()).collect();
+        assert!(tab_order_matches(&garbled, &want, "Python"), "the moved tab at the far right (garbled label) did not match");
+        let before: Vec<String> = ["New Tab", "New Tab", "Vvelcome to Python", "New Tab"].iter().map(|s| s.to_string()).collect();
+        assert!(!tab_order_matches(&before, &want, "Python"), "the strip before the move was accepted as the expected order");
+        let wrong: Vec<String> = ["New Tab", "Py", "New Tab", "New Tab"].iter().map(|s| s.to_string()).collect();
+        assert!(!tab_order_matches(&wrong, &want, "Python"), "a tab in the wrong place was accepted");
+        // the new-tab labels read the same before and after
+        assert!(tab_labels_match("7-% (0 New Tab", "New Tab"), "two readings of the New Tab label did not match");
+        // the drop point: right half of the destination when moving right,
+        // left half when moving left
+        let st = BrowserStrip {
+            tabs: vec![
+                Rect::new(0, 30, 100, 50),
+                Rect::new(120, 30, 220, 50),
+                Rect::new(240, 30, 340, 50),
+                Rect::new(360, 30, 460, 50),
+            ],
+            ..Default::default()
+        };
+        assert!(tab_drop_x(&st, 0, 3) > 410, "tab_drop_x(0→3) = {}", tab_drop_x(&st, 0, 3));
+        assert!(tab_drop_x(&st, 3, 0) < 50, "tab_drop_x(3→0) = {}", tab_drop_x(&st, 3, 0));
+    }
+
+    #[test]
+    fn r4b_live_strip_labels_new_tabs_and_elimination() {
+        let labels = ["New Tab", "New Tab", "Vvelcome to Python", "New Tab"];
+        let r = Rect::new(0, 39, 100, 55);
+        let mut st = BrowserStrip {
+            w: X11Window {
+                id: 12,
+                title: "Welcome to Python.org - Chromium".to_string(),
+                active: true,
+                width: 1920,
+                height: 1053,
+                ..Default::default()
+            },
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            active: 2,
+            ..Default::default()
+        };
+        for i in 0..labels.len() {
+            st.tabs.push(Rect::new(r.x0 + i as i32 * 240, r.y0, r.x1 + i as i32 * 240, r.y1));
+        }
+        assert_eq!(new_tab_count(Some(&st)), (3, 0));
+        assert_eq!(tab_elimination(&st), Some(2));
+        // the same strip with the active tab garbled: the title still says it
+        // is the python.org page, so the new tabs stay new tabs
+        let labels2 = ["New Tab", "New Tab", "ml-i leeml .l l l", "New Tab"];
+        let st2 = BrowserStrip {
+            w: st.w.clone(),
+            labels: labels2.iter().map(|s| s.to_string()).collect(),
+            active: 2,
+            tabs: st.tabs.clone(),
+            ..Default::default()
+        };
+        assert_eq!(tab_elimination(&st2), Some(2));
+        assert!(st2.labels.join(" ").contains("New Tab"), "labels test fixture broken");
+    }
+
+    #[test]
+    fn r4b_active_tab_missing_label_put_back_from_its_face() {
+        let w = X11Window {
+            id: 7,
+            title: "Welcome to Python.org - Chromium".to_string(),
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            active: true,
+            ..Default::default()
+        };
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let mut img = Frame::new(1920, 1080);
+        let mut fill = |r: Rect, c: [u8; 4]| {
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    img.set(x, y, c);
+                }
+            }
+        };
+        fill(wr, [245, 245, 245, 255]);
+        fill(Rect::new(0, 36, 1920, 60), [200, 210, 230, 255]);
+        // the active tab (leftmost) is a lighter block of its own
+        fill(Rect::new(40, 37, 260, 59), [240, 244, 250, 255]);
+        let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
+
+        let st = BrowserStrip {
+            w: w.clone(),
+            active: -1,
+            tabs: vec![
+                Rect::new(300, 40, 380, 54),
+                Rect::new(540, 40, 620, 54),
+                Rect::new(780, 40, 860, 54),
+            ],
+            labels: vec!["New Tab".to_string(), "New Tab".to_string(), "New Tab".to_string()],
+        };
+        let st2 = ensure_active_tab_in_strip(&obs, st);
+        assert!(st2.tabs.len() == 4 && st2.active == 0, "ensure_active_tab_in_strip: {} tabs, active {} ({:?})", st2.tabs.len(), st2.active, st2.labels);
+        assert!(st2.labels[0].contains("Python"), "the active tab's label = {:?}, want the page from the window title", st2.labels[0]);
+        assert!(st2.tabs[0].x0 < 200 && st2.tabs[0].x1 > 100, "the active tab's rect = {:?}, want the lighter block at ~40..260", st2.tabs[0]);
+        // The label is read inside the face: the tab is already in the list.
+        let st3 = BrowserStrip {
+            w,
+            active: 0,
+            tabs: vec![
+                Rect::new(60, 40, 160, 54),
+                Rect::new(300, 40, 380, 54),
+                Rect::new(540, 40, 620, 54),
+                Rect::new(780, 40, 860, 54),
+            ],
+            labels: vec![
+                "Welcome to Python.org".to_string(),
+                "New Tab".to_string(),
+                "New Tab".to_string(),
+                "New Tab".to_string(),
+            ],
+        };
+        let st4 = ensure_active_tab_in_strip(&obs, st3);
+        assert_eq!(st4.tabs.len(), 4, "a tab already read inside its face was added again: {:?}", st4.labels);
+    }
+}

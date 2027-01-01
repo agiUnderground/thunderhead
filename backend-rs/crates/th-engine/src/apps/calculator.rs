@@ -176,11 +176,11 @@ impl Prober for CalculatorPartsProber {
             )
             .clamp(obs.w, obs.h);
             let body = px.rect_estimate(body_r, 48, 16).color;
-            if body.r as i32 + body.g as i32 + body.b as i32 >= 450 {
+            if (body.r as i32 + body.g as i32 + body.b as i32) >= 450 {
                 let body_sum = body.r as i32 + body.g as i32 + body.b as i32;
                 let lighter = |x: i32, y: i32| -> bool {
                     let c = px.at(x, y);
-                    c.r as i32 + c.g as i32 + c.b as i32 >= body_sum + 12
+                    (c.r as i32 + c.g as i32 + c.b as i32) >= body_sum + 12
                 };
                 let light_row = |y: i32| -> bool {
                     let mut n = 0;
@@ -381,7 +381,7 @@ pub(crate) fn count_menu_words(text: &str) -> i32 {
 /// and columns of `r` that are mostly its own color.
 fn light_box_within(px: &Pixels, r: Rect) -> Rect {
     let bg = px.rect_estimate(r, 32, 32).color;
-    if bg.r as i32 + bg.g as i32 + bg.b as i32 < 450 {
+    if (bg.r as i32 + bg.g as i32 + bg.b as i32) < 450 {
         return Rect::default(); // not a light area: leave the part as it is
     }
     let same = |x: i32, y: i32| -> bool { dist(px.at(x, y), bg) <= 18 };

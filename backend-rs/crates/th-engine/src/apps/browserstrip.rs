@@ -2065,3 +2065,91 @@ pub fn menu_text_lines(px: &Pixels, r: Rect) -> Vec<Rect> {
     flush(&mut start, &mut last, &mut out);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_named_by_title_and_browser_title_core() {
+        let want: Vec<String> = ["New Tab", "Example Domain", "Example Domain", "Wikipedia", "Kernel", "Python"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(tab_named_by_title(&want, "Welcome to Python.org - Chromium"), 5);
+        assert_eq!(
+            tab_named_by_title(&["Example Domain".to_string(), "New Tab".to_string()], "New Tab - Chromium"),
+            1
+        );
+        assert_eq!(browser_title_core("Example Domain - Chromium"), "Example Domain");
+        assert_eq!(browser_title_core("Wikipedia — Mozilla Firefox"), "Wikipedia");
+    }
+
+    #[test]
+    fn tab_click_point_is_inside_the_title() {
+        let (x, y) = tab_click_point(Rect::new(1262, 42, 1374, 54));
+        assert!(x >= 1262 + 40 && x <= 1374 - 10 && y == 48, "click point ({x},{y}) is not inside the title of the tab");
+        let (x, _) = tab_click_point(Rect::new(228, 39, 398, 55)); // "x @) Example Domain"
+        assert!(x >= 228 + 60 && x <= 398 - 10, "click point ({x}) is on the close mark / favicon side of the tab");
+    }
+
+    #[test]
+    fn pick_tab_by_name_and_place() {
+        let mut st = BrowserStrip {
+            tabs: vec![Rect::default(); 5],
+            labels: ["New Tab", "Example Domain", "Wikipedia", "kernel.org", "Python"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            active: 3,
+            ..Default::default()
+        };
+        for (i, t) in st.tabs.iter_mut().enumerate() {
+            *t = Rect::new(i as i32 * 200, 40, i as i32 * 200 + 150, 54);
+        }
+        for (sel, pos, want) in [
+            ("wikipedia", "", 2),
+            ("kernel", "", 3),
+            ("python.org", "", 4),
+            ("example domain", "", 1),
+            ("", "last", 4),
+            ("", "first", 0),
+            ("", "nth:3", 2),
+            ("", "active", 3),
+            ("", "", 3),
+            ("", "next", 4),
+            ("", "previous", 2),
+        ] {
+            let (i, why) = st.pick_tab(sel, pos);
+            assert_eq!(i, want, "pick_tab({sel:?},{pos:?}) = {i} ({why}), want {want}");
+        }
+        for (sel, pos) in [("gnome", ""), ("", "nth:9"), ("", "nth:0")] {
+            let (i, why) = st.pick_tab(sel, pos);
+            assert!(i == -1 && !why.is_empty(), "pick_tab({sel:?},{pos:?}) = {i} ({why:?}), want -1 with a reason");
+        }
+        // next from the last tab / previous from the first: nothing there.
+        let last = BrowserStrip {
+            tabs: vec![Rect::default(); 3],
+            labels: vec!["a".to_string(), "b".to_string(), "c".to_string()],
+            active: 2,
+            ..Default::default()
+        };
+        let (i, why) = last.pick_tab("", "next");
+        assert!(i == -1 && why.contains("last"), "next past the last tab: {i} {why:?}");
+        let (i, _) = last.pick_tab("", "previous");
+        assert_eq!(i, 1, "previous from the last tab");
+        // "kernel" also matches a misread "kemel.org" the way the reader writes it.
+        let (i, _) = st.pick_tab("kernet", "");
+        assert_eq!(i, 3, "a misread label still picks its tab");
+    }
+
+    #[test]
+    fn tab_menu_entry_kind_names_the_entry() {
+        let toks = |s: &str| s.split_whitespace().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(tab_menu_entry_kind(&toks("click on close other tabs")), "close-others");
+        assert_eq!(tab_menu_entry_kind(&toks("click close")), "close");
+        assert_eq!(tab_menu_entry_kind(&toks("click reopen closed tab")), "reopen");
+        assert_eq!(tab_menu_entry_kind(&toks("close other tabs")), "");
+        assert_eq!(tab_menu_entry_kind(&toks("click on close right")), "close-right");
+    }
+}

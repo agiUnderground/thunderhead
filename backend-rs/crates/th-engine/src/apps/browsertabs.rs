@@ -605,3 +605,59 @@ pub fn must_atoi(s: &str) -> i32 {
     }
     n
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_selector_reads_title_and_place() {
+        assert_eq!(tab_selector("switch to the tab with wikipedia"), ("wikipedia".to_string(), String::new()));
+        assert_eq!(
+            tab_selector("close the tab with example.com"),
+            ("example.com".to_string(), String::new())
+        );
+        assert_eq!(tab_selector("close the last tab"), (String::new(), "last".to_string()));
+        assert_eq!(tab_selector("close the second tab"), (String::new(), "nth:2".to_string()));
+        assert_eq!(tab_selector("switch to the next tab"), (String::new(), "next".to_string()));
+        assert_eq!(tab_selector("close the active tab"), (String::new(), "active".to_string()));
+        // "close three tabs" is a count, not a place nor a title.
+        assert_eq!(tab_selector("close three tabs"), (String::new(), String::new()));
+        assert_eq!(tab_selector("close the three tabs"), (String::new(), String::new()));
+        assert_eq!(tab_selector("close the previous tab"), (String::new(), "previous".to_string()));
+    }
+
+    #[test]
+    fn tab_move_place_and_place_name() {
+        assert_eq!(tab_move_place("move python tab all the way to the right", ""), "last");
+        assert_eq!(tab_move_place("move the python tab to the far right", ""), "last");
+        assert_eq!(tab_move_place("move the python tab to the left end", ""), "first");
+        assert_eq!(tab_move_place("move the python tab one position to the right", ""), "next");
+        assert_eq!(tab_move_place("move the python tab to the right", ""), "last");
+        assert_eq!(tab_move_place("move the python tab to the left", ""), "first");
+        assert_eq!(tab_place_name("last"), "last (far right)");
+        assert_eq!(tab_place_name("first"), "first (far left)");
+        assert_eq!(tab_place_name("next"), "next");
+        assert_eq!(tab_place_name("previous"), "previous");
+        assert_eq!(tab_place_name("nth:3"), ordinal_name(3));
+        assert_eq!(tab_place_name("here"), "here");
+    }
+
+    #[test]
+    fn tab_domain_request_only_for_tab_requests() {
+        assert!(tab_domain_request("switch to the tab with python.org"));
+        assert!(tab_domain_request("close the tab with example.com"));
+        assert!(tab_domain_request("right click on the tab with example.com"));
+        assert!(!tab_domain_request("open a new tab and go to example.com"));
+        assert!(!tab_domain_request("open example.com"));
+        assert!(!tab_domain_request("go to python.org"));
+    }
+
+    #[test]
+    fn must_atoi_reads_digits() {
+        assert_eq!(must_atoi("12"), 12);
+        assert_eq!(must_atoi("7x"), 7);
+        assert_eq!(must_atoi(""), 0);
+        assert_eq!(must_atoi("x"), 0);
+    }
+}

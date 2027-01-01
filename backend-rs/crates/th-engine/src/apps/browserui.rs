@@ -4308,3 +4308,176 @@ pub fn text_rows(px: &Pixels, r: Rect) -> Rect {
     }
     Rect::new(r.x0, r.y0.max(y0 - 1), r.x1, r.y1.min(y1 + 2))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame of `w`×`h` with the given solid rectangles painted on black.
+    fn solid_frame(w: u32, h: u32, fills: &[(Rect, [u8; 4])]) -> Arc<Frame> {
+        let mut f = Frame::new(w, h);
+        for (r, c) in fills {
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    f.set(x, y, *c);
+                }
+            }
+        }
+        Arc::new(f)
+    }
+
+    #[test]
+    fn site_shown_matches_the_address_bar() {
+        for (shown, want, ok) in [
+            ("example.com", "example.com", true),
+            ("exampIe.com", "example.com", true),
+            ("vikipedia.org", "wikipedia.org", true),
+            ("www.wikipedia.org", "wikipedia.org", true),
+            ("https://example.com/", "example.com", true),
+            ("example.org", "example.com", false),
+            ("example.com", "example.org", false),
+            ("", "example.com", false),
+            ("notexample.com", "example.com", false),
+        ] {
+            assert_eq!(site_shown_matches(shown, want), ok, "site_shown_matches({shown:?}, {want:?})");
+        }
+    }
+
+    #[test]
+    fn site_shown_matches_ip_and_port() {
+        for (shown, want, matched) in [
+            ("127.0.0.1:8001", "127.0.0.1:8001", true),
+            ("127.0.0.1", "127.0.0.1:8001", true), // the bar may show the host alone
+            ("127.0.0.1:8001", "http://127.0.0.1:8001/", true),
+            ("127.0.0.1:8001", "127.0.0.1", true),
+            ("127.0.0.1:8002", "127.0.0.1:8001", false), // another port is another site
+            ("192.168.1.1", "192.168.1.10", false),      // an IP is no fuzzy domain match
+            ("127.0.0.i:8001", "127.0.0.1:8001", true),  // the reader's l/I for 1
+            ("192.168.1.10:8080", "192.168.1.10:8080", true),
+            ("localhost:8001", "localhost:8001", true),
+            ("localhost:8002", "localhost:8001", false),
+            ("r4a.test:8001", "r4a.test:8001", true),
+            ("python.org", "python.org", true),
+            ("example.org", "example.com", false),
+        ] {
+            assert_eq!(site_shown_matches(shown, want), matched, "site_shown_matches({shown:?}, {want:?})");
+        }
+        // The address bar reads an IP host or a host:port as the site.
+        for (text, want) in [
+            ("127.0.0.1:8001", "127.0.0.1:8001"),
+            ("127.0.0.1:8001/", "127.0.0.1:8001"),
+            ("http://127.0.0.1:8001/", "127.0.0.1:8001"),
+            ("http://192.168.1.10:8080/x", "192.168.1.10:8080"),
+            ("localhost:8001", "localhost:8001"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("kernel.org", "kernel.org"),
+        ] {
+            assert_eq!(host_in_reading(text), want, "host_in_reading({text:?})");
+        }
+    }
+
+    #[test]
+    fn site_shown_matches_subdomain() {
+        for (shown, want, ok) in [
+            ("warw.freebsd.org", "freebsd.org", true),
+            ("www.freebsd.org", "freebsd.org", true),
+            ("dovnload.freebsd.org", "download.freebsd.org", true),
+            ("freebsd.org", "www.freebsd.org", true),
+            ("notexample.com", "example.com", false),
+            ("example.org", "example.com", false),
+        ] {
+            assert_eq!(site_shown_matches(shown, want), ok, "site_shown_matches({shown:?}, {want:?})");
+        }
+    }
+
+    #[test]
+    fn browser_new_tab_wanted_only_for_a_new_tab_request() {
+        for (text, want) in [
+            ("open example.com in a new tab", true),
+            ("open another tab", true),
+            ("open a new browser tab", true),
+            ("go to example.com", false),
+            ("open example.com in the browser", false),
+            ("open a browser and go to example.com", false),
+        ] {
+            assert_eq!(browser_new_tab_wanted(text), want, "browser_new_tab_wanted({text:?})");
+        }
+    }
+
+    #[test]
+    fn host_in_reading_of_long_urls() {
+        for (text, want) in [
+            ("53 duckduckgo.com@q=what+is+vlc&ia=web |- 1:7", "duckduckgo.com"),
+            ("!t;; duckduckgo.corn/i!q=wrhat+is+vlci&ia=wreb", "duckduckgo.corn"),
+            ("kemeI.org", "kemei.org"),
+            ("v,ikipedia.org", "vikipedia.org"),
+            ("https://www.videolan.org/vlc/", "www.videolan.org"),
+            ("hello world", ""),
+            ("a normal sentence of text", ""),
+        ] {
+            assert_eq!(host_in_reading(text), want, "host_in_reading({text:?})");
+        }
+    }
+
+    #[test]
+    fn browser_changed_sees_chrome_and_page() {
+        let base = solid_frame(
+            1920,
+            1080,
+            &[
+                (Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]),
+                (Rect::new(0, 27, 1920, 60), [211, 227, 253, 255]),
+                (Rect::new(72, 40, 140, 54), [40, 40, 40, 255]),
+            ],
+        );
+        let obs0 = Observation::new_shared(0, Some(base.clone()), None);
+        let obs_same = Observation::new_shared(0, Some(base.clone()), None);
+        let (ok, why) = browser_changed(&obs_same, Some(&obs0), Rect::new(0, 27, 1920, 1080));
+        assert!(!ok, "an unchanged frame was reported as a change: {why}");
+
+        // A tab added to the strip: the strip redrawn (the new tab is the
+        // active one, so the whole strip changes) — the chrome band, not the
+        // page.
+        let tab = solid_frame(
+            1920,
+            1080,
+            &[
+                (Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]),
+                (Rect::new(0, 27, 1920, 60), [225, 235, 255, 255]),
+                (Rect::new(200, 30, 420, 56), [255, 255, 255, 255]),
+                (Rect::new(210, 40, 320, 54), [40, 40, 40, 255]),
+            ],
+        );
+        let obs_tab = Observation::new_shared(0, Some(tab), None);
+        let (ok, why) = browser_changed(&obs_tab, Some(&obs0), Rect::new(0, 27, 1920, 1080));
+        assert!(ok, "a tab added to the strip was not seen as a change");
+        assert!(why.contains("chrome"), "change reported as: {why}");
+
+        // Another page shown (the page area only).
+        let page = solid_frame(
+            1920,
+            1080,
+            &[
+                (Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]),
+                (Rect::new(0, 27, 1920, 60), [211, 227, 253, 255]),
+                (Rect::new(72, 40, 140, 54), [40, 40, 40, 255]),
+                (Rect::new(200, 300, 1400, 800), [30, 30, 30, 255]),
+            ],
+        );
+        let obs_page = Observation::new_shared(0, Some(page), None);
+        let (ok, why) = browser_changed(&obs_page, Some(&obs0), Rect::new(0, 27, 1920, 1080));
+        assert!(ok, "another page shown was not seen as a change");
+        assert!(why.contains("page"), "change reported as: {why}");
+    }
+
+    #[test]
+    fn plan_key_sequence_reads_the_keys_parameter() {
+        let mut params: HashMap<String, Value> = HashMap::new();
+        params.insert("keys".to_string(), json!(["ctrl+t", "ctrl+l"]));
+        assert_eq!(plan_key_sequence(&params), vec!["ctrl+t".to_string(), "ctrl+l".to_string()]);
+        params.insert("keys".to_string(), json!(["ctrl+t", " ", 3]));
+        assert_eq!(plan_key_sequence(&params), vec!["ctrl+t".to_string()]);
+        params.clear();
+        assert!(plan_key_sequence(&params).is_empty());
+    }
+}

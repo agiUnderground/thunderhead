@@ -353,7 +353,7 @@ impl Runner {
     fn new_image_in(
         &mut self,
         ctx: &Ctx,
-        res: &Resolution,
+        _res: &Resolution,
         mut win: X11Window,
         editor: &str,
         name: &str,
