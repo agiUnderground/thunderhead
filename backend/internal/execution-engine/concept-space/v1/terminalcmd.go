@@ -304,6 +304,20 @@ func verbCommandLine(text string) string {
 	if !shellVerbPrograms[w] {
 		return ""
 	}
+	// "unzip it", "unpack the downloaded archive", "extract the archive": an
+	// unpacking request with no archive named on the command line is the
+	// archive step's job (it finds the archive in Downloads and runs the
+	// right tool with the right destination) — never a literal "unzip it"
+	// typed at the prompt.
+	if w == "unzip" || w == "tar" || w == "gzip" || w == "7z" {
+		lowT := strings.ToLower(t)
+		hasTarget := strings.ContainsAny(t, "/~") || strings.Contains(lowT, ".zip") || strings.Contains(lowT, ".tar") ||
+			strings.Contains(lowT, ".gz") || strings.Contains(lowT, ".tgz") || strings.Contains(lowT, ".xz") ||
+			strings.Contains(lowT, ".bz2") || strings.Contains(lowT, ".deb") || strings.Contains(lowT, ".7z")
+		if !hasTarget {
+			return ""
+		}
+	}
 	line := cleanCommandLine(t)
 	// ping without a count never ends: four packets, the way a person pings
 	// an address to see if it answers.
