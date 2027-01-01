@@ -200,7 +200,11 @@ pub fn wikidata_official_website(raw: &[u8], item: &str) -> String {
         .get(item)
         .or_else(|| entities.values().next());
     let Some(ent) = ent else { return String::new() };
-    let Some(claims) = ent.get("P856").and_then(Value::as_array) else {
+    let Some(claims) = ent
+        .get("claims")
+        .and_then(|c| c.get("P856"))
+        .and_then(Value::as_array)
+    else {
         return String::new();
     };
     let mut fallback = String::new();

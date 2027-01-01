@@ -12,7 +12,7 @@
 //! place.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::*;
 
@@ -127,7 +127,7 @@ pub fn terminal_dead(obs: &Arc<Observation>, term: &X11Window) -> bool {
 /// (up to ~2.5 s, or until the context is done).
 pub fn wait_window_gone(ctx: &Ctx, r: &mut Runner, id: u32) -> bool {
     let deadline = scaled_deadline(Duration::from_millis(2500));
-    while Instant::now() < deadline {
+    while chrono::Utc::now() < deadline {
         if ctx.is_done() {
             return false;
         }

@@ -160,13 +160,16 @@ impl Prober for PagerProber {
             for (i, e) in out.iter().enumerate() {
                 if e.concept_id == "de.workspace-switcher" {
                     switchers += 1;
-                    if keep_idx.is_none() || e.rect.w() > out[keep_idx.unwrap()].rect.w() {
+                    let wider = match keep_idx {
+                        None => true,
+                        Some(k) => e.rect.w() > out[k].rect.w(),
+                    };
+                    if wider {
                         keep_idx = Some(i);
                     }
                 }
             }
-            if switchers > 1 {
-                let keep = keep_idx.expect("a switcher was counted");
+            if let (true, Some(keep)) = (switchers > 1, keep_idx) {
                 let keep_rect = out[keep].rect;
                 let mut filtered: Vec<Evidence> = Vec::new();
                 for (i, e) in out.into_iter().enumerate() {
@@ -293,7 +296,7 @@ fn split_run(col: &[Rgb], a: i32, b: i32, x_base: i32, y0: i32, y1: i32, bg: Rgb
     let mut switcher = Evidence::new(
         "de.workspace-switcher",
         "pixel.pager",
-        round(0.6 + 0.08 * cells.len() as f64, 2),
+        round(0.6 + 0.08 * cells.len() as f64, 2.0),
         row,
     );
     switcher.set_detail("shape", "rectangle");
@@ -346,4 +349,39 @@ pub fn pager_cells(obs: &Observation) -> (Vec<Rect>, i32) {
     }
     cells.sort_by(|a, b| a.x0.cmp(&b.x0));
     (cells, current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The workspace switcher's cells come out left to right, and the current
+    /// one is the cell that carries the `current` flag; another prober's
+    /// workspace evidence is not a pager cell.
+    ///
+    /// Go: `PagerCells` (pager.go).
+    #[test]
+    fn pager_cells_are_left_to_right_and_flag_the_current() {
+        let obs = Observation::new_shared(0, None, None);
+        let mut a = Evidence::new("workspace", "pixel.pager", 0.92, Rect::new(100, 0, 150, 20));
+        a.set_detail("index", 0i64);
+        a.set_detail("current", true);
+        obs.add(a);
+        let mut b = Evidence::new("workspace", "pixel.pager", 0.84, Rect::new(200, 0, 250, 20));
+        b.set_detail("index", 1i64);
+        obs.add(b);
+        // another prober's "workspace" evidence is not a pager cell
+        obs.add(Evidence::new("workspace", "pixel.other", 0.9, Rect::new(0, 0, 50, 20)));
+        let (cells, cur) = pager_cells(&obs);
+        assert_eq!(
+            cells,
+            vec![Rect::new(100, 0, 150, 20), Rect::new(200, 0, 250, 20)],
+            "pager cells"
+        );
+        assert_eq!(cur, 0, "the current workspace is the flagged cell");
+        let empty = Observation::new_shared(0, None, None);
+        let (cells, cur) = pager_cells(&empty);
+        assert!(cells.is_empty());
+        assert_eq!(cur, -1);
+    }
 }

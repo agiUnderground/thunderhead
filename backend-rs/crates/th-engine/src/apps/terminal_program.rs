@@ -12,7 +12,7 @@
 
 use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::*;
 
@@ -273,7 +273,7 @@ impl Runner {
         }
         // The program's own screen is the proof: read it from the terminal.
         let deadline = scaled_deadline(Duration::from_secs(15));
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             sleep_ctx(ctx, Duration::from_millis(400));
             let Some(obs) = self.observe(ctx, false) else {
                 continue;
@@ -476,7 +476,7 @@ impl Runner {
             }
         }
         let deadline = scaled_deadline(Duration::from_secs(6));
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             sleep_ctx(ctx, Duration::from_millis(300));
             let Some(cur) = self.observe(ctx, false) else {
                 continue;
@@ -996,5 +996,72 @@ mod tests {
         let r = terminal_run_rect(b, 0, 500);
         assert_eq!(r.x0, 100);
         assert_eq!(r.x1, 400);
+    }
+}
+
+#[cfg(test)]
+mod tests_program_knowledge {
+    use super::*;
+    use crate::*;
+
+    /// Port of `TestTerminalProgramKnowledge`: Neovim is a program of its own
+    /// (its binary is nvim; its package is neovim), Vim is vim, and the two
+    /// never resolve to one another. The TUI programs are known to run inside
+    /// a terminal (no window of their own).
+    #[test]
+    fn terminal_program_knowledge() {
+        static G: std::sync::OnceLock<Graph> = std::sync::OnceLock::new();
+        let g = G.get_or_init(seed_graph);
+        for (text, concept, action) in [
+            ("open neovim", "app.neovim", "act.open"),
+            ("open nvim", "app.neovim", "act.open"),
+            ("open vim", "app.vim", "act.open"),
+            ("open vi", "app.vim", "act.open"),
+            ("open nano", "app.nano", "act.open"),
+            ("open htop", "app.htop", "act.open"),
+            ("quit neovim", "app.neovim", "act.close"),
+            ("close vim", "app.vim", "act.close"),
+        ] {
+            let res = resolve_local_ctx(g, text, &ResolveContext::default());
+            let got = res.as_ref().map(|r| (r.concept_id.as_str(), r.action_id.as_str()));
+            assert_eq!(got, Some((concept, action)), "{text:?} resolved to {got:?}");
+        }
+        // Vim's aliases never name Neovim and the other way round: "open vim"
+        // cannot resolve to Neovim (whose screen would then satisfy it), and a
+        // browser page titled after one is not the other.
+        let vim = g.get("app.vim").expect("app.vim");
+        let nvim = g.get("app.neovim").expect("app.neovim");
+        for a in std::iter::once(&vim.name).chain(vim.aliases.iter()) {
+            let l = a.to_lowercase();
+            assert!(
+                !l.contains("nvim") && !l.contains("neovim"),
+                "app.vim is named {a:?}, which names Neovim"
+            );
+        }
+        for a in std::iter::once(&nvim.name).chain(nvim.aliases.iter()) {
+            assert!(a != "vim" && a != "vi", "app.neovim is named {a:?}, which names Vim");
+        }
+        for id in ["app.vim", "app.neovim", "app.nano", "app.htop"] {
+            assert!(terminal_hosted_program(g, id), "{id} is not marked as running inside a terminal");
+            for e in g.out(id, REL_EXPECT) {
+                assert!(e.to != "desktop.window", "{id} still expects a window of its own");
+            }
+        }
+        for id in ["app.firefox", "app.gedit", "desktop.text-editor"] {
+            assert!(!terminal_hosted_program(g, id), "{id} is wrongly marked as a terminal program");
+        }
+        // Neovim's install names its package (neovim), not its binary (nvim).
+        let mut found = false;
+        for e in g.out("app.neovim", REL_DONE_BY) {
+            if e.meta_string("action") == "act.install" {
+                let cmd = e.meta_string("cmd");
+                if cmd == "{installer} install -y neovim" {
+                    found = true;
+                } else if cmd.contains("install") {
+                    panic!("neovim install way = {cmd:?}, want the neovim package");
+                }
+            }
+        }
+        assert!(found, "no install way naming the neovim package");
     }
 }

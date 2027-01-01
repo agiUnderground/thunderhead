@@ -359,7 +359,7 @@ impl Space {
                 if !sym_text.is_empty() {
                     text = sym_text.clone();
                 }
-                let mut e = Evidence::new(btn, "pixel.pad-layout", round(0.6 + 0.3 * sym.conf, 2), key);
+                let mut e = Evidence::new(btn, "pixel.pad-layout", round(0.6 + 0.3 * sym.conf, 2.0), key);
                 e.set_detail("static", true);
                 e.set_detail("text", text.clone());
                 e.set_detail("alias", text.clone());
@@ -453,7 +453,7 @@ impl Space {
             if key.is_empty() {
                 continue;
             }
-            let mut e = Evidence::new(btn, "pixel.pad-layout", round(0.6 + 0.3 * l.conf, 2), key);
+            let mut e = Evidence::new(btn, "pixel.pad-layout", round(0.6 + 0.3 * l.conf, 2.0), key);
             e.set_detail("static", true);
             e.set_detail("text", text.clone());
             e.set_detail("alias", text.clone());
@@ -596,7 +596,7 @@ impl Space {
                                     itoa(want)
                                 )),
                             );
-                            ev.conf = round(conf.max(0.8), 2);
+                            ev.conf = round(conf.max(0.8), 2.0);
                         });
                     }
                 } else if col >= 3 && (0..=3).contains(&row) {
@@ -768,7 +768,7 @@ impl Space {
             }
             resid /= inliers.len() as f64;
             let reads = inliers;
-            let conf = round(clamp(0.9 - resid / 100.0, 0.5, 0.9), 2);
+            let conf = round(clamp(0.9 - resid / 100.0, 0.5, 0.9), 2.0);
             let mut ws: Vec<i32> = reads.iter().map(|rd| rd.rect.w()).collect();
             let mut hs: Vec<i32> = reads.iter().map(|rd| rd.rect.h()).collect();
             ws.sort_unstable();
@@ -800,10 +800,32 @@ impl Space {
                         "note",
                         "from the pad's layout: the digit was not read, the grid read from its neighbours places it",
                     );
-                    e.set_detail("fitResidual", round(resid, 1));
+                    e.set_detail("fitResidual", round(resid, 1.0));
                     obs.add(e);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The number pad's grid: the digits' cells and the digit glyph concepts.
+    ///
+    /// Go: `padCell` / `symbolDigitID` (padlayout.go).
+    #[test]
+    fn pad_cells_and_symbol_digit_ids() {
+        for (d, cell) in [(7, (0, 0)), (8, (0, 1)), (9, (0, 2)), (4, (1, 0)), (5, (1, 1)), (6, (1, 2)), (1, (2, 0)), (2, (2, 1)), (3, (2, 2)), (0, (3, 0))] {
+            assert_eq!(pad_cell(d), Some(cell), "padCell({d})");
+            assert_eq!(digit_at(cell.0, cell.1), Some(d), "digitAt({:?})", cell);
+        }
+        assert_eq!(pad_cell(10), None);
+        assert_eq!(symbol_digit_id(4), "symbol.digit-4");
+        assert_eq!(itoa(0), "0");
+        assert_eq!(itoa(9), "9");
+        assert_eq!(center_x(Rect::new(10, 0, 31, 10)), 20);
+        assert_eq!(center_y(Rect::new(0, 10, 10, 31)), 20);
     }
 }

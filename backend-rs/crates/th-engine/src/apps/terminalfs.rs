@@ -15,6 +15,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use regex::Regex;
 
@@ -92,6 +93,9 @@ impl Runner {
     /// Remembers what a file-system step changed, for undo: the folder or
     /// file it made, a rename (both paths), a deletion.
     pub fn record_fs_effect(&mut self, ctx: &Ctx, res: &Resolution) {
+        if self.ep.is_none() {
+            return;
+        }
         let folder_fact = |r: &Runner, ctx: &Ctx| -> String {
             if let Some(f) = r.s.memory().get_fact("last.folder") {
                 if let Some(p) = f.value.as_str() {
@@ -123,12 +127,14 @@ impl Runner {
                     return;
                 };
                 let kind = if st.is_dir() { "folder" } else { "file" };
-                self.ep.effects.push(EpisodeEffect {
-                    op: "create".to_string(),
-                    path: p,
-                    kind: kind.to_string(),
-                    to: String::new(),
-                });
+                if let Some(ep) = self.ep.as_mut() {
+                    ep.effects.push(EpisodeEffect {
+                        op: "create".to_string(),
+                        path: p,
+                        kind: kind.to_string(),
+                        to: String::new(),
+                    });
+                }
             }
             "act.rename" => {
                 let (old_name, new_name) = self.rename_names(res);
@@ -153,12 +159,14 @@ impl Runner {
                 if std::fs::metadata(&to).is_err() {
                     return;
                 }
-                self.ep.effects.push(EpisodeEffect {
-                    op: "rename".to_string(),
-                    path: from,
-                    to,
-                    kind: String::new(),
-                });
+                if let Some(ep) = self.ep.as_mut() {
+                    ep.effects.push(EpisodeEffect {
+                        op: "rename".to_string(),
+                        path: from,
+                        to,
+                        kind: String::new(),
+                    });
+                }
             }
             "act.delete" => {
                 let name = self.delete_name(res);
@@ -180,12 +188,14 @@ impl Runner {
                 if std::fs::symlink_metadata(&p).is_ok() {
                     return; // still there: nothing was deleted
                 }
-                self.ep.effects.push(EpisodeEffect {
-                    op: "delete".to_string(),
-                    path: p,
-                    to: String::new(),
-                    kind: String::new(),
-                });
+                if let Some(ep) = self.ep.as_mut() {
+                    ep.effects.push(EpisodeEffect {
+                        op: "delete".to_string(),
+                        path: p,
+                        to: String::new(),
+                        kind: String::new(),
+                    });
+                }
             }
             _ => {}
         }
@@ -1630,7 +1640,7 @@ impl Runner {
             }
         }
         let deadline = scaled_deadline(Duration::from_secs(3));
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             sleep_ctx(ctx, Duration::from_millis(200));
             let cur = self.observe(ctx, false);
             if let (Some(cur), Some(b)) = (&cur, &before) {
@@ -1696,8 +1706,8 @@ impl Runner {
         let mut list_cmd = "ls -lah".to_string();
         if dirs_only {
             list_cmd = "ls -d */ 2>/dev/null || echo '(no directories)'".to_string();
-        } else if let Some(opt) = request_ls_option(&self.deps.request) {
-            list_cmd = format!("ls {opt}");
+        } else if !request_ls_option(&self.deps.request).is_empty() {
+            list_cmd = format!("ls {}", request_ls_option(&self.deps.request));
         } else if request_wants_table(&self.deps.request) {
             if command_works_cached("column") {
                 list_cmd = "ls -lah | column -t".to_string();
@@ -2306,7 +2316,7 @@ impl Runner {
                 }
             }
             let deadline = scaled_deadline(Duration::from_secs(10));
-            while Instant::now() < deadline && fm.is_none() {
+            while chrono::Utc::now() < deadline && fm.is_none() {
                 sleep_ctx(ctx, Duration::from_millis(300));
                 fm = self.file_manager_window(ctx);
             }
@@ -2361,7 +2371,7 @@ impl Runner {
                     return Ok((cur, evidence));
                 }
             }
-            if Instant::now() > deadline || ctx.is_done() {
+            if chrono::Utc::now() > deadline || ctx.is_done() {
                 break;
             }
             sleep_ctx(ctx, Duration::from_millis(250));
@@ -2823,14 +2833,12 @@ impl Runner {
         let deadline = scaled_deadline(Duration::from_secs(6));
         let mut retried = false;
         let mut exists = false;
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
                 exists = true;
                 break;
             }
-            if !retried
-                && deadline.checked_duration_since(Instant::now()).map(|d| d < Duration::from_secs(4)).unwrap_or(true)
-            {
+            if !retried && elapsed_since(deadline, Duration::from_secs(6)) > Duration::from_secs(2) {
                 retried = true;
                 if let Some(d) = &dlg {
                     if self.fm_dialog_open(ctx, d.id) {
@@ -2984,7 +2992,7 @@ impl Runner {
         }
         let deadline = scaled_deadline(Duration::from_secs(4));
         let mut exists = false;
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             if std::fs::metadata(&target).map(|m| !m.is_dir()).unwrap_or(false) {
                 exists = true;
                 break;
@@ -3282,16 +3290,14 @@ impl Runner {
         // there on disk.
         let deadline = scaled_deadline(Duration::from_secs(5));
         let (mut done, mut retried) = (false, false);
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             let old_gone = std::fs::symlink_metadata(&old_path).is_err();
             let new_there = std::fs::symlink_metadata(&new_path).is_ok();
             if old_gone && new_there {
                 done = true;
                 break;
             }
-            if !retried
-                && deadline.checked_duration_since(Instant::now()).map(|d| d < Duration::from_millis(3500)).unwrap_or(true)
-            {
+            if !retried && elapsed_since(deadline, Duration::from_secs(5)) > Duration::from_millis(1500) {
                 retried = true;
                 if let Some(d) = &dlg {
                     if self.fm_dialog_open(ctx, d.id) {
@@ -3668,14 +3674,12 @@ impl Runner {
         // is confirmed once more.
         let deadline = scaled_deadline(Duration::from_secs(6));
         let (mut gone, mut retried) = (false, false);
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             if std::fs::symlink_metadata(&target).is_err() {
                 gone = true;
                 break;
             }
-            if !retried
-                && deadline.checked_duration_since(Instant::now()).map(|d| d < Duration::from_millis(4500)).unwrap_or(true)
-            {
+            if !retried && elapsed_since(deadline, Duration::from_secs(6)) > Duration::from_millis(1500) {
                 retried = true;
                 if let Some(d) = &dlg {
                     if self.fm_dialog_open(ctx, d.id) {
@@ -3991,7 +3995,7 @@ impl Runner {
                     }
                 }
             }
-            if Instant::now() > deadline || ctx.is_done() {
+            if chrono::Utc::now() > deadline || ctx.is_done() {
                 return None;
             }
             sleep_ctx(ctx, Duration::from_millis(150));
@@ -4207,7 +4211,7 @@ impl Runner {
         let deadline = scaled_deadline(timeout);
         let mut refreshed = false;
         let mut last = String::new();
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             let cur = self.file_manager_window(ctx).unwrap_or_else(|| fm.clone());
             self.fm_clear_selection(ctx, &cur);
             let labels = self.fm_file_area_labels(ctx, &cur);
@@ -4240,7 +4244,7 @@ impl Runner {
         let deadline = scaled_deadline(timeout);
         let mut refreshed = false;
         let mut last = String::new();
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             let cur = self.file_manager_window(ctx).unwrap_or_else(|| fm.clone());
             self.fm_clear_selection(ctx, &cur);
             let labels = self.fm_file_area_labels(ctx, &cur);
@@ -4290,7 +4294,7 @@ impl Runner {
             }
         }
         let deadline = scaled_deadline(Duration::from_secs(3));
-        while Instant::now() < deadline {
+        while chrono::Utc::now() < deadline {
             if std::fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
                 self.s.memory().set_fact(
                     "last.created",
@@ -4326,10 +4330,10 @@ impl Runner {
 
 /// How long has elapsed since `deadline - timeout` (Go's
 /// `time.Since(deadline.Add(-timeout))`).
-fn elapsed_since(deadline: Instant, timeout: Duration) -> Duration {
-    let start = deadline.checked_sub(timeout);
-    match start {
-        Some(s) => s.elapsed(),
+fn elapsed_since(deadline: chrono::DateTime<chrono::Utc>, timeout: Duration) -> Duration {
+    let td = chrono::Duration::from_std(timeout).unwrap_or_default();
+    match deadline.checked_sub_signed(td) {
+        Some(start) => (chrono::Utc::now() - start).to_std().unwrap_or(Duration::ZERO),
         None => timeout,
     }
 }
@@ -4626,7 +4630,7 @@ impl Runner {
         let deadline = scaled_deadline(Duration::from_secs(10));
         let mut said = String::new();
         let mut i = 0i32;
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             sleep_ctx(ctx, Duration::from_millis(300));
             let Some(obs) = self.observe(ctx, false) else {
                 i += 1;
@@ -4790,7 +4794,7 @@ impl Runner {
         // last line and the >>> prompt is gone.
         let deadline = scaled_deadline(Duration::from_secs(10));
         let mut still = String::new();
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             sleep_ctx(ctx, Duration::from_millis(300));
             let Some(o) = self.observe(ctx, false) else {
                 continue;
@@ -5076,5 +5080,152 @@ mod tests {
         std::fs::write(&g, "one/\ntwo\n(no\ndirectories)\n").unwrap();
         assert_eq!(read_list_file(&g.to_string_lossy()), vec!["one", "two"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests_entry_names {
+    use super::*;
+
+    fn test_space() -> Arc<Space> {
+        static SPACE: std::sync::OnceLock<Arc<Space>> = std::sync::OnceLock::new();
+        SPACE
+            .get_or_init(|| {
+                Space::new_space(None, "1920x1080", default_config()).expect("test space")
+            })
+            .clone()
+    }
+
+    fn runner_for(request: &str) -> Runner {
+        Runner::new(RunnerDeps {
+            space: Some(test_space()),
+            request: request.to_string(),
+            ..Default::default()
+        })
+    }
+
+    /// Port of `TestEntryNameParsing`.
+    #[test]
+    fn entry_name_parsing() {
+        let rn = |text: &str| runner_for(text).rename_names(&Resolution::default());
+        assert_eq!(
+            rn("rename the folder drafts to finals"),
+            ("drafts".to_string(), "finals".to_string())
+        );
+        assert_eq!(
+            rn("rename the file /root/oldname.txt to /root/newname.txt"),
+            ("/root/oldname.txt".to_string(), "/root/newname.txt".to_string())
+        );
+        assert_eq!(
+            rn("rename notes.txt as todo.txt"),
+            ("notes.txt".to_string(), "todo.txt".to_string())
+        );
+        // The names a resolution carries in its parameters (after resolve.go
+        // has read them): name/to for a rename, name for a delete.
+        let res_params = |pairs: &[(&str, &str)]| Resolution {
+            params: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            runner_for("rename the folder drafts to finals")
+                .rename_names(&res_params(&[("name", "drafts"), ("to", "finals")])),
+            ("drafts".to_string(), "finals".to_string())
+        );
+        assert_eq!(
+            runner_for("rename /root/a.txt to /root/b.txt")
+                .rename_names(&res_params(&[("path", "/root/a.txt"), ("to", "/root/b.txt")])),
+            ("/root/a.txt".to_string(), "/root/b.txt".to_string())
+        );
+        let dn = |text: &str| runner_for(text).delete_name(&Resolution::default());
+        for (text, want) in [
+            ("delete the file junk.txt", "junk.txt"),
+            ("delete the folder drafts", "drafts"),
+            ("remove /root/junk.txt", "/root/junk.txt"),
+            ("delete the file junk.txt in Downloads", "junk.txt"),
+            ("delete the folder /root/drafts and everything in it", "/root/drafts"),
+        ] {
+            assert_eq!(dn(text), want, "delete_name({text:?})");
+        }
+        // File vs folder.
+        let cf = |text: &str| {
+            let s = test_space();
+            let res = resolve_local_ctx(s.graph(), text, &ResolveContext::default());
+            runner_for(text).request_creates_file(res.as_ref())
+        };
+        assert!(cf("create a new file called todo.txt"), "…should be a file");
+        assert!(!cf("create a new folder called reports"), "…should be a folder");
+        assert!(cf("create an empty file named notes.txt"), "…should be a file");
+    }
+
+    /// Port of `TestNameReadMatch`.
+    #[test]
+    fn name_read_match_tolerates_a_misread_letter() {
+        for (read, want) in [
+            ("drafts", "drafts"),
+            ("f:inals", "finals"),
+            ("dmfts", "drafts"),
+            ("download!", "Downloads"),
+            ("I junk.txtI", "junk.txt"),
+            ("quartedy-mport.txt", "quarterly-report.txt"),
+        ] {
+            assert!(name_read_match(read, want), "name_read_match({read:?}, {want:?}) = false, want true");
+        }
+        for (read, want) in [
+            ("Downloads", "finals"),
+            ("e", "reports"),
+            ("finals", "reports"),
+            ("mm", "finals"),
+        ] {
+            assert!(!name_read_match(read, want), "name_read_match({read:?}, {want:?}) = true, want false");
+        }
+    }
+
+    /// Port of `TestNamesOwnItemStopsFollowupCompletion`.
+    #[test]
+    fn names_own_item_stops_followup_completion() {
+        for s in [
+            "create a new file called todo.txt",
+            "create a folder called reports",
+            "make a folder named drafts",
+        ] {
+            assert!(names_own_item(s), "names_own_item({s:?}) = false, want true");
+        }
+        for s in ["open a file manager", "maximize the window", "create a folder in downloads"] {
+            assert!(!names_own_item(s), "names_own_item({s:?}) = true, want false");
+        }
+    }
+
+    /// Port of `TestSplitCreateNameFolder` (from terminalcmd_test.go).
+    #[test]
+    fn split_create_name_folder_cases() {
+        for (input, name, dir) in [
+            ("work in your home folder", "work", "~"),
+            ("work in my home directory", "work", "~"),
+            ("drafts in the Downloads folder", "drafts", "~/Downloads"),
+            ("report in /etc", "report", "/etc"),
+            ("wassup", "wassup", ""),
+            ("notes in ~/projects", "notes", "~/projects"),
+        ] {
+            let (n, d) = split_create_name_folder(input);
+            assert_eq!((n.as_str(), d.as_str()), (name, dir), "split_create_name_folder({input:?})");
+        }
+    }
+
+    /// Port of `TestRequestNamesDirectories`.
+    #[test]
+    fn request_names_directories_cases() {
+        for (req, want) in [
+            ("list all directories", true),
+            ("show the folders in it", true),
+            ("list directories in downloads", true),
+            ("list the files in the Downloads folder", false),
+            ("list the files there", false),
+            ("list files", false),
+        ] {
+            assert_eq!(runner_for(req).request_names_directories(), want, "request_names_directories({req:?})");
+        }
     }
 }

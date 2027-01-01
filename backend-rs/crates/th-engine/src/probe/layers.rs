@@ -2635,9 +2635,9 @@ mod tests {
     /// Go `TestLayerBrowserTabSwitchReplacesWorkingAreaOnly`.
     #[test]
     fn layer_browser_tab_switch_replaces_working_area_only() {
-        let win = Rect::new(200, 100, 1400, 900);
+        let win_rect = Rect::new(200, 100, 1400, 900);
         let make = |body: [u8; 3], bar_x: i32, bar_w: i32, bar_color: [u8; 3]| -> Frame {
-            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win);
+            let mut sc = SynthScreen::new(1920, 1080).with_panel().with_window(win_rect);
             fill(&mut sc.img, Rect::new(210, 200, 1390, 890), body);
             for i in 0..8 {
                 let y = 260 + i * 60;

@@ -9,7 +9,6 @@
 //! desktop.
 
 use crate::*;
-use std::sync::Arc;
 
 /// Finds a window by its title bar: a uniform strip with text at the left and
 /// small buttons at the right; the window extends below it to the last row
@@ -458,4 +457,22 @@ pub fn overlaps_any(r: Rect, list: &[Rect]) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rect overlapping any of a list by more than 30% IoU is "overlapping".
+    ///
+    /// Go: `overlapsAny` (titlebar.go).
+    #[test]
+    fn overlaps_any_cases() {
+        let list = vec![Rect::new(0, 0, 100, 100), Rect::new(200, 0, 300, 100)];
+        assert!(overlaps_any(Rect::new(10, 10, 90, 90), &list));
+        assert!(!overlaps_any(Rect::new(400, 0, 500, 100), &list));
+        // just touching edges is not an overlap
+        assert!(!overlaps_any(Rect::new(100, 0, 200, 100), &list));
+        assert!(!overlaps_any(Rect::new(0, 0, 10, 10), &list));
+    }
 }

@@ -84,7 +84,12 @@ impl Runner {
         // still there.
         self.set_phase(PHASE_OBSERVE);
         let Some(obs) = self.observe(ctx, true) else {
-            return (false, Err(ctx_error(ctx)));
+            // Go returns `ctx.Err()` here: an error when the context is done,
+            // nothing otherwise.
+            if ctx.is_done() {
+                return (false, Err(ctx_error(ctx)));
+            }
+            return (false, Ok(()));
         };
         let menus = self.menu_rects_for(ctx, &obs, true);
         if menus.is_empty() {
@@ -1463,4 +1468,169 @@ pub fn submenu_texts_changed(before: &HashSet<String>, after: &HashSet<String>) 
 /// A rect as Go's `%v` prints it (`{x0 y0 x1 y1}`).
 fn rect_text(r: Rect) -> String {
     format!("{{{} {} {} {}}}", r.x0, r.y0, r.x1, r.y1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// A line that is the entry's name outright outranks one that only starts
+    /// with it (or merely holds the word), and the literal words of the request
+    /// count highest.
+    ///
+    /// Go: `TestR5bMenuEntryScorePrefersExactLabel` (r5b_menu_fixes_test.go).
+    #[test]
+    fn r5b_menu_entry_score_prefers_exact_label() {
+        let got = menu_entry_score("Settings", "settings", &[]);
+        let want = menu_entry_score("Settings Manager", "settings", &[]);
+        assert!(got > want, "literal score: Settings {got} vs Settings Manager {want}");
+
+        let got = menu_entry_score("Settings Manager", "settings manager", &[]);
+        let want = menu_entry_score("Settings", "settings manager", &[]);
+        assert!(got > want, "literal score for 'settings manager': {got} vs {want}");
+
+        let names = vec!["settings".to_string(), "settings manager".to_string()];
+        let got = menu_entry_score("Settings Editor", "settings", &names);
+        let want = menu_entry_score("Settings Manager", "settings", &names);
+        assert!(got < want, "with a submenu open: Settings Editor {got} vs Settings Manager {want}");
+    }
+
+    /// The menu entry's name is the words the request used — the reply must not
+    /// call the entry "display".
+    ///
+    /// Go: `TestR4iMenuEntryLabelUsesTheRequestNameNotTheDisplayPlaceholder`
+    /// (r4i_verify_fix_test.go).
+    #[test]
+    fn r4i_menu_entry_label_uses_the_request_name_not_the_display_placeholder() {
+        let res = Resolution {
+            concept_id: "display".into(),
+            concept_name: "display".into(),
+            action_id: "act.move".into(),
+            tokens: vec!["hover".into(), "over".into(), "system".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_label(&res), "system");
+        let res = Resolution {
+            concept_id: "display".into(),
+            concept_name: "display".into(),
+            action_id: "act.open".into(),
+            tokens: vec!["open".into(), "multimedia".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_label(&res), "multimedia");
+        // A real concept keeps its own name.
+        let res = Resolution {
+            concept_id: "desktop.settings-manager".into(),
+            concept_name: "Settings".into(),
+            action_id: "act.open".into(),
+            tokens: vec!["open".into(), "settings".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_label(&res), "Settings");
+    }
+
+    /// The letter reader's misreads of a menu entry ("Terrninal Emulator") still
+    /// name the program; a different word does not.
+    ///
+    /// Go: `TestWordSimilarForMenuEntries` (r3n_fixes_test.go).
+    #[test]
+    fn r3n_word_similar_for_menu_entries() {
+        for (read, want, ok) in [
+            ("Terrninal", "terminal", true),
+            ("tbrrninal", "terminal", true),
+            ("terminal", "terminal", true),
+            ("Fi1e", "file", true),
+            ("Manager", "manager", true),
+            ("help", "terminal", false),
+            ("log", "terminal", false),
+        ] {
+            assert_eq!(word_similar(read, want), ok, "wordSimilar({read:?}, {want:?})");
+        }
+        assert!(contains_similar_phrase(&["run", "Terrninal", "Emulator"], &["terminal"]));
+        assert!(!contains_similar_phrase(&["log", "out"], &["terminal"]));
+    }
+
+    /// The menu's read texts drifting by a line between two frames is the letter
+    /// reader's noise, not a submenu: only a replaced list counts as one.
+    ///
+    /// Go: `TestSubmenuTextsChanged` (r3n_fixes_test.go).
+    #[test]
+    fn r3n_submenu_texts_changed() {
+        let set = |v: &[&str]| -> HashSet<String> { v.iter().map(|s| s.to_string()).collect() };
+        let before = set(&["run program", "terminal emulator", "file manager", "settings"]);
+        let noise = set(&["run program", "terrninal emulator", "file manager", "settings"]);
+        assert!(!submenu_texts_changed(&before, &noise), "one line read differently is not a submenu");
+        let sub = set(&["general", "privacy", "about"]);
+        assert!(submenu_texts_changed(&before, &sub), "a replaced list is a submenu");
+        assert!(!submenu_texts_changed(&before, &before), "an unchanged menu is not a submenu");
+    }
+
+    /// A request picking a browser tab by its name or place on the strip is the
+    /// strip's own tab, never an entry of an open menu.
+    ///
+    /// Go: `TestR4gTabRequestIsNeverAMenuEntry` (r4g_fixes_test.go).
+    #[test]
+    fn r4g_tab_request_is_never_a_menu_entry() {
+        let g = seed_graph();
+        let tab = Resolution {
+            concept_id: "browser.tab".into(),
+            act_on: "browser.tab".into(),
+            action_id: "act.click".into(),
+            tokens: vec!["open".into(), "python".into(), "tab".into()],
+            params: HashMap::from([("select".to_string(), Value::String("python".into()))]),
+            ..Default::default()
+        };
+        assert!(tab_search_is_not_a_menu_entry(&g, &tab), "click on the python tab was taken for a menu entry");
+        let next = Resolution {
+            concept_id: "browser.tab".into(),
+            act_on: "browser.tab".into(),
+            action_id: "act.click".into(),
+            tokens: vec!["go".into(), "next".into(), "tab".into()],
+            params: HashMap::from([("tabPos".to_string(), Value::String("next".into()))]),
+            ..Default::default()
+        };
+        assert!(tab_search_is_not_a_menu_entry(&g, &next), "go to the next tab was taken for a menu entry");
+        // A tab-menu entry ("click on Close other tabs") is still a menu entry.
+        let close_others = Resolution {
+            concept_id: "browser.tab".into(),
+            act_on: "browser.tab".into(),
+            action_id: "act.close-tab".into(),
+            tokens: vec!["click".into(), "close".into(), "other".into(), "tabs".into()],
+            params: HashMap::from([("others".to_string(), Value::Bool(true))]),
+            ..Default::default()
+        };
+        assert!(!tab_search_is_not_a_menu_entry(&g, &close_others), "Click other tabs was refused as a menu entry");
+        // An entry of the open menu ("settings submenu") is unaffected.
+        let entry = Resolution {
+            concept_id: "desktop.menu-entry".into(),
+            concept_name: "menu entry".into(),
+            action_id: "act.click".into(),
+            tokens: vec!["settings".into()],
+            params: HashMap::from([("menuEntry".to_string(), Value::Bool(true))]),
+            ..Default::default()
+        };
+        assert!(!tab_search_is_not_a_menu_entry(&g, &entry), "a named menu entry was refused as a menu entry");
+    }
+
+    /// The menu entry name comes from the request's own words when the params
+    /// name nothing ("open multimedia" → "multimedia").
+    ///
+    /// Go: `menuEntryNameFromRequest` (r5b_menu_fixes_test.go menu follow-ups).
+    #[test]
+    fn menu_entry_name_from_request_words() {
+        let res = Resolution {
+            concept_id: "display".into(),
+            action_id: "act.open".into(),
+            tokens: vec!["hover".into(), "over".into(), "system".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_name_from_request(&res), "system");
+        let none = Resolution {
+            action_id: "act.open".into(),
+            tokens: vec!["open".into(), "the".into(), "menu".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_name_from_request(&none), "");
+    }
 }

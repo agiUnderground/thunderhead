@@ -708,7 +708,7 @@ mod tests {
                 img.set(x, y, [34, 34, 34, 255]);
             }
         }
-        let px = Pixels::new(Observation::new_shared(2, Some(Arc::new(img)), None), "test");
+        let px = Pixels::new(Observation::new_shared(2, Some(Arc::new(img.clone())), None), "test");
         assert_eq!(prove_time_pattern(&px, Rect::new(20, 10, 40, 30), bg, 22), (-0.8, vec!["too-few-glyphs".to_string()]));
         assert_eq!(prove_time_pattern(&px, Rect::new(20, 10, 36, 16), bg, 22), (-1.0, vec!["too-small-for-time".to_string()]));
         // Three blocks without a colon: the digit runs alone.

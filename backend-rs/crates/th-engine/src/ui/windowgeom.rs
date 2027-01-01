@@ -13,6 +13,7 @@
 use crate::*;
 use chrono::Utc;
 use regex::Regex;
+use serde_json::Value;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -66,6 +67,7 @@ fn no_target() -> anyhow::Error {
 }
 
 /// The outcome of placing a window through the window manager.
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct windowGeom {
     pub(crate) id: u32,
@@ -346,14 +348,14 @@ pub fn geometry_params(res: Option<&Resolution>, plan: &Plan) -> HashMap<String,
     m
 }
 
-fn f_param(params: &HashMap<String, Value>, key: &str) -> Option<f64> {
+pub(crate) fn f_param(params: &HashMap<String, Value>, key: &str) -> Option<f64> {
     match params.get(key) {
         Some(Value::Number(n)) => n.as_f64(),
         _ => None,
     }
 }
 
-fn s_param(params: &HashMap<String, Value>, key: &str) -> String {
+pub(crate) fn s_param(params: &HashMap<String, Value>, key: &str) -> String {
     match params.get(key) {
         Some(Value::String(s)) => s.clone(),
         _ => String::new(),
@@ -860,6 +862,7 @@ impl Runner {
         }
     }
     best
+    }
 }
 
 /// The centre of a rect (`Rect::Center`).
@@ -1096,9 +1099,8 @@ impl Runner {
         }
         // Pick the frame that came closest (inside the work area first).
         let mut best = cur.clone();
-        let mut best_args = Attempt { x: 0, y: 0, w: 0, h: 0, win: cur.clone() };
         if !cands.is_empty() {
-            best_args = cands[0].clone();
+            let mut best_args = cands[0].clone();
             best = cands[0].win.clone();
             for c in &cands[1..] {
                 if score(c.win.rect()) < score(best.rect()) {
@@ -1408,7 +1410,7 @@ impl Runner {
         let mut slots: Vec<Slot> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         {
-            let graph = self.s.graph();
+            let graph = Arc::clone(self.s.graph());
             let mut add_program = |pid: &str, side: &str, slots: &mut Vec<Slot>, missing: &mut Vec<String>| {
                 let w = self.window_for_program(&obs, pid);
                 let mut name = pid.to_string();
@@ -1623,7 +1625,7 @@ impl Runner {
                 target = column_rect(work, sl.col, sl.cols);
             }
             match self.apply_window_geometry(ctx, &obs, sl.win.id, target, res) {
-                Ok(g) => {
+                Ok(_g) => {
                     done.push(Placed { label: sl.label.clone(), side: sl.side.clone(), id: sl.win.id, target });
                 }
                 Err(err) => {
@@ -2377,3 +2379,220 @@ impl Runner {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn res_with(action: &str, pairs: &[(&str, Value)]) -> Resolution {
+        let mut params: HashMap<String, Value> = HashMap::new();
+        for (k, v) in pairs {
+            params.insert((*k).to_string(), v.clone());
+        }
+        Resolution { action_id: action.to_string(), params, ..Default::default() }
+    }
+
+    /// Every corner, edge and the centre keeps the window whole inside the
+    /// work area; a move never changes the size.
+    ///
+    /// Go: `TestPlaceTargetCornerStaysInsideWorkArea` (windowgeom_test.go).
+    #[test]
+    fn place_target_corner_stays_inside_work_area() {
+        let work = Rect::new(0, 27, 1920, 1032);
+        let cur = Rect::new(700, 400, 1100, 700); // 400x300
+        let res = res_with("act.move", &[("corner", json!("bottom-left"))]);
+        let got = place_target(&res, &Plan::default(), cur, work).expect("placeTarget");
+        assert!(got.w() == cur.w() && got.h() == cur.h(), "move changed the size: {}", fmt_rect(got));
+        assert!(
+            got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
+            "bottom-left window {} is not whole inside the work area {}",
+            fmt_rect(got),
+            fmt_rect(work)
+        );
+        assert!(
+            got.x0 <= work.x0 + 40 && got.y1 >= work.y1 - 40,
+            "bottom-left window {} is not near the bottom-left of {}",
+            fmt_rect(got),
+            fmt_rect(work)
+        );
+        // Every corner, edge and the centre keeps the window whole in the work
+        // area.
+        for corner in [
+            "top-left", "top-right", "bottom-right", "center", "left-center", "right-center", "top-center",
+            "bottom-center",
+        ] {
+            let res = res_with("act.move", &[("corner", json!(corner))]);
+            match place_target(&res, &Plan::default(), cur, work) {
+                Err(_) => continue,
+                Ok(got) => {
+                    assert!(
+                        got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
+                        "corner {corner} put the window at {} outside the work area {}",
+                        fmt_rect(got),
+                        fmt_rect(work)
+                    );
+                }
+            }
+        }
+    }
+
+    /// A window too big for the work area is clamped: the margin cannot push it
+    /// past the work area.
+    ///
+    /// Go: `TestPlaceTargetClampsOversizedWindow` (windowgeom_test.go).
+    #[test]
+    fn place_target_clamps_oversized_window() {
+        let work = Rect::new(0, 27, 1920, 1032);
+        let cur = Rect::new(100, 100, 1900, 1000); // 1800x900
+        let res = res_with("act.move", &[("corner", json!("bottom-right"))]);
+        let got = place_target(&res, &Plan::default(), cur, work).expect("placeTarget");
+        assert!(
+            got.x1 <= work.x1 && got.y1 <= work.y1,
+            "window {} overflows the work area {}",
+            fmt_rect(got),
+            fmt_rect(work)
+        );
+    }
+
+    /// Centering, resizing, one-axis maximize and tiling from the same frame.
+    ///
+    /// Go: `TestPlaceTargetCenterAndResize` (windowgeom_test.go).
+    #[test]
+    fn place_target_center_and_resize() {
+        let work = Rect::new(0, 27, 1920, 1032);
+        let cur = Rect::new(100, 100, 500, 400); // 400x300
+        let plan_corner = Plan {
+            params: HashMap::from([("corner".to_string(), json!("center"))]),
+            ..Default::default()
+        };
+        let got = place_target(
+            &res_with("act.center", &[("where", json!("center"))]),
+            &plan_corner,
+            cur,
+            work,
+        )
+        .expect("center");
+        assert!(abs64(got.w() - 400) <= 1 && abs64(got.h() - 300) <= 1, "centering changed the size: {}", fmt_rect(got));
+        let (wx, wy) = (work.x0 + (work.w() - 400) / 2, work.y0 + (work.h() - 300) / 2);
+        assert!(abs64(got.x0 - wx) <= 2 && abs64(got.y0 - wy) <= 2, "centered at {} want ({wx},{wy})", fmt_rect(got));
+        for corner in [
+            "top-left", "top-right", "bottom-left", "bottom-right", "center", "top-center", "bottom-center",
+            "left-center", "right-center",
+        ] {
+            let got = place_target(&res_with("act.move", &[("corner", json!(corner))]), &Plan::default(), cur, work)
+                .expect(corner);
+            assert!(
+                got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
+                "{corner} placed the window at {} outside the work area {}",
+                fmt_rect(got),
+                fmt_rect(work)
+            );
+        }
+        // resize to 100x100: the size asked, at the same place
+        let plan_grab = Plan {
+            params: HashMap::from([("grab".to_string(), json!("bottom-right"))]),
+            ..Default::default()
+        };
+        let got = place_target(
+            &res_with("act.resize", &[("width", json!(100)), ("height", json!(100))]),
+            &plan_grab,
+            cur,
+            work,
+        )
+        .expect("resize");
+        assert!(got.w() == 100 && got.h() == 100, "resize target {}, want 100x100", fmt_rect(got));
+        // one-axis maximize: vertical keeps the width, horizontal keeps the height
+        let got = place_target(&res_with("act.maximize", &[("axis", json!("vertical"))]), &Plan::default(), cur, work)
+            .expect("vertical maximize");
+        assert!(
+            got.w() == 400 && got.h() == work.h() && got.y0 == work.y0,
+            "vertical maximize target {}",
+            fmt_rect(got)
+        );
+        let got = place_target(&res_with("act.maximize", &[("axis", json!("horizontal"))]), &Plan::default(), cur, work)
+            .expect("horizontal maximize");
+        assert!(
+            got.h() == 300 && got.w() == work.w() && got.x0 == work.x0,
+            "horizontal maximize target {}",
+            fmt_rect(got)
+        );
+        // tiling: the two halves of the work area, not overlapping
+        let left = place_target(&res_with("act.tile", &[("side", json!("left"))]), &Plan::default(), cur, work)
+            .expect("tile left");
+        let right = place_target(&res_with("act.tile", &[("side", json!("right"))]), &Plan::default(), cur, work)
+            .expect("tile right");
+        assert!(
+            left.x0 == work.x0 && right.x1 == work.x1 && left.x1 == right.x0 && left.w() == work.w() / 2,
+            "tile halves {} / {} do not split the work area {}",
+            fmt_rect(left),
+            fmt_rect(right),
+            fmt_rect(work)
+        );
+        assert!(!left.overlaps(&right), "tile halves overlap");
+    }
+
+    /// The columns of a tiling of three or more and the word naming a half.
+    ///
+    /// Go: `TestColumnRectsAndPlaceWords` (r3ah_fixes_test.go).
+    #[test]
+    fn column_rects_and_place_words() {
+        let work = Rect::new(0, 27, 1920, 1080);
+        let (a, b, c) = (column_rect(work, 0, 3), column_rect(work, 1, 3), column_rect(work, 2, 3));
+        assert!(
+            a.w() == 640 && b.w() == 640 && c.w() == 640 && a.x0 == 0 && b.x0 == 640 && c.x0 == 1280,
+            "columns = {} {} {}; want three 640-wide columns",
+            fmt_rect(a),
+            fmt_rect(b),
+            fmt_rect(c)
+        );
+        assert!(a.y0 == 27 && c.y1 == 1080, "columns must span the work area's height: {}", fmt_rect(a));
+        assert!(!a.overlaps(&b) && !b.overlaps(&c), "the columns overlap");
+        assert_eq!(column_rect(work, 0, 1), work, "one column is the work area");
+        for (side, want) in [("left", "left half"), ("right", "right half"), ("column 2 of 3", "column 2 of 3")] {
+            assert_eq!(place_word(side), want, "placeWord({side:?})");
+        }
+    }
+
+    /// An override-redirect menu popup in the X server's window tree is an open
+    /// menu surface, clamped to the screen.
+    ///
+    /// Go: `TestPopupMenuRectsFromTheX11Tree` (r3q_fixes_test.go).
+    #[test]
+    fn popup_menu_rects_from_the_x11_tree() {
+        let snap = r#"{"windows":[
+            {"id":1,"title":"xfce4-panel","class":"Xfce4-panel","type":"dock","x":0,"y":0,"width":1920,"height":27,"overrideRedirect":false},
+            {"id":2,"title":"xfce4-panel","class":"Xfce4-panel","type":"popup_menu","x":-6,"y":22,"width":185,"height":274,"overrideRedirect":true},
+            {"id":3,"title":"The FreeBSD Project - Chromium","class":"Chromium-browser","type":"normal","x":0,"y":27,"width":1920,"height":1053,"overrideRedirect":false}
+        ]}"#;
+        let rects = popup_menu_rects(snap, 1920, 1080);
+        assert_eq!(rects.len(), 1, "popup menus = {rects:?}, want the one menu popup");
+        let got = rects[0];
+        assert!(got.w() == 179 && got.h() == 274, "popup rect = {} want 179x274", fmt_rect(got));
+        assert!(popup_menu_rects(r#"{"windows":[]}"#, 1920, 1080).is_empty());
+    }
+
+    /// The work area is the window manager's own `_NET_WORKAREA` when the
+    /// window list carries it, and the screen minus panels otherwise.
+    ///
+    /// Go: `TestWorkAreaPrefersTheWindowManagersOwn` (windowgeom_test.go) and
+    /// `TestWorkAreaExcludesPanels`.
+    #[test]
+    fn work_area_prefers_the_window_managers_own() {
+        let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        obs.set_windows(r#"{"windows":[],"workArea":{"x":0,"y":27,"width":1920,"height":1005}}"#);
+        let work = desktop_work_area(&obs);
+        assert_eq!(work, Rect::new(0, 27, 1920, 1032));
+
+        // No window manager work area: the panels' evidence cuts the screen.
+        let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        let mut panel = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 0, 1920, 27));
+        panel.set_detail("static", true);
+        obs.add(panel);
+        let mut dock = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 1032, 1920, 1080));
+        dock.set_detail("static", true);
+        obs.add(dock);
+        let work = desktop_work_area(&obs);
+        assert_eq!(work, Rect::new(0, 27, 1920, 1032), "screen minus the 27px top panel and the 48px bottom taskbar");
+    }
+}

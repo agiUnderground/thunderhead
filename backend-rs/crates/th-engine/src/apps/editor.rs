@@ -214,7 +214,7 @@ fn editor_names_target(g: &Graph, r: &Resolution) -> bool {
 /// Completes the command part of a colon-literal request with the subject
 /// from the previous step ("type: hello" → "type text editor: hello") without
 /// touching the literal text.
-pub(crate) fn complete_colon_request(
+pub fn complete_colon_request(
     g: &Graph,
     request: &str,
     subject: &str,

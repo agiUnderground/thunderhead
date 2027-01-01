@@ -5367,12 +5367,12 @@ mod tests {
         assert_eq!(x_end, 10 + 12 * 7 - 3 - 4);
         paint_glyphs(&mut img, 10, 40, 12, 4, 10, 3, [0, 0, 0]);
         let px = px_of(img);
+        let mut img2 = img.clone();
         let bands = text_bands(&px, Rect::new(0, 0, 200, 100), rgb(255, 255, 255));
         assert_eq!(bands.len(), 2, "bands = {bands:?}");
         assert_eq!(bands[0], Rect::new(0, 10, 200, 20));
         assert_eq!(bands[1], Rect::new(0, 40, 200, 50));
         // A solid bar across the whole width is a rule, not a line of text.
-        let mut img2 = img.clone();
         for y in 70..75 {
             for x in 0..200 {
                 img2.set(x, y, [0, 0, 0, 255]);

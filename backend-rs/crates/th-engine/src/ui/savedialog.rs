@@ -619,3 +619,112 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How an editor's "Save changes?" dialog is answered follows the request:
+    /// discard words → Discard; "save" → Save; a plain close saves a document
+    /// that already has a file and cancels on an untitled one (never throws the
+    /// text away unasked).
+    ///
+    /// Go: `TestR5hSaveDialogChoice` (r5h_fixes_test.go).
+    #[test]
+    fn r5h_save_dialog_choice() {
+        let cases = [
+            ("close the text editor", "*Untitled 1 - Mousepad", "cancel"),
+            ("close the window", "*Unsaved Document 1 - gedit", "cancel"),
+            ("close the editor", "*notes.txt - Mousepad", "save"),
+            ("close the editor", "*~/todo.md - Mousepad", "save"),
+            ("discard the changes and close", "*Untitled 1 - Mousepad", "discard"),
+            ("close the editor without saving", "*notes.txt - Mousepad", "discard"),
+            ("don't save, just close it", "*Untitled 1 - Mousepad", "discard"),
+            ("save and close the editor", "*Untitled 1 - Mousepad", "save"),
+            ("save the file and close the editor", "*notes.txt - Mousepad", "save"),
+        ];
+        for (request, title, want) in cases {
+            let got = save_dialog_choice(request, title);
+            assert_eq!(got, want, "saveDialogChoice({request:?}, {title:?})");
+        }
+        assert!(editor_title_has_name("*notes.txt - Mousepad"));
+        assert!(!editor_title_has_name("*Untitled 1 - Mousepad"));
+        assert!(!editor_title_has_name("Unsaved Document 3 - gedit"));
+        assert!(!editor_title_has_name("Untitled - Mousepad"));
+    }
+
+    /// The dialog is told apart from a terminal's close confirmation and from a
+    /// Save As file chooser; its buttons are matched with or without mnemonics.
+    ///
+    /// Go: `TestR5hSaveDialogDetection` (r5h_fixes_test.go).
+    #[test]
+    fn r5h_save_dialog_detection() {
+        assert!(save_changes_dialog_text(
+            r#"Save changes to document "Untitled 1" before closing? If you don't save, changes will be permanently lost."#,
+            "Mousepad"
+        ));
+        assert!(save_changes_dialog_text(
+            "Do you want to save the changes to the document before closing?",
+            "Save changes?"
+        ));
+        assert!(!save_changes_dialog_text(
+            "Close window? There is still a process running. Closing this window will kill it.",
+            "Warning"
+        ));
+        assert!(!save_changes_dialog_text("Name the file to save", "Save As"));
+        let d = CloseDialog {
+            answers: vec![
+                DialogAnswer { rect: Rect::new(10, 10, 50, 30), text: "Cancel".into() },
+                DialogAnswer { rect: Rect::new(60, 10, 150, 30), text: "Discard Changes".into() },
+                DialogAnswer { rect: Rect::new(160, 10, 220, 30), text: "_Save".into() },
+            ],
+            ..Default::default()
+        };
+        for (choice, want_x) in [("cancel", 10), ("discard", 60), ("save", 160)] {
+            match dialog_answer_rect(&d, choice) {
+                Some((rect, _cap)) => assert_eq!(rect.x0, want_x, "answer {choice:?}"),
+                None => panic!("answer {choice:?} not found"),
+            }
+        }
+        let d2 = CloseDialog {
+            answers: vec![
+                DialogAnswer { rect: Rect::new(0, 0, 1, 1), text: "Cancel".into() },
+                DialogAnswer { rect: Rect::new(2, 0, 3, 1), text: "Don't Save".into() },
+            ],
+            ..Default::default()
+        };
+        let got = dialog_answer_rect(&d2, "discard");
+        assert!(
+            matches!(&got, Some((_, cap)) if cap == "Don't Save"),
+            "\"Don't Save\" should be the discard answer, got {got:?}"
+        );
+        // the file manager's overwrite question and its Replace button
+        assert!(overwrite_dialog_text(
+            r#"A file named "notes.txt" already exists. Do you want to replace it?"#
+        ));
+        let ov = vec![
+            DialogAnswer { rect: Rect::new(0, 0, 1, 1), text: "Cancel".into() },
+            DialogAnswer { rect: Rect::new(2, 0, 3, 1), text: "Skip".into() },
+            DialogAnswer { rect: Rect::new(4, 0, 5, 1), text: "Replace All".into() },
+            DialogAnswer { rect: Rect::new(6, 0, 7, 1), text: "Replace".into() },
+        ];
+        let got = overwrite_replace_answer(&ov);
+        assert!(
+            matches!(&got, Some((_, cap)) if cap == "Replace"),
+            "plain Replace should be picked over Replace All, got {got:?}"
+        );
+        assert!(overwrite_replace_answer(&ov[..3]).is_some(), "Replace All should be picked when it is the only replace answer");
+    }
+
+    /// `fileDigest` is the first 16 hex digits of the SHA-256 of the file.
+    #[test]
+    fn file_digest_is_first_16_hex_of_sha256() {
+        let dir = std::env::temp_dir().join(format!("th-file-digest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let p = dir.join("abc.txt");
+        std::fs::write(&p, b"abc").expect("write");
+        assert_eq!(file_digest(p.to_str().expect("path")), "ba7816bf8f01cfea");
+        assert_eq!(file_digest("/nonexistent/thunderhead/nope"), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

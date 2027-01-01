@@ -537,3 +537,50 @@ pub fn clip_text(s: &str, n: usize) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words a close-confirmation dialog shows are read as its positive and
+    /// negative answers: "Close Window"/"Close"/"Quit" are the positive answer,
+    /// "Cancel"/"Keep"/"No" the negative one, and "Do not ask me again" is
+    /// never an answer.
+    ///
+    /// Go: `TestCloseDialogCaptionReading` (closedialog_test.go).
+    #[test]
+    fn close_dialog_caption_reading() {
+        for s in [
+            "Close Window",
+            "Close",
+            "close",
+            "&Close",
+            "Quit",
+            "Yes",
+            "Close anyway",
+            "Close without saving",
+        ] {
+            assert!(confirm_positive_label(s), "{s:?} should read as the positive answer");
+        }
+        for s in [
+            "Cancel",
+            "cancel",
+            "Keep",
+            "No",
+            "Don't close",
+            "Not now",
+            "Do not ask me again",
+            "Don't ask me again",
+            "There is still a process running.",
+            "Close window? There is still a process running.",
+        ] {
+            assert!(!confirm_positive_label(s), "{s:?} must not read as the positive answer");
+        }
+        for s in ["Cancel", "Keep", "No", "No, go back", "Don't"] {
+            assert!(
+                confirm_negative_label(&norm_label_text(s)),
+                "{s:?} should read as the negative answer"
+            );
+        }
+    }
+}

@@ -13,6 +13,7 @@ use crate::*;
 use chrono::Utc;
 use regex::Regex;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 static RE_TASKBAR_MENTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(task ?bar|task button|taskbar (?:button|item)|window button|panel button|(?:button|entry|item) on the panel|(?:button|entry|item) in the panel|(?:button|entry|item) in the taskbar|(?:button|entry|item) on the taskbar|on the panel|in the panel|in the taskbar|on the taskbar)\b").expect("taskbar mention regex")
@@ -346,4 +347,129 @@ impl Runner {
 /// A rect as Go's `%v` prints it (`{x0 y0 x1 y1}`).
 fn rect_s(r: Rect) -> String {
     format!("{{{} {} {} {}}}", r.x0, r.y0, r.x1, r.y1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A request about a program's taskbar button names the program and the
+    /// taskbar; "click it again" means the panel button of the program the
+    /// previous request named, but only when that request was about the panel.
+    ///
+    /// Go: `TestTaskbarButtonRequest` (r3ah_fixes_test.go).
+    #[test]
+    fn taskbar_button_request_cases() {
+        let g = seed_graph();
+        for (text, want) in [
+            ("click the calculator button on the panel", "app.calculator"),
+            ("minimize the calculator by clicking its taskbar button", "app.calculator"),
+            ("click the terminal's button in the taskbar", "desktop.terminal"),
+            ("press the firefox button on the panel", "app.firefox"),
+        ] {
+            assert_eq!(
+                taskbar_button_request(&g, text, "").as_deref(),
+                Some(want),
+                "taskbarButtonRequest({text:?})"
+            );
+        }
+        assert_eq!(
+            taskbar_button_request(&g, "click it again", "click the calculator button on the panel").as_deref(),
+            Some("app.calculator")
+        );
+        for prev in ["open the calculator", "calculate 5 + 5"] {
+            assert_eq!(taskbar_button_request(&g, "click it again", prev), None, "after {prev:?}");
+        }
+        for text in ["open the calculator", "close the calculator", "click the calculator window", "show the panel"] {
+            assert_eq!(taskbar_button_request(&g, text, ""), None, "taskbarButtonRequest({text:?})");
+        }
+    }
+
+    fn panel_obs() -> Arc<Observation> {
+        let obs = Observation::new_shared(0, None, None);
+        let add = |cid: &str, r: Rect, conf: f64, text: &str| {
+            let mut e = Evidence::new(cid, "pixel.panel-items", conf, r);
+            if !text.is_empty() {
+                e.set_detail("text", text);
+            }
+            obs.add(e);
+        };
+        add(C_APPLICATIONS_BUTTON, Rect::new(0, 0, 111, 27), 0.9, "");
+        add(C_PANEL_BUTTON, Rect::new(0, 0, 111, 27), 0.9, "");
+        add(C_PANEL_BUTTON, Rect::new(113, 0, 310, 27), 0.8, "");
+        add("desktop.label", Rect::new(120, 4, 200, 22), 0.9, "galculator");
+        add("de.workspace-switcher", Rect::new(1612, 0, 1802, 27), 0.92, "");
+        add(C_PANEL_BUTTON, Rect::new(1612, 0, 1802, 27), 0.65, "");
+        obs
+    }
+
+    fn test_space() -> Arc<Space> {
+        Space::new_space(None, "", Config::default()).expect("seeded space")
+    }
+
+    /// The taskbar button of a window is the panel item holding its title,
+    /// never the applications button beside it or the switcher at the other
+    /// end.
+    ///
+    /// Go: `TestTaskbarButtonForFindsTheTitledItem` (r3ah_fixes_test.go).
+    #[test]
+    fn taskbar_button_for_finds_the_titled_item() {
+        let s = test_space();
+        let obs = panel_obs();
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "click the calculator button on the panel".into(),
+            ..Default::default()
+        });
+        let win = X11Window { title: "galculator".into(), class: "Galculator".into(), ..Default::default() };
+        let (btn, how) = r.taskbar_button_for(&obs, &win, "calculator");
+        assert_eq!(
+            btn,
+            Rect::new(113, 0, 310, 27),
+            "taskbarButtonFor = {} ({how}); want the item labelled galculator",
+            fmt_rect(btn)
+        );
+        // Nothing names the window: no button is guessed at the applications
+        // button.
+        let obs2 = Observation::new_shared(0, None, None);
+        obs2.add(Evidence::new(C_APPLICATIONS_BUTTON, "pixel.panel-items", 0.9, Rect::new(0, 0, 111, 27)));
+        obs2.add(Evidence::new(C_PANEL_BUTTON, "pixel.panel-items", 0.9, Rect::new(0, 0, 111, 27)));
+        let win2 = X11Window { title: "galculator".into(), ..Default::default() };
+        let (btn, _) = r.taskbar_button_for(&obs2, &win2, "calculator");
+        assert!(
+            btn.is_empty() || btn.x0 >= 111,
+            "an untitled panel: the applications button {} was taken for the window's button",
+            fmt_rect(btn)
+        );
+    }
+
+    /// The label alone also names the button: the panel's height around the
+    /// label, never reaching into the applications button.
+    ///
+    /// Go: `TestTaskbarButtonFromTheLabelAlone` (r3ah_fixes_test.go).
+    #[test]
+    fn taskbar_button_from_the_label_alone() {
+        let s = test_space();
+        let obs = Observation::new_shared(0, None, None);
+        obs.add(Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 0, 1920, 27)));
+        obs.add(Evidence::new(C_APPLICATIONS_BUTTON, "pixel.panel-items", 0.9, Rect::new(0, 0, 111, 27)));
+        let mut label = Evidence::new("desktop.label", "pixel.text", 0.9, Rect::new(120, 4, 200, 22));
+        label.set_detail("text", "galculator");
+        obs.add(label);
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            request: "click the calculator button on the panel".into(),
+            ..Default::default()
+        });
+        let win = X11Window { title: "galculator".into(), class: "Galculator".into(), ..Default::default() };
+        let (btn, how) = r.taskbar_button_for(&obs, &win, "calculator");
+        let (cx, cy) = btn.center();
+        assert!(
+            !btn.is_empty() && cy == 13 && (113..=300).contains(&cx),
+            "taskbarButtonFor from the label alone = {} ({how})",
+            fmt_rect(btn)
+        );
+        assert!(btn.x0 >= 111, "the button {} reaches into the applications button", fmt_rect(btn));
+    }
 }

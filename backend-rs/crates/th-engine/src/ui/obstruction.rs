@@ -20,7 +20,6 @@
 
 use crate::*;
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Something on the screen that stands between an action and the window it
@@ -343,5 +342,59 @@ impl Runner {
             "the obstruction is gone: the action is tried again on the clean screen",
         );
         (true, notes.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A point to click to dismiss an open menu is inside the target window
+    /// and outside the menu; when the whole target is under the menu a point of
+    /// the bare desktop is used.
+    ///
+    /// Go: `obstructionClickPoint` (obstruction.go).
+    #[test]
+    fn obstruction_click_point_lands_on_the_window_outside_the_menu() {
+        let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        let target = Rect::new(200, 100, 800, 700);
+        let menu = Rect::new(100, 80, 500, 500);
+        let p = obstruction_click_point(&obs, menu, target).expect("a click point");
+        assert!(target.contains_point(p.x, p.y), "the click point {p:?} is not on the window");
+        assert!(!menu.contains_point(p.x, p.y), "the click point {p:?} lies in the menu");
+
+        // The whole target under the menu: a point of the screen outside both.
+        let full_menu = Rect::new(0, 0, 1920, 1080);
+        assert!(obstruction_click_point(&obs, full_menu, target).is_none() || {
+            let p = obstruction_click_point(&obs, full_menu, target).unwrap();
+            !full_menu.contains_point(p.x, p.y)
+        });
+        let big_menu = Rect::new(100, 80, 900, 800);
+        let p = obstruction_click_point(&obs, big_menu, target).expect("a desktop point");
+        assert!(!big_menu.contains_point(p.x, p.y) && !target.contains_point(p.x, p.y), "the desktop point {p:?} is covered");
+    }
+
+    /// The obstruction kinds and notes of a frame: an open menu surface and a
+    /// dialog over the window are reported; the window itself is not.
+    ///
+    /// Go: `screenObstructions` (obstruction.go).
+    #[test]
+    fn screen_obstructions_reports_menus_and_dialogs() {
+        let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        let mut m = Evidence::new(C_MENU, "pixel.menu", 0.8, Rect::new(300, 200, 500, 400));
+        m.set_detail("static", true);
+        obs.add(m);
+        let s = Runner::new(RunnerDeps {
+            space: Some(Space::new_space(None, "", Config::default()).expect("seeded space")),
+            ..Default::default()
+        });
+        let obss = s.screen_obstructions(&obs, Rect::new(200, 100, 800, 700), 0);
+        assert_eq!(obss.len(), 1, "one obstruction, got {obss:?}");
+        assert_eq!(obss[0].kind, "menu");
+        assert_eq!(obss[0].concept, C_MENU);
+        // the whole screen is not a menu
+        let obs2 = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
+        obs2.add(Evidence::new(C_MENU, "pixel.menu", 0.8, Rect::new(0, 0, 1920, 1080)));
+        assert!(s.screen_obstructions(&obs2, Rect::new(200, 100, 800, 700), 0).is_empty());
     }
 }

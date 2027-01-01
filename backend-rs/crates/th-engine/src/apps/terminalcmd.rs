@@ -104,8 +104,9 @@ impl Runner {
             }
         }
         // The user named the command line itself: typed as given, run, checked.
-        if let Some(cmd) = explicit_shell_command(&req) {
-            return (true, self.run_explicit_shell_command(ctx, &cmd));
+        let explicit = explicit_shell_command(&req);
+        if !explicit.is_empty() {
+            return (true, self.run_explicit_shell_command(ctx, &explicit));
         }
         // A file-system job a person does at a shell prompt ("find all .txt
         // files in /root/docs", "count the lines in F", "extract the archive
@@ -121,8 +122,9 @@ impl Runner {
         // A program used as a verb in a terminal clause ("ping 9.9.9.9",
         // "grep asdf", "git status"): the command with its arguments is typed
         // into the terminal and run there.
-        if let Some(cmd) = verb_command_line(&req) {
-            return (true, self.run_verb_command(ctx, &cmd));
+        let verb = verb_command_line(&req);
+        if !verb.is_empty() {
+            return (true, self.run_verb_command(ctx, &verb));
         }
         (false, Ok(()))
     }
@@ -534,9 +536,9 @@ impl Runner {
         let interactive = verb_needs_interrupt(cmd);
         let mut echoed = false;
         let mut saw_change = false;
-        let deadline = Instant::now() + scaled_dur(Duration::from_millis(4500));
+        let deadline = scaled_deadline(Duration::from_millis(4500));
         let wait = Instant::now();
-        while Instant::now() < deadline && ctx.is_live() {
+        while chrono::Utc::now() < deadline && ctx.is_live() {
             sleep_ctx(ctx, Duration::from_millis(250));
             let Some(obs) = self.observe(ctx, false) else {
                 break;
@@ -1654,5 +1656,122 @@ mod tests {
         assert_eq!(find_pattern(" something in /r", "/r"), "*");
         assert_eq!(search_term("for banana in /root/fruits.txt", "for banana in /root/fruits.txt", "/root/fruits.txt"), "banana");
         assert_eq!(search_term("the text ERROR in /root/app.log", "the text error in /root/app.log", "/root/app.log"), "ERROR");
+    }
+}
+
+#[cfg(test)]
+mod tests_shell_ops {
+    use super::*;
+    use crate::*;
+
+    fn test_space() -> Arc<Space> {
+        static SPACE: std::sync::OnceLock<Arc<Space>> = std::sync::OnceLock::new();
+        SPACE
+            .get_or_init(|| {
+                Space::new_space(None, "1920x1080", default_config()).expect("test space")
+            })
+            .clone()
+    }
+
+    fn shell_op_for(req: &str) -> ShellOpMatch {
+        let r = Runner::new(RunnerDeps {
+            space: Some(test_space()),
+            request: req.to_string(),
+            ..Default::default()
+        });
+        r.shell_op_for_request(req)
+    }
+
+    /// Port of `TestShellOpForRequest` (the parser table; the end-to-end
+    /// typed-in-the-terminal cases need the fake-desktop harness and are run
+    /// by the integration tests).
+    #[test]
+    fn shell_op_for_request_table() {
+        let dir = std::env::temp_dir().join(format!("th-shellop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_string_lossy().into_owned();
+        let src = format!("{d}/oldname.txt");
+        let dst = format!("{d}/newname.txt");
+        let keep = format!("{d}/keep.txt");
+        let backup = format!("{d}/backup");
+        let samples = format!("{d}/samples");
+        let docs = format!("{d}/docs");
+        let greet = format!("{d}/greeting.txt");
+        std::fs::write(&src, b"data\n").unwrap();
+        std::fs::write(&keep, b"keep\n").unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::create_dir_all(&samples).unwrap();
+        for n in ["a.txt", "b.txt", "c.md"] {
+            std::fs::write(format!("{samples}/{n}"), b"x").unwrap();
+        }
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(format!("{docs}/plan.txt"), b"x").unwrap();
+        std::fs::write(format!("{docs}/photo.png"), b"x").unwrap();
+        std::fs::write(&greet, b"hello world\n").unwrap();
+
+        let nest = format!("{d}/nest/a/b/c");
+        let cases: Vec<(String, String)> = vec![
+            (format!("rename the file {src} to {dst}"), "mv -- ".to_string()),
+            (format!("delete the file {keep}"), "rm -f -- ".to_string()),
+            (format!("delete the folder {samples} and everything in it"), "rm -rf -- ".to_string()),
+            (format!("copy {keep} to {backup}/"), "mkdir -p -- ".to_string()),
+            (format!("copy {keep} to {backup}/"), "cp -r -- ".to_string()),
+            (format!("move {keep} to {samples}/"), "mv -- ".to_string()),
+            (format!("count the .txt files in {samples}"), "-name '*.txt' | wc -l".to_string()),
+            (format!("count the lines in {greet}"), "wc -l < ".to_string()),
+            (format!("find all .txt files in {docs}"), "-type f -name '*.txt'".to_string()),
+            (format!("show me the contents of {greet}"), "cat -- ".to_string()),
+            (format!("read {greet} back to me"), "cat -- ".to_string()),
+            (format!("compress the folder {samples} into {d}/samples.tar.gz"), "tar -czf ".to_string()),
+            (
+                format!("write the text hello world into {greet}"),
+                "printf '%s\\n' 'hello world' > ".to_string(),
+            ),
+            (
+                format!("create the folder {nest}"),
+                format!("mkdir -p -- '{nest}'"),
+            ),
+            ("show the current directory".to_string(), "pwd".to_string()),
+            ("tell me how much disk space is free".to_string(), "df -h /".to_string()),
+        ];
+        for (req, want) in &cases {
+            let (op, why) = shell_op_for(req);
+            assert!(why.is_empty(), "{req:?}: unexpected refusal: {why}");
+            let op = op.unwrap_or_else(|| panic!("{req:?} → no shell op"));
+            assert!(
+                op.cmd.contains(want.as_str()),
+                "{req:?} → cmd {:?}, want it to contain {want:?}",
+                op.cmd
+            );
+        }
+        // Not shell operations: the file manager's or a program's own.
+        for req in [
+            "open a terminal",
+            "open the Downloads folder in the file manager",
+            "create a new folder called reports",
+            "rename the folder drafts to finals",
+            "delete the file junk.txt",
+            "go to /etc in the file manager",
+            "move the terminal window 300 pixels to the right",
+            "open /root/todo.txt in the text editor",
+        ] {
+            let (op, why) = shell_op_for(req);
+            assert!(
+                op.is_none() && why.is_empty(),
+                "{req:?} → op {:?} why {why:?}, want none (not a terminal job)",
+                op.map(|o| o.cmd)
+            );
+        }
+        // A missing file to delete is refused with a clear reason, not typed.
+        let missing = format!("{d}/missing.txt");
+        let req = format!("delete the file {missing}");
+        let (op, why) = shell_op_for(&req);
+        assert!(
+            op.is_none() && why.contains("not there"),
+            "deleting a missing file → op {:?} why {why:?}, want a clear refusal",
+            op.map(|o| o.cmd)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
