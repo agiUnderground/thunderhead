@@ -42,6 +42,22 @@ func TestR4gNewWindowResolvesToBrowser(t *testing.T) {
 	}
 }
 
+// "open a new window" after the file manager was opened is still the browser's
+// new window: the follow-up never appends the previous subject ("... file
+// manager"), so a live desktop with Thunar on screen opens the browser's own
+// window (Ctrl+N) and never a Thunar one.
+func TestR4gNewWindowIsNotTurnedIntoFileManagerFollowup(t *testing.T) {
+	g := SeedGraph()
+	for _, prev := range []string{"open file manager", "show the Downloads folder", "go to example.org", "open a browser"} {
+		if eff, ok := CompleteFollowup(g, "open a new window", prev); ok {
+			t.Errorf("after %q: CompleteFollowup(%q) = %q (ok), want the request unchanged", prev, "open a new window", eff)
+		}
+	}
+	if eff, ok := CompleteFollowup(g, "open a new tab", "open file manager"); ok {
+		t.Errorf("open a new tab after the file manager was rewritten as %q", eff)
+	}
+}
+
 // "type example.org in the address bar and press enter": the address-bar way
 // already pressed Enter; the trailing "press enter" clause is reported done,
 // never pressed again or reported broken.
