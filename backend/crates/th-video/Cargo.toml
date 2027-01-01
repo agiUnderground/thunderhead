@@ -10,6 +10,17 @@ description = "Screen video streaming: tile/delta encoding (port of internal/vid
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-image.workspace = true
+# Pure-Rust baseline JPEG encoder (AVX2 fdct when available): ~2.5x faster
+# than `image`'s encoder on a 1080p frame and it writes straight into the
+# message buffer (no RGBA copy per frame).
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 th-core.workspace = true
 th-x11.workspace = true
+
+[dev-dependencies]
+# Only the tests decode the encoded JPEGs back.
+image.workspace = true
+
+[[bench]]
+name = "delta"
+harness = false

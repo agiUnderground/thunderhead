@@ -36,6 +36,7 @@ struct Inner {
 
 impl Inner {
     /// Why this context is done, checking the parent chain too.
+    #[inline]
     fn err(&self) -> Option<CtxErr> {
         if self.cancelled.load(Ordering::SeqCst) {
             return Some(CtxErr::Canceled);
@@ -92,21 +93,25 @@ impl Ctx {
     }
 
     /// Cancel the context.
+    #[inline]
     pub fn cancel(&self) {
         self.inner.cancelled.store(true, Ordering::SeqCst);
     }
 
     /// Why the context is done, if it is.
+    #[inline]
     pub fn err(&self) -> Option<CtxErr> {
         self.inner.err()
     }
 
     /// True while the context is not done (Go's `ctx.Err() == nil`).
+    #[inline]
     pub fn is_live(&self) -> bool {
         self.err().is_none()
     }
 
     /// True when the context is done (Go's `ctx.Err() != nil`).
+    #[inline]
     pub fn is_done(&self) -> bool {
         self.err().is_some()
     }

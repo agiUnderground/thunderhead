@@ -428,11 +428,6 @@ impl RevisionLog {
         }
     }
 
-    fn now(&self) -> DateTime<Utc> {
-        let inner = self.mu.lock().unwrap_or_else(|e| e.into_inner());
-        inner.now()
-    }
-
     /// Overrides the time source (tests).
     pub fn set_clock<F: Fn() -> DateTime<Utc> + Send + Sync + 'static>(&self, f: F) {
         let mut inner = self.mu.lock().unwrap_or_else(|e| e.into_inner());
@@ -481,21 +476,27 @@ impl RevisionLog {
         } else if rev.anomaly > 1.0 {
             rev.anomaly = 1.0;
         }
-        if is_zero_time(&rev.at) {
-            rev.at = self.now();
-        }
         let fp = revision_fingerprint(&rev);
         let key = history_key(&rev.scope, &rev.entity);
 
         let mut inner = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+        if is_zero_time(&rev.at) {
+            rev.at = inner.now();
+        }
         let flushed_seq = inner.flushed_seq;
         let mut coalesced: Option<Revision> = None;
         {
-            let h = inner.histories.entry(key.clone()).or_insert_with(|| EntityHistory {
-                scope: rev.scope.clone(),
-                entity: rev.entity.clone(),
-                ..Default::default()
-            });
+            if !inner.histories.contains_key(&key) {
+                inner.histories.insert(
+                    key.clone(),
+                    EntityHistory {
+                        scope: rev.scope.clone(),
+                        entity: rev.entity.clone(),
+                        ..Default::default()
+                    },
+                );
+            }
+            let h = inner.histories.get_mut(&key).expect("history was inserted above");
             if h.total > 0 {
                 if let Some(last) = h.latest().cloned() {
                     if let Some(window) = coalesce {
@@ -1111,6 +1112,36 @@ fn merge_revision(dst: &mut Revision, src: &Revision) {
 }
 
 /// revHasher is a zero-allocation FNV-1a hasher for revision content.
+/// A small stack buffer for formatting numbers without a heap allocation
+/// (the fingerprint hashes the decimal text of numbers).
+struct StackFmt {
+    buf: [u8; 40],
+    len: usize,
+}
+
+impl StackFmt {
+    fn new() -> StackFmt {
+        StackFmt { buf: [0; 40], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        // Only ASCII digits/signs are written.
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for StackFmt {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let b = s.as_bytes();
+        if self.len + b.len() > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
+        self.len += b.len();
+        Ok(())
+    }
+}
+
 struct RevHasher {
     h: u64,
 }
@@ -1132,11 +1163,15 @@ impl RevHasher {
     }
 
     fn i64(&mut self, v: i64) {
-        self.str(&v.to_string());
+        let mut f = StackFmt::new();
+        let _ = std::fmt::Write::write_fmt(&mut f, format_args!("{v}"));
+        self.str(f.as_str());
     }
 
     fn f64(&mut self, v: f64) {
-        self.str(&format!("{:?}", v));
+        let mut f = StackFmt::new();
+        let _ = std::fmt::Write::write_fmt(&mut f, format_args!("{v:?}"));
+        self.str(f.as_str());
     }
 
     fn val(&mut self, v: &serde_json::Value) {
@@ -1149,7 +1184,9 @@ impl RevHasher {
                 if let Some(i) = n.as_i64() {
                     self.i64(i);
                 } else if let Some(u) = n.as_u64() {
-                    self.str(&u.to_string());
+                    let mut f = StackFmt::new();
+                    let _ = std::fmt::Write::write_fmt(&mut f, format_args!("{u}"));
+                    self.str(f.as_str());
                 } else if let Some(f) = n.as_f64() {
                     self.f64(f);
                 }
@@ -1160,7 +1197,7 @@ impl RevHasher {
 
     fn any_map(&mut self, m: &HashMap<String, serde_json::Value>) {
         let mut keys: Vec<&String> = m.keys().collect();
-        keys.sort();
+        keys.sort_unstable();
         for k in keys {
             self.str(k);
             self.b(4);

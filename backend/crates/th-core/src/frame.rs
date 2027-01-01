@@ -32,26 +32,31 @@ impl Frame {
         f
     }
 
+    #[inline]
     pub fn width(&self) -> i32 {
         self.w as i32
     }
 
+    #[inline]
     pub fn height(&self) -> i32 {
         self.h as i32
     }
 
     /// The frame bounds as a rect.
+    #[inline]
     pub fn bounds(&self) -> Rect {
         Rect::new(0, 0, self.w as i32, self.h as i32)
     }
 
     /// True when (x, y) is inside the frame.
+    #[inline]
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= 0 && y >= 0 && (x as u32) < self.w && (y as u32) < self.h
     }
 
     /// The RGBA pixel at (x, y); transparent black outside the frame (Go's
     /// `image.Image.At` zero value).
+    #[inline]
     pub fn at(&self, x: i32, y: i32) -> [u8; 4] {
         if !self.contains(x, y) {
             return [0, 0, 0, 0];
@@ -61,12 +66,14 @@ impl Frame {
     }
 
     /// The RGB of the pixel at (x, y); black outside the frame.
+    #[inline]
     pub fn rgb(&self, x: i32, y: i32) -> Rgb {
         let p = self.at(x, y);
         Rgb::new(p[0], p[1], p[2])
     }
 
     /// Write one RGBA pixel (no-op outside the frame).
+    #[inline]
     pub fn set(&mut self, x: i32, y: i32, p: [u8; 4]) {
         if !self.contains(x, y) {
             return;
@@ -83,15 +90,25 @@ impl Frame {
         }
         let (w, h) = (r.w() as u32, r.h() as u32);
         let mut out = Frame::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                out.set(x as i32, y as i32, self.at(r.x0 + x as i32, r.y0 + y as i32));
-            }
+        // Row by row with one copy per row: the old per-pixel `at`/`set`
+        // loop cost ~8 us for a 64x64 tile (a bound check and a slice copy
+        // per pixel).
+        let src_stride = self.w as usize * 4;
+        let dst_stride = w as usize * 4;
+        let x0 = r.x0 as usize * 4;
+        let y0 = r.y0 as usize;
+        let rows = h as usize;
+        for y in 0..rows {
+            let so = (y0 + y) * src_stride + x0;
+            let doff = y * dst_stride;
+            out.data[doff..doff + dst_stride]
+                .copy_from_slice(&self.data[so..so + dst_stride]);
         }
         out
     }
 
     /// True when both frames have the same size and identical bytes.
+    #[inline]
     pub fn same_pixels(&self, o: &Frame) -> bool {
         self.w == o.w && self.h == o.h && self.data == o.data
     }

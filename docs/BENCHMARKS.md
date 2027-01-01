@@ -94,3 +94,64 @@ Allocation numbers have no direct Rust equivalent — compare `ns/op` (and use
 `DHAT`/`valgrind --tool=massif` or Rust's `dhat` crate if allocation pressure is wanted).
 The unit-test suite wall time is also recorded by `./bench.sh` (`./test.sh`, 16 parallel batches;
 772 tests, ~71 s wall on this machine) as a second, coarser metric.
+
+## Video pipeline (`th-video` / `th-core`) — round-6 optimisations
+
+The screen stream (`/ws/video`, `/ws/webrtc`) encodes JPEG tiles (64x64) for the
+changed regions and whole-frame JPEGs for keyframes / mostly-changed screens.
+The micro-benchmark lives in `backend/crates/th-video/benches/delta.rs` and
+prints ns/op, allocs/op and bytes/op for a synthetic 1920x1080 desktop:
+
+```sh
+cd backend && cargo bench -p th-video     # ~5 s, release profile
+```
+
+What changed (measured on the Ryzen 5 3600 box, load average ~5 from parallel
+builds, one run per number; the before column is the same harness on the
+previous code, the after column after all of the changes below):
+
+| Workload (1920x1080) | before | after | |
+|---|---:|---:|---|
+| whole-frame JPEG encode (`differ_full_1080p`) | 46.2 ms, 18.3 MB alloc | 17.5 ms, 8.7 MB alloc | 2.6x |
+| tile delta, 3 changed tiles (`differ_delta_3_tiles`) | 2.44 ms, 8.5 MB alloc | 1.40 ms, 26 KB alloc | 1.7x |
+| tile delta, 12 changed tiles (`differ_delta_12_tiles`) | ≈2.8 ms (est.) | 1.8 ms | ~1.5x |
+| unchanged frame (`differ_unchanged_1080p`) | 0.97–1.25 ms | 0.38 ms | 2.6x |
+| `Frame::sub` 64x64 tile (`frame_sub_64x64`) | 8.8 µs | 0.53 µs | 16x |
+| full-frame mode, unchanged screen | re-encode (~46 ms) | 0.93 ms (cached JPEG) | ~50x |
+
+- **JPEG encoder**: `image`'s encoder is replaced by the pure-Rust
+  `jpeg-encoder` crate (AVX2 fdct via its `simd` feature, 4:2:0 chroma at
+  quality 70 — the same subsampling Go's `image/jpeg` used), and it encodes
+  straight from the RGBA buffer / into the message buffer. No 8.3 MB
+  `RgbaImage` copy per frame and no intermediate JPEG `Vec` per tile.
+- **Tile copy**: tiles are row-copied into a reused scratch buffer instead of
+  allocating a `Frame::sub` per tile; `Frame::sub` itself is now one memcpy
+  per row (it was a per-pixel `at`/`set` loop).
+- **Prev-frame buffer reuse**: `Differ` copies the new frame into its
+  existing prev buffer instead of allocating 8.3 MB per frame.
+- **Tile diff scan**: an unchanged frame is detected with one `memcmp`
+  (0.38 ms vs ~1 ms); otherwise the diff walks the frame row by row with a
+  per-tile dirty bitset (sequential memory access, dirty tiles skipped).
+- **Full-frame mode (`/ws/webrtc?mode=full`)**: an unchanged frame reuses the
+  previous JPEG payload instead of re-encoding it (only the header/seq is
+  rebuilt) — the mode sends every frame, so a static screen cost ~46 ms/frame
+  before.
+- **`th-core`**: `#[inline]` on the small hot `Frame`/`Rect`/`Ctx` methods
+  (cross-crate calls from `th-engine`/`th-x11`/`th-video`).
+- **Release profile**: `lto = "thin"` + `codegen-units = 1` was measured on
+  this bench and gave no reproducible gain (< 5 %, inside the run-to-run
+  noise) while roughly doubling the release build time, so the profile is
+  left at the defaults (`opt-level = 3`, no LTO).
+- **Revision ledger** (`th-engine/src/graph/revisions.rs`): the dedupe
+  fingerprint formats numbers into a stack buffer (no `to_string`/`format!`
+  allocation per value), `record` takes one lock instead of two and does not
+  clone the history key on the common (existing entity) path. The revision
+  benchmarks move ~5–10 % (`RevisionRecord` 1.93 µs → 1.81 µs,
+  `FactSetUnchanged` 1.75 µs → 1.68 µs even under a 3x higher machine load).
+
+Live effect (same motion generator, 15 fps): `/ws/video` tile frames drop
+from ~3.6 KB to ~2.5 KB (4:2:0) with the inter-frame gap p95 77 → 70 ms;
+`/ws/video?engine=1` mean frame 34.3 KB → 27.4 KB, gap p95 76 → 73.5 ms.
+The `/concept-space/frame?live=1&overlay=1` endpoint still encodes with
+`image` (it lives in `thunderhead/src/concept_space.rs`); `th_video::encode_jpeg_frame`
+is the drop-in fast encoder for it (~46 ms → ~17 ms per call at 1080p).

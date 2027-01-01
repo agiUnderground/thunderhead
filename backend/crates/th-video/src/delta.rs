@@ -4,7 +4,7 @@
 //! A static screen sends nothing and only the parts of the screen that
 //! changed are encoded (as JPEG tiles) and transmitted.
 
-use th_core::{Frame, Rect};
+use th_core::Frame;
 
 /// The edge length (pixels) of a delta tile.
 pub const TILE_SIZE: i32 = 64;
@@ -49,6 +49,18 @@ pub struct Differ {
     /// Full-frame mode: every [`encode`](Differ::encode) emits a kind-2
     /// whole-frame message (unchanged frames included) instead of tile deltas.
     full_only: bool,
+    /// The JPEG payload of the last whole-frame encode. Reused as the
+    /// encoder's output buffer and, while `prev`'s pixels are unchanged, as
+    /// the payload of the next whole-frame message (full-frame mode sends an
+    /// unchanged screen too; re-encoding a 1080p frame costs ~20 ms).
+    full_jpeg: Vec<u8>,
+    /// Whether `full_jpeg` encodes `prev`'s pixels.
+    full_jpeg_valid: bool,
+    /// Scratch: one tile's pixels, tightly packed (tile rows are strided in
+    /// the frame), reused across tiles and frames.
+    tile_pixels: Vec<u8>,
+    /// Scratch: one bit per tile, set when the tile differs from `prev`.
+    dirty: Vec<u64>,
 }
 
 impl Differ {
@@ -63,6 +75,7 @@ impl Differ {
     /// (used for keyframes and after a client side error).
     pub fn reset(&mut self) {
         self.prev = None;
+        self.full_jpeg_valid = false;
     }
 
     /// Switches full-frame mode on or off. In full-frame mode every
@@ -108,23 +121,55 @@ impl Differ {
         }
         let prev = self.prev.as_ref()?;
 
-        let ts = if self.tile_size <= 0 { TILE_SIZE } else { self.tile_size };
+        // Fast path for an unchanged screen: one memcmp of the frame instead
+        // of a per-tile scan.
+        if prev.data == img.data {
+            return None;
+        }
+
+        let ts = if self.tile_size <= 0 { TILE_SIZE } else { self.tile_size } as usize;
+        let wu = w as usize;
+        let hu = h as usize;
+        let cols = (wu + ts - 1) / ts;
+        let rows = (hu + ts - 1) / ts;
+        // Tile diff scan, row by row: sequential memory access and a tile
+        // that already differs is skipped for the rest of its rows (much
+        // faster than walking the frame tile by tile).
+        let mut dirty = std::mem::take(&mut self.dirty);
+        dirty.clear();
+        dirty.resize((cols * rows).div_ceil(64), 0);
+        for y in 0..hu {
+            let row_off = y * wu * 4;
+            let base = (y / ts) * cols;
+            for tx in 0..cols {
+                let idx = base + tx;
+                if dirty[idx >> 6] & (1 << (idx & 63)) != 0 {
+                    continue;
+                }
+                let x0 = tx * ts;
+                let rb = (wu - x0).min(ts) * 4;
+                let off = row_off + x0 * 4;
+                if img.data[off..off + rb] != prev.data[off..off + rb] {
+                    dirty[idx >> 6] |= 1 << (idx & 63);
+                }
+            }
+        }
         let mut changed: Vec<Tile> = Vec::new();
         let mut total = 0usize;
-        let mut ty = 0;
-        while ty < h {
-            let th = if ty + ts > h { h - ty } else { ts };
-            let mut tx = 0;
-            while tx < w {
-                let tw = if tx + ts > w { w - tx } else { ts };
+        for ty in 0..rows {
+            let y0 = ty * ts;
+            let th = (hu - y0).min(ts);
+            for tx in 0..cols {
+                let idx = ty * cols + tx;
                 total += 1;
-                if tile_changed(img, prev, tx, ty, tw, th) {
-                    changed.push(Tile { x: tx, y: ty, w: tw, h: th });
+                if dirty[idx >> 6] & (1 << (idx & 63)) != 0 {
+                    let x0 = tx * ts;
+                    let tw = (wu - x0).min(ts);
+                    changed.push(Tile { x: x0 as i32, y: y0 as i32, w: tw as i32, h: th as i32 });
                 }
-                tx += ts;
             }
-            ty += ts;
         }
+        self.dirty = dirty;
         if changed.is_empty() {
             return None;
         }
@@ -146,19 +191,33 @@ impl Differ {
     }
 
     fn encode_full(&mut self, img: &Frame) -> Option<Vec<u8>> {
-        let jpg = encode_jpeg(img, JPEG_QUALITY)?;
         let w = img.w as i32;
         let h = img.h as i32;
-        let mut buf = Vec::with_capacity(13 + jpg.len());
+        // Full-frame mode sends every frame, unchanged ones included: when
+        // the pixels did not change, reuse the JPEG instead of encoding it
+        // again.
+        let same_pixels = self.width == w
+            && self.height == h
+            && self
+                .prev
+                .as_ref()
+                .is_some_and(|p| p.w == img.w && p.h == img.h && p.data == img.data);
+        if !(same_pixels && self.full_jpeg_valid) {
+            self.full_jpeg_valid = false;
+            self.full_jpeg.clear();
+            encode_jpeg_into(&mut self.full_jpeg, &img.data, img.w, img.h, JPEG_QUALITY)?;
+            self.full_jpeg_valid = true;
+        }
+        let mut buf = Vec::with_capacity(13 + self.full_jpeg.len());
         buf.push(MESSAGE_FULL);
         buf.extend_from_slice(&self.seq.to_be_bytes());
         buf.extend_from_slice(&(w as u16).to_be_bytes());
         buf.extend_from_slice(&(h as u16).to_be_bytes());
-        buf.extend_from_slice(&(jpg.len() as u32).to_be_bytes());
-        buf.extend_from_slice(&jpg);
+        buf.extend_from_slice(&(self.full_jpeg.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&self.full_jpeg);
 
         self.seq = self.seq.wrapping_add(1);
-        self.prev = Some(img.clone());
+        self.store_prev(img);
         self.width = w;
         self.height = h;
         self.full_bytes = buf.len();
@@ -166,7 +225,7 @@ impl Differ {
     }
 
     fn encode_tiles(&mut self, img: &Frame, tiles: &[Tile]) -> Option<Vec<u8>> {
-        let mut buf: Vec<u8> = Vec::new();
+        let mut buf: Vec<u8> = Vec::with_capacity(11 + tiles.len() * 1024);
         let mut header = [0u8; 11];
         header[0] = MESSAGE_TILES;
         header[1..5].copy_from_slice(&self.seq.to_be_bytes());
@@ -175,51 +234,86 @@ impl Differ {
         header[9..11].copy_from_slice(&(tiles.len() as u16).to_be_bytes());
         buf.extend_from_slice(&header);
 
+        let w = img.w as usize;
         for t in tiles {
-            let rect = Rect::new(t.x, t.y, t.x + t.w, t.y + t.h);
-            let sub = img.sub(rect);
-            let jpg = encode_jpeg(&sub, JPEG_QUALITY)?;
-            let mut tile_header = [0u8; 12];
-            tile_header[0..2].copy_from_slice(&(t.x as u16).to_be_bytes());
-            tile_header[2..4].copy_from_slice(&(t.y as u16).to_be_bytes());
-            tile_header[4..6].copy_from_slice(&(t.w as u16).to_be_bytes());
-            tile_header[6..8].copy_from_slice(&(t.h as u16).to_be_bytes());
-            tile_header[8..12].copy_from_slice(&(jpg.len() as u32).to_be_bytes());
-            buf.extend_from_slice(&tile_header);
-            buf.extend_from_slice(&jpg);
+            let tw = t.w as usize;
+            let th = t.h as usize;
+            let row_bytes = tw * 4;
+            // Pack the tile's rows into the scratch buffer (the encoder wants
+            // a tightly packed RGBA buffer, the frame rows are strided).
+            self.tile_pixels.clear();
+            self.tile_pixels.reserve(row_bytes * th);
+            for y in 0..th {
+                let off = ((t.y as usize + y) * w + t.x as usize) * 4;
+                self.tile_pixels.extend_from_slice(&img.data[off..off + row_bytes]);
+            }
+            // The JPEG is written straight into the message after its tile
+            // header; the tile header's length field is patched afterwards.
+            let tile_at = buf.len();
+            buf.extend_from_slice(&[0u8; 12]);
+            let jpeg_at = buf.len();
+            encode_jpeg_into(&mut buf, &self.tile_pixels, t.w as u32, t.h as u32, JPEG_QUALITY)?;
+            let jpeg_len = (buf.len() - jpeg_at) as u32;
+            buf[tile_at..tile_at + 2].copy_from_slice(&(t.x as u16).to_be_bytes());
+            buf[tile_at + 2..tile_at + 4].copy_from_slice(&(t.y as u16).to_be_bytes());
+            buf[tile_at + 4..tile_at + 6].copy_from_slice(&(t.w as u16).to_be_bytes());
+            buf[tile_at + 6..tile_at + 8].copy_from_slice(&(t.h as u16).to_be_bytes());
+            buf[tile_at + 8..tile_at + 12].copy_from_slice(&jpeg_len.to_be_bytes());
         }
 
         self.seq = self.seq.wrapping_add(1);
-        self.prev = Some(img.clone());
+        self.store_prev(img);
+        self.full_jpeg_valid = false;
         Some(buf)
     }
-}
 
-/// Compares one tile of `cur` with the same tile of `prev` (same dimensions).
-fn tile_changed(cur: &Frame, prev: &Frame, tx: i32, ty: i32, tw: i32, th: i32) -> bool {
-    let row_bytes = tw as usize * 4;
-    let w = cur.w as usize;
-    for y in 0..th {
-        let off = ((ty + y) as usize * w + tx as usize) * 4;
-        if cur.data[off..off + row_bytes] != prev.data[off..off + row_bytes] {
-            return true;
+    /// Keeps `img` as the frame the next one is diffed against, reusing the
+    /// buffer when the size did not change (no per-frame 8 MB allocation).
+    fn store_prev(&mut self, img: &Frame) {
+        match &mut self.prev {
+            Some(p) if p.w == img.w && p.h == img.h && p.data.len() == img.data.len() => {
+                p.data.copy_from_slice(&img.data);
+            }
+            _ => self.prev = Some(img.clone()),
         }
     }
-    false
 }
 
-/// Encodes a frame (or a tile sub-frame) as a JPEG at `quality`.
-pub(crate) fn encode_jpeg(frame: &Frame, quality: u8) -> Option<Vec<u8>> {
-    let img = image::RgbaImage::from_raw(frame.w, frame.h, frame.data.clone())?;
+/// Encodes a whole RGBA frame as a baseline JPEG at `quality` (the fast
+/// encoder behind the delta stream; other overlay/screenshot paths can use it
+/// too instead of `image`'s encoder, which is ~2.5x slower on 1080p).
+pub fn encode_jpeg_frame(frame: &Frame, quality: u8) -> Option<Vec<u8>> {
+    encode_jpeg_rgba(&frame.data, frame.w, frame.h, quality)
+}
+
+/// Encodes a tightly packed RGBA buffer (`w * h * 4` bytes) as a baseline JPEG
+/// at `quality` (alpha is dropped by the encoder).
+pub(crate) fn encode_jpeg_rgba(data: &[u8], w: u32, h: u32, quality: u8) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-    enc.encode_image(&img).ok()?;
+    encode_jpeg_into(&mut out, data, w, h, quality)?;
     Some(out)
+}
+
+/// Appends the JPEG encoding of a tightly packed RGBA buffer to `out`.
+pub(crate) fn encode_jpeg_into(
+    out: &mut Vec<u8>,
+    data: &[u8],
+    w: u32,
+    h: u32,
+    quality: u8,
+) -> Option<()> {
+    if w == 0 || h == 0 || w > u16::MAX as u32 || h > u16::MAX as u32 {
+        return None;
+    }
+    let enc = jpeg_encoder::Encoder::new(out, quality);
+    enc.encode(data, w as u16, h as u16, jpeg_encoder::ColorType::Rgba).ok()?;
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use th_core::Rect;
 
     fn new_frame(w: u32, h: u32, fill: [u8; 4]) -> Frame {
         Frame::filled(w, h, fill)
@@ -414,7 +508,7 @@ mod tests {
         ];
         for rect in rects {
             let sub = src.sub(rect);
-            let jpg = encode_jpeg(&sub, 95).expect("jpeg encode");
+            let jpg = encode_jpeg_frame(&sub, 95).expect("jpeg encode");
             let dec = image::load_from_memory_with_format(&jpg, image::ImageFormat::Jpeg)
                 .expect("jpeg decode")
                 .to_rgba8();

@@ -32,16 +32,19 @@ impl Rect {
     }
 
     /// Width (may be <= 0 when inverted).
+    #[inline]
     pub fn w(&self) -> i32 {
         self.x1 - self.x0
     }
 
     /// Height (may be <= 0 when inverted).
+    #[inline]
     pub fn h(&self) -> i32 {
         self.y1 - self.y0
     }
 
     /// Pixel area (0 when empty or inverted).
+    #[inline]
     pub fn area(&self) -> i32 {
         let (w, h) = (self.w(), self.h());
         if w <= 0 || h <= 0 {
@@ -52,6 +55,7 @@ impl Rect {
     }
 
     /// True when the rectangle has no area.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.area() == 0
     }
@@ -62,6 +66,7 @@ impl Rect {
     }
 
     /// Overlapping region (empty `Rect` when they do not overlap).
+    #[inline]
     pub fn intersection(&self, o: &Rect) -> Rect {
         let x0 = self.x0.max(o.x0);
         let y0 = self.y0.max(o.y0);
@@ -89,11 +94,13 @@ impl Rect {
     }
 
     /// True when `o` lies entirely inside `self`.
+    #[inline]
     pub fn contains_rect(&self, o: &Rect) -> bool {
         o.x0 >= self.x0 && o.y0 >= self.y0 && o.x1 <= self.x1 && o.y1 <= self.y1
     }
 
     /// True when the point lies inside the rectangle.
+    #[inline]
     pub fn contains_point(&self, x: i32, y: i32) -> bool {
         x >= self.x0 && y >= self.y0 && x < self.x1 && y < self.y1
     }
@@ -113,11 +120,13 @@ impl Rect {
     }
 
     /// Grow (or shrink, for negative `p`) by `p` pixels on every side.
+    #[inline]
     pub fn pad(&self, p: i32) -> Rect {
         Rect { x0: self.x0 - p, y0: self.y0 - p, x1: self.x1 + p, y1: self.y1 + p }
     }
 
     /// Confine the rectangle to `w` x `h` bounds.
+    #[inline]
     pub fn clamp(&self, w: i32, h: i32) -> Rect {
         let out = Rect { x0: self.x0.max(0), y0: self.y0.max(0), x1: self.x1.min(w), y1: self.y1.min(h) };
         if out.x1 <= out.x0 || out.y1 <= out.y0 { Rect::default() } else { out }
