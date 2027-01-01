@@ -2,8 +2,10 @@ package conceptspace
 
 import (
 	"context"
+	"image"
 	"strings"
 	"testing"
+	"time"
 
 	"thunderhead/internal/execution-engine"
 )
@@ -152,3 +154,30 @@ func TestR4hMoveWorkspaceMovesAllProgramWindows(t *testing.T) {
 }
 
 var _ = context.Background
+
+// "what time is it?" reads the panel clock (not the system time): the clock's
+// own prober is run for the frame even when the kept concepts did not include
+// it — the panel clock is not a salient concept, so it is never probed by the
+// observation alone.
+func TestR4hPanelClockAnsweredFromThePanel(t *testing.T) {
+	raw := crashPageTestFont(t)
+	img := newSynthScreen(1920, 1080).withPanel().withApplicationsButton().img
+	drawTestLine(t, raw, img, 14, "16:09", 1740, 5)
+	for _, req := range []string{"what time is it?", "what does the clock show?"} {
+		s := newTestSpace(t)
+		rep := &fakeReporter{}
+		r := NewRunner(RunnerDeps{
+			Space: s, TaskID: "r4h-clock", Request: req, Reporter: rep, Actuator: &fakeActuator{}, NoSentinel: true,
+			Capture:  func(ctx context.Context) (image.Image, error) { return img, nil },
+			PollBase: time.Millisecond, PollMax: 5 * time.Millisecond, RetryDelay: time.Millisecond,
+			MaxTime: 20 * time.Second,
+		})
+		_ = r.Run(context.Background())
+		if strings.Contains(rep.detail, "could not be read") {
+			t.Fatalf("%q: detail = %q: the panel clock was not read", req, rep.detail)
+		}
+		if !strings.Contains(rep.detail, "panel clock shows") || !strings.Contains(rep.detail, "16:09") {
+			t.Fatalf("%q: detail = %q, want the time read off the panel clock", req, rep.detail)
+		}
+	}
+}

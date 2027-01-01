@@ -529,6 +529,10 @@ func (r *Runner) readClock(ctx context.Context) string {
 	if obs == nil {
 		return ""
 	}
+	// The clock's own prober (the panel item whose text reads a time) is run
+	// here: on a frame that did not change the concepts are kept and their
+	// probers are not run again, so the clock evidence may not be there yet.
+	_ = r.s.ensureEvidence(ctx, obs, "de.panel-clock", 0)
 	for _, e := range obs.Evidence("de.panel-clock") {
 		if v := readIn(obs, e.Rect); v != "" {
 			return "The panel clock shows " + v + "."
@@ -575,6 +579,9 @@ func (r *Runner) readDate(ctx context.Context) string {
 	if obs == nil {
 		return ""
 	}
+	// The clock's own prober is run here (see readClock): the clock's
+	// evidence may not be in the frame's kept concepts yet.
+	_ = r.s.ensureEvidence(ctx, obs, "de.panel-clock", 0)
 	px := &Pixels{obs: obs, prober: "qa"}
 	words := r.s.words()
 	isDate := func(t string) bool {
@@ -596,6 +603,17 @@ func (r *Runner) readDate(ctx context.Context) string {
 			return "The panel clock shows the date " + dateLineValue(strings.ToLower(t)) + "."
 		}
 		if t, _ := readText(px, l.Rect, words); t != "" && isDate(t) {
+			return "The panel clock shows the date " + dateLineValue(strings.ToLower(t)) + "."
+		}
+	}
+	// No label was read as a date: read the upper line (the date sits above
+	// the time in a two-line panel clock) of the clock's own area.
+	for _, clk := range obs.Evidence("de.panel-clock") {
+		area := clk.Rect.Clamp(obs.W, obs.H)
+		if area.Empty() {
+			continue
+		}
+		if t, _ := readText(px, Rect{X0: area.X0, Y0: area.Y0, X1: area.X1, Y1: area.Y0 + area.H()/2}, words); t != "" && isDate(t) {
 			return "The panel clock shows the date " + dateLineValue(strings.ToLower(t)) + "."
 		}
 	}
