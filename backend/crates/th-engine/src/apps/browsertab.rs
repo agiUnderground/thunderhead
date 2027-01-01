@@ -150,14 +150,14 @@ impl Runner {
         } else if let Some(last) = tabs.last() {
             (cx, cy) = last.center();
         }
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return;
-        };
+        }
         // The cursor goes into the window first; a click lands where the
         // pointer is.
-        let _ = act.move_to(ctx, cx, cy);
+        let _ = self.act_move_to(ctx, cx, cy);
         sleep_ctx(ctx, std::time::Duration::from_millis(80));
-        if act.click(ctx, cx, cy).is_err() {
+        if self.act_click(ctx, cx, cy).is_err() {
             return;
         }
         self.event(
@@ -250,11 +250,11 @@ impl Runner {
         self.set_phase(PHASE_ACT);
         self.focus_browser_window(ctx, &w, &tabs_before);
         let act_start = Utc::now();
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return Err(self.fail(ctx, "close browser tab did not succeed: no actuator"));
-        };
+        }
         let ctrl = vec!["ctrl".to_string()];
-        if let Err(err) = act.tap_key(ctx, "w", Some(&ctrl)) {
+        if let Err(err) = self.act_tap_key(ctx, "w", Some(&ctrl)) {
             return Err(self.fail(
                 ctx,
                 &format!("close browser tab did not succeed: ctrl+w could not be sent: {err}"),

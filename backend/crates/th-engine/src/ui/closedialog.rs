@@ -316,9 +316,9 @@ impl Runner {
             target_id = d.companion;
         }
         for _attempt in 0..2 {
-            let Some(act) = self.deps.actuator.clone() else {
+            if self.deps.actuator.is_none() {
                 return false;
-            };
+            }
             if d.has_btn && !d.button.is_empty() {
                 let (cx, cy) = d.button.center();
                 self.event(
@@ -334,7 +334,7 @@ impl Runner {
                         cy
                     ),
                 );
-                if act.click(ctx, cx, cy).is_err() {
+                if self.act_click(ctx, cx, cy).is_err() {
                     return false;
                 }
             } else {
@@ -348,7 +348,7 @@ impl Runner {
                         clip_text(&d.text, 120)
                     ),
                 );
-                if act.tap_key(ctx, "enter", None).is_err() {
+                if self.act_tap_key(ctx, "enter", None).is_err() {
                     return false;
                 }
             }

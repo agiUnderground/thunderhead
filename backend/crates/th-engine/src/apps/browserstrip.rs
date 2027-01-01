@@ -273,13 +273,13 @@ impl Runner {
         if self.deps.actuator.is_none() || idx >= st.tabs.len() {
             return (Some(st.clone()), false);
         }
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return (Some(st.clone()), false);
-        };
+        }
         let (cx, cy) = tab_click_point(st.tabs[idx]);
-        let _ = act.move_to(ctx, cx, cy);
+        let _ = self.act_move_to(ctx, cx, cy);
         sleep_ctx(ctx, Duration::from_millis(60));
-        if let Err(err) = act.click(ctx, cx, cy) {
+        if let Err(err) = self.act_click(ctx, cx, cy) {
             self.event(
                 "act",
                 "browser.tab",
@@ -658,11 +658,11 @@ impl Runner {
         tabs_before: i32,
         title_before: &str,
     ) -> (Option<BrowserStrip>, bool, String) {
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return (None, false, "no actuator".to_string());
-        };
+        }
         let ctrl = vec!["ctrl".to_string()];
-        if let Err(err) = act.tap_key(ctx, "w", Some(&ctrl)) {
+        if let Err(err) = self.act_tap_key(ctx, "w", Some(&ctrl)) {
             return (None, false, format!("ctrl+w could not be sent: {err}"));
         }
         self.s.memory().record_action(
@@ -874,10 +874,10 @@ impl Runner {
                         name
                     ),
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.move_to(ctx, mx, my);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_move_to(ctx, mx, my);
                     sleep_ctx(ctx, Duration::from_millis(80));
-                    if act.click(ctx, mx, my).is_ok() {
+                    if self.act_click(ctx, mx, my).is_ok() {
                         sleep_ctx(ctx, Duration::from_millis(200));
                         let (after, ok, why) = self.close_confirm(ctx, &st.w, before, &st.w.title);
                         if ok {
@@ -1193,11 +1193,11 @@ impl Runner {
         let best_w = best.map(|b| b.w).unwrap_or(best_w);
         self.focus_browser_window(ctx, &best_w, &[]);
         let act_start = Utc::now();
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return Err(self.fail(ctx, "reopen the closed tab did not succeed: no actuator"));
-        };
+        }
         let mods = vec!["ctrl".to_string(), "shift".to_string()];
-        if let Err(err) = act.tap_key(ctx, "t", Some(&mods)) {
+        if let Err(err) = self.act_tap_key(ctx, "t", Some(&mods)) {
             return Err(self.fail(
                 ctx,
                 &format!(
@@ -1316,11 +1316,11 @@ impl Runner {
         }
         self.focus_browser_window(ctx, &best, &[]);
         let act_start = Utc::now();
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return Err(self.fail(ctx, "open a new window did not succeed: no actuator"));
-        };
+        }
         let ctrl = vec!["ctrl".to_string()];
-        if let Err(err) = act.tap_key(ctx, "n", Some(&ctrl)) {
+        if let Err(err) = self.act_tap_key(ctx, "n", Some(&ctrl)) {
             return Err(self.fail(
                 ctx,
                 &format!("open a new window did not succeed: ctrl+n could not be sent: {err}"),
@@ -1570,9 +1570,9 @@ impl Runner {
                 &format!("right click on the tab did not succeed: {why}"),
             ));
         }
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return Err(self.fail(ctx, "right click on the tab did not succeed: no actuator"));
-        };
+        }
         self.event(
             "observe",
             "browser.tab",
@@ -1595,11 +1595,11 @@ impl Runner {
         );
         self.set_phase(PHASE_ACT);
         let (cx, cy) = tab_click_point(st.tabs[idx as usize]);
-        let _ = act.move_to(ctx, cx, cy);
+        let _ = self.act_move_to(ctx, cx, cy);
         sleep_ctx(ctx, Duration::from_millis(60));
         let menu_before = popup_menus(&x11_windows_of(&obs)).len();
         let menu_rect_before = x11_popup_menus(&obs).len();
-        if let Err(err) = act.right_click(ctx, cx, cy) {
+        if let Err(err) = self.act_right_click(ctx, cx, cy) {
             return Err(self.fail(
                 ctx,
                 &format!(
@@ -1702,9 +1702,9 @@ impl Runner {
                 && elapsed > chrono::Duration::from_std(scaled_wait(1200)).unwrap_or_default()
             {
                 retried = true;
-                let _ = act.move_to(ctx, cx + 2, cy);
+                let _ = self.act_move_to(ctx, cx + 2, cy);
                 sleep_ctx(ctx, Duration::from_millis(120));
-                if act.right_click(ctx, cx + 2, cy).is_ok() {
+                if self.act_right_click(ctx, cx + 2, cy).is_ok() {
                     self.event(
                         "act",
                         "browser.tab",
@@ -1866,10 +1866,10 @@ impl Runner {
             return (false, Ok(()));
         }
         let (cx, cy) = line.center();
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return (false, Ok(()));
-        };
-        if let Err(err) = act.move_to(ctx, cx, cy) {
+        }
+        if let Err(err) = self.act_move_to(ctx, cx, cy) {
             return (
                 true,
                 Err(self.fail(
@@ -1879,7 +1879,7 @@ impl Runner {
             );
         }
         sleep_ctx(ctx, Duration::from_millis(80));
-        if let Err(err) = act.click(ctx, cx, cy) {
+        if let Err(err) = self.act_click(ctx, cx, cy) {
             return (
                 true,
                 Err(self.fail(

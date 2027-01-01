@@ -902,9 +902,10 @@ impl Runner {
         );
         let (ran, rerr) = self.run_visible(ctx, &cmd, &format!("running {base}"), None);
         if !ran {
-            let herr = match self.deps.actuator.clone() {
-                Some(act) => act.run_sync(ctx, &cmd),
-                None => Err(anyhow::anyhow!("nothing to run with")),
+            let herr = if self.deps.actuator.is_some() {
+                self.act_run_sync(ctx, &cmd)
+            } else {
+                Err(anyhow::anyhow!("nothing to run with"))
             };
             if let Err(herr) = herr {
                 let msg = format!("running {abs} failed: {herr}");
@@ -1009,8 +1010,8 @@ impl Runner {
                 w.title, w.id
             ),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.run_sync(
+        if self.deps.actuator.is_some() {
+            let _ = self.act_run_sync(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {}",
@@ -1047,8 +1048,8 @@ impl Runner {
             // A click on the header (away from the window buttons) focuses it.
             let fx = w.x + 30.max(w.width / 3);
             let fy = w.y + 12.min(6.max(w.height / 12));
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.click(ctx, fx, fy);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_click(ctx, fx, fy);
             }
             sleep_ctx(ctx, Duration::from_millis(200));
         }
@@ -1206,9 +1207,10 @@ impl Runner {
             "",
             &format!("open {abs} in the text editor: {cmd}"),
         );
-        let run_err = match self.deps.actuator.clone() {
-            Some(act) => act.run(ctx, &cmd).err(),
-            None => Some(anyhow::anyhow!("nothing to run with")),
+        let run_err = if self.deps.actuator.is_some() {
+            self.act_run(ctx, &cmd).err()
+        } else {
+            Some(anyhow::anyhow!("nothing to run with"))
         };
         if let Some(e) = run_err {
             let msg = format!("could not start the text editor for {abs}: {e}");
@@ -1308,19 +1310,19 @@ impl Runner {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let ctrl = vec!["ctrl".to_string()];
-        if let Some(act) = self.deps.actuator.clone() {
+        if self.deps.actuator.is_some() {
             if replace {
-                let _ = act.tap_key(ctx, "a", Some(&ctrl));
+                let _ = self.act_tap_key(ctx, "a", Some(&ctrl));
             } else if at_end == "end" || newline {
-                let _ = act.tap_key(ctx, "end", Some(&ctrl));
+                let _ = self.act_tap_key(ctx, "end", Some(&ctrl));
             } else {
-                let _ = act.tap_key(ctx, "home", Some(&ctrl));
+                let _ = self.act_tap_key(ctx, "home", Some(&ctrl));
             }
         }
         sleep_ctx(ctx, Duration::from_millis(120));
         if newline && !self.editor_ends_with_newline(w) {
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "enter", None);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "enter", None);
             }
             sleep_ctx(ctx, Duration::from_millis(120));
         }
@@ -1337,9 +1339,10 @@ impl Runner {
         );
         for (i, line) in lines.iter().enumerate() {
             if !line.is_empty() {
-                let typed = match self.deps.actuator.clone() {
-                    Some(act) => act.type_text(ctx, line),
-                    None => Err(anyhow::anyhow!("nothing to type with")),
+                let typed = if self.deps.actuator.is_some() {
+                    self.act_type_text(ctx, line)
+                } else {
+                    Err(anyhow::anyhow!("nothing to type with"))
                 };
                 if let Err(e) = typed {
                     let msg = format!("could not type the text into the text editor: {e}");
@@ -1348,9 +1351,10 @@ impl Runner {
             }
             if i + 1 < lines.len() {
                 sleep_ctx(ctx, Duration::from_millis(80));
-                let enter = match self.deps.actuator.clone() {
-                    Some(act) => act.tap_key(ctx, "enter", None),
-                    None => Err(anyhow::anyhow!("nothing to type with")),
+                let enter = if self.deps.actuator.is_some() {
+                    self.act_tap_key(ctx, "enter", None)
+                } else {
+                    Err(anyhow::anyhow!("nothing to type with"))
                 };
                 if let Err(e) = enter {
                     let msg = format!("could not press Enter between lines: {e}");
@@ -1436,9 +1440,10 @@ impl Runner {
             ));
         }
         let ctrl = vec!["ctrl".to_string()];
-        let tap = match self.deps.actuator.clone() {
-            Some(act) => act.tap_key(ctx, "end", Some(&ctrl)),
-            None => Err(anyhow::anyhow!("nothing to type with")),
+        let tap = if self.deps.actuator.is_some() {
+            self.act_tap_key(ctx, "end", Some(&ctrl))
+        } else {
+            Err(anyhow::anyhow!("nothing to type with"))
         };
         if let Err(e) = tap {
             let msg = format!("could not move the caret to the end: {e}");
@@ -1582,16 +1587,16 @@ impl Runner {
             );
             let before = self.editor_dialog_ids(ctx);
             let ctrl_shift = vec!["ctrl".to_string(), "shift".to_string()];
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "s", Some(&ctrl_shift));
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "s", Some(&ctrl_shift));
             }
             let mut dlg = self.editor_wait_dialog(ctx, &before, Duration::from_millis(2500));
             if dlg.is_none() {
                 // Some editors open the save dialog from Ctrl+S on an untitled
                 // document.
                 let ctrl = vec!["ctrl".to_string()];
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "s", Some(&ctrl));
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "s", Some(&ctrl));
                 }
                 dlg = self.editor_wait_dialog(ctx, &before, Duration::from_millis(2500));
             }
@@ -1608,8 +1613,8 @@ impl Runner {
             );
             let before = self.editor_dialog_ids(ctx);
             let ctrl = vec!["ctrl".to_string()];
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "s", Some(&ctrl));
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "s", Some(&ctrl));
             }
             sleep_ctx(ctx, Duration::from_millis(400));
             self.editor_wait_dialog(ctx, &before, Duration::from_millis(1200))
@@ -1638,8 +1643,8 @@ impl Runner {
                     // dismiss an error dialog of the chooser ("The folder
                     // contents could not be displayed"), whose OK is its
                     // default button
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.tap_key(ctx, "enter", None);
+                    if self.deps.actuator.is_some() {
+                        let _ = self.act_tap_key(ctx, "enter", None);
                     }
                     sleep_ctx(ctx, Duration::from_millis(500));
                 }
@@ -1649,29 +1654,30 @@ impl Runner {
                 // keyboard focus before anything is typed.
                 let dr = dlg.rect();
                 if dr.w() > 200 && dr.h() > 100 {
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.click(ctx, dr.x0 + dr.w() / 2, dr.y0 + 50);
+                    if self.deps.actuator.is_some() {
+                        let _ = self.act_click(ctx, dr.x0 + dr.w() / 2, dr.y0 + 50);
                     }
                     sleep_ctx(ctx, Duration::from_millis(250));
                 }
-                if let Some(act) = self.deps.actuator.clone() {
+                if self.deps.actuator.is_some() {
                     for _ in 0..48 {
-                        let _ = act.tap_key(ctx, "backspace", None);
+                        let _ = self.act_tap_key(ctx, "backspace", None);
                         std::thread::sleep(Duration::from_millis(8));
                     }
                 }
                 sleep_ctx(ctx, Duration::from_millis(120));
-                let typed = match self.deps.actuator.clone() {
-                    Some(act) => act.type_text(ctx, &want),
-                    None => Err(anyhow::anyhow!("nothing to type with")),
+                let typed = if self.deps.actuator.is_some() {
+                    self.act_type_text(ctx, &want)
+                } else {
+                    Err(anyhow::anyhow!("nothing to type with"))
                 };
                 if let Err(e) = typed {
                     let msg = format!("could not type the path {want} into the Save dialog: {e}");
                     return Err(self.fail(ctx, &msg));
                 }
                 sleep_ctx(ctx, Duration::from_millis(250));
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "enter", None);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "enter", None);
                 }
                 // The dialog closes and the file appears on disk.
                 let deadline = scaled_deadline(Duration::from_secs(6));
@@ -1684,8 +1690,8 @@ impl Runner {
                     }
                     if !closed && (Utc::now() - entered).num_milliseconds() > 2000 {
                         entered = Utc::now();
-                        if let Some(act) = self.deps.actuator.clone() {
-                            let _ = act.tap_key(ctx, "enter", None); // the dialog was still waiting
+                        if self.deps.actuator.is_some() {
+                            let _ = self.act_tap_key(ctx, "enter", None); // the dialog was still waiting
                         }
                     }
                     sleep_ctx(ctx, Duration::from_millis(200));
@@ -1810,14 +1816,14 @@ impl Runner {
         );
         let before = self.editor_dialog_ids(ctx);
         let ctrl = vec!["ctrl".to_string()];
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "r", Some(&ctrl));
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "r", Some(&ctrl));
         }
         let mut dlg = self.editor_wait_dialog(ctx, &before, Duration::from_millis(2500));
         if dlg.is_none() {
             // Older editors bind Find and Replace to Ctrl+H.
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "h", Some(&ctrl));
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "h", Some(&ctrl));
             }
             dlg = self.editor_wait_dialog(ctx, &before, Duration::from_millis(1500));
         }
@@ -1842,8 +1848,8 @@ impl Runner {
             // Nothing in the dialog could be read to click the fields safely:
             // close it rather than typing blind into the document.
             if self.editor_dialog_open(ctx, dlg.id) {
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "esc", None);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "esc", None);
                 }
                 sleep_ctx(ctx, Duration::from_millis(250));
             }
@@ -1864,8 +1870,8 @@ impl Runner {
                     if l.rect.x1 + 60 > dlg.rect().x1 - 20 {
                         fx = l.rect.x1 + 30;
                     }
-                    if let Some(act) = r.deps.actuator.clone() {
-                        let _ = act.click(ctx, fx, fy);
+                    if r.deps.actuator.is_some() {
+                        let _ = r.act_click(ctx, fx, fy);
                     }
                     sleep_ctx(ctx, Duration::from_millis(180));
                     return true;
@@ -1876,18 +1882,19 @@ impl Runner {
         let ctrl_a = vec!["ctrl".to_string()];
         // The "Search for" field has the keyboard focus when the dialog opens.
         if !click_field(self, ctx, "search for") {
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "a", Some(&ctrl_a));
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "a", Some(&ctrl_a));
             }
             sleep_ctx(ctx, Duration::from_millis(90));
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "a", Some(&ctrl_a));
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "a", Some(&ctrl_a));
         }
         sleep_ctx(ctx, Duration::from_millis(90));
-        let typed = match self.deps.actuator.clone() {
-            Some(act) => act.type_text(ctx, find),
-            None => Err(anyhow::anyhow!("nothing to type with")),
+        let typed = if self.deps.actuator.is_some() {
+            self.act_type_text(ctx, find)
+        } else {
+            Err(anyhow::anyhow!("nothing to type with"))
         };
         if let Err(e) = typed {
             let msg = format!("could not type the search text {find:?} into the dialog: {e}");
@@ -1895,18 +1902,19 @@ impl Runner {
         }
         sleep_ctx(ctx, Duration::from_millis(140));
         if !click_field(self, ctx, "replace with") {
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "tab", None);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "tab", None);
             }
             sleep_ctx(ctx, Duration::from_millis(140));
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "a", Some(&ctrl_a));
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "a", Some(&ctrl_a));
         }
         sleep_ctx(ctx, Duration::from_millis(90));
-        let typed = match self.deps.actuator.clone() {
-            Some(act) => act.type_text(ctx, repl),
-            None => Err(anyhow::anyhow!("nothing to type with")),
+        let typed = if self.deps.actuator.is_some() {
+            self.act_type_text(ctx, repl)
+        } else {
+            Err(anyhow::anyhow!("nothing to type with"))
         };
         if let Err(e) = typed {
             let msg = format!("could not type the replacement text {repl:?} into the dialog: {e}");
@@ -1933,8 +1941,8 @@ impl Runner {
             None => {
                 // A dialog without a readable button: its default action is
                 // Enter.
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "enter", None);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "enter", None);
                 }
                 sleep_ctx(ctx, Duration::from_millis(300));
             }
@@ -1952,8 +1960,8 @@ impl Runner {
                             i + 1
                         ),
                     );
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.click(ctx, cx, cy);
+                    if self.deps.actuator.is_some() {
+                        let _ = self.act_click(ctx, cx, cy);
                     }
                     sleep_ctx(ctx, Duration::from_millis(350));
                 }
@@ -1978,8 +1986,8 @@ impl Runner {
                         close_btn.text.trim()
                     ),
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, ccx, ccy);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_click(ctx, ccx, ccy);
                 }
                 sleep_ctx(ctx, Duration::from_millis(300));
             }
@@ -1988,8 +1996,8 @@ impl Runner {
         while i < 3 && self.editor_dialog_open(ctx, dlg.id) {
             // Escape closes the dialog (its Close button may read badly).
             self.event("act", "editor.find-dialog", "", "close the dialog: Escape");
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "esc", None);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "esc", None);
             }
             sleep_ctx(ctx, Duration::from_millis(300));
             i += 1;
@@ -2119,8 +2127,8 @@ impl Runner {
                     w.title
                 ),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.click(ctx, cx, cy);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_click(ctx, cx, cy);
             }
             sleep_ctx(ctx, Duration::from_millis(350));
             return;

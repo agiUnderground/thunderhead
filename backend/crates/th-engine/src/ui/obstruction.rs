@@ -220,9 +220,9 @@ impl Runner {
         ob: &ScreenObstruction,
         target: Rect,
     ) -> (bool, String) {
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return (false, String::new());
-        };
+        }
         if ctx.is_done() {
             return (false, String::new());
         }
@@ -251,7 +251,7 @@ impl Runner {
                 ob.rect.h()
             ),
         );
-        let _ = act.click(ctx, pt.x, pt.y);
+        let _ = self.act_click(ctx, pt.x, pt.y);
         sleep_ctx(ctx, Duration::from_millis(180));
         // Whether the menu is gone from a fresh frame.
         let gone = |r: &mut Runner| -> bool {
@@ -282,7 +282,7 @@ impl Runner {
             "",
             "the click did not dismiss the menu: Escape is pressed",
         );
-        let _ = act.tap_key(ctx, "escape", None);
+        let _ = self.act_tap_key(ctx, "escape", None);
         sleep_ctx(ctx, Duration::from_millis(200));
         if gone(self) {
             return (

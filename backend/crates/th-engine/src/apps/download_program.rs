@@ -1045,8 +1045,8 @@ impl Runner {
                 true,
                 None,
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                if let Err(err) = act.click(ctx, cx, cy) {
+            if self.deps.actuator.is_some() {
+                if let Err(err) = self.act_click(ctx, cx, cy) {
                     notes.push(format!("the download link could not be clicked: {err}"));
                     return (false, Ok(()));
                 }

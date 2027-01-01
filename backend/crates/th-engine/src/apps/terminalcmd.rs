@@ -521,22 +521,22 @@ impl Runner {
         );
         let tx = tr.x0 + tr.w() / 2;
         let ty = tr.y1 - 24.max(tr.h() / 10);
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, tx, ty);
         }
         sleep_ctx(ctx, Duration::from_millis(200));
         let before = self.observe(ctx, false);
         sleep_ctx(ctx, Duration::from_millis(150));
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.type_text(ctx, &format!(" {cmd}")) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_type_text(ctx, &format!(" {cmd}")) {
                 return Err(self.fail(
                     ctx,
                     &format!("could not type {cmd} into the terminal: {e}"),
                 ));
             }
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.tap_key(ctx, "enter", None) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                 return Err(self.fail(ctx, &format!("could not press Enter for {cmd}: {e}")));
             }
         }
@@ -570,8 +570,8 @@ impl Runner {
             }
         }
         if interactive {
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "c", Some(&["ctrl".to_string()]));
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "c", Some(&["ctrl".to_string()]));
             }
             sleep_ctx(ctx, Duration::from_millis(500));
         }

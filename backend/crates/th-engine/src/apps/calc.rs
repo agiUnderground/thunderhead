@@ -350,15 +350,15 @@ impl Runner {
                 if !all_clear.is_empty() {
                     let (cx, cy) = all_clear.center();
                     logf(&format!("calc: press all-clear at ({cx},{cy})"));
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.click(ctx, cx, cy);
+                    if self.deps.actuator.is_some() {
+                        let _ = self.act_click(ctx, cx, cy);
                     }
-                } else if let Some(act) = self.deps.actuator.clone() {
+                } else if self.deps.actuator.is_some() {
                     if win.id != 0 {
-                        let _ = act.run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
+                        let _ = self.act_run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
                         sleep_ctx(ctx, Duration::from_millis(120));
                     }
-                    let _ = act.run_sync(ctx, "xdotool key --clearmodifiers Escape");
+                    let _ = self.act_run_sync(ctx, "xdotool key --clearmodifiers Escape");
                     logf("calc: clear by keyboard (Escape)");
                 }
                 sleep_ctx(ctx, Duration::from_millis(180));
@@ -371,9 +371,10 @@ impl Runner {
                 for k in &keys {
                     let (cx, cy) = k.rect.center();
                     logf(&format!("calc: press {} at ({cx},{cy})", k.name));
-                    let clicked = match self.deps.actuator.clone() {
-                        Some(act) => act.click(ctx, cx, cy),
-                        None => Err(anyhow::anyhow!("nothing to click with")),
+                    let clicked = if self.deps.actuator.is_some() {
+                        self.act_click(ctx, cx, cy)
+                    } else {
+                        Err(anyhow::anyhow!("nothing to click with"))
                     };
                     if let Err(e) = clicked {
                         anyhow::bail!("pressing the {} key: {e}", k.name);
@@ -427,9 +428,10 @@ impl Runner {
                     Some(keys) => {
                         for k in &keys {
                             let (cx, cy) = k.rect.center();
-                            let clicked = match self.deps.actuator.clone() {
-                                Some(act) => act.click(ctx, cx, cy),
-                                None => Err(anyhow::anyhow!("nothing to click with")),
+                            let clicked = if self.deps.actuator.is_some() {
+                                self.act_click(ctx, cx, cy)
+                            } else {
+                                Err(anyhow::anyhow!("nothing to click with"))
                             };
                             if let Err(e) = clicked {
                                 again = Err(e);
@@ -578,7 +580,7 @@ impl Runner {
         };
         let mut w = find(self, ctx);
         if w.is_none() {
-            if let Some(raw) = self.raw.clone() {
+            if self.deps.actuator.is_some() {
                 // Open it as the concept space says (its command for this
                 // desktop).
                 let mut cmd = String::new();
@@ -608,7 +610,7 @@ impl Runner {
                     "",
                     &format!("no calculator on screen: open it ({cmd})"),
                 );
-                if let Err(e) = raw.run(ctx, &cmd) {
+                if let Err(e) = self.act_run(ctx, &cmd) {
                     anyhow::bail!("opening the calculator: {e}");
                 }
                 let deadline = scaled_deadline(Duration::from_secs(6));
@@ -678,9 +680,9 @@ impl Runner {
     /// keeps the keyboard focus and swallows Return), then Escape, the keys
     /// one by one, and Return.
     fn type_calc(&mut self, ctx: &Ctx, win: &X11Window, expr: &str) -> anyhow::Result<()> {
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             anyhow::bail!("nothing to type with");
-        };
+        }
         self.event(
             "act",
             "desktop.calculator",
@@ -689,12 +691,12 @@ impl Runner {
         );
         logf(&format!("calc: type {expr} by keyboard"));
         if win.id != 0 {
-            let _ = act.run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
+            let _ = self.act_run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
             // The desktop's focus follows the pointer: the pointer is put
             // over the calculator's window, or the keys are typed into
             // nothing.
             if win.width > 0 && win.height > 0 {
-                let _ = act.run_sync(
+                let _ = self.act_run_sync(
                     ctx,
                     &format!(
                         "xdotool mousemove {} {}",
@@ -705,11 +707,11 @@ impl Runner {
             }
             sleep_ctx(ctx, Duration::from_millis(150));
         }
-        let _ = act.run_sync(ctx, "xdotool key --clearmodifiers Escape");
+        let _ = self.act_run_sync(ctx, "xdotool key --clearmodifiers Escape");
         sleep_ctx(ctx, Duration::from_millis(150));
-        type_calc_expr(ctx, act.as_ref(), expr)?;
+        type_calc_expr(self, ctx, expr)?;
         sleep_ctx(ctx, Duration::from_millis(150));
-        if let Err(e) = act.run_sync(ctx, "xdotool key --clearmodifiers Return") {
+        if let Err(e) = self.act_run_sync(ctx, "xdotool key --clearmodifiers Return") {
             return Err(e);
         }
         sleep_ctx(ctx, Duration::from_millis(250));
@@ -840,25 +842,25 @@ impl Runner {
         win: &X11Window,
         obs: Option<&Observation>,
     ) -> String {
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return String::new();
-        };
+        }
         if let Some(obs) = obs {
             let c = key_rect(obs, "desktop.button-op-all-clear");
             if !c.is_empty() {
                 let (cx, cy) = c.center();
                 logf(&format!("calc: press all-clear at ({cx},{cy})"));
-                let _ = act.click(ctx, cx, cy);
+                let _ = self.act_click(ctx, cx, cy);
                 sleep_ctx(ctx, Duration::from_millis(200));
                 return "the all-clear key".to_string();
             }
         }
         if win.id != 0 {
-            let _ = act.run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
+            let _ = self.act_run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
             // The desktop's focus follows the pointer: the pointer is put
             // over the calculator's window, or the key is typed into nothing.
             if win.width > 0 && win.height > 0 {
-                let _ = act.run_sync(
+                let _ = self.act_run_sync(
                     ctx,
                     &format!(
                         "xdotool mousemove {} {}",
@@ -869,7 +871,7 @@ impl Runner {
             }
             sleep_ctx(ctx, Duration::from_millis(150));
         }
-        let _ = act.run_sync(ctx, "xdotool key --clearmodifiers Escape");
+        let _ = self.act_run_sync(ctx, "xdotool key --clearmodifiers Escape");
         sleep_ctx(ctx, Duration::from_millis(200));
         "the Escape key".to_string()
     }
@@ -1013,9 +1015,10 @@ impl Runner {
                     for k in &keys {
                         let (cx, cy) = k.rect.center();
                         logf(&format!("calc: press {} at ({cx},{cy})", k.name));
-                        let clicked = match self.deps.actuator.clone() {
-                            Some(act) => act.click(ctx, cx, cy),
-                            None => Err(anyhow::anyhow!("nothing to click with")),
+                        let clicked = if self.deps.actuator.is_some() {
+                            self.act_click(ctx, cx, cy)
+                        } else {
+                            Err(anyhow::anyhow!("nothing to click with"))
                         };
                         if let Err(e) = clicked {
                             let msg = format!("pressing the {} key: {e}", k.name);
@@ -1067,9 +1070,10 @@ impl Runner {
                     Some(keys) if self.deps.actuator.is_some() => {
                         for k in &keys {
                             let (cx, cy) = k.rect.center();
-                            let clicked = match self.deps.actuator.clone() {
-                                Some(act) => act.click(ctx, cx, cy),
-                                None => Err(anyhow::anyhow!("nothing to click with")),
+                            let clicked = if self.deps.actuator.is_some() {
+                                self.act_click(ctx, cx, cy)
+                            } else {
+                                Err(anyhow::anyhow!("nothing to click with"))
                             };
                             if let Err(e) = clicked {
                                 again = Err(e);
@@ -1197,7 +1201,7 @@ impl Runner {
                 if let Some(o) = &o {
                     let c = key_rect(o, key);
                     if !c.is_empty() {
-                        if let Some(act) = r.deps.actuator.clone() {
+                        if r.deps.actuator.is_some() {
                             let (cx, cy) = c.center();
                             r.event(
                                 "act",
@@ -1205,7 +1209,7 @@ impl Runner {
                                 "",
                                 &format!("press the {name} key at ({cx},{cy})"),
                             );
-                            let _ = act.click(ctx, cx, cy);
+                            let _ = r.act_click(ctx, cx, cy);
                             sleep_ctx(ctx, Duration::from_millis(220));
                             return;
                         }
@@ -1218,12 +1222,12 @@ impl Runner {
                     &format!("the {name} key is not made out on screen: pressed by keyboard"),
                 );
             }
-            let Some(act) = r.deps.actuator.clone() else {
+            if r.deps.actuator.is_none() {
                 return;
-            };
+            }
             if win.id != 0 && win.width > 0 && win.height > 0 {
-                let _ = act.run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
-                let _ = act.run_sync(
+                let _ = r.act_run_sync(ctx, &format!("xdotool windowactivate {}", win.id));
+                let _ = r.act_run_sync(
                     ctx,
                     &format!(
                         "xdotool mousemove {} {}",
@@ -1245,7 +1249,7 @@ impl Runner {
             }
             let k = calc_key_keyboard(key, &before);
             if !k.is_empty() {
-                let _ = act.run_sync(ctx, &format!("xdotool key --clearmodifiers {k}"));
+                let _ = r.act_run_sync(ctx, &format!("xdotool key --clearmodifiers {k}"));
                 sleep_ctx(ctx, Duration::from_millis(250));
             }
         };
@@ -1438,18 +1442,18 @@ pub fn numeric_display_area_text(obs: &Observation) -> String {
 /// Types an expression key by key with the keyboard's own names (typing "+"
 /// as a string needs a layout; the keys do not): + is shift+=, * is shift+8,
 /// / is slash, − is minus, . is period.
-fn type_calc_expr(ctx: &Ctx, a: &dyn Actuator, expr: &str) -> anyhow::Result<()> {
+fn type_calc_expr(r: &mut Runner, ctx: &Ctx, expr: &str) -> anyhow::Result<()> {
     if let Some(keys) = xdotool_keys(expr) {
         // Key by key with a breath between them: a calculator takes a key at
         // a time, and a burst loses some.
         for k in keys.split(' ') {
-            a.run_sync(ctx, &format!("xdotool key --clearmodifiers {k}"))?;
+            r.act_run_sync(ctx, &format!("xdotool key --clearmodifiers {k}"))?;
             sleep_ctx(ctx, Duration::from_millis(120));
         }
         return Ok(());
     }
     for c in expr.chars() {
-        a.type_text(ctx, &c.to_string())?;
+        r.act_type_text(ctx, &c.to_string())?;
         sleep_ctx(ctx, Duration::from_millis(60));
     }
     Ok(())

@@ -320,10 +320,10 @@ impl Runner {
                     true,
                     None,
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.move_to(ctx, cx, cy);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_move_to(ctx, cx, cy);
                     sleep_ctx(ctx, Duration::from_millis(200));
-                    let _ = act.click(ctx, cx, cy);
+                    let _ = self.act_click(ctx, cx, cy);
                 }
                 sleep_ctx(ctx, Duration::from_millis(500));
                 let _ = self.observe(ctx, true);
@@ -421,8 +421,8 @@ impl Runner {
             }
             let cname = self.concept_name(&t);
             self.record_action(&t, &cname, &format!("close {}: {}", cname, key));
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, &key, Some(&mods));
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, &key, Some(&mods));
             }
             sleep_ctx(ctx, Duration::from_millis(400));
             self.failed.clear();

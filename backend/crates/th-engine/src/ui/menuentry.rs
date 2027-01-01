@@ -618,10 +618,10 @@ impl Runner {
     ///
     /// Go: `movePointerInto`.
     pub fn move_pointer_into(&mut self, ctx: &Ctx, target: Rect, x: i32, y: i32) -> bool {
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return false;
-        };
-        if let Err(err) = act.move_to(ctx, x, y) {
+        }
+        if let Err(err) = self.act_move_to(ctx, x, y) {
             self.event(
                 "act",
                 "desktop.cursor",
@@ -767,10 +767,10 @@ impl Runner {
             );
             return Err(e);
         }
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return Ok(());
-        };
-        if let Err(err) = act.click(ctx, cx, cy) {
+        }
+        if let Err(err) = self.act_click(ctx, cx, cy) {
             let e = self.fail(
                 ctx,
                 &format!(
@@ -1038,8 +1038,8 @@ impl Runner {
                 "",
                 "close the open menu (Escape) before the normal ways",
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "escape", None);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "escape", None);
             }
             sleep_ctx(ctx, Duration::from_millis(200));
             let Some(f) = self.observe(ctx, false) else {

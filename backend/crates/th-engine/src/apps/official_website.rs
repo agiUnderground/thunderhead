@@ -382,10 +382,7 @@ impl Runner {
                     link.detail_string("word")
                 ),
             );
-            let clicked = match self.deps.actuator.clone() {
-                Some(act) => act.click(ctx, cx, cy).is_ok(),
-                None => false,
-            };
+            let clicked = self.deps.actuator.is_some() && self.act_click(ctx, cx, cy).is_ok();
             if clicked {
                 if self.wait_site_shown(ctx, &official_domain, Duration::from_secs(25)) {
                     let msg = format!(

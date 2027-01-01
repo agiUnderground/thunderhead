@@ -363,8 +363,8 @@ impl Runner {
             "",
             &format!("{verb} {base} in {src_dir}: selected it and pressed {key_name}"),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, key, Some(&ctrl));
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, key, Some(&ctrl));
         }
         sleep_ctx(ctx, Duration::from_millis(350));
         let cur2 = match self.ensure_file_manager_at(ctx, &dst_dir) {
@@ -392,8 +392,8 @@ impl Runner {
             had_before = true;
             before_digest = file_digest(&dst_path);
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "v", Some(&ctrl));
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "v", Some(&ctrl));
         }
         let paste_wait_until = scaled_deadline(Duration::from_millis(1500)); // how long the replace question gets to appear
         let deadline = scaled_deadline(Duration::from_secs(8));
@@ -418,8 +418,8 @@ impl Runner {
                                 clip_text(&caption, 30)
                             ),
                         );
-                        if let Some(act) = self.deps.actuator.clone() {
-                            let _ = act.click(ctx, cx, cy);
+                        if self.deps.actuator.is_some() {
+                            let _ = self.act_click(ctx, cx, cy);
                         }
                         replaced = true;
                         sleep_ctx(ctx, Duration::from_millis(400));
@@ -427,8 +427,8 @@ impl Runner {
                     }
                     // the Replace button could not be read: never answer blindly —
                     // cancel the paste and report honestly
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.tap_key(ctx, "escape", None);
+                    if self.deps.actuator.is_some() {
+                        let _ = self.act_tap_key(ctx, "escape", None);
                     }
                     return (
                         true,
@@ -632,8 +632,8 @@ impl Runner {
             "",
             &format!("open the View menu of the file manager at ({cx},{cy})"),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, cx, cy);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, cx, cy);
         }
         sleep_ctx(ctx, Duration::from_millis(450));
         // 2. Arrange Items (hover opens its submenu).
@@ -657,8 +657,8 @@ impl Runner {
             "",
             &format!("hover over Arrange Items at ({ix},{iy}) to open its submenu"),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.move_to(ctx, ix, iy);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_move_to(ctx, ix, iy);
         }
         sleep_ctx(ctx, Duration::from_millis(600));
         // 3. The sort key (By Name / By Size / By Type / By Modification Date).
@@ -671,8 +671,8 @@ impl Runner {
         let (mut entry, mut ok) = self.find_text_in_open_menus(ctx, want);
         if !ok {
             // The submenu may need a second hover to be read.
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.move_to(ctx, ix, iy);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_move_to(ctx, ix, iy);
             }
             sleep_ctx(ctx, Duration::from_millis(500));
             (entry, ok) = self.find_text_in_open_menus(ctx, want);
@@ -714,8 +714,8 @@ impl Runner {
             "",
             &format!("click {:?} at ({ex},{ey})", entry.text),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, ex, ey);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, ex, ey);
         }
         sleep_ctx(ctx, Duration::from_millis(500));
         // 4. What the window shows now: the captions in reading order.
@@ -772,12 +772,12 @@ impl Runner {
         if self.deps.actuator.is_none() {
             return;
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         sleep_ctx(ctx, Duration::from_millis(200));
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         sleep_ctx(ctx, Duration::from_millis(150));
     }

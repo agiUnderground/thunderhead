@@ -397,9 +397,9 @@ impl Runner {
         if wins.is_empty() {
             return Err(self.fail(ctx, "open new tab did not succeed: no browser window is open"));
         }
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return Err(self.fail(ctx, "open new tab did not succeed: no actuator"));
-        };
+        }
         let ctrl = vec!["ctrl".to_string()];
         let Some(st) = self.active_browser_strip(ctx, &obs) else {
             // The strip cannot be read: Ctrl+T still opens the tabs, confirmed
@@ -413,7 +413,7 @@ impl Runner {
             let title_before = w.title.clone();
             self.focus_browser_window(ctx, &w, &[]);
             for _ in 0..n {
-                if let Err(err) = act.tap_key(ctx, "t", Some(&ctrl)) {
+                if let Err(err) = self.act_tap_key(ctx, "t", Some(&ctrl)) {
                     return Err(self.fail(
                         ctx,
                         &format!("open new tab did not succeed: ctrl+t could not be sent: {err}"),
@@ -462,7 +462,7 @@ impl Runner {
             if ctx.is_done() {
                 return Err(self.cancel(ctx));
             }
-            if let Err(err) = act.tap_key(ctx, "t", Some(&ctrl)) {
+            if let Err(err) = self.act_tap_key(ctx, "t", Some(&ctrl)) {
                 why = format!("ctrl+t could not be sent: {err}");
                 break;
             }
@@ -970,10 +970,10 @@ impl Runner {
             let (from_x, from_y) = st.tabs[idx as usize].center();
             let to_x = tab_drop_x(&st, idx, dest);
             let to_y = from_y;
-            let Some(act) = self.deps.actuator.clone() else {
+            if self.deps.actuator.is_none() {
                 return Err(self.fail(ctx, "move tab did not succeed: no actuator"));
-            };
-            if let Err(err) = act.drag_to(ctx, from_x, from_y, to_x, to_y) {
+            }
+            if let Err(err) = self.act_drag_to(ctx, from_x, from_y, to_x, to_y) {
                 why = format!(
                     "the drag from ({},{}) to ({},{}) did not go through: {}",
                     from_x, from_y, to_x, to_y, err

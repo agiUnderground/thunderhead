@@ -2120,9 +2120,63 @@ mod tests {
         assert!(!waiter.join().expect("waiter"), "a denied step must report false");
         assert!(!st.release(false), "nothing was waiting");
 
+        // Every action goes through the stepping-actuator guard (Go's
+        // `steppingActuator`): the engine pauses at each action, an allowed
+        // step performs it, a denied step returns ErrDenied without clicking,
+        // and with step mode off actions run freely.
+        let wait_paused = |st: &StepState| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if st.view().map(|v| v.paused).unwrap_or(false) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "engine never paused at the step");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let act = crate::test_support::FakeActuator::new();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "t".to_string(),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let ctx = Ctx::background();
+        let st_a = st.clone();
+        let releaser = std::thread::spawn(move || {
+            wait_paused(&st_a);
+            st_a.release(false);
+        });
+        let err = r.act_click(&ctx, 10, 20);
+        releaser.join().expect("releaser");
+        assert!(
+            err.is_ok() && act.clicks() == vec![(10, 20)],
+            "allowed click: err={err:?} clicks={:?}",
+            act.clicks()
+        );
+        let st_b = st.clone();
+        let releaser = std::thread::spawn(move || {
+            wait_paused(&st_b);
+            st_b.release(true);
+        });
+        let err = r.act_click(&ctx, 30, 40);
+        releaser.join().expect("releaser");
+        assert!(
+            matches!(&err, Err(e) if is_denied(e)) && act.clicks() == vec![(10, 20)],
+            "denied click must not act: err={err:?} clicks={:?}",
+            act.clicks()
+        );
+        st.set(false);
+        let err = r.act_click(&ctx, 50, 60);
+        assert!(
+            err.is_ok() && act.clicks() == vec![(10, 20), (50, 60)],
+            "with step mode off actions run freely: err={err:?} clicks={:?}",
+            act.clicks()
+        );
+
         // Verdict on the target's recognition: its relation is reinforced,
-        // durably. (The Go test's stepping-actuator part is not ported: the
-        // Rust engine has no stepping actuator wrapper.)
+        // durably.
         let edge = s.graph().edges()[0].clone();
         s.set_current_episode(Some(Arc::new(Episode {
             target: Some(Box::new(Resolution {

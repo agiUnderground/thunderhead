@@ -105,17 +105,15 @@ impl Runner {
             anyhow::bail!("no key to press");
         }
         let mods: Vec<String> = keys[..keys.len() - 1].to_vec();
-        let act = self
-            .deps
-            .actuator
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("nothing to press keys with"))?;
+        if self.deps.actuator.is_none() {
+            anyhow::bail!("nothing to press keys with");
+        }
         let m = if mods.is_empty() {
             None
         } else {
             Some(mods.as_slice())
         };
-        act.tap_key(ctx, &keys[keys.len() - 1], m)
+        self.act_tap_key(ctx, &keys[keys.len() - 1], m)
     }
 
     /// Closes an editor's welcome screen: the dialog is focused (its header)
@@ -133,8 +131,8 @@ impl Runner {
         );
         self.focus_window(ctx, w);
         self.last_action_at = Utc::now();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         let deadline = scaled_deadline(Duration::from_secs(4));
         while Utc::now() < deadline {
@@ -152,8 +150,8 @@ impl Runner {
                     .find_inside(ctx, Some(&obs), "desktop.window-button.close", within)
             {
                 let (cx, cy) = btn.rect.center();
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, cx, cy);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_click(ctx, cx, cy);
                 }
                 sleep_ctx(ctx, Duration::from_millis(600));
                 return welcome_dialog(self.observe(ctx, false).as_deref(), "").is_none();
@@ -230,10 +228,7 @@ impl Runner {
                             res.action_name
                         ),
                     );
-                    let run_ok = match self.deps.actuator.clone() {
-                        Some(act) => act.run(ctx, &cmd).is_ok(),
-                        None => false,
-                    };
+                    let run_ok = self.deps.actuator.is_some() && self.act_run(ctx, &cmd).is_ok();
                     if !run_ok {
                         continue;
                     }
@@ -460,8 +455,8 @@ impl Runner {
             &format!("the new image dialog is up ({:?})", dialog.title),
         );
         self.last_action_at = Utc::now();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "enter", None); // OK: the dialog's default button
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "enter", None); // OK: the dialog's default button
         }
         // The dialog goes down; the editor's window names the new image.
         let deadline = scaled_deadline(Duration::from_secs(10));
@@ -606,9 +601,10 @@ impl Runner {
             canvas.x0 + 2 * canvas.w() / 3,
             canvas.y0 + 2 * canvas.h() / 3,
         );
-        let drag_ok = match self.deps.actuator.clone() {
-            Some(act) => act.drag_to(ctx, gx, gy, tx, ty),
-            None => Err(anyhow::anyhow!("nothing to drag with")),
+        let drag_ok = if self.deps.actuator.is_some() {
+            self.act_drag_to(ctx, gx, gy, tx, ty)
+        } else {
+            Err(anyhow::anyhow!("nothing to drag with"))
         };
         if let Err(e) = drag_ok {
             let msg =

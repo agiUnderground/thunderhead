@@ -1455,8 +1455,8 @@ impl Runner {
                 term.id
             ),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.run_sync(
+        if self.deps.actuator.is_some() {
+            let _ = self.act_run_sync(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {}",
@@ -1621,22 +1621,22 @@ impl Runner {
             &format!("type {text:?} in the terminal at ({tx},{ty})"),
         );
         self.subtask(3, &format!("type {text:?} in the terminal"), true, None);
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.click(ctx, tx, ty) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_click(ctx, tx, ty) {
                 return Err(self.fail(ctx, &format!("could not focus the terminal: {e}")));
             }
         }
         sleep_ctx(ctx, Duration::from_millis(150));
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.type_text(ctx, text) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_type_text(ctx, text) {
                 return Err(self.fail(ctx, &format!("could not type {text:?} into the terminal: {e}")));
             }
         }
         let run = self.terminal_looks_like_command(text);
         if run {
             sleep_ctx(ctx, Duration::from_millis(100));
-            if let Some(act) = self.deps.actuator.clone() {
-                if let Err(e) = act.tap_key(ctx, "enter", None) {
+            if self.deps.actuator.is_some() {
+                if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                     return Err(self.fail(ctx, &format!("could not run {text:?} in the terminal: {e}")));
                 }
             }
@@ -2312,8 +2312,8 @@ impl Runner {
                 "",
                 &format!("open the file manager at the folder: {cmd}"),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                if let Err(e) = act.run(ctx, &cmd) {
+            if self.deps.actuator.is_some() {
+                if let Err(e) = self.act_run(ctx, &cmd) {
                     anyhow::bail!("could not start the file manager: {e}");
                 }
             }
@@ -2343,18 +2343,18 @@ impl Runner {
                     true,
                     None,
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "l", Some(&["ctrl".to_string()]));
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "l", Some(&["ctrl".to_string()]));
                 }
                 sleep_ctx(ctx, Duration::from_millis(350));
-                if let Some(act) = self.deps.actuator.clone() {
-                    if let Err(e) = act.type_text(ctx, path) {
+                if self.deps.actuator.is_some() {
+                    if let Err(e) = self.act_type_text(ctx, path) {
                         anyhow::bail!("could not type the folder into the location bar: {e}");
                     }
                 }
                 sleep_ctx(ctx, Duration::from_millis(150));
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "enter", None);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "enter", None);
                 }
                 sleep_ctx(ctx, Duration::from_millis(600));
             }
@@ -2805,8 +2805,8 @@ impl Runner {
                 "the new-folder name field for {name:?} is expected after Ctrl+Shift+N: the name is typed into it and confirmed"
             ),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "n", Some(&["ctrl".to_string(), "shift".to_string()]));
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "n", Some(&["ctrl".to_string(), "shift".to_string()]));
         }
         let dlg = self.fm_wait_new_dialog(ctx, &before, Duration::from_secs(2));
         if let Some(d) = &dlg {
@@ -2818,16 +2818,13 @@ impl Runner {
                 &[0, 2000, 0],
             );
         }
-        let typed = match self.deps.actuator.clone() {
-            Some(act) => act.type_text(ctx, name),
-            None => Ok(()),
-        };
+        let typed = self.act_type_text(ctx, name);
         if let Err(e) = typed {
             return Err(self.fail(ctx, &format!("could not type the folder name {name}: {e}")));
         }
         sleep_ctx(ctx, Duration::from_millis(150));
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "enter", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "enter", None);
         }
         // It is there when it is on disk; a moment is given for the entry to
         // land, with one more Enter if a name dialog is still waiting.
@@ -2843,8 +2840,8 @@ impl Runner {
                 retried = true;
                 if let Some(d) = &dlg {
                     if self.fm_dialog_open(ctx, d.id) {
-                        if let Some(act) = self.deps.actuator.clone() {
-                            let _ = act.tap_key(ctx, "enter", None);
+                        if self.deps.actuator.is_some() {
+                            let _ = self.act_tap_key(ctx, "enter", None);
                         }
                     }
                 }
@@ -2983,8 +2980,8 @@ impl Runner {
                 "make the empty file {name} in {dir} (shown in the file manager): touch, then the file is looked for in the window"
             ),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.run_sync(ctx, &format!("touch -- {}", shell_quote(&target))) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_run_sync(ctx, &format!("touch -- {}", shell_quote(&target))) {
                 return Err(self.fail(
                     ctx,
                     &format!("could not make the file {name} in {dir}: {e}"),
@@ -3063,8 +3060,8 @@ impl Runner {
             "",
             &format!("make the empty file {name} (no file manager on screen): touch {target}"),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.run_sync(ctx, &format!("touch -- {}", shell_quote(&target))) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_run_sync(ctx, &format!("touch -- {}", shell_quote(&target))) {
                 return Err(self.fail(
                     ctx,
                     &format!("could not make the file {name} in {dir}: {e}"),
@@ -3248,8 +3245,8 @@ impl Runner {
                 "F2 opens the rename dialog for {old_base} (expected: the new name {new_base:?} is typed into it and confirmed)"
             ),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "f2", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "f2", None);
         }
         let dlg = self.fm_wait_new_dialog(ctx, &before, Duration::from_millis(2500));
         if let Some(d) = &dlg {
@@ -3272,20 +3269,17 @@ impl Runner {
         }
         // The old name is selected in the entry: Ctrl+A makes sure of it, the
         // new name is typed over it, Enter confirms (Rename is the default).
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "a", Some(&["ctrl".to_string()]));
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "a", Some(&["ctrl".to_string()]));
         }
         sleep_ctx(ctx, Duration::from_millis(80));
-        let typed = match self.deps.actuator.clone() {
-            Some(act) => act.type_text(ctx, &new_base),
-            None => Ok(()),
-        };
+        let typed = self.act_type_text(ctx, &new_base);
         if let Err(e) = typed {
             return Err(self.fail(ctx, &format!("could not type the new name {new_base}: {e}")));
         }
         sleep_ctx(ctx, Duration::from_millis(120));
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "enter", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "enter", None);
         }
         // The rename is done when the old name is gone and the new one is
         // there on disk.
@@ -3302,8 +3296,8 @@ impl Runner {
                 retried = true;
                 if let Some(d) = &dlg {
                     if self.fm_dialog_open(ctx, d.id) {
-                        if let Some(act) = self.deps.actuator.clone() {
-                            let _ = act.tap_key(ctx, "enter", None); // a confirmation still waiting
+                        if self.deps.actuator.is_some() {
+                            let _ = self.act_tap_key(ctx, "enter", None); // a confirmation still waiting
                         }
                     }
                 }
@@ -3591,8 +3585,8 @@ impl Runner {
             );
             // The file manager no longer lists it: the view is refreshed and
             // the caption read to be gone.
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "f5", None);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "f5", None);
             }
             sleep_ctx(ctx, Duration::from_millis(500));
             let (ok, note) = self.fm_wait_gone(ctx, &fmw, &base, Duration::from_secs(3));
@@ -3652,8 +3646,8 @@ impl Runner {
             "",
             &format!("Delete asks to confirm deleting {base} (expected: the confirmation is confirmed, never dismissed)"),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "delete", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "delete", None);
         }
         let dlg = self.fm_wait_new_dialog(ctx, &before, Duration::from_millis(1800));
         if let Some(d) = &dlg {
@@ -3667,8 +3661,8 @@ impl Runner {
             sleep_ctx(ctx, Duration::from_millis(200));
             // Delete is the default button of the confirmation (Thunar's
             // Attention dialog focuses Delete): Enter confirms.
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "enter", None);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "enter", None);
             }
         }
         // Gone from disk: a moment is given, and a confirmation still waiting
@@ -3684,8 +3678,8 @@ impl Runner {
                 retried = true;
                 if let Some(d) = &dlg {
                     if self.fm_dialog_open(ctx, d.id) {
-                        if let Some(act) = self.deps.actuator.clone() {
-                            let _ = act.tap_key(ctx, "enter", None);
+                        if self.deps.actuator.is_some() {
+                            let _ = self.act_tap_key(ctx, "enter", None);
                         }
                     }
                 }
@@ -3899,16 +3893,16 @@ impl Runner {
             let area = Rect::new(wr.x0 + 180, wr.y0 + 100, wr.x1, wr.y1 - 30);
             if area.w() > 60 && area.h() > 40 {
                 if let Some((x, y)) = self.fm_empty_point(&obs, area) {
-                    if let Some(act) = self.deps.actuator.clone() {
-                        let _ = act.click(ctx, x, y);
+                    if self.deps.actuator.is_some() {
+                        let _ = self.act_click(ctx, x, y);
                     }
                     sleep_ctx(ctx, Duration::from_millis(180));
                     return;
                 }
             }
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         sleep_ctx(ctx, Duration::from_millis(180));
     }
@@ -4049,8 +4043,8 @@ impl Runner {
         if !ok {
             // A re-read after a refresh: a caption can be cut short or
             // misread once.
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "f5", None);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "f5", None);
             }
             sleep_ctx(ctx, Duration::from_millis(350));
             self.fm_clear_selection(ctx, fm);
@@ -4072,8 +4066,8 @@ impl Runner {
             return (FmLabel::default(), false);
         }
         let (cx, cy) = label.rect.center();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, cx, cy);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, cx, cy);
         }
         sleep_ctx(ctx, Duration::from_millis(250));
         (label, true)
@@ -4099,8 +4093,8 @@ impl Runner {
             return (FmLabel::default(), false);
         }
         let (cx, cy) = area.center();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.move_to(ctx, cx, cy);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_move_to(ctx, cx, cy);
         }
         // The view may still be scrolled down from an earlier look at a
         // crowded folder: go back to the top first, so the entries above the
@@ -4110,10 +4104,8 @@ impl Runner {
             if ctx.is_done() {
                 return (FmLabel::default(), false);
             }
-            let scrolled = match self.deps.actuator.clone() {
-                Some(act) => act.scroll(ctx, cx, cy, 8).is_ok(),
-                None => false,
-            };
+            let scrolled = self.deps.actuator.is_some()
+                && self.act_scroll(ctx, cx, cy, 8).is_ok();
             if !scrolled {
                 break;
             }
@@ -4145,10 +4137,8 @@ impl Runner {
             if ctx.is_done() {
                 return (FmLabel::default(), false);
             }
-            let scrolled = match self.deps.actuator.clone() {
-                Some(act) => act.scroll(ctx, cx, cy, -4).is_ok(),
-                None => false,
-            };
+            let scrolled = self.deps.actuator.is_some()
+                && self.act_scroll(ctx, cx, cy, -4).is_ok();
             if !scrolled {
                 break;
             }
@@ -4186,10 +4176,8 @@ impl Runner {
             if ctx.is_done() {
                 break;
             }
-            let scrolled = match self.deps.actuator.clone() {
-                Some(act) => act.scroll(ctx, cx, cy, 6).is_ok(),
-                None => false,
-            };
+            let scrolled = self.deps.actuator.is_some()
+                && self.act_scroll(ctx, cx, cy, 6).is_ok();
             if !scrolled {
                 break;
             }
@@ -4222,8 +4210,8 @@ impl Runner {
             }
             if !refreshed && elapsed_since(deadline, timeout) > timeout / 2 {
                 refreshed = true;
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "f5", None); // refresh the view
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "f5", None); // refresh the view
                 }
                 sleep_ctx(ctx, Duration::from_millis(350));
             } else {
@@ -4256,8 +4244,8 @@ impl Runner {
             }
             if !refreshed && elapsed_since(deadline, timeout) > timeout / 2 {
                 refreshed = true;
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.tap_key(ctx, "f5", None); // refresh the view
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_tap_key(ctx, "f5", None); // refresh the view
                 }
                 sleep_ctx(ctx, Duration::from_millis(350));
             } else {
@@ -4285,8 +4273,8 @@ impl Runner {
             "",
             &format!("make the folder {name} (no file manager on screen): {cmd}"),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.run_sync(ctx, &cmd) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_run_sync(ctx, &cmd) {
                 return Err(self.fail(
                     ctx,
                     &format!("could not make the folder {name} in {dir}: {e}"),
@@ -4607,18 +4595,18 @@ impl Runner {
             None,
         );
         self.last_action_at = chrono::Utc::now();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, tx, ty);
         }
         sleep_ctx(ctx, Duration::from_millis(200));
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.type_text(ctx, &cmd) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_type_text(ctx, &cmd) {
                 return (
                     true,
                     Err(self.fail(ctx, &format!("could not type {cmd} into the terminal: {e}"))),
                 );
             }
-            if let Err(e) = act.tap_key(ctx, "enter", None) {
+            if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                 return (
                     true,
                     Err(self.fail(ctx, &format!("could not start {cmd} in the terminal: {e}"))),
@@ -4775,18 +4763,18 @@ impl Runner {
         );
         self.subtask(3, "type exit() at the >>> prompt", true, None);
         self.last_action_at = chrono::Utc::now();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, tx, ty);
         }
         sleep_ctx(ctx, Duration::from_millis(200));
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.type_text(ctx, "exit()") {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_type_text(ctx, "exit()") {
                 return (
                     true,
                     Err(self.fail(ctx, &format!("could not type exit() at the >>> prompt: {e}"))),
                 );
             }
-            if let Err(e) = act.tap_key(ctx, "enter", None) {
+            if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                 return (
                     true,
                     Err(self.fail(ctx, &format!("could not press Enter at the >>> prompt: {e}"))),
@@ -4932,10 +4920,10 @@ impl Runner {
         }
         self.event("plan", "folder", "", &note);
         self.subtask(3, &note, true, None);
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             anyhow::bail!("there is no way to make the folder {dir}");
-        };
-        if let Err(e) = act.run_sync(ctx, &format!("mkdir -p -- {}", shell_quote(&dir))) {
+        }
+        if let Err(e) = self.act_run_sync(ctx, &format!("mkdir -p -- {}", shell_quote(&dir))) {
             anyhow::bail!("could not make the folder {dir} and its missing parent folders: {e}");
         }
         if !std::fs::metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {

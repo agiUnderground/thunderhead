@@ -1056,8 +1056,7 @@ impl Runner {
                 "x11.windows",
                 "the window is maximized: its maximized state is removed through the window manager before it is placed",
             );
-            let act = self.deps.actuator.clone().expect("checked");
-            if let Err(err) = act.run_sync(ctx, &unmaximize_command(id, w.fullscreen)) {
+            if let Err(err) = self.act_run_sync(ctx, &unmaximize_command(id, w.fullscreen)) {
                 // no window manager tool: the caller falls back to the pointer
                 return Err(geometry_failed(format!("{err}")));
             }
@@ -1119,8 +1118,7 @@ impl Runner {
                     _ => anyhow::anyhow!("context canceled"),
                 });
             }
-            let act = self.deps.actuator.clone().expect("checked");
-            if let Err(err) = act.run_sync(ctx, &wm_geometry_command(id, x, y, wd, ht)) {
+            if let Err(err) = self.act_run_sync(ctx, &wm_geometry_command(id, x, y, wd, ht)) {
                 if pass == 0 {
                     return Err(geometry_failed(format!("{err}")));
                 }
@@ -1179,9 +1177,8 @@ impl Runner {
             // The window manager quantized the size, so the best frame may not
             // be the last one tried: give it the frame that fits best.
             if best.rect() != cur.rect() {
-                let act = self.deps.actuator.clone().expect("checked");
-                if act
-                    .run_sync(
+                if self
+                    .act_run_sync(
                         ctx,
                         &wm_geometry_command(
                             id,
@@ -1574,8 +1571,8 @@ impl Runner {
                             if ctx.is_done() {
                                 return Err(self.cancel(ctx));
                             }
-                            let Some(raw) = self.raw.clone() else { break };
-                            if raw.run(ctx, &cmd).is_err() {
+                            if self.deps.actuator.is_none() { break }
+                            if self.act_run(ctx, &cmd).is_err() {
                                 break;
                             }
                             let deadline = scaled_deadline(Duration::from_secs(8));
@@ -2072,8 +2069,7 @@ impl Runner {
             }
             let g = r.apply_window_geometry(ctx, &obs, src.id, cover, res)?;
             // raise the covering window over the covered one
-            let act = r.deps.actuator.clone().expect("checked");
-            let _ = act.run_sync(
+            let _ = r.act_run_sync(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
@@ -2211,9 +2207,8 @@ impl Runner {
             "x11.windows",
             &format!("maximize the window (id {}) through the window manager", id),
         );
-        let act = self.deps.actuator.clone().expect("checked");
-        if act
-            .run_sync(
+        if self
+            .act_run_sync(
                 ctx,
                 &format!("wmctrl -i -r 0x{id:x} -b add,maximized_vert,maximized_horz"),
             )
@@ -2533,8 +2528,7 @@ impl Runner {
                     w.id
                 ),
             );
-            let act = self.deps.actuator.clone().expect("checked");
-            let _ = act.run_sync(
+            let _ = self.act_run_sync(
                 ctx,
                 &format!("wmctrl -i -r 0x{:x} -b remove,shaded 2>/dev/null", w.id),
             );
@@ -2563,9 +2557,8 @@ impl Runner {
                     w.id
                 ),
             );
-            let act = self.deps.actuator.clone().expect("checked");
-            if act
-                .run_sync(ctx, &unmaximize_command(w.id, w.fullscreen))
+            if self
+                .act_run_sync(ctx, &unmaximize_command(w.id, w.fullscreen))
                 .is_err()
             {
                 return (false, Ok(()));

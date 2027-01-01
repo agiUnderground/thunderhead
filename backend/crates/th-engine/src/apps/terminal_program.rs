@@ -237,14 +237,14 @@ impl Runner {
             None,
         );
         self.last_action_at = chrono::Utc::now();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, tx, ty);
         }
         sleep_ctx(ctx, Duration::from_millis(200));
         if !self.terminal_focused(ctx, tr) {
             if let Some(pt) = self.safe_focus_point(tr) {
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, pt.x, pt.y);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_click(ctx, pt.x, pt.y);
                 }
                 sleep_ctx(ctx, Duration::from_millis(200));
             }
@@ -258,14 +258,14 @@ impl Runner {
                 )),
             );
         }
-        if let Some(act) = self.deps.actuator.clone() {
-            if let Err(e) = act.type_text(ctx, &cmd) {
+        if self.deps.actuator.is_some() {
+            if let Err(e) = self.act_type_text(ctx, &cmd) {
                 return (
                     true,
                     Err(self.fail(ctx, &format!("could not type {cmd} into the terminal: {e}"))),
                 );
             }
-            if let Err(e) = act.tap_key(ctx, "enter", None) {
+            if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                 return (
                     true,
                     Err(self.fail(ctx, &format!("could not start {cmd} in the terminal: {e}"))),
@@ -399,14 +399,14 @@ impl Runner {
         let tx = tr.x0 + tr.w() / 2;
         let ty = tr.y1 - 24.max(tr.h() / 10);
         self.last_action_at = chrono::Utc::now();
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, tx, ty);
         }
         sleep_ctx(ctx, Duration::from_millis(200));
         if !self.terminal_focused(ctx, tr) {
             if let Some(pt) = self.safe_focus_point(tr) {
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, pt.x, pt.y);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_click(ctx, pt.x, pt.y);
                 }
                 sleep_ctx(ctx, Duration::from_millis(200));
             }
@@ -440,8 +440,8 @@ impl Runner {
             &format!("quit {} in the terminal: {shown}", res.concept_name),
         );
         if !quit_mod.is_empty() {
-            if let Some(act) = self.deps.actuator.clone() {
-                if let Err(e) = act.tap_key(ctx, quit_key, Some(&[quit_mod.to_string()])) {
+            if self.deps.actuator.is_some() {
+                if let Err(e) = self.act_tap_key(ctx, quit_key, Some(&[quit_mod.to_string()])) {
                     return (
                         true,
                         Err(self.fail(
@@ -455,8 +455,8 @@ impl Runner {
                 }
             }
         } else {
-            if let Some(act) = self.deps.actuator.clone() {
-                if let Err(e) = act.type_text(ctx, quit_key) {
+            if self.deps.actuator.is_some() {
+                if let Err(e) = self.act_type_text(ctx, quit_key) {
                     return (
                         true,
                         Err(self.fail(
@@ -465,7 +465,7 @@ impl Runner {
                         )),
                     );
                 }
-                if let Err(e) = act.tap_key(ctx, "enter", None) {
+                if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                     return (
                         true,
                         Err(self.fail(

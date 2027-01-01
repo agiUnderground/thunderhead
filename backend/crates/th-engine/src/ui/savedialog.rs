@@ -251,10 +251,10 @@ impl Runner {
                 cy
             ),
         );
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return false;
-        };
-        if act.click(ctx, cx, cy).is_err() {
+        }
+        if self.act_click(ctx, cx, cy).is_err() {
             return false;
         }
         // the dialog goes; after Save/Discard the window goes too (a save may

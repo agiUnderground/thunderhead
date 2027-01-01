@@ -201,8 +201,8 @@ impl Runner {
                         clip_text(&cd.caption, 30)
                     ),
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, cx, cy);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_click(ctx, cx, cy);
                 }
                 if wait_window_gone(ctx, self, d.id) {
                     return true;
@@ -216,15 +216,15 @@ impl Runner {
             "x11.windows",
             &format!("dismiss the terminal dialog {:?} with Escape", clip_text(&d.title, 40)),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         if wait_window_gone(ctx, self, d.id) {
             return true;
         }
         // 3. The dialog may not have the focus: raise it, then Escape again.
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.run(
+        if self.deps.actuator.is_some() {
+            let _ = self.act_run(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {}",
@@ -233,8 +233,8 @@ impl Runner {
             );
         }
         sleep_ctx(ctx, Duration::from_millis(180));
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         wait_window_gone(ctx, self, d.id)
     }

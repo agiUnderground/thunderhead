@@ -3598,10 +3598,10 @@ impl Runner {
         // +6 here scrolled a page already at the top further up — nothing
         // moved — so a link below the fold ("which-2.23.tar.gz" 13 rows down
         // ftp.gnu.org/gnu/which/) was never reached.
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return false;
-        };
-        if act.scroll(ctx, cx, cy, -6).is_err() {
+        }
+        if self.act_scroll(ctx, cx, cy, -6).is_err() {
             return false;
         }
         self.event(

@@ -111,7 +111,7 @@ impl Runner {
         // Minimizing through the button only minimizes the active window: a
         // window that is not active is raised first, as a person would see it.
         if res.action_id == "act.minimize" && !win.minimized && !win.active {
-            if let Some(raw) = self.raw.clone() {
+            if self.deps.actuator.is_some() {
                 self.event(
                     "act",
                     &pid,
@@ -121,7 +121,7 @@ impl Runner {
                         name
                     ),
                 );
-                let _ = raw.run_sync(ctx, &format!("wmctrl -i -a {}", win.id));
+                let _ = self.act_run_sync(ctx, &format!("wmctrl -i -a {}", win.id));
                 sleep_ctx(ctx, Duration::from_millis(400));
             }
         }
@@ -138,10 +138,10 @@ impl Runner {
                 rect_s(btn)
             ),
         );
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return (true, Ok(()));
-        };
-        if let Err(err) = act.click(ctx, cx, cy) {
+        }
+        if let Err(err) = self.act_click(ctx, cx, cy) {
             let e = self.fail(ctx, &format!("the {}'s panel button could not be clicked: {}", name, err));
             return (true, Err(e));
         }

@@ -162,8 +162,8 @@ impl Runner {
                     fm.title
                 ),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.tap_key(ctx, "h", Some(&["ctrl".to_string()]));
+            if self.deps.actuator.is_some() {
+                let _ = self.act_tap_key(ctx, "h", Some(&["ctrl".to_string()]));
             }
             sleep_ctx(ctx, Duration::from_millis(500));
             return self.finish(
@@ -206,10 +206,7 @@ impl Runner {
                 fm.title
             ),
         );
-        let tap = match self.deps.actuator.clone() {
-            Some(act) => act.tap_key(ctx, "h", Some(&["ctrl".to_string()])),
-            None => Ok(()),
-        };
+        let tap = self.act_tap_key(ctx, "h", Some(&["ctrl".to_string()]));
         if let Err(err) = tap {
             return Err(self.fail(
                 ctx,
@@ -321,10 +318,7 @@ impl Runner {
                 fm.title
             ),
         );
-        let clicked = match self.deps.actuator.clone() {
-            Some(act) => act.right_click(ctx, x, y),
-            None => Ok(()),
-        };
+        let clicked = self.act_right_click(ctx, x, y);
         if clicked.is_ok() {
             sleep_ctx(ctx, Duration::from_millis(500));
             let (entry, found) = self.find_text_in_open_menus(ctx, "open terminal here");
@@ -341,8 +335,8 @@ impl Runner {
                     "",
                     &format!("click {:?} at ({ex},{ey}) in the context menu", entry.text),
                 );
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.click(ctx, ex, ey);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_click(ctx, ex, ey);
                 }
                 opened = true;
             } else {
@@ -367,8 +361,8 @@ impl Runner {
                 "",
                 &format!("open a terminal in {dir}: {cmd}"),
             );
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.run(ctx, &cmd);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_run(ctx, &cmd);
             }
             done = wait_in_dir(self, Duration::from_secs(6));
         }
@@ -525,8 +519,8 @@ impl Runner {
         let (ran, rerr) = self.run_visible(ctx, &cmd, &what, Some(&check));
         if !ran {
             // No terminal could be opened: the command runs on the host.
-            if let Some(act) = self.deps.actuator.clone()
-                && let Err(herr) = act.run_sync(ctx, &cmd)
+            if self.deps.actuator.is_some()
+                && let Err(herr) = self.act_run_sync(ctx, &cmd)
             {
                 return (true, Err(self.fail(ctx, &format!("{cmd} failed: {herr}"))));
             }
@@ -701,8 +695,8 @@ impl Runner {
                 trash.text.trim()
             ),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, tx, ty);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, tx, ty);
         }
         sleep_ctx(ctx, Duration::from_millis(900));
         // Empty Trash: a toolbar/menu entry in the trash view, or the file
@@ -723,8 +717,8 @@ impl Runner {
                 let (x, y) = self
                     .fm_empty_point(obs, area)
                     .unwrap_or((area.x1 - 14, area.y1 - 14));
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.right_click(ctx, x, y);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_right_click(ctx, x, y);
                 }
                 sleep_ctx(ctx, Duration::from_millis(500));
                 let (e, o) = self.find_text_in_open_menus(ctx, "empty trash");
@@ -743,14 +737,14 @@ impl Runner {
             "",
             &format!("click {:?} at ({ex},{ey})", entry.text.trim()),
         );
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.click(ctx, ex, ey);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_click(ctx, ex, ey);
         }
         sleep_ctx(ctx, Duration::from_millis(700));
         // The confirmation dialog (Thunar asks first): Enter confirms.
         let before = self.fm_window_ids(ctx);
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "enter", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "enter", None);
         }
         let deadline = chrono::Utc::now() + chrono::Duration::seconds(6);
         while chrono::Utc::now() < deadline && ctx.is_live() {
@@ -777,9 +771,9 @@ impl Runner {
             if self
                 .fm_wait_new_dialog(ctx, &before, Duration::from_millis(500))
                 .is_some()
-                && let Some(act) = self.deps.actuator.clone()
+                && self.deps.actuator.is_some()
             {
-                let _ = act.tap_key(ctx, "enter", None);
+                let _ = self.act_tap_key(ctx, "enter", None);
             }
             sleep_ctx(ctx, Duration::from_millis(300));
         }

@@ -1427,8 +1427,8 @@ impl Runner {
         // the current word). The window manager activates the window; the
         // title bar is the only else clicked.
         if term.id != 0 {
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.run_sync(
+            if self.deps.actuator.is_some() {
+                let _ = self.act_run_sync(
                     ctx,
                     &format!(
                         "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {}",
@@ -1440,8 +1440,8 @@ impl Runner {
         }
         if !self.terminal_focused(ctx, tr) {
             let ty = tr.y0 + 8.max(14.min(tr.h() / 24));
-            if let Some(act) = self.deps.actuator.clone() {
-                let _ = act.click(ctx, tr.x0 + tr.w() / 2, ty);
+            if self.deps.actuator.is_some() {
+                let _ = self.act_click(ctx, tr.x0 + tr.w() / 2, ty);
             }
             sleep_ctx(ctx, std::time::Duration::from_millis(250));
         }
@@ -1471,42 +1471,42 @@ impl Runner {
         );
         // Every edit starts from normal mode: Esc leaves insert/visual/command
         // line (and is harmless in normal mode).
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return (false, Ok(()));
-        };
-        if let Err(e) = act.tap_key(ctx, "esc", None) {
+        }
+        if let Err(e) = self.act_tap_key(ctx, "esc", None) {
             let msg = format!("could not send Esc to Neovim: {e}");
             return (true, Err(self.fail(ctx, &msg)));
         }
         sleep_ctx(ctx, std::time::Duration::from_millis(120));
         if plan.keys == "ctrl+r" {
-            if let Err(e) = act.tap_key(ctx, "r", Some(&["ctrl".to_string()])) {
+            if let Err(e) = self.act_tap_key(ctx, "r", Some(&["ctrl".to_string()])) {
                 let msg = format!("could not type {} in Neovim: {e}", plan.seq);
                 return (true, Err(self.fail(ctx, &msg)));
             }
         } else if !plan.keys.is_empty() {
-            if let Err(e) = act.type_text(ctx, &plan.keys) {
+            if let Err(e) = self.act_type_text(ctx, &plan.keys) {
                 let msg = format!("could not type {} in Neovim: {e}", plan.seq);
                 return (true, Err(self.fail(ctx, &msg)));
             }
         }
         if plan.enter {
             sleep_ctx(ctx, std::time::Duration::from_millis(200));
-            if let Err(e) = act.tap_key(ctx, "enter", None) {
+            if let Err(e) = self.act_tap_key(ctx, "enter", None) {
                 let msg = format!("could not press Enter for {}: {e}", plan.seq);
                 return (true, Err(self.fail(ctx, &msg)));
             }
         }
         if !plan.text.is_empty() {
             sleep_ctx(ctx, std::time::Duration::from_millis(200));
-            if let Err(e) = act.type_text(ctx, &plan.text) {
+            if let Err(e) = self.act_type_text(ctx, &plan.text) {
                 let msg = format!("could not type {:?} in Neovim: {e}", plan.text);
                 return (true, Err(self.fail(ctx, &msg)));
             }
         }
         if plan.esc {
             sleep_ctx(ctx, std::time::Duration::from_millis(150));
-            let _ = act.tap_key(ctx, "esc", None);
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         // The screen is the proof: the editor quit (shell prompt back), or
         // the buffer shows the change (the screen changed and nvim is still

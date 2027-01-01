@@ -370,7 +370,7 @@ pub fn undo_previous(ctx: &Ctx, task: &Task, deps: &Dependencies, s: &Arc<Space>
             continue;
         }
         if st.erase > 0 {
-            let nr = Runner::new(RunnerDeps {
+            let mut nr = Runner::new(RunnerDeps {
                 space: Some(s.clone()),
                 task_id: task.id.clone(),
                 request: what.clone(),
@@ -381,8 +381,8 @@ pub fn undo_previous(ctx: &Ctx, task: &Task, deps: &Dependencies, s: &Arc<Space>
             });
             let mut k = 0;
             while k < st.erase && !ctx.is_done() {
-                if let Some(a) = nr.deps.actuator.clone() {
-                    let _ = a.tap_key(ctx, "backspace", None);
+                if nr.deps.actuator.is_some() {
+                    let _ = nr.act_tap_key(ctx, "backspace", None);
                 }
                 sleep_ctx(ctx, Duration::from_millis(40));
                 k += 1;

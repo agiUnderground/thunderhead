@@ -341,10 +341,10 @@ impl Runner {
         let (ran, err) = self.run_visible(ctx, &line, &format!("unpacking {base}"), Some(&done));
         if !ran {
             // No terminal to be had: the command runs on the host.
-            let Some(act) = self.deps.actuator.clone() else {
+            if self.deps.actuator.is_none() {
                 return Err(self.fail(ctx, &format!("unpacking {base} failed: no actuator")));
-            };
-            if let Err(err2) = act.run_sync(ctx, &line) {
+            }
+            if let Err(err2) = self.act_run_sync(ctx, &line) {
                 return Err(self.fail(ctx, &format!("unpacking {base} failed: {err2}")));
             }
         } else if let Err(err) = err {
@@ -458,14 +458,14 @@ impl Runner {
     /// window manager raises it by its id first (wmctrl -a / xdotool
     /// windowactivate).
     pub(crate) fn focus_window(&mut self, ctx: &Ctx, w: &X11Window) {
-        let Some(act) = self.deps.actuator.clone() else {
+        if self.deps.actuator.is_none() {
             return;
-        };
+        }
         if w.width <= 0 {
             return;
         }
         if w.id != 0 {
-            let _ = act.run_sync(
+            let _ = self.act_run_sync(
                 ctx,
                 &format!(
                     "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
@@ -476,7 +476,7 @@ impl Runner {
         }
         let x = w.x + 30.max(w.width / 3);
         let y = w.y + 10;
-        let _ = act.click(ctx, x, y);
+        let _ = self.act_click(ctx, x, y);
         sleep_ctx(ctx, Duration::from_millis(150));
     }
 
@@ -641,8 +641,8 @@ impl Runner {
         // The browser shows its downloads panel after a download: a click on
         // the page would only close it first, and the panel's pixels hide the
         // page's text lines. It is closed as a person closes it (Escape).
-        if let Some(act) = self.deps.actuator.clone() {
-            let _ = act.tap_key(ctx, "esc", None);
+        if self.deps.actuator.is_some() {
+            let _ = self.act_tap_key(ctx, "esc", None);
         }
         sleep_ctx(ctx, Duration::from_millis(300));
         let mut sig = find_signature_for(path);
@@ -788,8 +788,8 @@ impl Runner {
                 None,
             );
             if !ran {
-                if let Some(act) = self.deps.actuator.clone() {
-                    let _ = act.run_sync(ctx, &step2);
+                if self.deps.actuator.is_some() {
+                    let _ = self.act_run_sync(ctx, &step2);
                 }
             } else if let Err(err) = res {
                 self.event(
@@ -828,9 +828,10 @@ impl Runner {
             if ran {
                 res.err()
             } else {
-                match self.deps.actuator.clone() {
-                    Some(act) => act.run_sync(ctx, &verify).err(),
-                    None => Some(anyhow::anyhow!("no actuator")),
+                if self.deps.actuator.is_some() {
+                    self.act_run_sync(ctx, &verify).err()
+                } else {
+                    Some(anyhow::anyhow!("no actuator"))
                 }
             }
         };
@@ -967,9 +968,10 @@ impl Runner {
                 cands[0].detail_string("word")
             ),
         );
-        match self.deps.actuator.clone() {
-            Some(act) => act.click(ctx, cx, cy),
-            None => Err(anyhow::anyhow!("no actuator")),
+        if self.deps.actuator.is_some() {
+            self.act_click(ctx, cx, cy)
+        } else {
+            Err(anyhow::anyhow!("no actuator"))
         }
     }
 
